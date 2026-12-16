@@ -532,6 +532,7 @@ const OBSERVED_UI_SNAPSHOT: &str = "RELAI_DEB_UI_SNAPSHOT_DISPATCH=";
 const OBSERVED_UI_SCREENSHOT: &str = "RELAI_DEB_UI_SCREENSHOT_DISPATCH=";
 const OBSERVED_UI_RELOAD: &str = "RELAI_DEB_UI_RELOAD_DISPATCH=";
 const OBSERVED_UI_START: &str = "RELAI_DEB_UI_START_DISPATCH=";
+const OBSERVED_UI_INTERACT: &str = "RELAI_DEB_UI_INTERACT_DISPATCH=";
 const OBSERVED_UI_NAVIGATE: &str = "RELAI_DEB_UI_NAVIGATE_DISPATCH=";
 const OBSERVED_UI_VIEWPORT: &str = "RELAI_DEB_UI_VIEWPORT_DISPATCH=";
 const OBSERVED_BROWSER_STATUS: &str = "RELAI_DEB_BROWSER_STATUS_DISPATCH=";
@@ -634,6 +635,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_ui:snapshot", "tools/call") => OBSERVED_UI_SNAPSHOT,
         ("relai_ui:screenshot", "tools/call") => OBSERVED_UI_SCREENSHOT,
         ("relai_ui:reload", "tools/call") => OBSERVED_UI_RELOAD,
+        ("relai_ui:interact", "tools/call") => OBSERVED_UI_INTERACT,
         ("relai_ui:navigate", "tools/call") => OBSERVED_UI_NAVIGATE,
         ("relai_ui:start", "tools/call") => OBSERVED_UI_START,
         ("relai_browser:status", "tools/call") => OBSERVED_BROWSER_STATUS,
@@ -1160,6 +1162,7 @@ mod tests {
             ("relai_ui:snapshot", OBSERVED_UI_SNAPSHOT),
             ("relai_ui:screenshot", OBSERVED_UI_SCREENSHOT),
             ("relai_ui:reload", OBSERVED_UI_RELOAD),
+            ("relai_ui:interact", OBSERVED_UI_INTERACT),
             ("relai_ui:navigate", OBSERVED_UI_NAVIGATE),
             ("relai_ui:start", OBSERVED_UI_START),
             ("relai_browser:status", OBSERVED_BROWSER_STATUS),

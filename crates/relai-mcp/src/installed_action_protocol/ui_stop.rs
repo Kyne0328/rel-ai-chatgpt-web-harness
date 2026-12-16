@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{frames::write_stdio_reply, live_read::LiveReadProfile};
 use relai_config_domain::config::trim;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     collections::BTreeSet,
@@ -33,6 +33,7 @@ const SCREENSHOT_DENIED: &str = "NATIVE_UI_SCREENSHOT_UNAVAILABLE";
 const MAX_SCREENSHOT_BYTES: u32 = 4 * 1024 * 1024;
 const RELOAD_DENIED: &str = "NATIVE_UI_RELOAD_UNAVAILABLE";
 const START_DENIED: &str = "NATIVE_UI_START_UNAVAILABLE";
+const INTERACT_DENIED: &str = "NATIVE_UI_INTERACT_UNAVAILABLE";
 const NAVIGATE_DENIED: &str = "NATIVE_UI_NAVIGATE_UNAVAILABLE";
 const MAX_SNAPSHOT_UNITS: u32 = 64 * 1024;
 
@@ -117,7 +118,7 @@ impl LiveReadProfile {
         };
         let timed = if matches!(
             args.get("action").and_then(Value::as_str),
-            Some("snapshot" | "reload" | "navigate")
+            Some("snapshot" | "reload" | "navigate" | "interact")
         ) {
             Some(ui_timeout(&mut args)?)
         } else {
@@ -132,6 +133,13 @@ impl LiveReadProfile {
         } else {
             None
         };
+        let interaction = if args.get("action").and_then(Value::as_str) == Some("interact") {
+            Some(serde_json::from_value::<InteractionFacts>(
+                args.remove("interactionFacts").ok_or(INVALID)?,
+            ).map_err(|_| INVALID)?)
+        } else {
+            None
+        };
         let route = if args.get("action").and_then(Value::as_str) == Some("navigate") {
             Some(
                 serde_json::from_value::<RouteFacts>(args.remove("routeFacts").ok_or(INVALID)?)
@@ -143,7 +151,7 @@ impl LiveReadProfile {
         let scope: Scope = serde_json::from_value(Value::Object(args)).map_err(|_| INVALID)?;
         if !matches!(
             scope.action.as_str(),
-            "stop" | "viewport" | "snapshot" | "reload" | "screenshot" | "navigate" | "start"
+            "stop" | "viewport" | "snapshot" | "reload" | "screenshot" | "navigate" | "start" | "interact"
         ) || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
             || scope.work.is_some() != scope.clear_revision.is_some()
         {
@@ -173,6 +181,7 @@ impl LiveReadProfile {
                             "screenshot" => SCREENSHOT_DENIED,
                             "reload" => RELOAD_DENIED,
                             "navigate" => NAVIGATE_DENIED,
+                            "interact" => INTERACT_DENIED,
                             "start" => START_DENIED,
                             "viewport" => RESIZE_DENIED,
                             _ => DENIED,
@@ -180,6 +189,11 @@ impl LiveReadProfile {
                     }
                     if let Some(route) = route {
                         route.admit()?;
+                    }
+                    if let Some(facts) = interaction {
+                        let order = facts.admit(timed.ok_or(INVALID)?)?;
+                        channel.started()?;
+                        return channel.ui_interact(&scope.workspace, order);
                     }
                     channel.started()?;
                     if let Some(StartIntent { size, timeout, headless }) = start {
@@ -571,6 +585,107 @@ pub(super) fn navigate(
     Ok(json!({"ok":true,"workspace":alias,"action":"navigate","statusCode":ack.status_code}))
 }
 
+// The target itself, user input and browser metadata stay on the page host.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Interaction {
+    Click,
+    Fill,
+    Press,
+    Select,
+    Hover,
+    Wait,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum TargetKind {
+    Role,
+    Text,
+    Label,
+    Placeholder,
+    Testid,
+    Css,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum WaitFor {
+    Visible,
+    Hidden,
+    Attached,
+    Detached,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InteractionFacts {
+    interaction: Interaction,
+    by: TargetKind,
+    key_present: bool,
+    selection_present: bool,
+    #[serde(deserialize_with = "Option::deserialize")]
+    state: Option<WaitFor>,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InteractionOrder {
+    ordinal: u8,
+    interaction: Interaction,
+    by: TargetKind,
+    #[serde(deserialize_with = "Option::deserialize")]
+    state: Option<WaitFor>,
+    timeout_ms: u64,
+}
+
+impl InteractionFacts {
+    fn admit(self, timeout_ms: u64) -> Result<InteractionOrder, &'static str> {
+        if (self.key_present && self.interaction != Interaction::Press)
+            || (self.selection_present && self.interaction != Interaction::Select)
+            || (self.state.is_some() && self.interaction != Interaction::Wait)
+        {
+            return Err(INVALID);
+        }
+        let state = match self.interaction {
+            Interaction::Press if !self.key_present => return Err("UI_INTERACT_KEY_REQUIRED"),
+            Interaction::Select if !self.selection_present => return Err("UI_INTERACT_SELECT_REQUIRED"),
+            Interaction::Wait => Some(self.state.unwrap_or(WaitFor::Visible)),
+            _ => None,
+        };
+        Ok(InteractionOrder {
+            ordinal: 0,
+            interaction: self.interaction,
+            by: self.by,
+            state,
+            timeout_ms,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InteractionHost {
+    version: u8,
+    request_id: String,
+    ui_interact: InteractionOrder,
+}
+
+pub(super) fn interact(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    id: &str,
+    alias: &str,
+    order: InteractionOrder,
+) -> ActionResult {
+    let frame = json!({"version":VERSION,"requestId":id,"uiInteractRequest":order});
+    let reply: InteractionHost = round_trip(input, output, &frame, INTERACT_DENIED)?;
+    if reply.version != VERSION || reply.request_id != id || reply.ui_interact != order {
+        return Err(INTERACT_DENIED);
+    }
+    Ok(json!({"ok":true,"workspace":alias,"action":"interact","interaction":order.interaction}))
+}
+
 pub(super) fn run(
     input: &mut impl BufRead,
     output: &mut impl Write,
@@ -681,6 +796,61 @@ mod tests {
         let mut other = ack.clone();
         other["requestId"] = json!("wrong");
         assert_eq!(parsed(other).0, Err(START_DENIED));
+    }
+
+    #[test]
+    fn interact_is_one_closed_order_bound_to_the_request_and_receipt() {
+        let facts = |verb: &str, by: &str| json!({"interaction":verb, "by":by,
+            "keyPresent":verb=="press", "selectionPresent":verb=="select", "state":null});
+        let admit = |input| serde_json::from_value::<InteractionFacts>(input)
+            .map_err(|_| INVALID).and_then(|f| f.admit(512));
+        for verb in ["click","fill","press","select","hover","wait"] {
+            for by in ["role","text","label","placeholder","testid","css"] {
+                let input = facts(verb, by);
+                let order = admit(input.clone()).unwrap();
+                let ack = json!({"version":VERSION,"requestId":"x","uiInteract":order});
+                let mut out = Vec::new();
+                assert_eq!(interact(&mut format!("{ack}\n").as_bytes(), &mut out, "x", "app", order),
+                    Ok(json!({"ok":true,"workspace":"app","action":"interact","interaction":verb})));
+                let expected_state = (verb == "wait").then_some("visible");
+                assert_eq!(serde_json::from_slice::<Value>(&out).unwrap(),
+                    json!({"version":VERSION,"requestId":"x","uiInteractRequest":{
+                        "ordinal":0,"interaction":verb,"by":by,"state":expected_state,"timeoutMs":512}}));
+                for field in ["ordinal","interaction","by","timeoutMs","state","unexpected"] {
+                    let mut bad = ack.clone();
+                    bad["uiInteract"][field] = json!("bad");
+                    let mut out = Vec::new();
+                    assert_eq!(interact(&mut format!("{bad}\n").as_bytes(), &mut out, "x", "app",
+                        admit(input.clone()).unwrap()), Err(INTERACT_DENIED));
+                    assert_eq!(out.iter().filter(|&&c| c == b'\n').count(), 1);
+                }
+                let mut missing = ack.clone();
+                missing["uiInteract"].as_object_mut().unwrap().remove("state");
+                assert_eq!(interact(&mut format!("{missing}\n").as_bytes(), &mut Vec::new(), "x", "app",
+                    admit(input.clone()).unwrap()), Err(INTERACT_DENIED));
+                for lost in [String::new(), format!("{ack}\n")] {
+                    let mut out = Vec::new();
+                    assert_eq!(interact(&mut lost.as_bytes(), &mut out, "another", "app",
+                        admit(input.clone()).unwrap()), Err(INTERACT_DENIED));
+                    assert_eq!(out.iter().filter(|&&c| c == b'\n').count(), 1);
+                }
+            }
+        }
+        for state in ["visible","hidden","attached","detached"] {
+            let mut input = facts("wait","role");
+            input["state"] = json!(state);
+            assert_eq!(json!(admit(input).unwrap().state), json!(state));
+        }
+        assert_eq!(admit(facts("other","role")), Err(INVALID));
+        assert_eq!(admit(facts("click","frame")), Err(INVALID));
+        let mut extra = facts("hover","role");
+        extra["input"] = json!("never");
+        assert_eq!(admit(extra), Err(INVALID));
+        for (verb, error) in [("press","UI_INTERACT_KEY_REQUIRED"),("select","UI_INTERACT_SELECT_REQUIRED")] {
+            let mut input = facts("fill","text");
+            input["interaction"] = json!(verb);
+            assert_eq!(admit(input), Err(error));
+        }
     }
 
     #[test]

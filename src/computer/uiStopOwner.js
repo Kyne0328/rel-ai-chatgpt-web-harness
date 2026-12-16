@@ -44,3 +44,8 @@ export async function uiNavigate(workspace, _config, args, _context, lease) {
   const result = await lease.navigate(resolveUiRoute(lease.origin, args.route), timeoutFor(args.timeoutMs));
   return {ok:true,workspace:workspace.alias,action:'navigate',sessionId:lease.sessionId,...result};
 }
+
+export async function uiInteract(workspace, _config, args, _context, lease) {
+  const result = await lease.interact(args, timeoutFor(args.timeoutMs));
+  return {ok:true,workspace:workspace.alias,action:'interact',sessionId:lease.sessionId,...result};
+}

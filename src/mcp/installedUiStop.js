@@ -24,7 +24,8 @@ function navigationFacts(origin,value) {
   return Object.freeze({facts:Object.freeze({leadingSlash,protocolRelative,backslash,resolution}),target,parseFailure});
 }
 
-async function admittedUi(action,workspace,config,args,context,lease) {
+async function admittedUi(action,workspace,config,args,context,lease,interactionFacts) {
+  const interact = action === 'interact';
   const registration = await import('../computer/uiStopOwner.js');
   const principal = context.principal, role = installedActionTransport(principal);
   const alias = workspace.alias, work = String(context.taskId || '').trim() || null;
@@ -37,12 +38,14 @@ async function admittedUi(action,workspace,config,args,context,lease) {
   };
   function guard(ok) {
     if (!ok) throw Object.assign(new Error('UI ' + action + ' unavailable.'),
-      {code:navigate ? 'NATIVE_UI_NAVIGATE_UNAVAILABLE' : screenshot ? 'NATIVE_UI_SCREENSHOT_UNAVAILABLE' : reload ? 'NATIVE_UI_RELOAD_UNAVAILABLE' : snapshot ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : viewport ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : 'NATIVE_UI_STOP_UNAVAILABLE',retryable:false});
+      {code:interact ? 'NATIVE_UI_INTERACT_UNAVAILABLE' : navigate ? 'NATIVE_UI_NAVIGATE_UNAVAILABLE' : screenshot ? 'NATIVE_UI_SCREENSHOT_UNAVAILABLE' : reload ? 'NATIVE_UI_RELOAD_UNAVAILABLE' : snapshot ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : viewport ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : 'NATIVE_UI_STOP_UNAVAILABLE',retryable:false});
   }
   guard(role && !context.isolatedExecution
     && context.authorizedWorkspaces?.includes(alias) && (!args.work_id || String(args.work_id).trim() === work)
     && args.action === action && typeof session === 'string' && session === String(args.sessionId || '').trim()
     && (viewport ? registration.uiViewport === uiViewport && typeof lease.check === 'function' && typeof lease.resize === 'function'
+      : interact ? registration.uiInteract === uiInteract && typeof lease.check === 'function'
+        && typeof lease.interact === 'function' && typeof lease.checkTarget === 'function'
       : navigate ? registration.uiNavigate === uiNavigate && typeof lease.check === 'function'
         && typeof lease.origin === 'string' && typeof lease.navigate === 'function'
       : screenshot ? registration.uiScreenshot === uiScreenshot && typeof lease.check === 'function' && typeof lease.captureImage === 'function'
@@ -57,7 +60,7 @@ async function admittedUi(action,workspace,config,args,context,lease) {
   if (navigate) lease.check();
   const navigation = navigate ? navigationFacts(lease.origin,routeInput) : undefined;
   const request = Object.freeze({action,workspace:alias,work_id:work,clearRevision,
-    ...(navigate ? {timeoutMs:readTimeout(),routeFacts:navigation.facts} : screenshot ? {fullPage:args.fullPage === true} : viewport ? {width:args.width,height:args.height} : snapshot || reload ? {timeoutMs:readTimeout()} : {})});
+    ...(interact ? {timeoutMs:readTimeout(),interactionFacts} : navigate ? {timeoutMs:readTimeout(),routeFacts:navigation.facts} : screenshot ? {fullPage:args.fullPage === true} : viewport ? {width:args.width,height:args.height} : snapshot || reload ? {timeoutMs:readTimeout()} : {})});
   function verify() {
     context.signal?.throwIfAborted();
     guard(workspace.alias === alias && context.authorizedWorkspaces?.includes(alias)
@@ -72,7 +75,7 @@ async function admittedUi(action,workspace,config,args,context,lease) {
       guard(request.width === args.width && request.height === args.height);
       lease.check();
     }
-    if (snapshot || reload || navigate) {
+    if (snapshot || reload || navigate || interact) {
       guard(request.timeoutMs === readTimeout() && (!navigate || args.route === routeInput));
       lease.check();
     }
@@ -476,5 +479,80 @@ export async function uiNavigate(workspace,config,args,context,lease) {
     }
     throw Object.assign(new Error('Unable to confirm UI navigation.'),
       {code:'UI_NAVIGATE_OUTCOME_UNKNOWN',retryable:false});
+  }
+}
+
+// Only closed operation facts cross the private channel. Keep locators, page
+// data and verbatim text/keys in this single authenticated registry turn.
+export async function uiInteract(workspace,config,args,context,lease) {
+  const {interaction,input,key,selectValue,state} = args;
+  const target = Object.freeze({...args.target});
+  const facts = Object.freeze({interaction,by:target.by,
+    keyPresent:interaction === 'press' && Boolean(String(key || '').trim()),
+    selectionPresent:interaction === 'select' && selectValue != null,
+    state:interaction === 'wait' ? state ?? null : null});
+  const {request,verify,guard,alias,session} = await admittedUi('interact',workspace,config,args,context,lease,facts);
+  function check() {
+    verify();
+    guard(!context.isolatedExecution && (!args.work_id || String(args.work_id).trim() === request.work_id)
+      && args.interaction === interaction && args.input === input && args.key === key
+      && args.selectValue === selectValue && args.state === state
+      && ['click','fill','press','select','hover','wait'].includes(interaction)
+      && ['role','text','label','placeholder','testid','css'].includes(target.by)
+      && (facts.state === null || ['visible','hidden','attached','detached'].includes(facts.state))
+      && args.target && typeof target.value === 'string' && target.value.length > 0
+      && Object.keys(args.target).length === Object.keys(target).length
+      && Object.keys(target).every(k => ['by','value','name','index','exact'].includes(k) && args.target[k] === target[k]));
+  }
+  check();
+  const {invokeInstalledUi} = await import('./installedRustActions.ts');
+  let pending, observed, failure, atRisk = false;
+  const host = {
+    checkInteraction:check,
+    async exchange(message,signal) {
+      const {ordinal,interaction:verb,by,timeoutMs,state:waitState} = message;
+      guard(!pending && Object.keys(message).length === 5 && ordinal === 0
+        && verb === interaction && by === target.by && timeoutMs === timeoutFor(args.timeoutMs)
+        && waitState === (verb === 'wait' ? state ?? 'visible' : null)
+        && (verb !== 'press' || facts.keyPresent) && (verb !== 'select' || facts.selectionPresent));
+      pending = Promise.resolve().then(async () => {
+        signal.throwIfAborted();
+        check();
+        atRisk = true;
+        try {
+          observed = await lease.interact({interaction:verb,target,input,key,selectValue,state:waitState},timeoutMs);
+        } catch (error) { failure = error; throw error; }
+      });
+      await pending;
+      signal.throwIfAborted();
+      check();
+      guard(observed?.interaction === verb && observed.target?.by === by && observed.target.value === target.value
+        && typeof observed.url === 'string' && typeof observed.title === 'string');
+      return {ordinal,interaction:verb,by,timeoutMs,state:waitState};
+    },
+    async drain() { await pending?.catch(() => {}); },
+    async finish(body) {
+      check();
+      guard(atRisk && observed && Object.keys(body).length === 4 && body.ok === true
+        && body.action === 'interact' && body.workspace === alias && body.interaction === interaction);
+      return {...body,sessionId:session,url:observed.url,title:observed.title,target:observed.target};
+    }
+  };
+  try { return await invokeInstalledUi(config,request,context,host); }
+  catch (error) {
+    await host.drain();
+    if (failure) throw failure;
+    if (!atRisk) {
+      if (error?.code === 'UI_INTERACT_KEY_REQUIRED' || error?.code === 'UI_INTERACT_SELECT_REQUIRED') {
+        check();
+        // Keep the stock locator error ahead of the missing operand error.
+        lease.checkTarget(target);
+        throw new Error(error.code === 'UI_INTERACT_KEY_REQUIRED' ? 'UI interact press requires key.'
+          : 'UI interact select requires selectValue.', {cause:error});
+      }
+      throw error;
+    }
+    throw Object.assign(new Error('Unable to confirm UI interaction.'),
+      {code:'UI_INTERACT_OUTCOME_UNKNOWN',retryable:false});
   }
 }

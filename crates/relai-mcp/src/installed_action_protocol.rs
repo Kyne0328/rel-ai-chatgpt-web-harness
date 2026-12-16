@@ -173,6 +173,10 @@ pub trait EffectChannel {
         Err("NATIVE_UI_START_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn ui_interact(&mut self, _alias: &str, _order: ui_stop::InteractionOrder) -> ActionResult {
+        Err("NATIVE_UI_INTERACT_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn ui_navigate(&mut self, _alias: &str, _timeout_ms: u64) -> ActionResult {
         Err("NATIVE_UI_NAVIGATE_UNAVAILABLE")
     }
@@ -338,6 +342,8 @@ struct HostChannel<'a, R, W> {
     diagnostics: bool,
     #[cfg(target_os = "linux")]
     ui_start: bool,
+    #[cfg(target_os = "linux")]
+    ui_interact: bool,
     #[cfg(target_os = "linux")]
     ui_navigate: bool,
     #[cfg(target_os = "linux")]
@@ -683,6 +689,14 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("NATIVE_UI_START_UNAVAILABLE");
         }
         ui_stop::start(self.input, self.output, self.request_id, alias, size, timeout_ms, headless)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ui_interact(&mut self, alias: &str, order: ui_stop::InteractionOrder) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.ui_interact) {
+            return Err("NATIVE_UI_INTERACT_UNAVAILABLE");
+        }
+        ui_stop::interact(self.input, self.output, self.request_id, alias, order)
     }
 
     #[cfg(target_os = "linux")]
@@ -1341,6 +1355,10 @@ fn observed_read(
             ("tools/call", "relai_ui:reload"),
         InstalledRequest::Call {
             tool: InstalledTool::Ui, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("interact") =>
+            ("tools/call", "relai_ui:interact"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Ui, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("navigate") =>
             ("tools/call", "relai_ui:navigate"),
         InstalledRequest::Call {
@@ -1676,6 +1694,10 @@ fn serve_frame(
         tool: InstalledTool::Ui, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("start"));
     #[cfg(target_os = "linux")]
+    let ui_interact = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Ui, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("interact"));
+    #[cfg(target_os = "linux")]
     let ui_navigate = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Ui, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("navigate"));
@@ -1862,6 +1884,8 @@ fn serve_frame(
         diagnostics,
         #[cfg(target_os = "linux")]
         ui_start,
+        #[cfg(target_os = "linux")]
+        ui_interact,
         #[cfg(target_os = "linux")]
         ui_navigate,
         #[cfg(target_os = "linux")]

@@ -42,6 +42,7 @@ async function checkInstalledUiStartRoute() {
   const receiver = fs.readFileSync(path.join(root,'crates/relai-mcp/src/main.rs'),'utf8')
     .match(/InstalledTool::Ui\b([\s\S]*?)=>\s*profile\.prepare_installed_ui\(/);
   assert(receiver?.[1].includes('"start"'), 'installed UI receiver must admit Start');
+  assert(receiver?.[1].includes('"interact"'), 'installed UI receiver must admit Interact');
   const target = new URL('../src/mcp/installedRustActions.ts?ui-start-test',import.meta.url);
   const hook = registerHooks({load(url,context,next) {
     if (url !== target.href) return next(url,context);
@@ -50,9 +51,13 @@ async function checkInstalledUiStartRoute() {
   }});
   const {readDispatchReceipt} = await import(target.href).finally(() => hook.deregister());
   const request = {method:'tools/call',tool:'relai_ui',arguments:{action:'start'}};
+  const interact = {...request, arguments:{action:'interact'}};
   for (const [role,transport] of [['stdio','stdio'],['authenticated-http','streamable-http']]) {
     const receipt = {method:request.method,transport,routedBinding:'relai_ui:start'};
     assert.deepEqual(readDispatchReceipt(receipt,request,role),receipt);
+    const click = {...receipt,routedBinding:'relai_ui:interact'};
+    assert.deepEqual(readDispatchReceipt(click,interact,role),click);
+    assert.throws(() => readDispatchReceipt(receipt,interact,role),{code:'NATIVE_ACTION_UNAVAILABLE'});
     assert.throws(() => readDispatchReceipt({...receipt,routedBinding:'relai_ui:stop'},request,role),
       {code:'NATIVE_ACTION_UNAVAILABLE',retryable:false});
   }
@@ -2679,7 +2684,7 @@ try {
   const installedUiStopOwnership = stagePackagedUiStopOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
   const withUiStop = {...withBrowser,installedUiStopOwnership};
   const registeredUiStop = fs.readFileSync(path.join(stage,uiStopFile));
-  assert.equal(registeredUiStop.toString(),"export { uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n");
+  assert.equal(registeredUiStop.toString(),"export { uiInteract, uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n");
   archivedFiles.push(uiStopFile);
   verifyPackedReadSidecar(archive('ui-stop'),withUiStop);
   fs.writeFileSync(path.join(stage,uiStopFile),oldUiStop);
@@ -2692,8 +2697,8 @@ try {
     "assert.equal(reg.uiViewport,owner.uiViewport);assert.equal(reg.uiSnapshot,owner.uiSnapshot);"+
     "assert.equal(reg.uiReload,owner.uiReload);"+
     "assert.equal(reg.uiScreenshot,owner.uiScreenshot);"+
-    "assert.equal(reg.uiNavigate,owner.uiNavigate);assert.equal(reg.uiStart,owner.uiStart);"+
-    "assert.deepEqual(Object.keys(reg),['uiNavigate','uiReload','uiScreenshot','uiSnapshot','uiStart','uiStop','uiViewport']);"+
+    "assert.equal(reg.uiInteract,owner.uiInteract);assert.equal(reg.uiNavigate,owner.uiNavigate);assert.equal(reg.uiStart,owner.uiStart);"+
+    "assert.deepEqual(Object.keys(reg),['uiInteract','uiNavigate','uiReload','uiScreenshot','uiSnapshot','uiStart','uiStop','uiViewport']);"+
     "let attempts = 0; const sessionId = 'ui_' + 'a'.repeat(32);"+
     "const view = {action:'viewport',sessionId,width:901.875,height:733.25};"+
     "await assert.rejects(reg.uiViewport({alias:'app'}, {}, view, {authorizedWorkspaces:['app']}, "+
@@ -2704,6 +2709,8 @@ try {
     "{sessionId,check(){attempts++},reload(){attempts++}}), {code:'NATIVE_UI_RELOAD_UNAVAILABLE',retryable:false});"+
     "await assert.rejects(reg.uiScreenshot({alias:'app'}, {}, {action:'screenshot',sessionId}, {authorizedWorkspaces:['app']}, "+
     "{sessionId,check(){attempts++},captureImage(){attempts++}}), {code:'NATIVE_UI_SCREENSHOT_UNAVAILABLE',retryable:false});"+
+    "await assert.rejects(reg.uiInteract({alias:'app'}, {}, {action:'interact',sessionId,interaction:'click',target:{by:'text',value:'Fixture'}}, {authorizedWorkspaces:['app']}, "+
+    "{sessionId,check(){attempts++},checkTarget(){attempts++},interact(){attempts++}}), {code:'NATIVE_UI_INTERACT_UNAVAILABLE',retryable:false});"+
     "await assert.rejects(reg.uiNavigate({alias:'app'}, {}, {action:'navigate',sessionId,route:'/'}, {authorizedWorkspaces:['app']}, "+
     "{sessionId,origin:'http://127.0.0.1:123',check(){attempts++},navigate(){attempts++}}), {code:'NATIVE_UI_NAVIGATE_UNAVAILABLE',retryable:false});"+
     "await assert.rejects(reg.uiStart({alias:'app'}, {}, {action:'start',port:3000}, {authorizedWorkspaces:['app']}, "+

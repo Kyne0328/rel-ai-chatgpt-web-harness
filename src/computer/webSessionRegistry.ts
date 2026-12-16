@@ -1,6 +1,6 @@
 import * as crypto from 'node:crypto';
 import { throwIfAborted, withAbort } from '../abortablePromise.ts';
-import { uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from './uiStopOwner.js';
+import { uiInteract, uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from './uiStopOwner.js';
 import { taskError } from '../toolActivity.js';
 import { confirmInstalledUiStartLaunch, recordInstalledUiStartPhase } from '../transportTiming.ts';
 import {
@@ -283,6 +283,36 @@ async function screenshotUiSession(
   });
 }
 
+async function interactUiSession(
+  workspace: AutomationWorkspace,
+  config: unknown,
+  args: UiArgs,
+  context: UiContext
+): Promise<Record<string, unknown>> {
+  return withUiSession(workspace, args, context, record => {
+    const check = () => {
+      throwIfAborted(context.signal, uiCancellationError);
+      if (requireUiSession(workspace, args, context) !== record) {
+        throw taskError('UI_SESSION_NOT_FOUND', 'UI test session is no longer available.');
+      }
+    };
+    let used = false;
+    return uiInteract(workspace, config, args, context, Object.freeze({
+      sessionId: record.sessionId, check,
+      checkTarget(target: BrowserInteractionArgs['target']) {
+        check();
+        record.browser.checkTarget(target);
+      },
+      interact(input: BrowserInteractionArgs, timeoutMs: number) {
+        check();
+        if (used) throw taskError('NATIVE_UI_INTERACT_UNAVAILABLE', 'UI interact unavailable.');
+        used = true;
+        return record.browser.interact(input, timeoutMs);
+      }
+    }));
+  });
+}
+
 async function navigateUiSession(
   workspace: AutomationWorkspace,
   config: unknown,
@@ -427,6 +457,7 @@ function errorMessage(error: unknown): string {
 }
 
 export {
+  interactUiSession,
   navigateUiSession,
   pageResult,
   reloadUiSession,

@@ -945,7 +945,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_ui_stop_payload"]
         verify(self.stage)
-        self.assertEqual(file.read_bytes(), b"export { uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n")
+        self.assertEqual(file.read_bytes(), b"export { uiInteract, uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n")
         file.write_bytes(data)
         with self.assertRaises(SystemExit):
             verify(self.stage)
@@ -1835,6 +1835,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:stop"], [520])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:start"], [521])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:viewport"], [550])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:interact"], [620])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:snapshot"], [570])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:reload"], [580])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:screenshot"], [590])
@@ -1977,6 +1978,9 @@ class DebReadDispatch(unittest.TestCase):
             if 550 in actions:
                 numbers.remove(550)
                 numbers.insert(numbers.index(520), 550)
+            if 620 in actions:
+                numbers.remove(620)
+                numbers.insert(numbers.index(520), 620)
             if 570 in actions:
                 numbers.remove(570)
                 numbers.insert(numbers.index(520), 570)
@@ -2054,6 +2058,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "UI_RELOAD"
                 if actions.get(number) == "relai_ui:screenshot":
                     label = "UI_SCREENSHOT"
+                if actions.get(number) == "relai_ui:interact":
+                    label = "UI_INTERACT"
                 if actions.get(number) == "relai_ui:navigate":
                     label = "UI_NAVIGATE"
                 if actions.get(number) == "relai_ui:stop":
@@ -2134,28 +2140,32 @@ class DebReadDispatch(unittest.TestCase):
             decoded = SMOKE["read_supervisor_receipt"](io.StringIO(line))
             self.assertEqual(decoded, receipt)
             if 74 in actions:
-                self.assertEqual((len(frames), len(line)), (161, 4088) if pending else (160, 4063))
+                self.assertEqual((len(frames), len(line)), (162, 4094) if pending else (161, 4069))
             if actions == self.actions:
                 # The deployed order proves same-page Snapshot, Reload and Screenshot before Stop.
                 # Wire capacity cannot admit an unscheduled row.
                 stop = next(i for i, row in enumerate(frames) if row[3] == "relai_ui:stop")
-                self.assertEqual([row[3] for row in frames[stop - 6:stop + 1]],
-                                 ["relai_ui:start", "relai_ui:viewport", "relai_ui:snapshot", "relai_ui:reload", "relai_ui:screenshot", "relai_ui:navigate", "relai_ui:stop"])
+                self.assertEqual([row[3] for row in frames[stop - 7:stop + 1]],
+                                 ["relai_ui:start", "relai_ui:viewport", "relai_ui:interact", "relai_ui:snapshot", "relai_ui:reload", "relai_ui:screenshot", "relai_ui:navigate", "relai_ui:stop"])
                 encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
                 # Preserve the real schedule, growing only the synthetic counter.
                 extra_digits = 4096 - len(line)
-                drain_digits = len(str(receipt["drain_ms"]))
-                exact_receipt = {**receipt, "drain_ms": 10 ** (drain_digits - 1 + extra_digits)}
+                exact_receipt = {**receipt, "rust_bootstraps": receipt["rust_bootstraps"] * 10 ** extra_digits}
                 exact = encode(exact_receipt)
                 self.assertEqual(len(exact), 4096)
                 self.assertEqual(read(io.StringIO(exact)), exact_receipt)
+                with self.assertRaisesRegex(RuntimeError, "proof bound"):
+                    encode({**exact_receipt, "rust_bootstraps": exact_receipt["rust_bootstraps"] * 10})
+                with mock.patch.object(base64, "b85decode", side_effect=AssertionError("decoded an oversized line")):
+                    with self.assertRaisesRegex(RuntimeError, "at EOF"):
+                        read(io.StringIO(exact.replace(",", "0,", 1)))
                 extra = [[2 + i, "tools/call", f"01234567-89ab-4def-8123-abcdef{i:06x}", "relai_read:default"]
-                         for i in range(162 - len(frames))]
+                         for i in range(163 - len(frames))]
                 one_more = [*frames, extra[0]]
                 with self.assertRaises(RuntimeError):
                     verify(rows, one_more, withheld=True, pending_start=pending)
                 expanded = {**receipt, "read_frames": one_more}
-                expanded_size = {160: 4063, 161: 4088, 162: 4113}[len(one_more)]
+                expanded_size = {161: 4069, 162: 4094, 163: 4119}[len(one_more)]
                 if expanded_size <= SMOKE["SUPERVISOR_RECEIPT_LIMIT"]:
                     self.assertEqual(len(encode(expanded)), expanded_size)
                     self.assertEqual(read(io.StringIO(encode(expanded))), expanded)
@@ -2169,9 +2179,9 @@ class DebReadDispatch(unittest.TestCase):
                 logical = [pid.to_bytes(4, "big") + uuid.UUID(key).bytes + bytes([routes.index((method, binding))])
                            for pid, method, key, binding in too_many]
                 oversized = json.loads(line)
-                oversized[4] = "v7:162:" + self.pack_supervisor_rows(logical)
+                oversized[4] = "v7:163:" + self.pack_supervisor_rows(logical)
                 too_long = json.dumps(oversized, sort_keys=True, separators=(",", ":")) + "\n"
-                self.assertEqual(len(too_long), 4113)
+                self.assertEqual(len(too_long), 4119)
                 with mock.patch.object(base64, "b85decode", side_effect=AssertionError("decoded an oversized line")):
                     with self.assertRaises(RuntimeError):
                         read(io.StringIO(too_long))
@@ -2218,7 +2228,7 @@ class DebReadDispatch(unittest.TestCase):
                 if 550 in actions:
                     reversed_session = list(range(len(rows)))
                     i, j = numbers.index(550), numbers.index(520)
-                    self.assertEqual(i + 1 + int(570 in actions) + int(580 in actions) + int(590 in actions) + int(600 in actions), j)
+                    self.assertEqual(i + 1 + int(620 in actions) + int(570 in actions) + int(580 in actions) + int(590 in actions) + int(600 in actions), j)
                     reversed_session[i], reversed_session[j] = j, i
                     with self.assertRaises(RuntimeError):
                         verify([rows[k] for k in reversed_session], ordered_frames(reversed_session),
@@ -2259,6 +2269,33 @@ class DebReadDispatch(unittest.TestCase):
         decoded = read(io.StringIO(encode(precise)))
         self.assertEqual(decoded, precise)
         self.assertEqual(decoded["exited_at"].hex(), "-0x0.0p+0")
+        # Compare the actual JSON lengths independently. Drain and reaped
+        # need not have equal magnitudes; an absent trace is not an empty one.
+        counters = (0, 12, 100, 255, 256, 2**31, 2**32, 2**64 - 1, 2**64, 2**128, 2**300)
+        for drain in counters:
+            for reaped in counters:
+                width = max(1, (max(drain, reaped).bit_length() + 7) // 8)
+                pair = base64.b85encode(drain.to_bytes(width, "big") + reaped.to_bytes(width, "big")).decode()
+                for frames, token in ((None, None), ([], "v7:000:")):
+                    value = {**full, "drain_ms": drain, "reaped": reaped, "read_frames": frames}
+                    plain = [1, -9, drain, full["exited_at"], token, reaped]
+                    packed = [1, -9, pair, full["exited_at"], token]
+                    choices = [json.dumps(row, separators=(",", ":")) + "\n" for row in (plain, packed)]
+                    self.assertEqual(encode(value), min(choices, key=len))
+                    self.assertEqual(read(io.StringIO(encode(value))), value)
+        for name in ("drain_ms", "reaped"):
+            huge = {**full, name: 10**3799, "exited_at": 5e-324}
+            self.assertEqual(read(io.StringIO(encode(huge))), huge)
+        # 'WDF' decodes as 'WDE' (100, 12), but is a partial-block alias.
+        self.assertEqual(base64.b85decode("WDF"), b"\x64\x0c")
+        self.assertEqual(encode({**full, "drain_ms": 100, "reaped": 12}),
+                         '[1,-9,"WDE",123456.123456789,null]\n')
+        for pair in ("", " ", "~~~~~", "é", "WDF", base64.b85encode(b"\x64").decode(),
+                     base64.b85encode(b"\0\x64\0\x0c").decode(), "000", "1Lyz|", 0, True, None, []):
+            with self.assertRaises(RuntimeError):
+                read(io.StringIO(json.dumps([1, -9, pair, full["exited_at"], None], separators=(",", ":")) + "\n"))
+        with self.assertRaisesRegex(RuntimeError, "not a canonical envelope"):
+            read(io.StringIO('[1,-9,100,123456.123456789,null,12]\n'))
         for name in full:
             with self.assertRaises(RuntimeError):
                 encode({k: v for k, v in full.items() if k != name})
@@ -2650,7 +2687,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual(len(encode(payload)), 4074)
         # Fill the savings with a synthetic counter, not extra rows, so
         # exact-limit and one-byte-over checks still exercise real framing.
-        payload["drain_ms"] = 10 ** (limit - len(encode(payload)))
+        payload["rust_bootstraps"] = 10 ** (limit - len(encode(payload)))
         exact = encode(payload)
         overflow = [*frames, [164, "tools/call", "00000000-0000-4000-8000-000000000164", "relai_read:default"]]
         with self.assertRaises(RuntimeError):
@@ -2662,6 +2699,8 @@ class DebReadDispatch(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 SMOKE["supervisor_binding_codec"]({"read_frames": wire}, decoding=True)
         self.assertEqual(len(exact), limit)
+        # Always packing zero counters would turn this valid line into 4098 bytes.
+        self.assertEqual(json.loads(exact)[2::3], [0, 0])
         self.assertEqual(read(io.StringIO(exact)), payload)
         with self.assertRaises(RuntimeError):
             encode({**payload, "reaped": 10})
@@ -2805,6 +2844,7 @@ class DebReadDispatch(unittest.TestCase):
             521: "start", 610: "start", 611: "start",
             520: "stop", 523: "stop", 524: "stop", 528: "stop", 529: "stop",
             550: "viewport", 558: "viewport", 559: "viewport",
+            620: "interact", 628: "interact", 629: "interact",
             570: "snapshot", 578: "snapshot", 579: "snapshot",
             580: "reload", 588: "reload", 589: "reload",
             590: "screenshot", 598: "screenshot", 599: "screenshot",
@@ -3130,12 +3170,19 @@ class DebReadDispatch(unittest.TestCase):
         withheld = SMOKE["require_withheld_reply"]
         failure = {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", "error": SMOKE["NATIVE_UNAVAILABLE"]}
         proof = inspect.getsource(SMOKE["prove_selected_deb_ui_stop"])
-        self.assertLess(proof.index("call(550,"), proof.index("call(570,"))
+        self.assertLess(proof.index("call(550,"), proof.index("call(620,"))
+        self.assertLess(proof.index("call(628,"), proof.index("call(620,"))
+        self.assertLess(proof.index("call(629,"), proof.index("call(620,"))
+        self.assertLess(proof.index("call(620,"), proof.index("call(570,"))
         self.assertLess(proof.index("call(570,"), proof.index("call(580,"))
         self.assertLess(proof.index("call(580,"), proof.index("call(590,"))
         self.assertLess(proof.index("call(590,"), proof.index("call(600,"))
         self.assertLess(proof.index("call(600,"), proof.index("call(520,"))
         self.assertLess(proof.index("call(609,"), proof.index("call(600,"))
+        withheld({"result": {"isError": True, "structuredContent": failure}}, "ui-interact")
+        for key in ["target", "interaction", "input", "key", "selectValue", "state"]:
+            with self.assertRaises(RuntimeError):
+                withheld({"result": {"isError": True, "structuredContent": {**failure, key: "must not escape"}}}, "ui-interact")
         withheld({"result": {"isError": True, "structuredContent": failure}}, "ui-navigate")
         for field in ("sessionId", "status", "statusCode", "title", "url", "ordinal",
                       "route", "routeFacts", "timeoutMs", "profile", "browserEngine", "image"):

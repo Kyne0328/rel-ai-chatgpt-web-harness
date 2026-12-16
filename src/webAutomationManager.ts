@@ -3,10 +3,10 @@ import {
   isAllowedResourceUrl,
   normalizeUiRoute,
   resolveUiRoute,
-  sanitizeUiUrl,
-  timeoutFor
+  sanitizeUiUrl
 } from './computer/webPolicy.ts';
 import {
+  interactUiSession,
   navigateUiSession,
   pageResult,
   reloadUiSession,
@@ -39,11 +39,7 @@ async function runUiAction(
     case 'snapshot':
       return snapshotUiSession(workspace, _config, args, context);
     case 'interact':
-      return Promise.resolve(withUiSession(workspace, args, context, async record => pageResult(
-        record,
-        'interact',
-        await record.browser.interact(args, timeoutFor(args.timeoutMs))
-      )));
+      return interactUiSession(workspace, _config, args, context);
     case 'screenshot':
       return screenshotUiSession(workspace, _config, args, context);
     case 'console':

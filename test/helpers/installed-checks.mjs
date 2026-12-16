@@ -177,6 +177,8 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
   const screenshot = sessionId => ({...scope,action:'screenshot',sessionId,...(fullPage ? {fullPage:true} : {})});
   const snapshot = sessionId => ({...scope,action:'snapshot',sessionId,timeoutMs:2500});
   const reload = sessionId => ({...scope,action:'reload',sessionId,timeoutMs:2500});
+  const interact = (sessionId,denial = false) => ({...scope,action:'interact',sessionId,interaction:'click',
+    target:{by:'text',value:denial ? 'Refusal witness' : 'Reveal fixture',exact:true},timeoutMs:2500});
   const navigate = sessionId => ({...scope,action:'navigate',sessionId,route:'/?navigate=begin'});
   const viewport = sessionId => ({...scope,action:'viewport',sessionId,width:901.875,height:733.25});
   assert(fs.realpathSync('/usr/bin/google-chrome') === '/opt/google/chrome/google-chrome'
@@ -199,7 +201,7 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
       return res.writeHead(200,headers).end('<!doctype html><title>Owned navigation fixture</title><main>Private fixture</main>');
     }
     visits++;
-    res.writeHead(200,headers).end('<!doctype html><title>Owned UI fixture</title><main><h1>Owned accessibility Ω</h1><svg aria-hidden="true" width="1" height="860"></svg></main>');
+    res.writeHead(200,headers).end('<!doctype html><title>Owned UI fixture</title><main><h1>Owned accessibility Ω</h1><details><summary>Reveal fixture</summary><h2>Interaction confirmed</h2></details><a href="/?navigate=begin">Refusal witness</a><svg aria-hidden="true" width="1" height="860"></svg></main>');
   });
   let retained = false, port, closing;
   const closePage = () => closing ??= new Promise(resolve => {
@@ -243,6 +245,10 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
       for (const key of ['origin','allowedPorts','browserProduct','createdAt','image']) assert(!Object.hasOwn(value,key));
       assert(response.content?.every(part => part.type === 'text'));
     }
+    if (args.action === 'interact') {
+      assert(!['interaction','interactionFacts','target','timeoutMs','input','key','selectValue','state'].some(key => Object.hasOwn(value,key)));
+      assert(response.content?.every(part => part.type === 'text'));
+    }
     if (args.action === 'screenshot' || args.action === 'navigate') {
       assert(!Object.hasOwn(value,'image') && response.content?.every(part => part.type === 'text'));
       if (args.action === 'navigate') assert(!['route','routeFacts','timeoutMs'].some(key => Object.hasOwn(value,key)));
@@ -272,6 +278,23 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     assert.deepEqual(peer.launches.slice(resizeLaunch),['canonical']);
     assert.equal(peer.otherLaunches?.length,resizeOther);
     first.chrome.present();
+    await denied({...interact(first.id,true),workspace:'process-other',work_id:undefined},
+      'UI_SESSION_WORKSPACE_MISMATCH',first.chrome);
+    assert.deepEqual(navigationVisits,[]);
+    const [interactLaunch,interactOther,interactFrames] = baseline();
+    const clicked = await request(interact(first.id));
+    assert.equal(clicked?.isError,false,clicked?.structuredContent?.errorCode);
+    const effect = clicked.structuredContent;
+    assert.deepEqual([effect.ok,effect.action,effect.workspace,effect.sessionId,effect.url,effect.title,
+      effect.interaction,effect.target,visits,navigationVisits],
+    [true,'interact',alias,first.id,view.url,'Owned UI fixture','click',interact(first.id).target,1,[]]);
+    for (const key of ['ordinal','input','key','selectValue','interactionFacts','state','timeoutMs']) assert(!Object.hasOwn(effect,key));
+    const interactDispatches = await waitForInstalledStage2Dispatch(stage2Frames,interactFrames,{
+      transport,label:'public UI Interact',routedBinding:'relai_ui:interact',correlations
+    });
+    assert.deepEqual(peer.launches.slice(interactLaunch),['canonical']);
+    assert.equal(peer.otherLaunches?.length,interactOther);
+    first.chrome.present();
     await denied({...snapshot(first.id),workspace:'process-other',work_id:undefined},
       'UI_SESSION_WORKSPACE_MISMATCH',first.chrome);
     const [snapshotLaunch,snapshotOther,snapshotFrames] = baseline();
@@ -280,6 +303,7 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     const data = snapshotReply.structuredContent;
     assert.deepEqual([data.ok,data.action,data.workspace,data.sessionId,data.url,data.title,data.truncated,visits],
       [true,'snapshot',alias,first.id,'http://127.0.0.1:' + port + '/','Owned UI fixture',false,1]);
+    assert.match(data.snapshot,/heading "Interaction confirmed" \[level=2\]/u);
     assert.match(data.snapshot,/heading "Owned accessibility Ω" \[level=1\]/u);
     for (const key of ['units','maxUnits','suffix','profile','ordinal','browserEngine']) assert(!Object.hasOwn(data,key));
     const snapshotDispatches = await waitForInstalledStage2Dispatch(stage2Frames,snapshotFrames,{
@@ -373,6 +397,7 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     return {dispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,closedAndReaped:true,
       uiStart:{dispatches:[...first.dispatches,...second.dispatches],workAfterRestart:Boolean(work_id),
         verifiedOwnedStarts:2,withheldProspectiveScope:true},closePage,uiScreenshot:{dispatches:shotDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,fullPage,confirmedPng:true},
+      uiInteract:{dispatches:interactDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,confirmedDisclosure:true},
       uiNavigate:{dispatches:navigateDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,confirmedRedirect:true,redactedQuery:true},
       uiReload:{dispatches:reloadDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,samePageRefreshed:true},
       uiSnapshot:{dispatches:snapshotDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,retainedAccessibility:true},
@@ -397,6 +422,9 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
           assert.equal(visits,prior,'Withheld reload reached the original live page');
           await denied(screenshot(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
           assert.equal(visits,prior,'Withheld screenshot must not change the page');
+          await denied(interact(second.id,true),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
+          assert.deepEqual(navigationVisits,['redirect','document'],'Withheld interaction reached the link');
+          assert.equal(visits,prior);
           await denied(navigate(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
           assert.deepEqual(navigationVisits,['redirect','document'],'Withheld navigation reached the same live listener');
           assert.equal(visits,prior,'Withheld navigation unexpectedly loaded the root page');

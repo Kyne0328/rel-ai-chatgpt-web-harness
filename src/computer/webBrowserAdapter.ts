@@ -14,6 +14,7 @@ import {
   resolveChromiumRuntime,
   safeTitle,
   screenshotPage,
+  targetLocator,
   type StructuredInteractionArgs
 } from '../browser/playwrightPrimitives.ts';
 
@@ -45,6 +46,7 @@ interface WebBrowserSession {
   navigate(targetUrl: string, timeoutMs: number): Promise<BrowserActionResult>;
   reload(timeoutMs: number): Promise<BrowserActionResult>;
   captureSnapshot(timeoutMs: number, maxUnits: number): Promise<SnapshotCapture>;
+  checkTarget(target: BrowserInteractionArgs['target']): void;
   interact(args: BrowserInteractionArgs, timeoutMs: number): Promise<BrowserActionResult>;
   screenshot(fullPage: boolean): Promise<BrowserActionResult>;
   setViewport(viewport: Viewport): Promise<BrowserActionResult>;
@@ -104,6 +106,7 @@ async function launchWebBrowserSession(options: LaunchWebBrowserOptions): Promis
         const title = await safeTitle(page);
         return { url: sanitizeUiUrl(page.url()), title, prefix };
       },
+      checkTarget: (target: BrowserInteractionArgs['target']) => { targetLocator(page, target); },
       interact: async (args: BrowserInteractionArgs, timeoutMs: number) => {
         const interaction = await performStructuredInteraction(page, args, timeoutMs, 'UI');
         assertCurrentPageAllowed(page, options.allowedPorts);

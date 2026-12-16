@@ -297,6 +297,128 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
   }
 }
 
+// Host contract only: use the real shared locator and primitive against an
+// inert page double. No browser, network, binary or installed proof here.
+{
+  const {performStructuredInteraction,targetLocator} = await import('../src/browser/playwrightPrimitives.ts');
+  const {createStdioPrincipal} = await import('../src/mcp/principal.ts');
+  const {bindInstalledStdioPrincipal} = await import('../src/mcp/installedActionProtocol.ts');
+  const {uiInteract:stock} = await import('../src/computer/uiStopOwner.js');
+  const principal = createStdioPrincipal();
+  bindInstalledStdioPrincipal(principal);
+  const moduleUrl = new URL('../src/mcp/installedUiStop.js?ui-interact-fixture',import.meta.url).href;
+  const stub = 'data:text/javascript,' + encodeURIComponent(
+    'export const invokeInstalledUi = (...args) => globalThis.__relaiInteractFixture(...args);');
+  const hooks = registerHooks({resolve(specifier,context,next) {
+    if (context.parentURL === moduleUrl) {
+      if (specifier === '../computer/uiStopOwner.js') return {url:moduleUrl,shortCircuit:true};
+      if (specifier === './installedRustActions.ts') return {url:stub,shortCircuit:true};
+    }
+    return next(specifier,context);
+  }});
+  try {
+    const {uiInteract} = await import(moduleUrl);
+    const names = {role:'getByRole',text:'getByText',label:'getByLabel',placeholder:'getByPlaceholder',testid:'getByTestId',css:'locator'};
+    const verbs = {click:'click',fill:'fill',press:'press',select:'selectOption',hover:'hover',wait:'waitFor'};
+    const workspace = {alias:'app'}, sessionId = 'ui_' + 'z'.repeat(32);
+    async function exercise(args,mode = '') {
+      const controller = new AbortController();
+      const context = {principal,authorizedWorkspaces:['app'],signal:controller.signal};
+      const calls = [];
+      const locator = {nth(index) { calls.push(['nth',index]); return this; }};
+      for (const method of Object.values(verbs)) locator[method] = async (...values) => {
+        calls.push([method,...values]);
+        if (mode === 'cancel') {
+          controller.abort();
+          await new Promise(resolve => setImmediate(resolve));
+          calls.push(['settled']);
+        }
+        if (mode === 'driver') throw new Error('Known page error');
+      };
+      const page = Object.fromEntries(Object.values(names).map(name => [name,(...values) => {
+        if (mode === 'bad-locator') throw new Error('Invalid locator');
+        calls.push([name,...values]);
+        return locator;
+      }]));
+      let revoked = false;
+      const lease = {sessionId,
+        check() { if (revoked) throw new Error('Session closed'); },
+        checkTarget(target) { targetLocator(page,target); },
+        async interact(input,timeout) {
+          const observed = await performStructuredInteraction(page,input,timeout,'UI');
+          return {...observed,title:'Inert',url:'http://127.0.0.1:3000/'};
+        }};
+      const {interaction,target} = args;
+      const timeoutMs = args.timeoutMs === undefined ? 10000 : Math.min(30000,Math.max(100,Math.floor(args.timeoutMs)));
+      const state = interaction === 'wait' ? args.state ?? 'visible' : null;
+      globalThis.__relaiInteractFixture = async (_config,request,owner,turn) => {
+        assert.equal(owner,context);
+        const keyPresent = interaction === 'press' && Boolean(args.key?.trim());
+        const selectionPresent = interaction === 'select' && args.selectValue != null;
+        assert.deepEqual(request,{action:'interact',workspace:'app',work_id:null,clearRevision:null,
+          timeoutMs:args.timeoutMs ?? null,interactionFacts:{interaction,by:target.by,keyPresent,selectionPresent,
+            state:interaction === 'wait' ? args.state ?? null : null}});
+        revoked = mode === 'revoked';
+        turn.checkInteraction();
+        if (interaction === 'press' && !keyPresent) throw Object.assign(new Error(),{code:'UI_INTERACT_KEY_REQUIRED'});
+        if (interaction === 'select' && !selectionPresent) throw Object.assign(new Error(),{code:'UI_INTERACT_SELECT_REQUIRED'});
+        const order = {ordinal:0,interaction,by:target.by,state,timeoutMs};
+        if (mode === 'malformed') order.input = 'extra';
+        if (mode === 'mutated') args.target.value = 'other';
+        const pending = turn.exchange(order,context.signal);
+        if (mode === 'cancel') {
+          await new Promise(resolve => queueMicrotask(resolve));
+          pending.catch(() => {});
+          throw new Error('Lost channel during cancellation');
+        }
+        assert.deepEqual(await pending,order);
+        if (mode === 'lost') throw new Error('No acknowledgement');
+        if (mode === 'duplicate') await turn.exchange(order,context.signal);
+        if (mode === 'stale') revoked = true;
+        return turn.finish({ok:true,workspace:'app',action:'interact',interaction});
+      };
+      const call = fn => fn(workspace,{},args,context,lease);
+      if (['cancel','lost','duplicate','stale'].includes(mode)) {
+        await assert.rejects(call(uiInteract),{code:'UI_INTERACT_OUTCOME_UNKNOWN',retryable:false});
+        assert.equal(calls.filter(([name]) => name === verbs[interaction]).length,1);
+        if (mode === 'cancel') assert.deepEqual(calls.at(-1),['settled']);
+      } else if (['malformed','mutated','revoked','frame'].includes(mode)) {
+        await assert.rejects(call(uiInteract),mode === 'revoked' ? /Session closed/ : {code:'NATIVE_UI_INTERACT_UNAVAILABLE'});
+        assert.deepEqual(calls,[]);
+      } else if (mode) {
+        const error = await call(stock).catch(reason => reason);
+        assert(error instanceof Error);
+        await assert.rejects(call(uiInteract),{message:error.message});
+      } else {
+        const expected = await call(stock);
+        const expectedCalls = calls.splice(0);
+        assert.deepEqual(await call(uiInteract),expected);
+        assert.deepEqual(calls,expectedCalls);
+        assert.equal(calls[0][0],names[target.by]);
+        assert.deepEqual(calls[1],['nth',0]);
+        assert.equal(calls[2][0],verbs[interaction]);
+        for (const key of ['input','key','selectValue','state','timeoutMs']) assert(!Object.hasOwn(expected,key));
+      }
+    }
+    const base = {action:'interact',sessionId,interaction:'click',target:{by:'text',value:'Fixture',index:0}};
+    for (const interaction of Object.keys(verbs)) for (const by of Object.keys(names)) {
+      await exercise({...base,interaction,target:{by,value:'Fixture',name:'Label Ω',exact:true,index:0},
+        timeoutMs:2500.99,input:'🍎',key:' Enter ',selectValue:''});
+    }
+    for (const state of ['visible','attached','hidden','detached']) await exercise({...base,interaction:'wait',state});
+    for (const input of [undefined,null,'😀'.repeat(524288)]) await exercise({...base,interaction:'fill',input});
+    for (const mode of ['cancel','lost','duplicate','stale','malformed','revoked','driver']) await exercise({...base},mode);
+    await exercise({...base,target:{...base.target}},'mutated');
+    await exercise({...base,target:{...base.target,frame:{by:'name',value:'unexpected'}}},'frame');
+    await exercise({...base,interaction:'press',key:'  '},'missing');
+    await exercise({...base,interaction:'press'},'bad-locator');
+    await exercise({...base,interaction:'select'},'missing');
+  } finally {
+    delete globalThis.__relaiInteractFixture;
+    hooks.deregister();
+  }
+}
+
 // Load the real registry in an isolated module instance with only its browser
 // adapter replaced. No Chromium process or network connection is created.
 {

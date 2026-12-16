@@ -269,7 +269,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -304,6 +304,11 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("sessionId", "status", "statusCode", "title", "url", "ordinal",
                                                  "timeoutMs", "profile", "browserEngine")),
                 "Withheld UI Reload disclosed page data or reported a reload.")
+    if kind == "ui-interact":
+        require(not any(key in value for key in ("sessionId", "status", "target", "title", "url", "ordinal", "interaction",
+                                                 "input", "key", "selectValue", "state", "interactionFacts", "timeoutMs"))
+                and all(item.get("type") == "text" for item in result.get("content", [])),
+                "Withheld UI Interact disclosed page data or reported a browser effect.")
     if kind == "ui-navigate":
         require(not any(key in value for key in ("sessionId", "status", "statusCode", "title", "url", "ordinal",
                                                  "route", "routeFacts", "timeoutMs", "profile", "browserEngine", "image")),
@@ -663,6 +668,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_UI_SNAPSHOT_DISPATCH=": ("relai_ui:snapshot", 1),
     b"RELAI_DEB_UI_RELOAD_DISPATCH=": ("relai_ui:reload", 1),
     b"RELAI_DEB_UI_SCREENSHOT_DISPATCH=": ("relai_ui:screenshot", 1),
+    b"RELAI_DEB_UI_INTERACT_DISPATCH=": ("relai_ui:interact", 1),
     b"RELAI_DEB_UI_NAVIGATE_DISPATCH=": ("relai_ui:navigate", 1),
     b"RELAI_DEB_UI_START_DISPATCH=": ("relai_ui:start", 1),
 }
@@ -793,6 +799,7 @@ ADDITIONAL_ACTION_PROBES = {
     520: "relai_ui:stop",
     521: "relai_ui:start",
     550: "relai_ui:viewport",
+    620: "relai_ui:interact",
     530: "relai_computer:approve_app",
     536: "relai_computer:revoke_app",
     570: "relai_ui:snapshot",
@@ -877,6 +884,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number == 520 and binding == "relai_ui:stop")
                 or (number == 521 and binding == "relai_ui:start")
                 or (number == 550 and binding == "relai_ui:viewport")
+                or (number == 620 and binding == "relai_ui:interact")
                 or (number == 570 and binding == "relai_ui:snapshot")
                 or (number == 580 and binding == "relai_ui:reload")
                 or (number == 590 and binding == "relai_ui:screenshot")
@@ -923,7 +931,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # Each prior issuer is also an independently selected and observed Begin.
     probe_order = {104: (74, -1), 114: (110, -2), 192: (190, -1), 194: (191, -1), 322: (320, -1),
                   241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
-                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 521: (520, -6), 550: (520, -5), 570: (520, -4), 580: (520, -3), 590: (520, -2), 600: (520, -1)}
+                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 521: (520, -7), 550: (520, -6), 620: (520, -5), 570: (520, -4), 580: (520, -3), 590: (520, -2), 600: (520, -1)}
     # The two live writes and their readback must precede the stopped tail.
     remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else probe_order.get(n, (n, 0)))
     scheduled = [n for n in first if n in probes or n in actions] + remaining
@@ -1102,8 +1110,8 @@ def supervisor_binding_codec(receipt, *, decoding):
     return {**receipt, "read_frames": f"v7:{len(mapped):03d}:" + encoded}
 
 
-# Six fixed positions in the former b,c,d,e,f,r wire order. Elide only
-# the 24 key bytes; the scalar values and frame string remain separate.
+# Keep the six-position b,c,d,e,f,r envelope unless replacing d,r with
+# one quoted Base85 pair is strictly shorter. V7 stays at index four.
 SUPERVISOR_FIELDS = ("rust_bootstraps", "code", "drain_ms", "exited_at", "read_frames", "reaped")
 
 
@@ -1117,6 +1125,14 @@ def encode_supervisor_receipt(receipt):
             "Malformed final supervisor receipt.")
     full = supervisor_binding_codec(receipt, decoding=False)
     encoded = [full[name] for name in SUPERVISOR_FIELDS]
+    # Two unsigned big-endian halves at the smallest common byte width.
+    # Count the quotes versus the removed comma; ties keep decimal counters.
+    drain, reaped = full["drain_ms"], full["reaped"]
+    width = max(1, (max(drain, reaped).bit_length() + 7) // 8)
+    if 2 + (5 * width + 1) // 2 < len(str(drain)) + 1 + len(str(reaped)):
+        pair = drain.to_bytes(width, "big") + reaped.to_bytes(width, "big")
+        encoded[2] = base64.b85encode(pair).decode("ascii")
+        encoded.pop()
     line = json.dumps(encoded, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n"
     require(len(line) <= SUPERVISOR_RECEIPT_LIMIT, "The final supervisor receipt exceeded its proof bound.")
     return line
@@ -1128,10 +1144,20 @@ def read_supervisor_receipt(stream):
             and line.endswith("\n") and line.count("\n") == 1,
             "Expected one complete bounded supervisor receipt at EOF.")
     wire = json.loads(line)
+    if type(wire) is list and len(wire) == 5 and type(wire[2]) is str and wire[2].isascii():
+        try:
+            pair = base64.b85decode(wire[2])
+        except ValueError as error:
+            raise RuntimeError("Invalid supervisor counter pair.") from error
+        require(pair and len(pair) % 2 == 0, "Malformed supervisor counter pair.")
+        width = len(pair) // 2
+        wire[2] = int.from_bytes(pair[:width], "big")
+        wire.append(int.from_bytes(pair[width:], "big"))
     require(type(wire) is list and len(wire) == len(SUPERVISOR_FIELDS),
             "Malformed final supervisor receipt envelope.")
     full = dict(zip(SUPERVISOR_FIELDS, wire))
     receipt = supervisor_binding_codec(full, decoding=True)
+    # This also rejects Base85 aliases, shared leading zeros and a longer form.
     require(encode_supervisor_receipt(receipt) == line,
             "The final supervisor receipt was not a canonical envelope.")
     return receipt
@@ -1190,6 +1216,7 @@ UI_PROOF_HTTP_PROBES = {
     521: "start", 610: "start", 611: "start",
     520: "stop", 523: "stop", 524: "stop", 528: "stop", 529: "stop",
     550: "viewport", 558: "viewport", 559: "viewport",
+    620: "interact", 628: "interact", 629: "interact",
     570: "snapshot", 578: "snapshot", 579: "snapshot",
     580: "reload", 588: "reload", 589: "reload",
     590: "screenshot", 598: "screenshot", 599: "screenshot",
@@ -2966,7 +2993,7 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
             if destination:
                 self.wfile.write(b"<!doctype html><title>Owned navigation fixture</title><main>Private fixture</main>")
             elif not redirect:
-                self.wfile.write("<!doctype html><title>Owned UI fixture</title><main><h1>Owned accessibility Ω</h1><svg aria-hidden=\"true\" width=\"1\" height=\"860\"></svg></main>".encode())
+                self.wfile.write("<!doctype html><title>Owned UI fixture</title><main><h1>Owned accessibility Ω</h1><details><summary>Reveal fixture</summary><h2>Interaction confirmed</h2></details><a href=\"/?navigate=begin\">Refusal witness</a><svg aria-hidden=\"true\" width=\"1\" height=\"860\"></svg></main>".encode())
 
         def log_message(self, *_):
             pass
@@ -3031,6 +3058,13 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
                 **stop["arguments"], "action": "screenshot", "fullPage": True}}
             navigate = {"name": "relai_ui", "arguments": {
                 **stop["arguments"], "action": "navigate", "route": "/?navigate=begin"}}
+            interact = {"name": "relai_ui", "arguments": {
+                **stop["arguments"], "action": "interact", "interaction": "click", "timeoutMs": 2500,
+                "target": {"by": "text", "value": "Reveal fixture", "exact": True}}}
+            refused_click = {"name": "relai_ui", "arguments": {
+                **interact["arguments"], "target": {"by": "text", "value": "Refusal witness", "exact": True}}}
+            call(628, "tools/call", {**refused_click, "arguments": {**refused_click["arguments"], "work_id": other}}, ui_proof=True)
+            require(not page.navigation_visits and page.visits == 1, "Foreign Work interaction reached the page.")
             call(608, "tools/call", {**navigate, "arguments": {**navigate["arguments"], "work_id": other}}, ui_proof=True)
             require(not page.navigation_visits and page.visits == 1, "Foreign Work navigation reached the page.")
             call(598, "tools/call", {**screenshot, "arguments": {**screenshot["arguments"], "work_id": other}}, ui_proof=True)
@@ -3050,6 +3084,8 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
                     require(page.visits == 1, "Withheld reload reached the page.")
                     call(599, "tools/call", screenshot, refusal="ui-screenshot", ui_proof=True)
                     require(page.visits == 1, "Withheld screenshot reached the page.")
+                    call(629, "tools/call", refused_click, refusal="ui-interact", ui_proof=True)
+                    require(not page.navigation_visits and page.visits == 1, "Withheld interaction reached the page.")
                     call(609, "tools/call", navigate, refusal="ui-navigate", ui_proof=True)
                     require(not page.navigation_visits and page.visits == 1, "Withheld navigation reached the page.")
                     call(529, "tools/call", stop, refusal="ui-stop", ui_proof=True)
@@ -3062,11 +3098,21 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
                     and not any(key in resized for key in ("ordinal", "width", "height", "closeFailed", "profile", "browserEngine"))
                     and process_identity(pid) == ident and temporary.is_dir(),
                     "UI Viewport did not confirm one measured resize of the exact owned session.")
+            clicked = call(620, "tools/call", interact, canonical=True, ui_proof=True)["structuredContent"]
+            require(clicked.get("ok") is True and clicked.get("action") == "interact"
+                    and clicked.get("workspace") == PROJECT_ALIAS and clicked.get("sessionId") == sid
+                    and clicked.get("work_id", work) == work and clicked.get("url") == data["url"]
+                    and clicked.get("title") == data["title"] and clicked.get("interaction") == "click"
+                    and clicked.get("target") == interact["arguments"]["target"]
+                    and not any(key in clicked for key in ("ordinal", "input", "key", "selectValue", "interactionFacts", "state", "timeoutMs"))
+                    and page.visits == 1 and not page.navigation_visits and process_identity(pid) == ident and temporary.is_dir(),
+                    "UI Interact did not operate the exact owned session.")
             observed = call(570, "tools/call", ui_snapshot, canonical=True, ui_proof=True)["structuredContent"]
             require(observed.get("ok") is True and observed.get("action") == "snapshot" and observed.get("workspace") == PROJECT_ALIAS
                     and observed.get("sessionId") == sid and observed.get("work_id", work) == work
                     and observed.get("title") == data["title"] and observed.get("url") == data["url"]
                     and observed.get("truncated") is False and page.visits == 1
+                    and 'heading "Interaction confirmed" [level=2]' in (observed.get("snapshot") or "")
                     and 'heading "Owned accessibility Ω" [level=1]' in (observed.get("snapshot") or "")
                     and not any(key in observed for key in ("ordinal", "units", "maxUnits", "suffix", "profile", "browserEngine"))
                     and process_identity(pid) == ident and temporary.is_dir(),
@@ -3133,6 +3179,7 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_UI_START_OWNER_LOSS=same-app authenticated denied restored launched", flush=True)
         print("RELAI_INSTALLED_DEB_UI_VIEWPORT_OWNER_LOSS=same-app authenticated denied restored measured", flush=True)
+        print("RELAI_INSTALLED_DEB_UI_INTERACT_OWNER_LOSS=same-app authenticated denied restored disclosure", flush=True)
         print("RELAI_INSTALLED_DEB_UI_NAVIGATE_OWNER_LOSS=same-app authenticated denied restored redirected", flush=True)
         print("RELAI_INSTALLED_DEB_UI_SCREENSHOT_OWNER_LOSS=same-app authenticated denied restored captured", flush=True)
         print("RELAI_INSTALLED_DEB_UI_RELOAD_OWNER_LOSS=same-app authenticated denied restored refreshed", flush=True)
@@ -3186,7 +3233,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         if ui_proof and ui_start_launch is not None:
             observation["ui_start_launch"] = ui_start_launch
         # These rejected UI requests must not launch a selected browser-effect turn.
-        if canonical or not admitted or request_id in (558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611):
+        if canonical or not admitted or request_id in (558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611, 628, 629):
             with ThreadPoolExecutor(max_workers=1) as pool:
                 pending = pool.submit(local_service_request, "POST", "/mcp", token=credential, payload=payload,
                                       **observation)
@@ -3222,16 +3269,17 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         label = params.get("name") if method == "tools/call" else method
         require(status == 200 and reply.get("id") == request_id,
                 f"The authenticated installed {label} request failed (HTTP {status}).")
-        if request_id in (523, 524, 558, 578, 588, 598, 608):
+        if request_id in (523, 524, 558, 578, 588, 598, 608, 628):
             expected = "UI_SESSION_TASK_MISMATCH" if request_id != 524 else "UI_SESSION_NOT_FOUND"
             denied = reply.get("result", {})
             body = denied.get("structuredContent", {})
-            require(label == "relai_ui" and params["arguments"]["action"] == {558: "viewport", 578: "snapshot", 588: "reload", 598: "screenshot", 608: "navigate"}.get(request_id, "stop")
+            require(label == "relai_ui" and params["arguments"]["action"] == {558: "viewport", 578: "snapshot", 588: "reload", 598: "screenshot", 608: "navigate", 628: "interact"}.get(request_id, "stop")
                     and not canonical and refusal is None and "error" not in reply
                     and denied.get("isError") is True and body.get("ok") is False and body.get("errorCode") == expected
                     and not any(key in body for key in ("sessionId", "status", "url", "ordinal", "closeFailed", "viewport", "width", "height",
                                                         "title", "snapshot", "truncated", "units", "maxUnits", "suffix", "statusCode", "image"))
-                    and (request_id not in (598, 608) or all(part.get("type") == "text" for part in denied.get("content", ())))
+                    and (request_id != 628 or not any(key in body for key in ("interaction", "target", "interactionFacts", "input", "key", "selectValue", "timeoutMs")))
+                    and (request_id not in (598, 608, 628) or all(part.get("type") == "text" for part in denied.get("content", ())))
                     and (request_id != 608 or not any(key in body for key in ("route", "routeFacts", "timeoutMs"))),
                     "The installed UI owner did not refuse a foreign or absent session.")
             return denied
