@@ -2608,6 +2608,29 @@ def prove_selected_deb_begin(call, node_pid, owner, state):
         print("RELAI_INSTALLED_DEB_BEGIN_OWNER_LOSS=same-app authenticated denied unchanged restored", flush=True)
 
 
+def require_installed_work_complete_result(result):
+    # The authenticated call already proved the pinned child, HTTP status,
+    # and RPC identity. Classify this remaining gate without logging any
+    # reply data, private Work state, path, or underlying error message.
+    message = "The selected installed relai_work request 354 did not complete under normal profile rules."
+    require(isinstance(result, dict), message + " (shape=malformed-result)")
+    if not result.get("isError"):
+        return
+    body = result.get("structuredContent")
+    require(isinstance(body, dict), message + " (shape=missing-error-body)")
+    code = body.get("errorCode")
+    allowed = (
+        "AUTHORIZATION_DENIED", "EXECUTION_ABORTED", "ERR_SQLITE_ERROR", "GOAL_STATE_CHANGED",
+        "INVALID_TASK_STATE", "NATIVE_ACTION_UNAVAILABLE", "NATIVE_WORK_FINISH_UNAVAILABLE",
+        "PROCESS_CLEANUP_INCOMPLETE", "PROCESS_SESSION_MISMATCH", "SQLITE_BUSY",
+        "SYNCHRONOUS_EXECUTION_TIMEOUT", "TASK_COMPLETION_IN_PROGRESS", "TASK_HISTORY_UNAVAILABLE",
+        "TASK_INTEGRITY_PERSISTENCE_FAILED", "TASK_PLAN_BLOCKED", "TOOL_EXECUTION_FAILED",
+        "TRANSPORT_INTERRUPTED", "WORK_FINISH_OUTCOME_UNKNOWN",
+    )
+    code = code if isinstance(code, str) and code in allowed else "unknown"
+    require(False, message + f" (shape=tool-error, code={code})")
+
+
 def prove_selected_deb_completion(call, node_pid, owner):
     # The general tool() helper injects PROJECT_ALIAS. Only the Loop Begin
     # chooses a project; Finish and Complete use the authenticated Work ID.
@@ -3315,8 +3338,11 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             return reply.get("result", {})
         require("error" not in reply, f"The authenticated installed {label} request failed.")
         result = reply.get("result", {})
-        require(isinstance(result, dict) and not result.get("isError"),
-                f"The selected installed {label} request {request_id} did not complete under normal profile rules.")
+        if request_id == 354 and label == "relai_work" and canonical:
+            require_installed_work_complete_result(result)
+        else:
+            require(isinstance(result, dict) and not result.get("isError"),
+                    f"The selected installed {label} request {request_id} did not complete under normal profile rules.")
         if canonical:
             key = next(iter(observed))
             if owner_fds is not None and result.get("structuredContent", {}).get("status") == "running":

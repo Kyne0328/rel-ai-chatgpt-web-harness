@@ -3444,6 +3444,26 @@ class DebReadDispatch(unittest.TestCase):
                     SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent":
                         {**fail["structuredContent"], key: {}}}}, "work-" + action)
 
+    def test_explicit_work_complete_failure_only_reports_allowlisted_error_facts(self):
+        check = SMOKE["require_installed_work_complete_result"]
+        check({"isError": False, "structuredContent": {"ok": True}})
+        check({"structuredContent": {"ok": True}})
+        for result, diagnostic in (
+            (None, "shape=malformed-result"),
+            ({"isError": True}, "shape=missing-error-body"),
+            ({"isError": True, "structuredContent": ["PRIVATE"]}, "shape=missing-error-body"),
+            ({"isError": True, "structuredContent": {"error": "PRIVATE", "errorCode": "GOAL_STATE_CHANGED"}},
+             "shape=tool-error, code=GOAL_STATE_CHANGED"),
+            ({"isError": True, "structuredContent": {"work_id": "PRIVATE", "errorCode": "GOAL_STATE_CHANGED\nPRIVATE"}},
+             "shape=tool-error, code=unknown"),
+            ({"isError": True, "structuredContent": {"errorCode": {"PRIVATE": True}}},
+             "shape=tool-error, code=unknown"),
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                with self.assertRaisesRegex(RuntimeError, r"request 354 .* \(" + diagnostic + r"\)$") as caught:
+                    check(result)
+                self.assertNotIn("PRIVATE", str(caught.exception))
+
     def test_installed_stop_requires_active_target_and_open_duplicate_without_a_withheld_body(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:stop"], [250, 251])
         self.assertNotIn(252, self.actions)

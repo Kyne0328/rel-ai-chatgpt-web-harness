@@ -18,6 +18,7 @@ on:
       - 'scripts/packaged-*.mjs'
       # The cutover ledger pairs npm and Debian verification at the same commit.
       - 'scripts/verify-native-desktop-linux-runtime.sh'
+      - 'scripts/smoke-installed-native-desktop-linux.py'
       - 'test/linux-stdio-release-acceptance.mjs'
       - 'test/installed-read-acceptance.mjs'
       - 'test/packaged-read-sidecar-unit.mjs'
