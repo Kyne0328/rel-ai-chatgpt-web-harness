@@ -2,8 +2,10 @@ import * as crypto from 'node:crypto';
 import { browserStatus } from './statusOwner.js';
 import { browserHandoff } from './handoffOwner.js';
 import { browserNavigate } from './navigateOwner.js';
+import { browserResume } from './resumeOwner.js';
 import { browserTabs } from './tabsOwner.js';
 import { browserOpenTab } from './openTabOwner.js';
+import { browserStop } from './stopOwner.js';
 import { browserCloseTab } from './closeTabOwner.js';
 import { browserSnapshot } from './snapshotOwner.js';
 import { normalizeBrowserUrl } from './navigationPolicy.ts';
@@ -96,9 +98,9 @@ interface BrowserRuntime {
   upload(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
   download(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
   handoff(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
-  resume(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext): Promise<Record<string, unknown>>;
+  resume(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
   clearProfile(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext): Promise<Record<string, unknown>>;
-  stop(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext): Promise<Record<string, unknown>>;
+  stop(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
   stopSessionsForTask(taskId: string): Promise<{ stopped: number }>;
   shutdown(): Promise<{ stopped: number }>;
   activeSessionCount(): number;
@@ -111,8 +113,10 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
   const activeProfiles = new Map<string, string>();
   const pendingStarts = new Set<{ attribution: AutomationAttribution; profileKey: string; cancelled: boolean; done: Promise<void> }>();
   const pendingProfiles = new Set<string>();
+  const reservedStops = new Map<BrowserSessionRecord, { callers: number; attempt: Promise<void> | undefined }>();
   const closingSessions = new Map<string, Promise<void>>();
   const closingTabs = new Set<BrowserTabRecord>();
+  const resumingSessions = new Map<string, symbol>();
   const taskCleanups = new Map<string, Promise<{ stopped: number }>>();
   let shutdownPromise: Promise<{ stopped: number }> | null = null;
 
@@ -162,7 +166,7 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
     ) : false;
     if (pendingForTask) throw taskError('BROWSER_SESSION_ALREADY_ACTIVE', 'Browser launch is already in progress for this task.');
     if (existing) {
-      if (existing.closeFailed || closingSessions.has(existing.sessionId)) throw taskError('BROWSER_SESSION_CLOSING', 'This browser session has not completed cleanup.');
+      if (existing.closeFailed || closingSessions.has(existing.sessionId) || reservedStops.has(existing)) throw taskError('BROWSER_SESSION_CLOSING', 'This browser session has not completed cleanup.');
       if (existing.profileMode !== requestedProfile) throw taskError('BROWSER_SESSION_ALREADY_ACTIVE', 'Stop the existing browser session before changing its privacy mode.');
       return reuseBrowser(existing, args, options.signal);
     }
@@ -178,7 +182,7 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
     if (profileKey && activeProfiles.has(profileKey)) {
       const active = sessions.get(activeProfiles.get(profileKey)!);
       if (!active) throw taskError('BROWSER_PROFILE_ALREADY_ACTIVE', 'The saved browser is unavailable while its profile remains reserved.');
-      if (active.closeFailed || closingSessions.has(active.sessionId))
+      if (active.closeFailed || closingSessions.has(active.sessionId) || reservedStops.has(active))
         throw taskError('BROWSER_PROFILE_ALREADY_ACTIVE', 'The saved browser has unfinished cleanup.');
       if (active.attribution.workspaceId !== workspace.alias)
         throw taskError('BROWSER_SESSION_WORKSPACE_MISMATCH', 'The saved browser is currently assigned to another workspace.');
@@ -235,6 +239,7 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
         });
         driver.onPageCreated?.((page, active) => {
           if ([...acquired.tabs.values()].some(tab => tab.page === page)) return;
+          // Reserving a future Stop is not permission to close a page.
           if (sessions.get(sessionId) !== acquired || closingSessions.has(sessionId) || shutdownPromise
             || taskCleanups.has(acquired.attribution.taskId)
             || acquired.tabs.size >= MAX_ACTIVE_BROWSER_TABS_PER_SESSION) {
@@ -635,20 +640,56 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
   async function resume(
     workspace: AutomationWorkspace,
     args: BrowserArgs = {},
-    context: BrowserContext = {}
+    context: BrowserContext = {},
+    config?: unknown
   ): Promise<Record<string, unknown>> {
-    // A completed work session may leave an unfinished human sign-in handoff.
-    // Allow the same authenticated principal to release that handoff without
-    // silently acquiring a new task lease or resurrecting the completed task.
+    // A completed Work can leave the user's handoff on a saved browser.
+    // A release of that control must not reacquire Work or reassign it.
     const record = requireSession(workspace, args, context, true);
-    if (record.released && !record.handoff?.active)
-      throw taskError('BROWSER_SESSION_REQUIRES_START', 'Start the saved browser before controlling it.');
-    if (!record.released && record.handoff?.active && browserHandoffExpired(record.handoff)) {
-      throw taskError('BROWSER_HANDOFF_EXPIRED', 'This browser handoff expired. Request it again before resuming AI control.');
+    const {attribution, released, handoff, handoffGeneration, sessionId, activeTabId} = record;
+    const activeTab = record.tabs.get(activeTabId);
+    const turn = Symbol();
+    let started = false, applied = false, committed = false;
+    const changed = () => taskError('BROWSER_RESUME_SCOPE_CHANGED', 'The original browser handoff changed. Inspect the session before resuming.', { retryable:false });
+    function check() {
+      // allowClosing permits an already released persistent session, not an
+      // outstanding shutdown, revoked task lease, or failed/pending close.
+      if (requireSession(workspace, args, context, true) !== record || record.attribution !== attribution
+        || shutdownPromise || taskCleanups.has(attribution.taskId) || record.closeFailed || closingSessions.has(sessionId)
+        || record.activeTabId !== activeTabId || record.tabs.get(activeTabId) !== activeTab
+        || record.released !== released || record.handoffGeneration !== handoffGeneration
+        || record.handoff !== (committed ? null : handoff)) throw changed();
     }
-    await record.driver.setControl?.('ai');
-    record.handoff = null;
-    return sessionResult(record, 'resume', { status: 'ready' });
+    const observe = () => {
+      check();
+      return Object.freeze({released, handoff: handoff?.active === true,
+        expired: !released && handoff?.active === true && browserHandoffExpired(handoff)});
+    };
+    try {
+      return await browserResume(workspace, config, args, context, Object.freeze({
+        session: sessionId, observe, check,
+        switchControl: async () => {
+          check();
+          if (started || resumingSessions.has(sessionId)) throw changed();
+          started = true;
+          resumingSessions.set(sessionId, turn);
+          await record.driver.setControl?.('ai');
+          check();
+          applied = true;
+        },
+        confirm: () => {
+          check();
+          if (!applied || committed || resumingSessions.get(sessionId) !== turn) throw changed();
+          // Only publish the local input gate transition once the selected
+          // owner has the exact acknowledgment. Never change release/Work.
+          record.handoff = null;
+          committed = true;
+          return {sessionId, activeTabId:record.activeTabId, profile:record.profileMode, handoff:record.handoff};
+        }
+      }));
+    } finally {
+      if (resumingSessions.get(sessionId) === turn) resumingSessions.delete(sessionId);
+    }
   }
 
   async function clearProfile(
@@ -676,14 +717,29 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
   async function stop(
     workspace: AutomationWorkspace,
     args: BrowserArgs = {},
-    context: BrowserContext = {}
+    context: BrowserContext = {},
+    config?: unknown
   ): Promise<Record<string, unknown>> {
     const record = requireSession(workspace, args, context, true);
+    const attribution = record.attribution;
+    const slot = reservedStops.get(record) ?? { callers: 0, attempt: closingSessions.get(record.sessionId) };
+    slot.callers++;
+    reservedStops.set(record, slot);
+    const check = () => {
+      assertAutomationAttribution(record.attribution, workspace, args, context, { resource: 'browser' });
+      if (record.attribution !== attribution || (!slot.attempt && sessions.get(record.sessionId) !== record)) {
+        throw taskError('BROWSER_SESSION_NOT_FOUND', 'Local browser session is no longer available.');
+      }
+    };
     try {
-      await closeSession(record);
-      return { ok: true, workspace: workspace.alias, action: 'stop', sessionId: record.sessionId, status: 'stopped' };
-    } catch (error) {
-      return { ok: false, workspace: workspace.alias, action: 'stop', sessionId: record.sessionId, error: errorMessage(error) };
+      return await browserStop(workspace, config, args, context, Object.freeze({
+        sessionId: record.sessionId,
+        check,
+        joining() { check(); return Boolean(slot.attempt); },
+        close() { check(); return closeSession(record); }
+      }));
+    } finally {
+      if (--slot.callers === 0) reservedStops.delete(record);
     }
   }
 
@@ -777,7 +833,7 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
     assertAutomationAttribution(record.attribution, workspace, args, context, { resource: 'browser' });
     if (!allowClosing && record.released) throw taskError('BROWSER_SESSION_REQUIRES_START', 'Start the saved browser to acquire control for this work session.');
     if (!allowClosing && record.closeFailed) throw taskError('BROWSER_SESSION_CLOSING', 'This browser has unfinished cleanup.');
-    if (!allowClosing && closingSessions.has(sessionId)) throw taskError('BROWSER_SESSION_CLOSING', 'Wait for local browser cleanup to finish before using this session.');
+    if (!allowClosing && (closingSessions.has(sessionId) || reservedStops.has(record))) throw taskError('BROWSER_SESSION_CLOSING', 'Wait for local browser cleanup to finish before using this session.');
     return record;
   }
 
@@ -826,7 +882,8 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
   }
 
   function closeSession(record: BrowserSessionRecord): Promise<void> {
-    const existing = closingSessions.get(record.sessionId);
+    const slot = reservedStops.get(record);
+    const existing = closingSessions.get(record.sessionId) ?? slot?.attempt;
     if (existing) return existing;
     // Retain session and profile ownership until close succeeds. A failed close
     // remains retryable and must not permit another driver to use its profile.
@@ -835,6 +892,7 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
       .catch(error => { record.closeFailed = true; throw error; })
       .finally(() => { closingSessions.delete(record.sessionId); });
     closingSessions.set(record.sessionId, closing);
+    if (slot) slot.attempt = closing;
     return closing;
   }
 

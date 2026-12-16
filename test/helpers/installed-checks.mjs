@@ -120,7 +120,7 @@ async function witnessed(peer,transport,invoke,params,receipt,alias = workspace)
 // Inspect only *new direct children of this disposable service*, never
 // ambient browsers. Neither the PID, the temporary path nor browser argv
 // enters the public result or the release evidence.
-function directUiChildren(parent) {
+export function directUiChildren(parent) {
   const tasks = '/proc/' + parent + '/task/';
   const children = new Set();
   for (const tid of fs.readdirSync(tasks)) {
@@ -133,19 +133,30 @@ function directUiChildren(parent) {
   return children;
 }
 
-function disposableChrome(parent,previous,tmp) {
+export function disposableChrome(parent,previous,tmp,{headless = true,seenProfiles} = {}) {
   const matches = [];
+  const executable = '/opt/google/chrome/chrome';
+  const pin = fs.statSync(executable,{bigint:true});
+  const same = (a,b) => a.dev === b.dev && a.ino === b.ino;
   for (const pid of directUiChildren(parent)) {
     if (previous.has(pid)) continue;
     const proc = '/proc/' + pid;
     try {
-      if (fs.realpathSync(proc + '/exe') !== '/opt/google/chrome/chrome') continue;
+      if (fs.realpathSync(proc + '/exe') !== executable) continue;
+      assert(same(fs.statSync(proc + '/exe',{bigint:true}),pin));
       const args = fs.readFileSync(proc + '/cmdline','utf8').split('\0');
       const profiles = args.filter(arg => arg.startsWith('--user-data-dir='));
-      assert(args.includes('--headless') && args.includes('--remote-debugging-pipe') && profiles.length === 1);
+      assert((headless ? args.includes('--headless') : !args.some(arg => /^--headless(?:=|$)/.test(arg)))
+        && args.includes('--remote-debugging-pipe') && profiles.length === 1);
       const profile = profiles[0].slice('--user-data-dir='.length);
+      if (seenProfiles) {
+        assert(!seenProfiles.has(profile),'A disposable browser reused an earlier fixture profile.');
+        seenProfiles.add(profile);
+      }
       assert(path.dirname(profile) === tmp && /^playwright_chromiumdev_profile-[A-Za-z0-9]+$/.test(path.basename(profile)));
-      assert(fs.lstatSync(profile).isDirectory() && fs.realpathSync(profile) === profile);
+      const leaf = fs.lstatSync(profile,{bigint:true});
+      assert(leaf.isDirectory() && fs.realpathSync(profile) === profile);
+      if (!headless) assert(leaf.uid === BigInt(process.getuid()) && !(leaf.mode & 0o077n));
       const identity = () => {
         const stat = fs.readFileSync(proc + '/stat','utf8');
         const columns = stat.slice(stat.lastIndexOf(') ') + 2).split(' ');
@@ -154,7 +165,11 @@ function disposableChrome(parent,previous,tmp) {
       };
       const startTime = identity();
       matches.push({
-        present() { assert.equal(identity(),startTime); assert(fs.existsSync(profile)); },
+        present() {
+          assert.equal(identity(),startTime);
+          assert(same(fs.lstatSync(profile,{bigint:true}),leaf)
+            && fs.realpathSync(profile) === profile && same(fs.statSync(proc + '/exe',{bigint:true}),pin));
+        },
         async drained() {
           const deadline = Date.now() + 5000;
           while ((fs.existsSync(proc) || fs.existsSync(profile)) && Date.now() < deadline)

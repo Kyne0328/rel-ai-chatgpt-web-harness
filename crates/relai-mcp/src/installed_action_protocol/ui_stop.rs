@@ -249,6 +249,14 @@ struct Host {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BrowserStopHost {
+    version: u8,
+    request_id: String,
+    browser_stop: Facts,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Facts {
     ordinal: u8,
@@ -264,20 +272,50 @@ enum State {
     Failed,
 }
 
+#[derive(Clone, Copy)]
+enum Teardown {
+    Ui,
+    Browser,
+}
+
+impl Teardown {
+    fn denied(self) -> &'static str {
+        match self {
+            Self::Ui => DENIED,
+            Self::Browser => "NATIVE_BROWSER_STOP_UNAVAILABLE",
+        }
+    }
+}
+
 fn exchange(
     input: &mut impl BufRead,
     output: &mut impl Write,
     id: &str,
     ordinal: u8,
     kind: &str,
+    action: Teardown,
 ) -> Result<State, &'static str> {
+    let request_key = match action {
+        Teardown::Ui => "uiStopRequest",
+        Teardown::Browser => "browserStopRequest",
+    };
     let frame =
-        json!({"version":VERSION,"requestId":id,"uiStopRequest":{"ordinal":ordinal,"kind":kind}});
-    let reply: Host = round_trip(input, output, &frame, DENIED)?;
-    if reply.version != VERSION || reply.request_id != id || reply.ui_stop.ordinal != ordinal {
-        return Err(DENIED);
+        json!({"version":VERSION,"requestId":id,(request_key):{"ordinal":ordinal,"kind":kind}});
+    let denied = action.denied();
+    let (version, request_id, facts) = match action {
+        Teardown::Ui => {
+            let reply: Host = round_trip(input, output, &frame, denied)?;
+            (reply.version, reply.request_id, reply.ui_stop)
+        }
+        Teardown::Browser => {
+            let reply: BrowserStopHost = round_trip(input, output, &frame, denied)?;
+            (reply.version, reply.request_id, reply.browser_stop)
+        }
+    };
+    if version != VERSION || request_id != id || facts.ordinal != ordinal {
+        return Err(denied);
     }
-    Ok(reply.ui_stop.kind)
+    Ok(facts.kind)
 }
 
 fn round_trip<T: serde::de::DeserializeOwned>(
@@ -786,25 +824,78 @@ pub(super) fn run(
     id: &str,
     alias: &str,
 ) -> ActionResult {
-    let operation = match exchange(input, output, id, 0, "observe")? {
+    run_teardown(input, output, id, alias, Teardown::Ui)
+}
+
+pub(super) fn run_browser(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    id: &str,
+    alias: &str,
+) -> ActionResult {
+    run_teardown(input, output, id, alias, Teardown::Browser)
+}
+
+fn run_teardown(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    id: &str,
+    alias: &str,
+    action: Teardown,
+) -> ActionResult {
+    let operation = match exchange(input, output, id, 0, "observe", action)? {
         State::Open => "close",
         State::Closing => "join",
-        _ => return Err(DENIED),
+        _ => return Err(action.denied()),
     };
-    match exchange(input, output, id, 1, operation)? {
+    match exchange(input, output, id, 1, operation, action)? {
         State::Closed => {
             Ok(json!({"ok":true,"workspace":alias,"action":"stop","status":"stopped"}))
         }
         State::Failed => {
             Ok(json!({"ok":false,"workspace":alias,"action":"stop","closeFailed":true}))
         }
-        _ => Err(DENIED),
+        _ => Err(action.denied()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_stop_requires_one_scoped_browser_close_or_join() {
+        for (observed, order, settled, ok) in [
+            ("open", "close", "closed", true),
+            ("closing", "join", "closed", true),
+            ("closing", "join", "failed", false),
+        ] {
+            let observation = json!({"version":VERSION,"requestId":"id","browserStop":{"ordinal":0,"kind":observed}});
+            let receipt = json!({"version":VERSION,"requestId":"id","browserStop":{"ordinal":1,"kind":settled}});
+            let mut output = Vec::new();
+            let frames = format!("{observation}\n{receipt}\n");
+            let body = run_browser(&mut frames.as_bytes(), &mut output, "id", "app").unwrap();
+            assert_eq!(body["ok"], ok);
+            assert_eq!(body["action"], "stop");
+            assert_eq!(body["workspace"], "app");
+            assert_eq!(body.get("sessionId"), None);
+            let emitted: Vec<Value> = std::str::from_utf8(&output).unwrap().lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(emitted, vec![
+                json!({"version":VERSION,"requestId":"id","browserStopRequest":{"ordinal":0,"kind":"observe"}}),
+                json!({"version":VERSION,"requestId":"id","browserStopRequest":{"ordinal":1,"kind":order}}),
+            ]);
+            for malformed in [
+                format!("{observation}\n"),
+                frames.replace(r#""requestId":"id""#, r#""requestId":"other""#),
+                frames.replace("\"browserStop\"", "\"uiStop\""),
+            ] {
+                assert_eq!(run_browser(&mut malformed.as_bytes(), &mut Vec::new(), "id", "app"),
+                    Err("NATIVE_BROWSER_STOP_UNAVAILABLE"));
+            }
+        }
+    }
 
     #[test]
     fn ui_reload_observes_one_strict_browser_status_without_page_data() {

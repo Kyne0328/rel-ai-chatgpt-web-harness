@@ -30,6 +30,53 @@ struct Scope {
 }
 
 impl LiveReadProfile {
+    pub fn prepare_installed_browser_stop(
+        self,
+        args: Map<String, Value>,
+        principal: &str,
+        aliases: BTreeSet<String>,
+    ) -> Result<InstalledAction, &'static str> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct StopScope {
+            action: String,
+            workspace: String,
+            #[serde(rename = "work_id")]
+            work: Option<String>,
+            clear_revision: Option<u64>,
+        }
+        let scope: StopScope =
+            serde_json::from_value(Value::Object(args)).map_err(|_| "INVALID_TOOL_ARGUMENTS")?;
+        if scope.action != "stop"
+            || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
+            || scope.work.is_some() != scope.clear_revision.is_some()
+        {
+            return Err("INVALID_TOOL_ARGUMENTS");
+        }
+        if !relai_work::read_authority::fingerprint_valid(principal)
+            || !aliases.contains(&scope.workspace)
+        {
+            return Err("AUTHORIZATION_DENIED");
+        }
+        Ok(InstalledAction::Ready(InstalledPreparedAction {
+            scope: InstalledPreparedScope {
+                workspace_alias: scope.workspace.clone(),
+                work_id: scope.work,
+                work_phase: WorkPhase::Host,
+                clear_revision: scope.clear_revision,
+            },
+            execute: Box::new(move |_, channel| {
+                self.with_verified_state(|_, _, config| {
+                    if !config["workspaces"].get(&scope.workspace).is_some_and(Value::is_object) {
+                        return Err("NATIVE_BROWSER_STOP_UNAVAILABLE");
+                    }
+                    channel.started()?;
+                    channel.browser_stop(&scope.workspace)
+                })
+            }),
+        }))
+    }
+
     pub fn prepare_installed_browser_status(
         self,
         args: Map<String, Value>,

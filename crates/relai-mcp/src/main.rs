@@ -218,6 +218,10 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         profile.prepare_installed_browser_open_tab(arguments, fingerprint, aliases),
                     InstalledRequest::Call {
                         tool: InstalledTool::Browser, arguments, ..
+                    } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("stop") =>
+                        profile.prepare_installed_browser_stop(arguments, fingerprint, aliases),
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Browser, arguments, ..
                     } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("close_tab") =>
                         profile.prepare_installed_browser_close_tab(arguments, fingerprint, aliases),
                     InstalledRequest::Call {
@@ -232,6 +236,10 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         tool: InstalledTool::Browser, arguments, ..
                     } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("snapshot") =>
                         profile.prepare_installed_browser_snapshot(arguments, fingerprint, aliases),
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Browser, arguments, ..
+                    } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("resume") =>
+                        profile.prepare_installed_browser_resume(arguments, fingerprint, aliases),
                     InstalledRequest::Call { tool: InstalledTool::Compose, arguments, .. } =>
                         profile.prepare_installed_compose(arguments, fingerprint, aliases),
                     InstalledRequest::Call {

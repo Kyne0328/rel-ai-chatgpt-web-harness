@@ -61,10 +61,14 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'ordinary package lacks the canonical Browser Handoff registration');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserNavigateOwnership?.selected === true,
       'ordinary package lacks the canonical Browser Navigate registration');
+    if (installedReadOwner === 'rust') requireFact(packed.installedBrowserResumeOwnership?.selected === true,
+      'ordinary package lacks the canonical Browser Resume registration');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserStatusOwnership?.selected === true,
       'Browser status must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserOpenTabOwnership?.selected === true,
       'Browser Open Tab must be native in the Linux x64 archive');
+    if (installedReadOwner === 'rust') requireFact(packed.installedBrowserStopOwnership?.selected === true,
+      'Browser Stop must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserCloseTabOwnership?.selected === true,
       'Browser Close Tab must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserSnapshotOwnership?.selected === true,
@@ -199,10 +203,12 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       ...(packed.installedBrowserStatusOwnership ? {installedBrowserStatusOwnership:packed.installedBrowserStatusOwnership} : {}),
       ...(packed.installedBrowserTabsOwnership ? {installedBrowserTabsOwnership:packed.installedBrowserTabsOwnership} : {}),
       ...(packed.installedBrowserOpenTabOwnership ? {installedBrowserOpenTabOwnership:packed.installedBrowserOpenTabOwnership} : {}),
+      ...(packed.installedBrowserStopOwnership ? {installedBrowserStopOwnership:packed.installedBrowserStopOwnership} : {}),
       ...(packed.installedBrowserCloseTabOwnership ? {installedBrowserCloseTabOwnership:packed.installedBrowserCloseTabOwnership} : {}),
       ...(packed.installedBrowserHandoffOwnership ? {installedBrowserHandoffOwnership:packed.installedBrowserHandoffOwnership} : {}),
       ...(packed.installedBrowserNavigateOwnership ? {installedBrowserNavigateOwnership:packed.installedBrowserNavigateOwnership} : {}),
       ...(packed.installedBrowserSnapshotOwnership ? {installedBrowserSnapshotOwnership:packed.installedBrowserSnapshotOwnership} : {}),
+      ...(packed.installedBrowserResumeOwnership ? {installedBrowserResumeOwnership:packed.installedBrowserResumeOwnership} : {}),
       ...(packed.installedInspectSymbolOwnership ? {installedInspectSymbolOwnership:packed.installedInspectSymbolOwnership} : {}),
       ...(packed.installedInspectTraceOwnership ? {installedInspectTraceOwnership:packed.installedInspectTraceOwnership} : {}),
       ...(packed.installedInspectHoverOwnership ? {installedInspectHoverOwnership:packed.installedInspectHoverOwnership} : {}),

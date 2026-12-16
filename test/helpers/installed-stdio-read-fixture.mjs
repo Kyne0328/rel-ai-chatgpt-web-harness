@@ -40,7 +40,8 @@ export async function withInstalledReadFixture({install, root, helperSha, stage2
       clearTimeout(timer);
       resolve(code);
     }));
-    peers.push(async () => {
+    let draining;
+    const drain = () => draining ??= (async () => {
       try { child.stdin.end(); } catch { childError = true; }
       const code = await closed;
       const kind = timedOut ? 'timeout' : childError ? 'child-error'
@@ -48,7 +49,8 @@ export async function withInstalledReadFixture({install, root, helperSha, stage2
       const message = 'installed stdio did not exit cleanly: ' + origin + '/' + kind;
       assert.equal(code, 0, message);
       assert(!childError && !timedOut, message);
-    });
+    })();
+    peers.push(drain);
     const launches = [], stage2Frames = [];
     readline.createInterface({input:child.stderr}).on('line', line => {
       // Never include child stderr, debug metadata, or profile paths in errors.
@@ -91,7 +93,7 @@ export async function withInstalledReadFixture({install, root, helperSha, stage2
         }
       }
     };
-    return {call, launches, stage2Frames, stage2Correlations};
+    return {call, launches, stage2Frames, stage2Correlations, pid:child.pid, drain};
   }
   const failures = [];
   let result;

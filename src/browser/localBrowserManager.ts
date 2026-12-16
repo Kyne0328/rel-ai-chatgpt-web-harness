@@ -35,9 +35,9 @@ async function runLocalBrowserAction(
     case 'upload': return browserRuntime.upload(workspace, args, context, options);
     case 'download': return browserRuntime.download(workspace, args, context, options);
     case 'handoff': return browserRuntime.handoff(workspace, args, context, config);
-    case 'resume': return browserRuntime.resume(workspace, args, context);
+    case 'resume': return browserRuntime.resume(workspace, args, context, config);
     case 'clear_profile': return browserRuntime.clearProfile(workspace, args, context);
-    case 'stop': return browserRuntime.stop(workspace, args, context);
+    case 'stop': return browserRuntime.stop(workspace, args, context, config);
     default: throw new Error(`Unsupported local browser action '${action || '(missing)'}.`);
   }
 }

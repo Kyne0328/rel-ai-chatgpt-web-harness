@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { registerHooks } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { BROWSER_HANDOFF_TTL_MS } from '../src/browser/browserHandoffPolicy.ts';
@@ -15,6 +16,122 @@ const workspace = { alias: 'repo' };
 const context = { taskId: 'work_browser_unit' };
 const fake = createFakeBrowserHarness();
 const runtime = createBrowserRuntime({ launch: fake.launch, getProfileConfig: () => ({ stateDir }) });
+
+// Use the real selected owner and registry with an inert transport/driver.
+// Actual packaged browser identity and private dispatch are separate gates.
+{
+  const {createStdioPrincipal} = await import('../src/mcp/principal.ts');
+  const {bindInstalledStdioPrincipal} = await import('../src/mcp/installedActionProtocol.ts');
+  const runtimeUrl = new URL('../src/browser/browserRuntime.ts?installed-browser-stop',import.meta.url).href;
+  const ownerUrl = new URL('../src/mcp/installedBrowserStop.js?installed-browser-stop',import.meta.url).href;
+  const stub = 'data:text/javascript,' + encodeURIComponent(
+    'export const invokeInstalledBrowserStop = (...args) => globalThis.__relaiBrowserStopTurn(...args);');
+  const hooks = registerHooks({resolve(specifier,context,next) {
+    if (context.parentURL === runtimeUrl && specifier === './stopOwner.js') return {url:ownerUrl,shortCircuit:true};
+    if (context.parentURL === ownerUrl && specifier === '../browser/stopOwner.js') return {url:ownerUrl,shortCircuit:true};
+    if (context.parentURL === ownerUrl && specifier === './installedRustActions.ts') return {url:stub,shortCircuit:true};
+    return next(specifier,context);
+  }});
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise(done => { resolve = done; });
+    return {promise,resolve};
+  };
+  try {
+    const {createBrowserRuntime: selectedRuntime} = await import(runtimeUrl);
+    const principal = createStdioPrincipal();
+    bindInstalledStdioPrincipal(principal);
+    const caller = {principal,authorizedWorkspaces:[workspace.alias,'other']};
+    const owned = createFakeBrowserHarness();
+    const registry = selectedRuntime({launch:owned.launch,getProfileConfig:() => ({stateDir})});
+    const start = async (target = registry) => (await target.start(workspace,{profile:'ephemeral',url:'http://127.0.0.1:3000/'},caller)).sessionId;
+    const stop = (sessionId,overrides = caller,target = registry) => target.stop(workspace,{action:'stop',sessionId},overrides,{});
+    let turns = 0, withheld = false, beforeEffect;
+    globalThis.__relaiBrowserStopTurn = async (_config,request,context,host) => {
+      turns++;
+      assert.deepEqual(request,{action:'stop',workspace:workspace.alias,work_id:null,clearRevision:null});
+      if (withheld) throw Object.assign(new Error('No owner'),{code:'NATIVE_ACTION_UNAVAILABLE'});
+      const signal = context.signal ?? new AbortController().signal;
+      host.checkBrowserStop();
+      const sampled = await host.exchange({ordinal:0,kind:'observe'},signal);
+      if (beforeEffect) await beforeEffect();
+      const receipt = await host.exchange({ordinal:1,kind:sampled.kind === 'closing' ? 'join' : 'close'},signal);
+      host.checkBrowserStop();
+      return host.finish({ok:receipt.kind === 'closed',workspace:request.workspace,action:'stop',
+        ...(receipt.kind === 'closed' ? {status:'stopped'} : {closeFailed:true})});
+    };
+    const sessionId = await start();
+    await assert.rejects(registry.stop({alias:'other'},{action:'stop',sessionId},caller,{}),
+      {code:'BROWSER_SESSION_WORKSPACE_MISMATCH'});
+    assert.equal(turns,0);
+    withheld = true;
+    await assert.rejects(stop(sessionId),{code:'NATIVE_ACTION_UNAVAILABLE'});
+    assert.equal(owned.state.closeCount,0);
+    assert.equal(registry.activeSessionCount(),1);
+    withheld = false;
+
+    const before = deferred(), admission = deferred(), controller = new AbortController();
+    beforeEffect = async () => {before.resolve(); await admission.promise;};
+    const pending = assert.rejects(stop(sessionId,{...caller,signal:controller.signal}),{name:'AbortError'});
+    await before.promise;
+    await assert.rejects(registry.listTabs(workspace,{sessionId},caller),{code:'BROWSER_SESSION_CLOSING'});
+    const popup = await owned.state.drivers.at(-1).createPage();
+    assert.equal(popup.isClosed,false,'preparing a Stop must not close a newly created browser tab');
+    controller.abort();
+    admission.resolve();
+    await pending;
+    assert.equal(owned.state.closeCount,0);
+    assert.equal((await registry.listTabs(workspace,{sessionId},caller)).count,2);
+    assert.equal(popup.isClosed,false);
+
+    beforeEffect = undefined;
+    owned.state.failNextClose = true;
+    const failed = await stop(sessionId);
+    assert.deepEqual(failed,{ok:false,workspace:workspace.alias,action:'stop',sessionId,error:'simulated close failure'});
+    assert.equal(registry.activeSessionCount(),1);
+    await assert.rejects(registry.listTabs(workspace,{sessionId},caller),{code:'BROWSER_SESSION_CLOSING'});
+
+    const joined = deferred();
+    owned.state.closeBarrier = joined.promise;
+    const entries = deferred();
+    beforeEffect = () => { entries.resolve(); };
+    let drained = false;
+    const first = stop(sessionId).then(result => { drained = true; return result; });
+    await entries.promise;
+    await Promise.resolve();
+    const duplicate = stop(sessionId);
+    const shutdown = registry.shutdown();
+    await Promise.resolve();
+    assert.equal(drained,false);
+    joined.resolve();
+    const outcome = {ok:true,workspace:workspace.alias,action:'stop',sessionId,status:'stopped'};
+    assert.deepEqual(await first,outcome);
+    assert.deepEqual(await duplicate,outcome);
+    await shutdown;
+    assert.equal(owned.state.closeCount,2,'a genuine failure may be retried explicitly, never within a turn');
+    assert.equal(registry.activeSessionCount(),0);
+    await assert.rejects(stop(sessionId),{code:'BROWSER_SESSION_NOT_FOUND'});
+
+    // Whole-service shutdown must leave its original registry stopped.
+    const lateRegistry = selectedRuntime({launch:owned.launch,getProfileConfig:() => ({stateDir})});
+    const abortedSession = await start(lateRegistry), afterEffect = new AbortController(), close = deferred();
+    owned.state.closeBarrier = close.promise;
+    let afterSettled = false;
+    const after = assert.rejects(stop(abortedSession,{...caller,signal:afterEffect.signal},lateRegistry),
+      {code:'BROWSER_STOP_OUTCOME_UNKNOWN',retryable:false}).then(() => {afterSettled = true;});
+    while (owned.state.closeCount < 3) await new Promise(resolve => setImmediate(resolve));
+    afterEffect.abort();
+    await Promise.resolve();
+    assert.equal(afterSettled,false);
+    close.resolve();
+    await after;
+    assert.equal(owned.state.closeCount,3);
+    assert.equal(lateRegistry.activeSessionCount(),0);
+  } finally {
+    delete globalThis.__relaiBrowserStopTurn;
+    hooks.deregister();
+  }
+}
 
 const concurrentFake = createFakeBrowserHarness();
 let releaseConcurrentLaunch;
@@ -359,6 +476,24 @@ for (const reply of [fullTabs,compactTabs]) {
   ]);
   await validateToolOutput({},'relai_browser',privateArgs,reply);
 }
+const confirmArgs = {...privateArgs,action:'resume'};
+const handArgs = {...privateArgs,action:'handoff',tabId:privateSecond.tabId,reason:'user_input'};
+const fullHandoff = toolResult(await runtime.handoff(workspace,handArgs,{}),false).structuredContent;
+for (const reply of [fullHandoff,browserConnector('handoff',fullHandoff,handArgs)]) {
+  assert.deepEqual([reply.sessionId,reply.tabId,reply.status,reply.handoff?.active,reply.handoff?.reason],
+    [tasklessA.sessionId,privateSecond.tabId,'user_input_required',true,'user_input']);
+  await validateToolOutput({},'relai_browser',handArgs,reply);
+}
+await assert.rejects(runtime.snapshot(workspace,{...handArgs,action:'snapshot'},{}),{code:'BROWSER_USER_CONTROL_ACTIVE'});
+const fullResume = toolResult(await runtime.resume(workspace,confirmArgs,{}),false).structuredContent;
+const compactResume = browserConnector('resume',fullResume,confirmArgs);
+assert.equal(fullResume.handoff,null);
+assert(!Object.hasOwn(compactResume,'handoff'));
+for (const reply of [fullResume,compactResume]) {
+  assert.deepEqual([reply.workspace,reply.action,reply.sessionId,reply.activeTabId,reply.profile,reply.status],
+    [workspace.alias,'resume',tasklessA.sessionId,privateSecond.tabId,'ephemeral','ready']);
+  await validateToolOutput({},'relai_browser',confirmArgs,reply);
+}
 const refused = await runtime.listTabs({alias:'other'},{...privateArgs,workspace:'other'},{}).then(
   () => assert.fail('Stock Browser Tabs exposed another workspace'),
   error => toolResult(serializeToolError('relai_browser',error),true));
@@ -490,6 +625,8 @@ for (const cleanup of ['task', 'shutdown']) {
   const cleaning = cleanup === 'task' ? immediateRuntime.stopSessionsForTask(owner.taskId) : immediateRuntime.shutdown();
   await assert.rejects(() => immediateRuntime.snapshot(workspace, { sessionId: session.sessionId }, owner),
     error => error?.code === 'BROWSER_SESSION_NOT_FOUND', 'terminal cleanup must revoke public use before its first asynchronous continuation');
+  await assert.rejects(() => immediateRuntime.resume(workspace, { sessionId: session.sessionId }, owner),
+    error => error?.code === 'BROWSER_RESUME_SCOPE_CHANGED', 'Resume cannot acquire control during browser cleanup');
   closeBarrier.resolve();
   await cleaning;
   assert.equal(immediateRuntime.activeSessionCount(), 0);

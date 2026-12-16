@@ -788,16 +788,22 @@ try {
       "export { browserTabs } from '../mcp/installedBrowserTabs.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/closeTabOwner.js'),'utf8'),
       "export { browserCloseTab } from '../mcp/installedBrowserCloseTab.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/stopOwner.js'),'utf8'),
+      "export { browserStop } from '../mcp/installedBrowserStop.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/navigateOwner.js'),'utf8'),
       "export { browserNavigate } from '../mcp/installedBrowserNavigate.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/resumeOwner.js'),'utf8'),
+      "export { browserResume } from '../mcp/installedBrowserResume.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/openTabOwner.js'),'utf8'),
       "export { browserOpenTab } from '../mcp/installedBrowserOpenTab.js';\n");
     const headedBrowser = await checkInstalledBrowserTabs({install,root,helperSha,stage2Artifact,archiveSha});
+    receipt.browserStop = headedBrowser.stop;
     receipt.browserHandoff = {};
     receipt.browserSnapshot = {};
+    receipt.browserResume = {};
     receipt.browserTabs = {};
     for (const [role,transport] of [['stdio','stdio'],['authenticatedHttp','streamable-http']]) {
-      const {handoff,snapshot,...tabs} = headedBrowser[role];
+      const {handoff,snapshot,resume,browserResumeOwnerLoss:loss,...tabs} = headedBrowser.tabs[role];
       assert(handoff);
       assert.equal(tabs.serviceSha256,canonicalSha);
       assert.equal(tabs.releaseArtifactSha256,archiveSha);
@@ -816,6 +822,17 @@ try {
       for (const key of ['workBound','semanticProjection','layoutUtf16Cap','foreignWorkDenied','canonicalWithheld'])
         assert.equal(snapshot[key],true,key);
       receipt.browserSnapshot[role] = {...snapshot,serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha};
+      for (const [evidence,binding] of [[resume.dispatches,'relai_browser:resume'],[loss.handoffDispatches,'relai_browser:handoff']]) {
+        assert.equal(evidence.length,1);
+        assert.deepEqual(evidence.map(({entrypoint,method,transport,routedBinding,handler,implementationCrate,usedLegacyFallback}) =>
+          [entrypoint,method,transport,routedBinding,handler,implementationCrate,usedLegacyFallback]),
+        [['installed-production-default','tools/call',transport,binding,'rust','relai-mcp',false]]);
+      }
+      for (const key of ['sameTabStillOwned','explicitHandoffReleased','wrongWorkDenied'])
+        assert.equal(resume[key],true,key);
+      for (const key of ['canonicalWithheld','withheldRetainedUserGate','separatePeer','ordinaryShutdownReaped'])
+        assert.equal(loss[key],true,key);
+      receipt.browserResume[role] = {...resume,ownerLoss:loss,serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha};
       receipt.browserTabs[role] = tabs;
     }
     for (const role of ['stdio','authenticatedHttp']) {
@@ -864,6 +881,23 @@ try {
       assert.equal(owner.serviceSha256,canonicalSha);
       assert.equal(owner.releaseArtifactSha256,archiveSha);
       Object.assign(proof,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
+    }
+    for (const [transport, proof] of [['stdio',receipt.browserStop.stdio],['streamable-http',receipt.browserStop.authenticatedHttp]]) {
+      assert.equal(proof.dispatches.length,1);
+      assert.equal(proof.dispatches[0].method,'tools/call');
+      assert.equal(proof.dispatches[0].transport,transport);
+      assert.equal(proof.dispatches[0].routedBinding,'relai_browser:stop');
+      assert.equal(proof.dispatches[0].entrypoint,'installed-production-default');
+      assert.equal(proof.dispatches[0].implementationCrate,'relai-mcp');
+      assert.equal(proof.dispatches[0].handler,'rust');
+      assert.equal(proof.dispatches[0].usedLegacyFallback,false);
+      assert.equal(proof.ownedProcessReaped,true);
+      assert.equal(proof.ordinaryShutdownReaped,true);
+      assert.equal(proof.wrongWorkspaceDenied,true);
+      assert.equal(proof.foreignWorkDenied,true);
+      assert.equal(proof.canonicalWithheld,true);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
     }
     for (const proof of [receipt.browserStatus,receipt.canonicalProfilePrerequisite.browserStatus]) {
       assert.equal(proof.dispatches.length,1);

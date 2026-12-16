@@ -218,8 +218,16 @@ pub trait EffectChannel {
         Err("NATIVE_BROWSER_OPEN_TAB_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn browser_resume(&mut self, _alias: &str, _turn: browser_resume::Turn) -> ActionResult {
+        Err("NATIVE_BROWSER_RESUME_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn browser_status(&mut self, _alias: &str, _action: &str, _detail: bool) -> ActionResult {
         Err("NATIVE_BROWSER_STATUS_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
+    fn browser_stop(&mut self, _alias: &str) -> ActionResult {
+        Err("NATIVE_BROWSER_STOP_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
     fn browser_close_tab(&mut self, _alias: &str) -> ActionResult {
@@ -396,9 +404,13 @@ struct HostChannel<'a, R, W> {
     #[cfg(target_os = "linux")]
     browser_handoff: bool,
     #[cfg(target_os = "linux")]
+    browser_resume: bool,
+    #[cfg(target_os = "linux")]
     browser_status: bool,
     #[cfg(target_os = "linux")]
     browser_open_tab: bool,
+    #[cfg(target_os = "linux")]
+    browser_stop: bool,
     #[cfg(target_os = "linux")]
     browser_close_tab: bool,
     #[cfg(target_os = "linux")]
@@ -827,11 +839,25 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         browser_open_tab::run(self.input, self.output, self.request_id, alias, destination, timeout)
     }
     #[cfg(target_os = "linux")]
+    fn browser_resume(&mut self, alias: &str, turn: browser_resume::Turn) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.browser_resume) {
+            return Err("NATIVE_BROWSER_RESUME_UNAVAILABLE");
+        }
+        browser_resume::run(self.input, self.output, self.request_id, alias, turn)
+    }
+    #[cfg(target_os = "linux")]
     fn browser_status(&mut self, alias: &str, action: &str, detail: bool) -> ActionResult {
         if !self.started || !std::mem::take(&mut self.browser_status) {
             return Err("NATIVE_BROWSER_STATUS_UNAVAILABLE");
         }
         browser_status::run(self.input, self.output, self.request_id, alias, action, detail)
+    }
+    #[cfg(target_os = "linux")]
+    fn browser_stop(&mut self, alias: &str) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.browser_stop) {
+            return Err("NATIVE_BROWSER_STOP_UNAVAILABLE");
+        }
+        ui_stop::run_browser(self.input, self.output, self.request_id, alias)
     }
     #[cfg(target_os = "linux")]
     fn browser_close_tab(&mut self, alias: &str) -> ActionResult {
@@ -1500,6 +1526,10 @@ fn observed_read(
             ("tools/call", "relai_browser:open_tab"),
         InstalledRequest::Call {
             tool: InstalledTool::Browser, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("stop") =>
+            ("tools/call", "relai_browser:stop"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Browser, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("close_tab") =>
             ("tools/call", "relai_browser:close_tab"),
         #[cfg(target_os = "linux")]
@@ -1515,6 +1545,10 @@ fn observed_read(
             tool: InstalledTool::Browser, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("snapshot") =>
             ("tools/call", "relai_browser:snapshot"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Browser, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("resume") =>
+            ("tools/call", "relai_browser:resume"),
         InstalledRequest::Call { tool: InstalledTool::Compose, .. } =>
             ("tools/call", "relai_compose:default"),
         InstalledRequest::Call {
@@ -1709,6 +1743,8 @@ mod diagnostics;
 #[cfg(target_os = "linux")]
 mod browser_handoff;
 #[cfg(target_os = "linux")]
+mod browser_resume;
+#[cfg(target_os = "linux")]
 mod browser_status;
 #[cfg(target_os = "linux")]
 mod browser_open_tab;
@@ -1902,9 +1938,17 @@ fn serve_frame(
         tool: InstalledTool::Browser, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("open_tab"));
     #[cfg(target_os = "linux")]
+    let browser_resume = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Browser, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("resume"));
+    #[cfg(target_os = "linux")]
     let browser_status = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Browser, arguments, ..
     } if matches!(arguments.get("action").and_then(Value::as_str), Some("status" | "tabs")));
+    #[cfg(target_os = "linux")]
+    let browser_stop = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Browser, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("stop"));
     #[cfg(target_os = "linux")]
     let browser_close_tab = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Browser, arguments, ..
@@ -2101,9 +2145,13 @@ fn serve_frame(
         #[cfg(target_os = "linux")]
         browser_handoff,
         #[cfg(target_os = "linux")]
+        browser_resume,
+        #[cfg(target_os = "linux")]
         browser_status,
         #[cfg(target_os = "linux")]
         browser_open_tab,
+        #[cfg(target_os = "linux")]
+        browser_stop,
         #[cfg(target_os = "linux")]
         browser_close_tab,
         #[cfg(target_os = "linux")]
