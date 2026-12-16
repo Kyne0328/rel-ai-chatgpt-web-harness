@@ -39,6 +39,86 @@ REMOVED = ("src/bridge/readCursor.js", "src/bridge/readSelection.js", PROJECTION
 EXEC_PATHS = ("src/bridge/execOwner.js", "src/isolatedExecution.js", "src/tools/workHistoryProjection.js")
 
 
+class DebOpenboxReadiness(unittest.TestCase):
+    def setUp(self):
+        self.now = 0
+        self.wm = mock.Mock()
+        self.wm.poll.return_value = None
+        self.env = {"DISPLAY": ":99"}
+        self.wait = SMOKE["wait_for_deb_openbox"]
+
+    def advance(self, delay):
+        self.now += delay
+
+    def wait_with(self, run):
+        return self.wait(self.wm, self.env, run=run, clock=lambda: self.now, sleep=self.advance)
+
+    @staticmethod
+    def reply(command, status=0, stdout="", stderr=""):
+        return subprocess.CompletedProcess(command, status, stdout, stderr)
+
+    def test_waits_for_openbox_and_client_list_past_old_poll_limit(self):
+        def run(command, **kwargs):
+            self.assertIs(kwargs["env"], self.env)
+            self.assertGreater(kwargs["timeout"], 0)
+            self.assertLessEqual(kwargs["timeout"], 10 - self.now)
+            if command == ["wmctrl", "-m"]:
+                return (self.reply(command, 1) if self.now < 3.5 else
+                        self.reply(command, stdout="Name: Openbox\n"))
+            self.assertEqual(command, ["wmctrl", "-lp"])
+            if self.now < 4:
+                return self.reply(command, 1, stderr="Cannot get client list properties.\n")
+            return self.reply(command)
+        self.wait_with(run)
+        self.assertGreaterEqual(self.now, 4)
+        self.assertLess(self.now, 10)
+
+    def test_requires_the_held_child_and_exact_openbox_name(self):
+        ready_elsewhere = mock.Mock(return_value=self.reply(["wmctrl", "-m"], stdout="Name: Other\n"))
+        self.wm.poll.side_effect = [4]
+        with self.assertRaisesRegex(RuntimeError, r"Openbox exited .*exit=4"):
+            self.wait_with(ready_elsewhere)
+        ready_elsewhere.assert_not_called()
+        self.wm.poll.side_effect = None
+        with self.assertRaisesRegex(RuntimeError, "unexpected window manager"):
+            self.wait_with(ready_elsewhere)
+        self.wm.poll.side_effect = [None, -9]
+        ready_then_exits = mock.Mock(side_effect=[
+            self.reply(["wmctrl", "-m"], stdout="Name: Openbox\n"),
+            self.reply(["wmctrl", "-lp"]),
+        ])
+        with self.assertRaisesRegex(RuntimeError, r"Openbox exited .*exit=-9"):
+            self.wait_with(ready_then_exits)
+
+    def test_client_list_never_available_and_hanging_probe_fail_closed(self):
+        def no_list(command, **kwargs):
+            if command == ["wmctrl", "-m"]:
+                return self.reply(command, stdout="Name: Openbox\n")
+            return self.reply(command, 1, stderr="Cannot get client list properties.\n")
+        with self.assertRaisesRegex(RuntimeError, r"timed out .*stage=client-list"):
+            self.wait_with(no_list)
+        self.assertEqual(self.now, 10)
+        self.now = 0
+
+        def hang(command, **kwargs):
+            self.advance(kwargs["timeout"])
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"], stderr=b"not-public")
+        with self.assertRaisesRegex(RuntimeError, r"probe timed out .*stage=manager-name") as caught:
+            self.wait_with(hang)
+        self.assertEqual(self.now, 10)
+        self.assertNotIn("not-public", str(caught.exception))
+
+    def test_unexpected_client_list_error_is_not_a_startup_retry(self):
+        run = mock.Mock(side_effect=[
+            self.reply(["wmctrl", "-m"], stdout="Name: Openbox\n"),
+            self.reply(["wmctrl", "-lp"], 2, stderr="private display diagnostic"),
+        ])
+        with self.assertRaisesRegex(RuntimeError, r"client-list probe failed .*exit=2") as caught:
+            self.wait_with(run)
+        self.assertNotIn("private display diagnostic", str(caught.exception))
+        self.assertEqual(run.call_count, 2)
+
+
 class DebReadOwnership(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="relai-deb-read-owner-unit-")

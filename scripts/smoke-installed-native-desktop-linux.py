@@ -4121,6 +4121,54 @@ def prove_project_folder(pid, pidfd, project, receipt):
     print("RELAI_INSTALLED_DEB_PROJECT_FOLDER=selected-primary-only", flush=True)
 
 
+def wait_for_deb_openbox(process, env, *, timeout=10, run=subprocess.run,
+                         clock=time.monotonic, sleep=time.sleep):
+    """Wait for the owned Openbox child and its usable EWMH client list."""
+    deadline = clock() + timeout
+    stage = "manager-name"
+
+    def probe(option):
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise RuntimeError(f"Disposable X11 readiness timed out (stage={stage}).")
+        try:
+            return run(["wmctrl", option], env=env, text=True, capture_output=True,
+                       timeout=remaining, check=False)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"Disposable X11 readiness probe timed out (stage={stage}).") from None
+
+    def require_live():
+        code = process.poll()
+        if code is not None:
+            raise RuntimeError(f"Disposable Openbox exited before readiness (exit={code}).")
+
+    while clock() < deadline:
+        require_live()
+        stage = "manager-name"
+        manager = probe("-m")
+        if manager.returncode == 0:
+            names = [line for line in manager.stdout.splitlines() if line.startswith("Name: ")]
+            if names == ["Name: Openbox"]:
+                stage = "client-list"
+                client_list = probe("-lp")
+                if client_list.returncode == 0:
+                    require_live()
+                    if clock() < deadline:
+                        return
+                    break
+                # Openbox can report its name before publishing _NET_CLIENT_LIST.
+                lines = (client_list.stderr + "\n" + client_list.stdout).splitlines()
+                if client_list.returncode != 1 or "Cannot get client list properties." not in lines:
+                    raise RuntimeError(f"Disposable X11 client-list probe failed (exit={client_list.returncode}).")
+            elif any(name != "Name: N/A" for name in names):
+                raise RuntimeError("Disposable X11 reported an unexpected window manager.")
+        delay = deadline - clock()
+        if delay > 0:
+            sleep(min(0.1, delay))
+    require_live()
+    raise RuntimeError(f"Disposable X11 readiness timed out (stage={stage}).")
+
+
 def managed_windows(env):
     rows = subprocess.check_output(["wmctrl", "-lp"], env=env, text=True, timeout=5).splitlines()
     return [(int(parts[0], 16), int(parts[2])) for row in rows if (parts := row.split(maxsplit=4))
@@ -4387,14 +4435,7 @@ def main():
         with tempfile.TemporaryFile() as log:
             wm = subprocess.Popen(["openbox"], env=env, stdout=log, stderr=log, cwd=home)
             try:
-                for _ in range(30):
-                    info = subprocess.run(["wmctrl", "-m"], env=env, text=True,
-                                          capture_output=True, timeout=5, check=False)
-                    if info.returncode == 0 and "Name: Openbox" in info.stdout:
-                        break
-                    time.sleep(0.1)
-                else:
-                    raise RuntimeError("The disposable X11 window manager could not start.")
+                wait_for_deb_openbox(wm, env)
                 require_service_port_closed()
                 with subprocess.Popen(
                     supervisor_command(),
