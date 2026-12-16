@@ -8,6 +8,13 @@ export async function uiConsole(workspace, _config, args, _context, lease) {
     ...captured,count:captured.consoleEntries.length,cleared};
 }
 
+export async function uiNetwork(workspace, _config, args, _context, lease) {
+  const cleared = args.clear === true;
+  const captured = lease.take(clampInteger(args.maxEntries, 1, 200, 100), cleared);
+  return {ok:true,workspace:workspace.alias,action:'network',sessionId:lease.sessionId,
+    ...captured,count:captured.networkEntries.length,cleared};
+}
+
 export async function uiStart(workspace, _config, args, _context, lease) {
   const {width,height} = normalizeViewport(args.width,args.height);
   const launched = await lease.launch(width,height,args.headless !== false,timeoutFor(args.timeoutMs));

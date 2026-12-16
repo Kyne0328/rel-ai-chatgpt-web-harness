@@ -34,6 +34,7 @@ const MAX_SCREENSHOT_BYTES: u32 = 4 * 1024 * 1024;
 const RELOAD_DENIED: &str = "NATIVE_UI_RELOAD_UNAVAILABLE";
 const START_DENIED: &str = "NATIVE_UI_START_UNAVAILABLE";
 const CONSOLE_DENIED: &str = "NATIVE_UI_CONSOLE_UNAVAILABLE";
+const NETWORK_DENIED: &str = "NATIVE_UI_NETWORK_UNAVAILABLE";
 const INTERACT_DENIED: &str = "NATIVE_UI_INTERACT_UNAVAILABLE";
 const NAVIGATE_DENIED: &str = "NATIVE_UI_NAVIGATE_UNAVAILABLE";
 const MAX_SNAPSHOT_UNITS: u32 = 64 * 1024;
@@ -112,8 +113,8 @@ impl LiveReadProfile {
         } else {
             None
         };
-        let console = if args.get("action").and_then(Value::as_str) == Some("console") {
-            Some(console_intent(&mut args)?)
+        let entries = if matches!(args.get("action").and_then(Value::as_str), Some("console" | "network")) {
+            Some(entry_intent(&mut args)?)
         } else {
             None
         };
@@ -157,7 +158,7 @@ impl LiveReadProfile {
         let scope: Scope = serde_json::from_value(Value::Object(args)).map_err(|_| INVALID)?;
         if !matches!(
             scope.action.as_str(),
-            "stop" | "viewport" | "snapshot" | "reload" | "screenshot" | "navigate" | "start" | "interact" | "console"
+            "stop" | "viewport" | "snapshot" | "reload" | "screenshot" | "navigate" | "start" | "interact" | "console" | "network"
         ) || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
             || scope.work.is_some() != scope.clear_revision.is_some()
         {
@@ -189,6 +190,7 @@ impl LiveReadProfile {
                             "navigate" => NAVIGATE_DENIED,
                             "interact" => INTERACT_DENIED,
                             "console" => CONSOLE_DENIED,
+                            "network" => NETWORK_DENIED,
                             "start" => START_DENIED,
                             "viewport" => RESIZE_DENIED,
                             _ => DENIED,
@@ -203,8 +205,12 @@ impl LiveReadProfile {
                         return channel.ui_interact(&scope.workspace, order);
                     }
                     channel.started()?;
-                    if let Some((limit, clear)) = console {
-                        return channel.ui_console(&scope.workspace, limit, clear);
+                    if let Some((limit, clear)) = entries {
+                        return if scope.action == "network" {
+                            channel.ui_network(&scope.workspace, limit, clear)
+                        } else {
+                            channel.ui_console(&scope.workspace, limit, clear)
+                        };
                     }
                     if let Some(StartIntent { size, timeout, headless }) = start {
                         return channel.ui_start(&scope.workspace, size, timeout, headless);
@@ -334,7 +340,7 @@ pub(super) fn resize(
     )
 }
 
-fn console_intent(args: &mut Map<String, Value>) -> Result<(u16, bool), &'static str> {
+fn entry_intent(args: &mut Map<String, Value>) -> Result<(u16, bool), &'static str> {
     let limit = match args.remove("maxEntries").ok_or(INVALID)? {
         Value::Null => 100,
         value => value.as_f64()
@@ -351,15 +357,29 @@ fn console_intent(args: &mut Map<String, Value>) -> Result<(u16, bool), &'static
 struct ConsoleHost {
     version: u8,
     request_id: String,
-    ui_console: ConsoleAck,
+    ui_console: EntryAck,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NetworkHost {
+    version: u8,
+    request_id: String,
+    ui_network: EntryAck,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ConsoleAck {
+struct EntryAck {
     ordinal: u8,
     count: u16,
     cleared: bool,
+}
+
+impl EntryAck {
+    fn valid(&self, limit: u16, clear: bool) -> bool {
+        self.ordinal == 0 && self.count <= limit && self.cleared == clear
+    }
 }
 
 pub(super) fn console(
@@ -374,12 +394,28 @@ pub(super) fn console(
         "uiConsoleRequest":{"ordinal":0,"limit":limit,"clear":clear}});
     let reply: ConsoleHost = round_trip(input, output, &frame, CONSOLE_DENIED)?;
     let ack = reply.ui_console;
-    if reply.version != VERSION || reply.request_id != id || ack.ordinal != 0
-        || ack.count > limit || ack.cleared != clear
-    {
+    if reply.version != VERSION || reply.request_id != id || !ack.valid(limit, clear) {
         return Err(CONSOLE_DENIED);
     }
     Ok(json!({"ok":true,"workspace":alias,"action":"console","count":ack.count,"cleared":clear}))
+}
+
+pub(super) fn network(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    id: &str,
+    alias: &str,
+    limit: u16,
+    clear: bool,
+) -> ActionResult {
+    let frame = json!({"version":VERSION,"requestId":id,
+        "uiNetworkRequest":{"ordinal":0,"limit":limit,"clear":clear}});
+    let reply: NetworkHost = round_trip(input, output, &frame, NETWORK_DENIED)?;
+    let ack = reply.ui_network;
+    if reply.version != VERSION || reply.request_id != id || !ack.valid(limit, clear) {
+        return Err(NETWORK_DENIED);
+    }
+    Ok(json!({"ok":true,"workspace":alias,"action":"network","count":ack.count,"cleared":clear}))
 }
 
 #[derive(Deserialize)]
@@ -912,10 +948,35 @@ mod tests {
     }
 
     #[test]
+    fn network_rejects_wrong_ack_channel_ordinal_count_and_clear() {
+        let ack = json!({"version":VERSION,"requestId":"network-a",
+            "uiNetwork":{"ordinal":0,"count":2,"cleared":true}});
+        let mut output = Vec::new();
+        assert_eq!(network(&mut format!("{ack}\n").as_bytes(), &mut output, "network-a", "app", 2, true),
+            Ok(json!({"ok":true,"workspace":"app","action":"network","count":2,"cleared":true})));
+        assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(),
+            json!({"version":VERSION,"requestId":"network-a",
+                "uiNetworkRequest":{"ordinal":0,"limit":2,"clear":true}}));
+        let wrong_channel = json!({"version":VERSION,"requestId":"network-a","uiConsole":ack["uiNetwork"]});
+        assert_eq!(network(&mut format!("{wrong_channel}\n").as_bytes(), &mut Vec::new(), "network-a", "app", 2, true),
+            Err(NETWORK_DENIED));
+        for (field, value) in [
+            ("ordinal", json!(1)), ("count", json!(3)), ("cleared", json!(false)), ("networkEntries", json!([]))
+        ] {
+            let mut bad = ack.clone();
+            bad["uiNetwork"][field] = value;
+            assert_eq!(network(&mut format!("{bad}\n").as_bytes(), &mut Vec::new(), "network-a", "app", 2, true),
+                Err(NETWORK_DENIED));
+        }
+        assert_eq!(network(&mut format!("{ack}\n").as_bytes(), &mut Vec::new(), "wrong-turn", "app", 2, true),
+            Err(NETWORK_DENIED));
+    }
+
+    #[test]
     fn console_chooses_a_bounded_single_take_and_validates_its_ack() {
         for (max, expected) in [(Value::Null, 100), (json!(2.75), 2), (json!(0), 1), (json!(900), 200)] {
             let mut args = json!({"maxEntries":max,"clear":true}).as_object().unwrap().clone();
-            assert_eq!(console_intent(&mut args), Ok((expected, true)));
+            assert_eq!(entry_intent(&mut args), Ok((expected, true)));
             assert!(args.is_empty());
         }
         let ack = json!({"version":VERSION,"requestId":"console-a",

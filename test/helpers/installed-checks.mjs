@@ -177,6 +177,7 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
   const screenshot = sessionId => ({...scope,action:'screenshot',sessionId,...(fullPage ? {fullPage:true} : {})});
   const snapshot = sessionId => ({...scope,action:'snapshot',sessionId,timeoutMs:2500});
   const reload = sessionId => ({...scope,action:'reload',sessionId,timeoutMs:2500});
+  const network = (sessionId,clear) => ({...scope,action:'network',sessionId,maxEntries:1.75,clear});
   const consoleRead = (sessionId,clear) => ({...scope,action:'console',sessionId,maxEntries:2.75,clear});
   const interact = (sessionId,denial = false) => ({...scope,action:'interact',sessionId,interaction:'click',
     target:{by:'text',value:denial ? 'Refusal witness' : 'Reveal fixture',exact:true},timeoutMs:2500});
@@ -187,24 +188,37 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
   'The existing runner Google Chrome installation is required; do not install another browser');
   let visits = 0;
   const navigationVisits = [];
+  const missingScript = '/owned-network.js?synthetic-network-private';
+  let networkVisits = 0;
+  // A synchronous same-origin 404 precedes the bounded Console tail and DOMContentLoaded.
+  const networkScript = "const req=new XMLHttpRequest();req.open('GET','" + missingScript + "',false);req.send();";
+  const networkHash = createHash('sha256').update(networkScript).digest('base64');
   const consoleScript = "for(let i=1;i<=301;i++) console.log('relai-owned-console-'+i);";
   const consoleHash = createHash('sha256').update(consoleScript).digest('base64');
   const consoleMarkup = '<link rel="icon" href="data:,"><script>' + consoleScript + '</script>';
   const page = createServer((req,res) => {
     if (req.socket.remoteAddress !== '127.0.0.1' || req.method !== 'GET'
       || req.headers.host !== '127.0.0.1:' + page.address().port
-      || !['/','/?navigate=begin','/?navigate=end'].includes(req.url)) return res.writeHead(404).end();
+      || !['/','/?navigate=begin','/?navigate=end',missingScript].includes(req.url)) return res.writeHead(404).end();
+    if (req.url === missingScript) {
+      networkVisits++;
+      return res.writeHead(404,{'Content-Type':'text/plain','X-Content-Type-Options':'nosniff',
+        'Cache-Control':'no-store',Connection:'close'}).end();
+    }
     const seedConsole = req.url === '/?navigate=end' || req.url === '/' && visits >= 2;
-    const csp = "default-src 'none'; base-uri 'none'" + (seedConsole ? "; script-src 'sha256-" + consoleHash + "'; img-src data:" : '');
+    const destination = req.url === '/?navigate=end';
+    const csp = "default-src 'none'; base-uri 'none'" + (seedConsole ? "; script-src 'sha256-" + consoleHash + "'"
+      + (destination ? " 'sha256-" + networkHash + "'; connect-src 'self'" : '') + "; img-src data:" : '');
     const headers = {'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':csp,
       'Cache-Control':'no-store',Connection:'close'};
     if (req.url === '/?navigate=begin') {
       navigationVisits.push('redirect');
       return res.writeHead(302,{...headers,Location:'/?navigate=end'}).end();
     }
-    if (req.url === '/?navigate=end') {
+    if (destination) {
       navigationVisits.push('document');
-      return res.writeHead(200,headers).end('<!doctype html><title>Owned navigation fixture</title><main>Private fixture</main>' + consoleMarkup);
+      return res.writeHead(200,headers).end('<!doctype html><title>Owned navigation fixture</title><main>Private fixture</main>'
+        + '<script>' + networkScript + '</script>' + consoleMarkup);
     }
     visits++;
     res.writeHead(200,headers).end('<!doctype html><title>Owned UI fixture</title><main><h1>Owned accessibility Ω</h1><details><summary>Reveal fixture</summary><h2>Interaction confirmed</h2></details><a href="/?navigate=begin">Refusal witness</a><svg aria-hidden="true" width="1" height="860"></svg></main>' + (seedConsole ? consoleMarkup : ''));
@@ -251,8 +265,8 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
       for (const key of ['origin','allowedPorts','browserProduct','createdAt','image']) assert(!Object.hasOwn(value,key));
       assert(response.content?.every(part => part.type === 'text'));
     }
-    if (args.action === 'console') {
-      assert(!['consoleEntries','count','cleared','limit'].some(key => Object.hasOwn(value,key)));
+    if (args.action === 'console' || args.action === 'network') {
+      assert(!['consoleEntries','networkEntries','count','cleared','limit','maxEntries','clear'].some(key => Object.hasOwn(value,key)));
       assert(response.content?.every(part => part.type === 'text'));
     }
     if (args.action === 'interact') {
@@ -419,6 +433,39 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
       assert.deepEqual([visits,navigationVisits],[2,['redirect','document']]);
       first.chrome.present();
     }
+    await denied({...network(first.id,true),workspace:'process-other',work_id:undefined},
+      'UI_SESSION_WORKSPACE_MISMATCH',first.chrome);
+    assert.equal(networkVisits,1,'The recorded 404 must occur once before the buffer read');
+    const networkDispatches = [];
+    for (const clear of [true,false]) {
+      const [networkLaunch,networkOther,networkFrames] = baseline();
+      const reply = await request(network(first.id,clear));
+      assert.equal(reply?.isError,false,reply?.structuredContent?.errorCode);
+      const body = reply.structuredContent;
+      assert(!JSON.stringify(reply).includes('synthetic-network-private'));
+      assert.deepEqual([body.ok,body.action,body.workspace,body.sessionId,body.url,body.count,body.cleared],
+        [true,'network',alias,first.id,navigatedPage.url,clear ? 1 : 0,clear]);
+      if (clear) {
+        assert(Array.isArray(body.networkEntries) && body.networkEntries.length === 1);
+        const [{at,...entry}] = body.networkEntries;
+        assert.match(at,/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+        assert.deepEqual(entry,{type:'http_error',method:'GET',statusCode:404,
+          url:'http://127.0.0.1:' + port + '/owned-network.js?[redacted]'});
+      } else if (transport === 'stdio') {
+        assert.deepEqual(body.networkEntries,[]);
+      } else {
+        assert(!Object.hasOwn(body,'networkEntries'),'Compact HTTP must omit the empty diagnostics array');
+      }
+      assert(!['consoleEntries','ordinal','clear','maxEntries'].some(key => Object.hasOwn(body,key)));
+      networkDispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,networkFrames,{
+        transport,label:'public UI Network',routedBinding:'relai_ui:network',correlations
+      }));
+      assert.deepEqual(peer.launches.slice(networkLaunch),['canonical']);
+      assert.equal(peer.otherLaunches?.length,networkOther);
+      assert.deepEqual([visits,navigationVisits],[2,['redirect','document']]);
+      assert.equal(networkVisits,1,'Reading the captured buffer cannot make a browser request');
+      first.chrome.present();
+    }
     const [launch,other,frames] = baseline();
     const response = await request(stop(first.id));
     assert.equal(response?.isError,false,response?.structuredContent?.errorCode);
@@ -440,6 +487,8 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     return {dispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,closedAndReaped:true,
       uiStart:{dispatches:[...first.dispatches,...second.dispatches],workAfterRestart:Boolean(work_id),
         verifiedOwnedStarts:2,withheldProspectiveScope:true},closePage,uiScreenshot:{dispatches:shotDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,fullPage,confirmedPng:true},
+      uiNetwork:{dispatches:networkDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,
+        redactedLocalError:true,clearedWholeBuffer:true},
       uiConsole:{dispatches:consoleDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,
         exactBoundedTail:true,clearedWholeBuffer:true},
       uiInteract:{dispatches:interactDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,confirmedDisclosure:true},
@@ -474,6 +523,8 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
           assert.deepEqual(navigationVisits,['redirect','document'],'Withheld navigation reached the same live listener');
           assert.equal(visits,prior,'Withheld navigation unexpectedly loaded the root page');
           await denied(consoleRead(second.id,true),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
+          await denied(network(second.id,true),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
+          assert.equal(networkVisits,1,'Withheld Network initiated a browser request');
           await denied(stop(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
         } finally { await closePage(); }
       },

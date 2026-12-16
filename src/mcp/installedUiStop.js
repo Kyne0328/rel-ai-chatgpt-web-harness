@@ -25,7 +25,7 @@ function navigationFacts(origin,value) {
 }
 
 async function admittedUi(action,workspace,config,args,context,lease,interactionFacts) {
-  const interact = action === 'interact', consoleRead = action === 'console';
+  const interact = action === 'interact', consoleRead = action === 'console', networkRead = action === 'network';
   const registration = await import('../computer/uiStopOwner.js');
   const principal = context.principal, role = installedActionTransport(principal);
   const alias = workspace.alias, work = String(context.taskId || '').trim() || null;
@@ -38,13 +38,14 @@ async function admittedUi(action,workspace,config,args,context,lease,interaction
   };
   function guard(ok) {
     if (!ok) throw Object.assign(new Error('UI ' + action + ' unavailable.'),
-      {code:consoleRead ? 'NATIVE_UI_CONSOLE_UNAVAILABLE' : interact ? 'NATIVE_UI_INTERACT_UNAVAILABLE' : navigate ? 'NATIVE_UI_NAVIGATE_UNAVAILABLE' : screenshot ? 'NATIVE_UI_SCREENSHOT_UNAVAILABLE' : reload ? 'NATIVE_UI_RELOAD_UNAVAILABLE' : snapshot ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : viewport ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : 'NATIVE_UI_STOP_UNAVAILABLE',retryable:false});
+      {code:networkRead ? 'NATIVE_UI_NETWORK_UNAVAILABLE' : consoleRead ? 'NATIVE_UI_CONSOLE_UNAVAILABLE' : interact ? 'NATIVE_UI_INTERACT_UNAVAILABLE' : navigate ? 'NATIVE_UI_NAVIGATE_UNAVAILABLE' : screenshot ? 'NATIVE_UI_SCREENSHOT_UNAVAILABLE' : reload ? 'NATIVE_UI_RELOAD_UNAVAILABLE' : snapshot ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : viewport ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : 'NATIVE_UI_STOP_UNAVAILABLE',retryable:false});
   }
   guard(role && !context.isolatedExecution
     && context.authorizedWorkspaces?.includes(alias) && (!args.work_id || String(args.work_id).trim() === work)
     && args.action === action && typeof session === 'string' && session === String(args.sessionId || '').trim()
     && (viewport ? registration.uiViewport === uiViewport && typeof lease.check === 'function' && typeof lease.resize === 'function'
       : consoleRead ? registration.uiConsole === uiConsole && typeof lease.check === 'function' && typeof lease.take === 'function'
+      : networkRead ? registration.uiNetwork === uiNetwork && typeof lease.check === 'function' && typeof lease.take === 'function'
       : interact ? registration.uiInteract === uiInteract && typeof lease.check === 'function'
         && typeof lease.interact === 'function' && typeof lease.checkTarget === 'function'
       : navigate ? registration.uiNavigate === uiNavigate && typeof lease.check === 'function'
@@ -60,12 +61,12 @@ async function admittedUi(action,workspace,config,args,context,lease,interaction
   const routeInput = navigate ? args.route : undefined;
   if (navigate) lease.check();
   const navigation = navigate ? navigationFacts(lease.origin,routeInput) : undefined;
-  const consoleLimit = () => {
+  const entryLimit = () => {
     const limit = Number(args.maxEntries);
     return Number.isFinite(limit) ? limit : null;
   };
   const request = Object.freeze({action,workspace:alias,work_id:work,clearRevision,
-    ...(consoleRead ? {maxEntries:consoleLimit(),clear:args.clear === true} : {}),
+    ...(consoleRead || networkRead ? {maxEntries:entryLimit(),clear:args.clear === true} : {}),
     ...(interact ? {timeoutMs:readTimeout(),interactionFacts} : navigate ? {timeoutMs:readTimeout(),routeFacts:navigation.facts} : screenshot ? {fullPage:args.fullPage === true} : viewport ? {width:args.width,height:args.height} : snapshot || reload ? {timeoutMs:readTimeout()} : {})});
   function verify() {
     context.signal?.throwIfAborted();
@@ -73,8 +74,8 @@ async function admittedUi(action,workspace,config,args,context,lease,interaction
       && context.principal === principal && installedActionTransport(principal) === role
       && clearRevision === epoch() && (String(context.taskId || '').trim() || null) === work
       && args.action === action && String(args.sessionId || '').trim() === session);
-    if (consoleRead) {
-      guard(request.maxEntries === consoleLimit() && request.clear === (args.clear === true));
+    if (consoleRead || networkRead) {
+      guard(request.maxEntries === entryLimit() && request.clear === (args.clear === true));
       lease.check();
     }
     if (screenshot) {
@@ -177,10 +178,19 @@ export async function uiStart(workspace,config,args,context,lease) {
   }
 }
 
-// A single bounded Playwright primitive. Rust selects the dimensions and
-// confirms the measured result. No page URL, session id or handle crosses.
+// A single synchronous take of existing diagnostic entries, with no
+// browser operation. Only count and clear acknowledgement cross the wire.
 export async function uiConsole(workspace,config,args,context,lease) {
-  const {request,verify,guard,alias,session} = await admittedUi('console',workspace,config,args,context,lease);
+  return takeEntries('console',workspace,config,args,context,lease);
+}
+
+export async function uiNetwork(workspace,config,args,context,lease) {
+  return takeEntries('network',workspace,config,args,context,lease);
+}
+
+async function takeEntries(action,workspace,config,args,context,lease) {
+  const {request,verify,guard,alias,session} = await admittedUi(action,workspace,config,args,context,lease);
+  const key = action === 'network' ? 'networkEntries' : 'consoleEntries';
   let captured, limit, started = false, failure;
   const host = {
     async exchange(message,signal) {
@@ -194,18 +204,18 @@ export async function uiConsole(workspace,config,args,context,lease) {
       try { captured = lease.take(limit,message.clear); }
       catch (error) { failure = error; throw error; }
       verify();
-      guard(typeof captured?.url === 'string' && Array.isArray(captured.consoleEntries)
-        && captured.consoleEntries.length <= limit);
-      return {ordinal:0,count:captured.consoleEntries.length,cleared:message.clear};
+      guard(typeof captured?.url === 'string' && Array.isArray(captured[key])
+        && captured[key].length <= limit);
+      return {ordinal:0,count:captured[key].length,cleared:message.clear};
     },
     // The buffer take is synchronous; no browser command can remain queued.
     async drain() {},
     async finish(body) {
       verify();
       guard(started && captured && Object.keys(body).length === 5
-        && body.ok === true && body.workspace === alias && body.action === 'console'
-        && body.cleared === request.clear && body.count === captured.consoleEntries.length && body.count <= limit);
-      return {...body,sessionId:session,url:captured.url,consoleEntries:captured.consoleEntries};
+        && body.ok === true && body.workspace === alias && body.action === action
+        && body.cleared === request.clear && body.count === captured[key].length && body.count <= limit);
+      return {...body,sessionId:session,url:captured.url,[key]:captured[key]};
     }
   };
   const {invokeInstalledUi} = await import('./installedRustActions.ts');
@@ -214,8 +224,8 @@ export async function uiConsole(workspace,config,args,context,lease) {
   } catch (error) {
     if (failure) throw failure;
     if (!started || !request.clear) throw error;
-    throw Object.assign(new Error('Unable to confirm UI console clear.'),
-      {code:'UI_CONSOLE_OUTCOME_UNKNOWN',retryable:false});
+    throw Object.assign(new Error('Unable to confirm UI ' + action + ' clear.'),
+      {code:action === 'network' ? 'UI_NETWORK_OUTCOME_UNKNOWN' : 'UI_CONSOLE_OUTCOME_UNKNOWN',retryable:false});
   }
 }
 

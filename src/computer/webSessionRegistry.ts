@@ -1,6 +1,6 @@
 import * as crypto from 'node:crypto';
 import { throwIfAborted, withAbort } from '../abortablePromise.ts';
-import { uiConsole, uiInteract, uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from './uiStopOwner.js';
+import { uiConsole, uiInteract, uiNavigate, uiNetwork, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from './uiStopOwner.js';
 import { taskError } from '../toolActivity.js';
 import { confirmInstalledUiStartLaunch, recordInstalledUiStartPhase } from '../transportTiming.ts';
 import {
@@ -13,7 +13,6 @@ import {
 } from './automationAttribution.ts';
 import {
   launchWebBrowserSession,
-  type BrowserActionResult,
   type BrowserInteractionArgs,
   type WebBrowserSession
 } from './webBrowserAdapter.ts';
@@ -212,7 +211,8 @@ function requireUiSession(
   return record;
 }
 
-async function consoleUiSession(
+async function entryUiSession(
+  action: 'console' | 'network',
   workspace: AutomationWorkspace,
   config: unknown,
   args: UiArgs,
@@ -225,15 +225,21 @@ async function consoleUiSession(
         throw taskError('UI_SESSION_NOT_FOUND', 'UI test session is no longer available.');
       }
     };
-    return uiConsole(workspace, config, args, context, Object.freeze({
+    const take = action === 'network' ? uiNetwork : uiConsole;
+    return take(workspace, config, args, context, Object.freeze({
       sessionId: record.sessionId, check,
       take(limit: number, clear: boolean) {
         check();
-        return record.browser.takeConsole(limit, clear);
+        return action === 'network'
+          ? record.browser.takeNetwork(limit, clear)
+          : record.browser.takeConsole(limit, clear);
       }
     }));
   });
 }
+
+const consoleUiSession = entryUiSession.bind(null, 'console');
+const networkUiSession = entryUiSession.bind(null, 'network');
 
 async function viewportUiSession(
   workspace: AutomationWorkspace,
@@ -443,16 +449,6 @@ function stopAllUiSessions(): Promise<{ stopped: number }> {
   return shutdownPromise;
 }
 
-function pageResult(record: UiSessionRecord, action: string, result: BrowserActionResult): Record<string, unknown> {
-  return {
-    ok: true,
-    workspace: record.attribution.workspaceId,
-    action,
-    sessionId: record.sessionId,
-    ...result
-  };
-}
-
 function closeUiRecord(record: UiSessionRecord): Promise<void> {
   const slot = reservedStops.get(record);
   const existing = closingSessions.get(record.sessionId) ?? slot?.attempt;
@@ -483,7 +479,7 @@ export {
   consoleUiSession,
   interactUiSession,
   navigateUiSession,
-  pageResult,
+  networkUiSession,
   reloadUiSession,
   startUiSession,
   screenshotUiSession,

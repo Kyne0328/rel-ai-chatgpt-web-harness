@@ -9,7 +9,7 @@ import {
   consoleUiSession,
   interactUiSession,
   navigateUiSession,
-  pageResult,
+  networkUiSession,
   reloadUiSession,
   screenshotUiSession,
   snapshotUiSession,
@@ -18,7 +18,6 @@ import {
   stopUiSession,
   stopUiSessionsForTask,
   viewportUiSession,
-  withUiSession,
   type UiArgs,
   type UiContext
 } from './computer/webSessionRegistry.ts';
@@ -46,11 +45,7 @@ async function runUiAction(
     case 'console':
       return consoleUiSession(workspace, _config, args, context);
     case 'network':
-      return Promise.resolve(withUiSession(workspace, args, context, record => pageResult(
-        record,
-        'network',
-        record.browser.readEntries('network', args.maxEntries, args.clear === true)
-      )));
+      return networkUiSession(workspace, _config, args, context);
     case 'viewport':
       return viewportUiSession(workspace, _config, args, context);
     case 'reload':

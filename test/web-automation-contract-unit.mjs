@@ -316,7 +316,7 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
   }});
   try {
     const {launchWebBrowserSession} = await import(url);
-    const {uiConsole:stock} = await import('../src/computer/uiStopOwner.js');
+    const {uiConsole:stock,uiNetwork:stockNetwork} = await import('../src/computer/uiStopOwner.js');
     const browser = await launchWebBrowserSession({headless:true,protocol:'http',
       allowedPorts:new Set([3000]),viewport:{width:320,height:240}});
     try {
@@ -335,6 +335,23 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
       assert.deepEqual([bounded.count,bounded.cleared,bounded.sessionId],[2,true,sessionId]);
       assert.deepEqual(bounded.consoleEntries.map(entry => entry.text),['entry-300','entry-301']);
       assert.deepEqual(browser.takeConsole(300,false).consoleEntries,[]);
+
+      for (let i = 1; i <= 301; i++) page.emit('response',{
+        status:()=>404, request:()=>({method:()=> 'GET'}),
+        url:()=> 'http://127.0.0.1:3000/error-' + i + '?credential=private'
+      });
+      const failures = browser.takeNetwork(301,false);
+      assert.equal(failures.networkEntries.length,300);
+      assert.equal(failures.networkEntries[0].url,'http://127.0.0.1:3000/error-2?[redacted]');
+      assert.equal(failures.networkEntries.at(-1).url,'http://127.0.0.1:3000/error-301?[redacted]');
+      assert(failures.networkEntries.every(entry => entry.type === 'http_error' && entry.method === 'GET' && entry.statusCode === 404
+        && entry.url.endsWith('?[redacted]')
+        && typeof entry.at === 'string' && entry.at.endsWith('Z')));
+      const networkLease = {sessionId,take:(limit,clear) => browser.takeNetwork(limit,clear)};
+      const boundedErrors = await stockNetwork({alias:'app'}, {}, {maxEntries:2.75,clear:true}, {}, networkLease);
+      assert.deepEqual([boundedErrors.count,boundedErrors.cleared,boundedErrors.sessionId],[2,true,sessionId]);
+      assert.deepEqual(boundedErrors.networkEntries.map(entry => new URL(entry.url).pathname),['/error-300','/error-301']);
+      assert.deepEqual(browser.takeNetwork(300,false).networkEntries,[]);
     } finally {
       await browser.close();
     }
@@ -428,6 +445,94 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
   } finally {
     hooks.deregister();
     delete globalThis.__relaiConsoleOwnerFixture;
+  }
+}
+
+// Network host contract and transport projection, without a browser or binary.
+{
+  const {createStdioPrincipal} = await import('../src/mcp/principal.ts');
+  const {bindInstalledStdioPrincipal} = await import('../src/mcp/installedActionProtocol.ts');
+  const principal = createStdioPrincipal();
+  bindInstalledStdioPrincipal(principal);
+  const url = new URL('../src/mcp/installedUiStop.js?ui-network-owner-fixture',import.meta.url).href;
+  const stub = 'data:text/javascript,' + encodeURIComponent(
+    'export const invokeInstalledUi = (...args) => globalThis.__relaiNetworkOwnerFixture(...args);');
+  const hooks = registerHooks({resolve(specifier,context,next) {
+    if (context.parentURL === url) {
+      if (specifier === '../computer/uiStopOwner.js') return {url,shortCircuit:true};
+      if (specifier === './installedRustActions.ts') return {url:stub,shortCircuit:true};
+    }
+    return next(specifier,context);
+  }});
+  try {
+    const {uiNetwork} = await import(url);
+    const sessionId = 'ui_' + 'q'.repeat(32);
+    const args = {action:'network',sessionId,clear:true,maxEntries:2.75};
+    const signal = new AbortController().signal;
+    const context = {principal,authorizedWorkspaces:['app'],signal};
+    const entries = [{at:'2026-12-16T02:10:00.000Z',type:'http_error',method:'GET',statusCode:404,
+      url:'http://127.0.0.1:3000/owned-network.js?[redacted]'}];
+    let takes = 0;
+    const lease = {sessionId,check(){},take(limit,clear) {
+      assert.deepEqual([limit,clear],[2,true]);
+      takes++;
+      return {url:'http://127.0.0.1:3000/',networkEntries:entries};
+    }};
+    const order = {ordinal:0,limit:2,clear:true};
+    globalThis.__relaiNetworkOwnerFixture = async (_config,request,_context,host) => {
+      assert.deepEqual(request,{action:'network',workspace:'app',work_id:null,clearRevision:null,maxEntries:2.75,clear:true});
+      assert.deepEqual(await host.exchange(order,signal),{ordinal:0,count:1,cleared:true});
+      await assert.rejects(host.exchange(order,signal),{code:'NATIVE_UI_NETWORK_UNAVAILABLE'});
+      return host.finish({ok:true,action:'network',workspace:'app',count:1,cleared:true});
+    };
+    const observed = await uiNetwork({alias:'app'}, {}, args, context, lease);
+    assert.deepEqual(observed,{ok:true,action:'network',workspace:'app',count:1,cleared:true,
+      sessionId,url:'http://127.0.0.1:3000/',networkEntries:entries});
+    assert.equal(takes,1);
+    globalThis.__relaiNetworkOwnerFixture = async (_config,_request,_context,host) =>
+      host.exchange({...order,clear:false},signal);
+    await assert.rejects(uiNetwork({alias:'app'}, {}, args, context, lease),{code:'NATIVE_UI_NETWORK_UNAVAILABLE'});
+    assert.equal(takes,1);
+    globalThis.__relaiNetworkOwnerFixture = async (_config,_request,_context,host) => {
+      await host.exchange(order,signal);
+      throw new Error('lost owner acknowledgement');
+    };
+    await assert.rejects(uiNetwork({alias:'app'}, {}, args, context, lease),{code:'UI_NETWORK_OUTCOME_UNKNOWN',retryable:false});
+    assert.equal(takes,2,'lost acknowledgement must not retry the take');
+
+    const {uiNetwork:stock} = await import('../src/computer/uiStopOwner.js');
+    const {withTaskIdentity} = await import('../src/tools/task.js');
+    const workId = 'owned-network-work-fixture';
+    const workspace = {alias:'app'};
+    const outputUrl = 'http://127.0.0.1:3000/';
+    for (const clear of [true,false]) {
+      const request = {...args,clear};
+      const retained = clear ? entries : [];
+      const fixture = {sessionId,check(){},take(limit,cleared) {
+        assert.deepEqual([limit,cleared],[2,clear]);
+        return {url:outputUrl,networkEntries:retained};
+      }};
+      globalThis.__relaiNetworkOwnerFixture = async (_config,_request,_context,host) => {
+        const ack = await host.exchange({...order,clear},signal);
+        return host.finish({ok:true,action:'network',workspace:'app',count:ack.count,cleared:ack.cleared});
+      };
+      const old = await stock(workspace, {}, request, context, fixture);
+      const selected = await uiNetwork(workspace, {}, request, context, fixture);
+      assert.deepEqual(selected,old);
+      const full = toolResult(withTaskIdentity(selected,workId),false).structuredContent;
+      assert.deepEqual([full.networkEntries,full.count,full.cleared,full.work_id],[retained,retained.length,clear,workId]);
+      const scopedArgs = {...request,work_id:workId};
+      const compact = value => toolResult(serializeConnectorResult({publicName:'relai_ui',action:'network',
+        operationName:'ui',value,args:scopedArgs,workId}),false).structuredContent;
+      const body = compact(selected);
+      assert.deepEqual(body,compact(old));
+      assert.deepEqual(body,{ok:true,workspace:'app',action:'network',sessionId,url:outputUrl,
+        count:retained.length,cleared:clear,...(clear ? {networkEntries:retained} : {})});
+      await validateToolOutput({},'relai_ui',scopedArgs,body);
+    }
+  } finally {
+    hooks.deregister();
+    delete globalThis.__relaiNetworkOwnerFixture;
   }
 }
 

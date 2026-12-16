@@ -4,7 +4,6 @@ import { httpCliPlaywrightShutdownOptions } from '../http/close-server.js';
 import { recordInstalledUiStartPhase } from '../transportTiming.ts';
 import {
   boundText,
-  clampInteger,
   isAllowedPageUrl,
   isAllowedResourceUrl,
   isAllowedSocketUrl,
@@ -52,7 +51,7 @@ interface WebBrowserSession {
   screenshot(fullPage: boolean): Promise<BrowserActionResult>;
   setViewport(viewport: Viewport): Promise<BrowserActionResult>;
   takeConsole(limit: number, clear: boolean): BrowserActionResult;
-  readEntries(kind: 'network', maxEntries: unknown, clear: boolean): BrowserActionResult;
+  takeNetwork(limit: number, clear: boolean): BrowserActionResult;
   close(): Promise<void>;
   onDisconnected(listener: () => void): void;
 }
@@ -132,10 +131,10 @@ async function launchWebBrowserSession(options: LaunchWebBrowserOptions): Promis
         if (clear) consoleEntries.length = 0;
         return pageResult(page, { consoleEntries: entries });
       },
-      readEntries: (_kind: 'network', maxEntries: unknown, clear: boolean) => {
-        const entries = networkEntries.slice(-clampInteger(maxEntries, 1, 200, 100));
+      takeNetwork: (limit: number, clear: boolean) => {
+        const captured = pageResult(page, { networkEntries: networkEntries.slice(-limit) });
         if (clear) networkEntries.length = 0;
-        return pageResult(page, { networkEntries: entries, count: entries.length, cleared: clear });
+        return captured;
       },
       close: async () => {
         const failures: unknown[] = [];
@@ -234,4 +233,4 @@ function errorMessage(error: unknown): string {
 }
 
 export { launchWebBrowserSession };
-export type { BrowserActionResult, BrowserInteractionArgs, WebBrowserSession };
+export type { BrowserInteractionArgs, WebBrowserSession };
