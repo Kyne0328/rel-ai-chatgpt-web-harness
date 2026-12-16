@@ -174,7 +174,7 @@ class DebReadOwnership(unittest.TestCase):
         phases = re.findall(r"(?m)^runtime_phase ([a-z-]+) ([0-9]+[ms]) ", runtime)
         self.assertEqual(apt, [
             ("signed-index-update", "4m"), ("declared-download", "45m"),
-            ("declared-install", "2m"), ("display-download", "690s"), ("display-install", "1m"),
+            ("declared-install", "2m"), ("display-download", "595s"), ("display-install", "1m"),
         ])
         self.assertEqual(phases, [("image-build", "67m"), ("installed-smoke", "4m")])
         job = workflow.split("\n  debian-candidate:\n", 1)[1]
@@ -191,10 +191,15 @@ class DebReadOwnership(unittest.TestCase):
         # Allow at least three minutes at each boundary for container setup/cleanup.
         # The exact signed-record prefetch comes out of the existing display
         # allocation; it does not extend the image or job budgets.
-        prefetch = re.search(r"timeout --kill-after=5s ([0-9]+s) /usr/lib/apt/apt-helper", runtime)
+        prefetch = re.search(r"timeout --kill-after=([0-9]+s) ([0-9]+s) /usr/lib/apt/apt-helper", runtime)
         self.assertIsNotNone(prefetch)
-        self.assertEqual(seconds(prefetch[1]) + seconds(dict(apt)["display-download"]), 12 * 60)
-        self.assertGreaterEqual(image - sum(seconds(value) for _, value in apt) - seconds(prefetch[1]), 180)
+        attempts = re.search(r"for gi_attempt in ([0-9 ]+); do", runtime)
+        self.assertIsNotNone(attempts)
+        self.assertEqual(attempts[1].split(), ["1", "2"])
+        display = len(attempts[1].split()) * sum(seconds(value) for value in prefetch.groups())
+        display += seconds(dict(apt)["display-download"]) + 5  # existing APT kill grace
+        self.assertEqual(display, 12 * 60)
+        self.assertGreaterEqual(image - sum(seconds(value) for name, value in apt if name != "display-download") - display, 180)
         start = runtime.index("gi_index=$(apt-cache show")
         end = runtime.index("    apt_phase display-download", start)
         acquisition = runtime[start:end]
@@ -207,6 +212,53 @@ class DebReadOwnership(unittest.TestCase):
         self.assertGreaterEqual(clean - image - smoke, 180)
         # Earlier separate package and ownership proof steps took about 28 minutes.
         self.assertGreaterEqual(int(job_minutes[0]) - int(step_minutes[0]), 35)
+
+    def test_clean_candidate_python_gi_only_retries_timeout_with_fresh_partial(self):
+        runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
+        start = runtime.index("    gi_cache=")
+        end = runtime.index("    display=(xvfb", start)
+        acquisition = runtime[start:end].replace("/var/cache/apt/archives", "$PWD")
+        acquisition = acquisition.rstrip().removesuffix("\\")
+        body = r"""
+gi_name=fixture.deb
+gi_sha=$(printf verified | sha256sum | cut -d ' ' -f1)
+gi_pool=fixture.deb
+origin=https://snapshot.ubuntu.com/ubuntu/20261205T000000Z/
+ARCHIVE_SHA=fixture
+snapshot=20261205T000000Z
+timeout() {
+    [[ "$1 $2 $3" == '--kill-after=5s 55s /usr/lib/apt/apt-helper' ]] || return 96
+    destination=${@: -2:1}
+    [[ ! -e "$destination" && ! -L "$destination" ]] || return 97
+    printf '%s\n' "${destination##*/}" >> attempts
+    case "$CASE:$destination" in
+        timeout-then-success:*.attempt-1|timeout-twice:*)
+            printf partial > "$destination"; return 124 ;;
+        hash-error:*) return 100 ;;
+        bogus-success:*) printf corrupt > "$destination" ;;
+        *) printf verified > "$destination" ;;
+    esac
+}
+"""
+        cases = (
+            ("success", 0, 1), ("timeout-then-success", 0, 2),
+            ("timeout-twice", 124, 2), ("hash-error", 100, 1), ("bogus-success", 1, 1)
+        )
+        for name, status, attempts in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "partial").mkdir()
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c", body + acquisition],
+                                        cwd=root, env={**os.environ, "CASE": name},
+                                        capture_output=True, text=True, timeout=5, check=False)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual((root / "attempts").read_text().splitlines(),
+                                 [f"fixture.deb.attempt-{i}" for i in range(1, attempts + 1)])
+                if status == 0:
+                    self.assertEqual((root / "fixture.deb").read_bytes(), b"verified")
+                    self.assertEqual(list((root / "partial").iterdir()), [])
+                else:
+                    self.assertFalse((root / "fixture.deb").exists())
 
     def test_candidate_workflow_selects_only_the_sealed_release_input(self):
         workflow = (ROOT / '.github/workflows/rust-native-desktop-package.yml').read_text()

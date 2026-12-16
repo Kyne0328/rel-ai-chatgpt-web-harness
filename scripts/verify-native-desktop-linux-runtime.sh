@@ -59,6 +59,8 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # Prefetch via the signed snapshot before each install. Apt then uses its verified
 # local cache and the original local DEB pathname, with no second retry loop.
 # Fetch the one previously corrupt fixture package in isolation, with no resume.
+# Retry only an outer timeout, in a fresh partial path. Both attempts, their
+# kill grace and the bulk display download share the same 12-minute allocation.
 RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,readonly \
     --mount=type=bind,source=archive-ca.pem,target=/tmp/archive-ca.pem,readonly \
     export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8; \
@@ -125,16 +127,26 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
         test "$(grep -Fxc "$field" <<<"$gi_index")" = 1; \
     done; \
     gi_cache="/var/cache/apt/archives/$gi_name"; \
-    gi_partial="/var/cache/apt/archives/partial/$gi_name"; \
-    for file in "$gi_partial" "$gi_cache"; do test ! -e "$file" && test ! -L "$file"; done; \
-    printf 'RELAI_DEB_APT_PHASE phase=display-python-gi-download budget=30s archive=%s snapshot=%s\n' "$ARCHIVE_SHA" "$snapshot"; \
-    timeout --kill-after=5s 30s /usr/lib/apt/apt-helper -o Acquire::Retries=0 -o Acquire::https::Timeout=20 \
-        -o Acquire::https::CaInfo=/tmp/archive-ca.pem -o Acquire::https::No-Cache=true \
-        download-file "$origin$gi_pool" "$gi_partial" "SHA256:$gi_sha"; \
+    test ! -e "$gi_cache"; test ! -L "$gi_cache"; \
+    for gi_attempt in 1 2; do \
+        gi_partial="/var/cache/apt/archives/partial/$gi_name.attempt-$gi_attempt"; \
+        test ! -e "$gi_partial"; test ! -L "$gi_partial"; \
+        printf 'RELAI_DEB_APT_PHASE phase=display-python-gi-download budget=55s attempt=%s archive=%s snapshot=%s\n' "$gi_attempt" "$ARCHIVE_SHA" "$snapshot"; \
+        if timeout --kill-after=5s 55s /usr/lib/apt/apt-helper -o Acquire::Retries=0 -o Acquire::https::Timeout=60 \
+            -o Acquire::https::CaInfo=/tmp/archive-ca.pem -o Acquire::https::No-Cache=true \
+            download-file "$origin$gi_pool" "$gi_partial" "SHA256:$gi_sha"; then \
+            break; \
+        else \
+            gi_status=$?; \
+        fi; \
+        printf 'RELAI_DEB_APT_ATTEMPT_FAILED phase=display-python-gi-download attempt=%s exit=%s archive=%s snapshot=%s\n' "$gi_attempt" "$gi_status" "$ARCHIVE_SHA" "$snapshot" >&2; \
+        if ((gi_status != 124 || gi_attempt == 2)); then exit "$gi_status"; fi; \
+        rm -f -- "$gi_partial"; \
+    done; \
     printf '%s  %s\n' "$gi_sha" "$gi_partial" | sha256sum --check --strict; \
     mv -T -- "$gi_partial" "$gi_cache"; \
     display=(xvfb xauth dbus-x11 at-spi2-core gir1.2-atspi-2.0 libglib2.0-bin "python3-gi:amd64=$gi_version" openbox wmctrl); \
-    apt_phase display-download 690s install --yes --no-install-recommends --download-only "${display[@]}"; \
+    apt_phase display-download 595s install --yes --no-install-recommends --download-only "${display[@]}"; \
     apt_phase display-install 1m -o Acquire::Retries=0 install --yes --no-install-recommends "${display[@]}"; \
     no_sdk; \
     groupadd --gid 10001 relai-ci; \
