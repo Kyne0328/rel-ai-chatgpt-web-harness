@@ -34,6 +34,80 @@ runtime_phase() {
     return "$status"
   fi
 }
+# Only the observed Docker Hub source-metadata throttle can be retried.
+# A plain-progress line outside the small pre-RUN grammar is an ambiguous
+# attempt. In particular, do not replay an APT or package installation.
+base_metadata_throttled() {
+  local recipe=$1 log=$2 comment base size line vertex progress metadata='' failed='' final=''
+  local reason='failed to authorize: failed to fetch oauth token: unexpected status from POST request to https://auth.docker.io/token: 429 Too Many Requests: too many failed login attempts for username or IP address'
+  local -A steps=()
+  { IFS= read -r comment && IFS= read -r base; } < "$recipe" || return 1
+  [[ $base =~ ^FROM\ (docker[.]io/library/ubuntu@sha256:[0-9a-f]{64})$ ]] || return 1
+  base=${BASH_REMATCH[1]}
+  size=$(stat -c %s -- "$log") || return 1
+  [[ $size -le 16384 ]] || return 1
+  while IFS= read -r line || [[ -n $line ]]; do
+    if [[ $line =~ ^#([1-9][0-9]{0,3})\ (.*)$ ]]; then
+      vertex=${BASH_REMATCH[1]}
+      progress=${BASH_REMATCH[2]}
+      case $progress in
+        '[internal] load build definition from Dockerfile')
+          [[ -z ${steps[$vertex]+set} ]] || return 1
+          steps[$vertex]=dockerfile ;;
+        "[internal] load metadata for $base")
+          [[ -z $metadata || $metadata == "$vertex" ]] || return 1
+          [[ ${steps[$vertex]:-metadata} == metadata ]] || return 1
+          metadata=$vertex
+          steps[$vertex]=metadata ;;
+        '[auth] library/ubuntu:pull token for registry-1.docker.io')
+          [[ -z ${steps[$vertex]+set} ]] || return 1
+          steps[$vertex]=auth ;;
+        'transferring dockerfile: '*)
+          [[ ${steps[$vertex]:-} == dockerfile && $progress =~ ^transferring\ dockerfile:\ [0-9]+([.][0-9]+)?[kM]?B\ done$ ]] || return 1 ;;
+        'DONE '*)
+          [[ ${steps[$vertex]:-} =~ ^(dockerfile|auth)$ && $progress =~ ^DONE\ [0-9]+([.][0-9]+)?s$ ]] || return 1 ;;
+        '...')
+          [[ $vertex == "$metadata" ]] || return 1 ;;
+        "ERROR: $reason")
+          [[ $vertex == "$metadata" && -z $failed ]] || return 1
+          failed=$vertex ;;
+        *) return 1 ;;
+      esac
+      continue
+    fi
+    case $line in
+      ''|'#0 building with "default" instance using docker driver'|'------'|'--------------------'|'Dockerfile:2') ;;
+      " > [internal] load metadata for $base:"|"   1 |     $comment"|"   2 | >>> FROM $base") ;;
+      '   3 |     ARG ARCHIVE_SHA'|'   4 |     ARG DESKTOP_SHA') ;;
+      "ERROR: failed to build: failed to solve: $base: failed to resolve source metadata for $base: $reason")
+        [[ -n $failed && -z $final ]] || return 1
+        final=$line ;;
+      *) return 1 ;;
+    esac
+  done < "$log"
+  [[ -n $metadata && -n $failed && -n $final ]]
+}
+
+build_with_metadata_retry() {
+  local recipe=$1 first_log=$2 archive=$3
+  local -a statuses
+  shift 3
+  cat > "$recipe" || return
+  if "$@" < "$recipe" 2>&1 | tee -- "$first_log"; then
+    return 0
+  else
+    statuses=("${PIPESTATUS[@]}")
+  fi
+  ((statuses[1] == 0)) || return "${statuses[1]}"
+  if ((statuses[0] != 1)) || ! base_metadata_throttled "$recipe" "$first_log"; then
+    return "${statuses[0]}"
+  fi
+  printf 'RELAI_DEB_CLEAN_RUNTIME_RETRY phase=base-metadata attempt=2 backoff=60s archive=%s\n' "$archive"
+  sleep 60 || return
+  "$@" < "$recipe"
+}
+export -f base_metadata_throttled build_with_metadata_retry
+
 trap cleanup EXIT
 install -Dm644 "$1" "$work/build/relai-native.deb"
 # Trust comes from Canonical's signed archive keyrings in the base root. The
@@ -44,7 +118,9 @@ install -Dm644 rust-port/backend/tests/backend-granted-read-smoke.py "$work/smok
 install -Dm644 scripts/smoke-installed-native-desktop-linux.py "$work/smoke/desktop-smoke.py"
 # The only image build inputs are these two verified package/bootstrap files.
 # The bind-mounted archive and CA never enter the image filesystem layers.
-runtime_phase image-build 67m env DOCKER_BUILDKIT=1 docker build \
+# One timeout covers the initial build, any backoff and the final attempt.
+runtime_phase image-build 67m bash -euo pipefail -c 'build_with_metadata_retry "$@"' bash \
+  "$work/Dockerfile" "$work/build-first.log" "$archive_sha" env DOCKER_BUILDKIT=1 docker build \
   --platform linux/amd64 --progress=plain --no-cache --tag "$image" \
   --build-arg "ARCHIVE_SHA=$archive_sha" \
   --build-arg "DESKTOP_SHA=$desktop_sha" --build-arg "MCP_SHA=$mcp_sha" \

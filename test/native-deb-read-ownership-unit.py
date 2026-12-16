@@ -426,6 +426,66 @@ class DebReadOwnership(unittest.TestCase):
         # Earlier separate package and ownership proof steps took about 28 minutes.
         self.assertGreaterEqual(int(job_minutes[0]) - int(step_minutes[0]), 35)
 
+    def test_clean_build_retries_only_the_exact_ubuntu_metadata_throttle(self):
+        runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
+        helpers = runtime[runtime.index("base_metadata_throttled()"):runtime.index("trap cleanup EXIT")]
+        recipe = runtime.split("<<'DOCKERFILE'\n", 1)[1].split("\nDOCKERFILE", 1)[0] + "\n"
+        comment, source = recipe.splitlines()[:2]
+        ref = source.removeprefix("FROM ")
+        reason = ("failed to authorize: failed to fetch oauth token: unexpected status from POST request to "
+                  "https://auth.docker.io/token: 429 Too Many Requests: too many failed login attempts for username or IP address")
+        summary = f"ERROR: failed to build: failed to solve: {ref}: failed to resolve source metadata for {ref}: {reason}"
+        throttle = "\n".join((
+            '#0 building with "default" instance using docker driver', "",
+            "#1 [internal] load build definition from Dockerfile", "#1 transferring dockerfile: 12.67kB done",
+            "#1 DONE 0.0s", "", f"#2 [internal] load metadata for {ref}", "#2 ...", "",
+            "#3 [auth] library/ubuntu:pull token for registry-1.docker.io", "#3 DONE 0.0s", "",
+            "#4 [auth] library/ubuntu:pull token for registry-1.docker.io", "#4 DONE 0.0s", "",
+            f"#2 [internal] load metadata for {ref}", f"#2 ERROR: {reason}", "------",
+            f" > [internal] load metadata for {ref}:", "------", "Dockerfile:2", "--------------------",
+            f"   1 |     {comment}", f"   2 | >>> FROM {ref}", "   3 |     ARG ARCHIVE_SHA",
+            "   4 |     ARG DESKTOP_SHA", "--------------------", summary, "",
+        ))
+        runner = helpers + """
+first_status=$1 second_status=$2
+docker() {
+  local n
+  n=$(wc -l < calls)
+  printf '%s\n' "$*" >> calls
+  cat >"recipe.$n"
+  if ((n == 0)); then cat first; return "$first_status"; fi
+  if ((second_status != 0)); then cat first; fi
+  return "$second_status"
+}
+sleep() { printf '%s\n' "$*" >> delays; }
+build_with_metadata_retry Dockerfile log 'fixture-archive' docker build --no-cache -f - fixture
+"""
+        for label, log, first, second, calls, status in (
+            ("exact OAuth 429", throttle, 1, 0, 2, 0),
+            ("exhausted", throttle, 1, 1, 2, 1),
+            ("preexisting success", "#5 [1/1] RUN apt-get install\n", 0, 1, 1, 0),
+            ("RUN may have started", "#5 [1/1] RUN apt-get install\n" + throttle, 1, 0, 1, 1),
+            ("mixed phase after metadata", throttle + "#5 [internal] load build context\n", 1, 0, 1, 1),
+            ("unrelated 429", throttle.replace("https://auth.docker.io/token", "https://snapshot.ubuntu.com/"), 1, 0, 1, 1),
+            ("unrelated digest", throttle.replace(ref, ref[:-1] + "0"), 1, 0, 1, 1),
+            ("ambiguous summary", throttle.replace(summary, "ERROR: failed to build"), 1, 0, 1, 1),
+            ("overlong transcript", throttle + "\n" * 16384, 1, 0, 1, 1),
+            ("outer timeout", throttle, 124, 0, 1, 124),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "first").write_text(log)
+                (root / "calls").touch()
+                (root / "delays").touch()
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c", runner, "bash", str(first), str(second)],
+                                        input=recipe, text=True, capture_output=True, cwd=root, timeout=5, check=False)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual((root / "calls").read_text().splitlines(), ["build --no-cache -f - fixture"] * calls)
+                self.assertEqual((root / "delays").read_text().splitlines(), ["60"] if calls == 2 else [])
+                self.assertEqual(result.stdout.count("RELAI_DEB_CLEAN_RUNTIME_RETRY "), calls - 1)
+                for n in range(calls):
+                    self.assertEqual((root / f"recipe.{n}").read_text(), recipe)
+
     def test_clean_snapshot_local_archive_is_verified_before_cache_publication(self):
         runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
         start = runtime.index("    stage_declared_local_archive()")
