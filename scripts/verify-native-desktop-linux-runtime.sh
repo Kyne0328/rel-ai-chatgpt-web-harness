@@ -58,6 +58,7 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # Reject SDKs, not the pinned systemd-dev dependency (D-Bus and unit metadata only).
 # Prefetch via the signed snapshot before each install. Apt then uses its verified
 # local cache and the original local DEB pathname, with no second retry loop.
+# Fetch the one previously corrupt fixture package in isolation, with no resume.
 RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,readonly \
     --mount=type=bind,source=archive-ca.pem,target=/tmp/archive-ca.pem,readonly \
     export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8; \
@@ -114,8 +115,26 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
     printf '%s  %s\n%s  %s\n' "$DESKTOP_SHA" "$desktop" "$MCP_SHA" "$mcp" | sha256sum --check; \
     printf 'RELAI_DEB_DECLARED_RUNTIME_ONLY archive=%s ubuntu=24.04 snapshot=%s\n' "$ARCHIVE_SHA" "$snapshot"; \
     dpkg-query -W -f='${binary:Package}=${Version}\n' "$package" libwebkit2gtk-4.1-0; \
-    display=(xvfb xauth dbus-x11 at-spi2-core gir1.2-atspi-2.0 libglib2.0-bin python3-gi openbox wmctrl); \
-    apt_phase display-download 12m install --yes --no-install-recommends --download-only "${display[@]}"; \
+    gi_version=3.48.2-1; \
+    gi_sha=2a69ad9d8ab3b5801725480986b9abbf83bd4a06c38450fe143f6689d19d4bd8; \
+    gi_name="python3-gi_${gi_version}_amd64.deb"; \
+    gi_pool="pool/main/p/pygobject/$gi_name"; \
+    gi_index=$(apt-cache show --no-all-versions "python3-gi:amd64=$gi_version"); \
+    for field in "Package: python3-gi" "Version: $gi_version" "Architecture: amd64" \
+        "Filename: $gi_pool" "Size: 232016" "SHA256: $gi_sha"; do \
+        test "$(grep -Fxc "$field" <<<"$gi_index")" = 1; \
+    done; \
+    gi_cache="/var/cache/apt/archives/$gi_name"; \
+    gi_partial="/var/cache/apt/archives/partial/$gi_name"; \
+    for file in "$gi_partial" "$gi_cache"; do test ! -e "$file" && test ! -L "$file"; done; \
+    printf 'RELAI_DEB_APT_PHASE phase=display-python-gi-download budget=30s archive=%s snapshot=%s\n' "$ARCHIVE_SHA" "$snapshot"; \
+    timeout --kill-after=5s 30s /usr/lib/apt/apt-helper -o Acquire::Retries=0 -o Acquire::https::Timeout=20 \
+        -o Acquire::https::CaInfo=/tmp/archive-ca.pem -o Acquire::https::No-Cache=true \
+        download-file "$origin$gi_pool" "$gi_partial" "SHA256:$gi_sha"; \
+    printf '%s  %s\n' "$gi_sha" "$gi_partial" | sha256sum --check --strict; \
+    mv -T -- "$gi_partial" "$gi_cache"; \
+    display=(xvfb xauth dbus-x11 at-spi2-core gir1.2-atspi-2.0 libglib2.0-bin "python3-gi:amd64=$gi_version" openbox wmctrl); \
+    apt_phase display-download 690s install --yes --no-install-recommends --download-only "${display[@]}"; \
     apt_phase display-install 1m -o Acquire::Retries=0 install --yes --no-install-recommends "${display[@]}"; \
     no_sdk; \
     groupadd --gid 10001 relai-ci; \

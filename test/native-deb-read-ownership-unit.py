@@ -174,7 +174,7 @@ class DebReadOwnership(unittest.TestCase):
         phases = re.findall(r"(?m)^runtime_phase ([a-z-]+) ([0-9]+[ms]) ", runtime)
         self.assertEqual(apt, [
             ("signed-index-update", "4m"), ("declared-download", "45m"),
-            ("declared-install", "2m"), ("display-download", "12m"), ("display-install", "1m"),
+            ("declared-install", "2m"), ("display-download", "690s"), ("display-install", "1m"),
         ])
         self.assertEqual(phases, [("image-build", "67m"), ("installed-smoke", "4m")])
         job = workflow.split("\n  debian-candidate:\n", 1)[1]
@@ -189,7 +189,21 @@ class DebReadOwnership(unittest.TestCase):
         image, smoke = (seconds(value) for _, value in phases)
         clean = int(step_minutes[0]) * 60
         # Allow at least three minutes at each boundary for container setup/cleanup.
-        self.assertGreaterEqual(image - sum(seconds(value) for _, value in apt), 180)
+        # The exact signed-record prefetch comes out of the existing display
+        # allocation; it does not extend the image or job budgets.
+        prefetch = re.search(r"timeout --kill-after=5s ([0-9]+s) /usr/lib/apt/apt-helper", runtime)
+        self.assertIsNotNone(prefetch)
+        self.assertEqual(seconds(prefetch[1]) + seconds(dict(apt)["display-download"]), 12 * 60)
+        self.assertGreaterEqual(image - sum(seconds(value) for _, value in apt) - seconds(prefetch[1]), 180)
+        start = runtime.index("gi_index=$(apt-cache show")
+        end = runtime.index("    apt_phase display-download", start)
+        acquisition = runtime[start:end]
+        self.assertLess(runtime.index("RELAI_DEB_PINNED_INDEX"), start)
+        for operation in ('"SHA256: $gi_sha"', 'Acquire::https::No-Cache=true',
+                          'download-file "$origin$gi_pool" "$gi_partial" "SHA256:$gi_sha"',
+                          'sha256sum --check --strict', 'mv -T -- "$gi_partial" "$gi_cache"'):
+            self.assertIn(operation, acquisition)
+        self.assertNotRegex(acquisition, r"(?i)(allow.unauthenticated|trusted=yes|verify-peer=false)")
         self.assertGreaterEqual(clean - image - smoke, 180)
         # Earlier separate package and ownership proof steps took about 28 minutes.
         self.assertGreaterEqual(int(job_minutes[0]) - int(step_minutes[0]), 35)
