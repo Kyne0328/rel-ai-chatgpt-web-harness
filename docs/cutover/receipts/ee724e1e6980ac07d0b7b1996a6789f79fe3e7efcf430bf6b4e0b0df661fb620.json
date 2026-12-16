@@ -1,0 +1,49 @@
+{
+  "binding": "relai_work:context",
+  "bootstrap": "compact",
+  "candidateCommit": "685361b5028dd2b60a75810c3d5805fb2e459016",
+  "canonicalClosureSha256": "36064d256d0104e8cc44dcecafe6161b77a7438ad370f4c6a167a13fd4187f74",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-work-context",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49908297272/job/153814124632",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      210
+    ],
+    "upgrade": [
+      210
+    ]
+  },
+  "linkedVerificationSha256": "b55ac5bc1c717cba200c0f80d3988afbd3e55069b2f182e537e14eff3461b8bf",
+  "linuxServiceSha256": "5cbd00083fa76f0ea94fa55cfb597cd13409d7e905e6211dbb466eb6c666e1c2",
+  "passed": true,
+  "preservedSharedOwner": "The host settles any first binding through its Work writer. Rust selects the Work context and requested bootstrap, using the configured Snapshot reader in the same admitted turn.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "f4a53ffde3b3df79e961d557486d612754e84188fb2c3cdc07ef4c8b877d45d8",
+    "routedBinding": "relai_work:context",
+    "serviceSha256": "5cbd00083fa76f0ea94fa55cfb597cd13409d7e905e6211dbb466eb6c666e1c2",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/tools/legacyWorkContext.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "workContext": 219
+  },
+  "selectedAdapter": "src/mcp/installedWorkContextOwnership.js",
+  "selectedAdapterSha256": "ed5a888da9f2c6055f1c61ce0b4eef22557bd5c2746f9e86639f863efcfcb457",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "taskProbe": 210,
+  "unauthenticatedDenied": 218
+}

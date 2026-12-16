@@ -1,0 +1,55 @@
+{
+  "binding": "relai_ui:start",
+  "candidateCommit": "685361b5028dd2b60a75810c3d5805fb2e459016",
+  "canonicalClosureSha256": "36064d256d0104e8cc44dcecafe6161b77a7438ad370f4c6a167a13fd4187f74",
+  "documentVisits": 1,
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-ui-start",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49908297272/job/153814124632",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      521
+    ],
+    "upgrade": [
+      521
+    ]
+  },
+  "linkedVerificationSha256": "b55ac5bc1c717cba200c0f80d3988afbd3e55069b2f182e537e14eff3461b8bf",
+  "linuxServiceSha256": "5cbd00083fa76f0ea94fa55cfb597cd13409d7e905e6211dbb466eb6c666e1c2",
+  "oneOwnedChromeChild": true,
+  "ownedUiIssuer": 521,
+  "passed": true,
+  "preservedSharedOwner": "Node retains the attributed Playwright session, safe launch primitive and profile custody. Rust selects and validates the requested launch, bounds and returned facts.",
+  "privateTemporaryProfile": true,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "f4a53ffde3b3df79e961d557486d612754e84188fb2c3cdc07ef4c8b877d45d8",
+    "routedBinding": "relai_ui:start",
+    "serviceSha256": "5cbd00083fa76f0ea94fa55cfb597cd13409d7e905e6211dbb466eb6c666e1c2",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/computer/uiStopOwner.js"
+  ],
+  "requestBoundLaunchWitness": true,
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "uiStart": 611
+  },
+  "selectedAdapter": "src/mcp/installedUiStop.js",
+  "selectedBridgeSha256": "549eab15dc1651c48cf421b390d1a90894bd2bc6e5ac84244ab4edbf58fddf95",
+  "stage": 2,
+  "statusCode": 200,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "stopAndReapProbe": 520,
+  "unauthenticatedDenied": 610,
+  "unchangedGuestsOnDenial": true
+}
