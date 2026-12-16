@@ -1509,6 +1509,57 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
             continue  # Never infer a completed spawn from a vanished PID.
 
 
+def action_child_reply_shape(status, response, probe_id):
+    # A tiny closed diagnostic only. The normal HTTP, framing and body
+    # assertions never use this classification as authorization or evidence.
+    if status != 200:
+        return "non-ok-http"
+    if len(response) > 1024 * 1024:
+        return "unclassified"
+    if not response.startswith(b"{"):
+        frames = [row[5:].strip() for row in response.splitlines() if row.startswith(b"data:")]
+        if len(frames) != 1:
+            return "unclassified"
+        response = frames[0]
+    try:
+        reply = json.loads(response)
+    except (ValueError, RecursionError):
+        return "unclassified"
+    if not isinstance(reply, dict) or reply.get("id") != probe_id:
+        return "unclassified"
+    if "error" in reply:
+        return "rpc-error"
+    result = reply.get("result")
+    if isinstance(result, dict):
+        if result.get("isError") is True:
+            return "tool-denied"
+        body = result.get("structuredContent")
+        if result.get("isError") is False and isinstance(body, dict) and body.get("ok") is True:
+            return "tool-success"
+    return "unclassified"
+
+
+def require_action_child_witnesses(observed, expected, probe_id, *, status=None, response=b""):
+    witnesses = list(observed.values())
+    if witnesses == [True] * expected:
+        return
+    # Failure evidence only. Never serialize PIDs, start times, executable
+    # paths, hashes, arguments, or any part of the public reply.
+    if not witnesses:
+        shape = "zero"
+    elif len(witnesses) > expected:
+        shape = "extra" if all(witnesses) else "extra-with-wrong"
+    elif not all(witnesses):
+        shape = "wrong"
+    else:
+        shape = "missing"
+    probe = probe_id if type(probe_id) is int and 1 <= probe_id <= 9999 else "unknown"
+    count = str(len(witnesses)) if len(witnesses) <= 2 else "3+"
+    reply = f", response={action_child_reply_shape(status, response, probe_id)}" if status is not None else ""
+    raise RuntimeError("Did not observe exactly the expected pinned native Read child for the actual request."
+                       f" (probe={probe}, expected={expected}, observed={count}, shape={shape}{reply})")
+
+
 def wait_action_release(node_pid, identity, pin, key, owner_fd, deadline):
     # Only after a real, exactly pinned child was observed. The host releases
     # its launch FD after child close, not at grace. Start forwards its frame
@@ -3295,8 +3346,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             require(not needs_ceiling or budget_seen,
                     f"Missing the installed Search child address-space ceiling for request {request_id}.")
             expected_owners = 2 if request_id in COMPOSE_PROBES else 1
-            require(list(observed.values()) == ([True] * expected_owners if canonical else []),
-                    "Did not observe exactly the expected pinned native Read child for the actual request.")
+            require_action_child_witnesses(observed, expected_owners if canonical else 0, request_id,
+                                           status=status, response=response)
             if diagnostic_units is not None:
                 require(list(diagnostic_units.values()) == ([True] if canonical else [])
                         and not ({pid for pid, _ in diagnostic_units} & {pid for pid, _ in observed}),

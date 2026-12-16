@@ -3730,6 +3730,51 @@ class DebReadDispatch(unittest.TestCase):
                 with self.subTest(key=key), mock.patch.dict(layer, {key: replacement}), self.assertRaises(RuntimeError):
                     check(call, tool, work, pending)
 
+    def test_live_child_witness_failure_is_bounded_and_keeps_exact_identity_count(self):
+        check = SMOKE["require_action_child_witnesses"]
+        private = "fixture-identity-never-report"
+        pinned = {(private, 1): True}
+        check({}, 0, 272)
+        check(pinned, 1, 272)
+        check({**pinned, (private, 2): True}, 2, 272)
+        for observed, expected, count, shape in (
+            ({}, 1, "0", "zero"),
+            ({(private, 1): False}, 1, "1", "wrong"),
+            ({**pinned, (private, 2): True}, 1, "2", "extra"),
+            ({**pinned, (private, 2): False, (private, 3): True}, 1, "3+", "extra-with-wrong"),
+            (pinned, 2, "1", "missing"),
+            (pinned, 0, "1", "extra"),
+        ):
+            with self.subTest(shape=shape), self.assertRaises(RuntimeError) as error:
+                check(observed, expected, 272)
+            self.assertEqual(str(error.exception),
+                             "Did not observe exactly the expected pinned native Read child for the actual request."
+                             f" (probe=272, expected={expected}, observed={count}, shape={shape})")
+
+    def test_child_witness_diagnostic_classifies_only_bounded_reply_shapes(self):
+        check = SMOKE["require_action_child_witnesses"]
+        private = "never-report-this-response"
+        ok = json.dumps({"id": 272, "result": {"isError": False,
+                        "structuredContent": {"ok": True, private: private}}}).encode()
+        denied = json.dumps({"id": 272, "result": {"isError": True, "content": [private]}}).encode()
+        error = json.dumps({"id": 272, "error": {"code": private, "message": private}}).encode()
+        for status, body, label in (
+            (200, ok, "tool-success"),
+            (200, b"event: message\ndata: " + denied + b"\n\n", "tool-denied"),
+            (200, error, "rpc-error"),
+            (500, error, "non-ok-http"),
+            (200, b"data: " + ok + b"\ndata: " + ok + b"\n", "unclassified"),
+            (200, ok.replace(b"272", b"273"), "unclassified"),
+            (200, ok + b" " * (1024 * 1024), "unclassified"),
+        ):
+            with self.subTest(label=label), self.assertRaises(RuntimeError) as diagnostic:
+                check({}, 1, 272, status=status, response=body)
+            self.assertEqual(str(diagnostic.exception),
+                             "Did not observe exactly the expected pinned native Read child for the actual request."
+                             f" (probe=272, expected=1, observed=0, shape=zero, response={label})")
+        with mock.patch.dict(check.__globals__, action_child_reply_shape=mock.Mock(side_effect=AssertionError)):
+            check({(7, 9): True}, 1, 272, status=200, response=ok)
+
     def test_installed_result_requires_its_own_fresh_children(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:result"], [101, 102, 104, 182, 222, 262, 272, 276, 292, 312, 372, 382, 392, 412, 422, 432])
         fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
