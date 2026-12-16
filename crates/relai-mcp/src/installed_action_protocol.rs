@@ -213,6 +213,10 @@ pub trait EffectChannel {
         Err("NATIVE_BROWSER_STATUS_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn browser_close_tab(&mut self, _alias: &str) -> ActionResult {
+        Err("NATIVE_BROWSER_CLOSE_TAB_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn compose(&mut self, _timeout: u64, _has_owner: bool) -> ActionResult {
         Err("NATIVE_COMPOSE_UNAVAILABLE")
     }
@@ -374,6 +378,8 @@ struct HostChannel<'a, R, W> {
     ui_stop: bool,
     #[cfg(target_os = "linux")]
     browser_status: bool,
+    #[cfg(target_os = "linux")]
+    browser_close_tab: bool,
     #[cfg(target_os = "linux")]
     compose: bool,
     #[cfg(target_os = "linux")]
@@ -786,6 +792,13 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("NATIVE_BROWSER_STATUS_UNAVAILABLE");
         }
         browser_status::run(self.input, self.output, self.request_id, alias, action, detail)
+    }
+    #[cfg(target_os = "linux")]
+    fn browser_close_tab(&mut self, alias: &str) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.browser_close_tab) {
+            return Err("NATIVE_BROWSER_CLOSE_TAB_UNAVAILABLE");
+        }
+        browser_close_tab::run(self.input, self.output, self.request_id, alias)
     }
     #[cfg(target_os = "linux")]
     fn compose(&mut self, timeout: u64, has_owner: bool) -> ActionResult {
@@ -1427,6 +1440,10 @@ fn observed_read(
             tool: InstalledTool::Browser, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("tabs") =>
             ("tools/call", "relai_browser:tabs"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Browser, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("close_tab") =>
+            ("tools/call", "relai_browser:close_tab"),
         InstalledRequest::Call { tool: InstalledTool::Compose, .. } =>
             ("tools/call", "relai_compose:default"),
         InstalledRequest::Call {
@@ -1621,6 +1638,8 @@ mod diagnostics;
 #[cfg(target_os = "linux")]
 mod browser_status;
 #[cfg(target_os = "linux")]
+mod browser_close_tab;
+#[cfg(target_os = "linux")]
 mod ui_stop;
 #[cfg(target_os = "linux")]
 mod compose;
@@ -1799,6 +1818,10 @@ fn serve_frame(
     let browser_status = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Browser, arguments, ..
     } if matches!(arguments.get("action").and_then(Value::as_str), Some("status" | "tabs")));
+    #[cfg(target_os = "linux")]
+    let browser_close_tab = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Browser, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("close_tab"));
     #[cfg(target_os = "linux")]
     let compose = matches!(&frame.request, InstalledRequest::Call { tool: InstalledTool::Compose, .. });
     #[cfg(target_os = "linux")]
@@ -1982,6 +2005,8 @@ fn serve_frame(
         ui_stop,
         #[cfg(target_os = "linux")]
         browser_status,
+        #[cfg(target_os = "linux")]
+        browser_close_tab,
         #[cfg(target_os = "linux")]
         compose,
         #[cfg(target_os = "linux")]

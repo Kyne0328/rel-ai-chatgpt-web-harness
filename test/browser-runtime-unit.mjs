@@ -135,6 +135,42 @@ await assert.rejects(() => runtime.listTabs(workspace, {sessionId}, {taskId:'for
 await runtime.closeTab(workspace, { sessionId, tabId: second.tabId, work_id: context.taskId }, context);
 assert.equal((await runtime.listTabs(workspace, { sessionId, work_id: context.taskId }, context)).count, 1);
 
+// One real registry lease may close only its own exact page. A driver
+// refusal retains the same tab; closing the final tab does not stop a session.
+{
+  const owned = createFakeBrowserHarness();
+  const r = createBrowserRuntime({launch:owned.launch,getProfileConfig:() => ({stateDir})});
+  const caller = {taskId:'work_tab_close'};
+  const first = await r.start(workspace,{profile:'ephemeral',url:'http://127.0.0.1:3000/close-first'},caller);
+  const scope = {sessionId:first.sessionId,work_id:caller.taskId};
+  const last = await r.openTab(workspace,{...scope,url:'http://127.0.0.1:3000/close-active'},caller);
+  await assert.rejects(r.closeTab({alias:'other'},{...scope,tabId:last.tabId},caller),
+    {code:'BROWSER_SESSION_WORKSPACE_MISMATCH'});
+  await assert.rejects(r.closeTab(workspace,{...scope,work_id:'work_other'},{taskId:'work_other'}),
+    {code:'BROWSER_SESSION_TASK_MISMATCH'});
+  await r.handoff(workspace,{...scope,tabId:last.tabId,reason:'user_input'},caller);
+  await assert.rejects(r.closeTab(workspace,scope,caller),{code:'BROWSER_USER_CONTROL_ACTIVE'});
+  await r.resume(workspace,scope,caller);
+  assert.equal(owned.state.pageCloseCount,0);
+  owned.state.failNextPageClose = true;
+  await assert.rejects(r.closeTab(workspace,scope,caller), /simulated page close failure/);
+  assert.equal((await r.listTabs(workspace,scope,caller)).count,2);
+  const barrier = Promise.withResolvers();
+  owned.state.pageCloseBarrier = barrier.promise;
+  const pending = r.closeTab(workspace,scope,caller); // implicit active tab
+  await assert.rejects(r.closeTab(workspace,{...scope,tabId:last.tabId},caller),{code:'BROWSER_TAB_CLOSING'});
+  barrier.resolve();
+  assert.deepEqual(await pending,{ok:true,workspace:'repo',action:'close_tab',status:'closed',
+    tabId:last.tabId,sessionId:first.sessionId,activeTabId:first.tabId,profile:'ephemeral',handoff:null});
+  assert.equal(owned.state.pageCloseCount,2);
+  assert.equal(owned.state.drivers[0].pages[0].isClosed,false);
+  assert.equal((await r.closeTab(workspace,scope,caller)).activeTabId,'');
+  assert.equal((await r.listTabs(workspace,scope,caller)).count,0);
+  assert.equal(r.activeSessionCount(),1);
+  await assert.rejects(r.closeTab(workspace,scope,caller),{code:'BROWSER_TAB_NOT_FOUND'});
+  await r.shutdown();
+}
+
 const capacityTabs = [];
 for (let index = 0; index < 7; index += 1) {
   capacityTabs.push(await runtime.openTab(workspace, {
@@ -307,6 +343,24 @@ const refused = await runtime.listTabs({alias:'other'},{...privateArgs,workspace
 assert.equal(refused.structuredContent.errorCode,'BROWSER_SESSION_WORKSPACE_MISMATCH');
 assert(!JSON.stringify(refused).includes(tasklessA.sessionId)
   && !JSON.stringify(refused).includes(privateStart.url) && !JSON.stringify(refused).includes(privateSecondUrl));
+// Compare the same first/last close and stale ID that the installed
+// stdio and compact HTTP probes use against the stock public serializers.
+for (const [tabId,activeTabId] of [[privateSecond.tabId,tasklessA.tabId],[tasklessA.tabId,'']]) {
+  const args = {...privateArgs,action:'close_tab',tabId};
+  const full = toolResult(await runtime.closeTab(workspace,args,{}),false).structuredContent;
+  const compact = browserConnector('close_tab',full,args);
+  assert.equal(full.handoff,null);
+  assert(!Object.hasOwn(compact,'handoff'));
+  for (const reply of [full,compact]) {
+    assert.deepEqual([reply.workspace,reply.action,reply.sessionId,reply.tabId,reply.activeTabId,reply.profile,reply.status],
+      [workspace.alias,'close_tab',tasklessA.sessionId,tabId,activeTabId,'ephemeral','closed']);
+    await validateToolOutput({},'relai_browser',args,reply);
+  }
+}
+await assert.rejects(runtime.closeTab(workspace,{...privateArgs,action:'close_tab',tabId:tasklessA.tabId},{}),
+  {code:'BROWSER_TAB_NOT_FOUND'});
+const reopened = await runtime.openTab(workspace,{...privateArgs,action:'open_tab',url:privateStart.url},{});
+assert(reopened.tabId === reopened.activeTabId && ![tasklessA.tabId,privateSecond.tabId].includes(reopened.tabId));
 const _tasklessB = await runtime.start(workspace, { url: 'http://127.0.0.1:3000/b', profile: 'ephemeral' }, {});
 assert.equal(runtime.activeSessionCount(), 2);
 const shutdown = await runtime.shutdown();
@@ -453,6 +507,9 @@ console.log('Local browser runtime lifecycle, persistent defaults, user handoff,
 function createFakeBrowserHarness() {
   const state = {
     closeCount: 0,
+    pageCloseCount: 0,
+    failNextPageClose: false,
+    pageCloseBarrier: null,
     failNextLaunch: false,
     failNextClose: false,
     failClose: false,
@@ -503,7 +560,16 @@ function createFakeBrowserHarness() {
             return { url, image: { mimeType: 'image/png', data: 'ZmFrZQ==', bytes: 4, width: 800, height: 600 } };
           },
           get isClosed() { return isClosed; },
-          async close() { isClosed = true; closed?.(); },
+          async close() {
+            state.pageCloseCount++;
+            if (state.pageCloseBarrier) await state.pageCloseBarrier;
+            if (state.failNextPageClose) {
+              state.failNextPageClose = false;
+              throw new Error('simulated page close failure');
+            }
+            isClosed = true;
+            closed?.();
+          },
           onClosed(listener) { closed = listener; },
           onCrashed(listener) { crashed = listener; },
           crash() { crashed?.(); }

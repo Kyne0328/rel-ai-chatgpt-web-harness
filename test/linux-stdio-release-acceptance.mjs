@@ -782,11 +782,24 @@ try {
       "export { browserStatus } from '../mcp/installedBrowserStatus.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/tabsOwner.js'),'utf8'),
       "export { browserTabs } from '../mcp/installedBrowserTabs.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/closeTabOwner.js'),'utf8'),
+      "export { browserCloseTab } from '../mcp/installedBrowserCloseTab.js';\n");
     receipt.browserTabs = await checkInstalledBrowserTabs({install,root,helperSha,stage2Artifact,archiveSha});
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/computer/displaysOwner.js'),'utf8'),
       "export { computerDisplays } from '../mcp/installedComputerDisplays.js';\n");
     for (const role of ['stdio','authenticatedHttp']) {
       const owner = receipt.browserTabs[role], proof = owner.computerDisplays;
+      const close = owner.closeTab;
+      assert.equal(close.dispatches.length,2);
+      assert.equal(new Set(close.dispatches.map(frame => frame.correlation)).size,2);
+      for (const frame of close.dispatches) {
+        assert.equal(frame.transport,role === 'stdio' ? 'stdio' : 'streamable-http');
+        assert.equal(frame.routedBinding,'relai_browser:close_tab');
+        assert.equal(frame.usedLegacyFallback,false);
+      }
+      for (const key of ['wrongWorkspaceDenied','canonicalWithheld','withheldTargetAlive','survivorConfirmed','finalCloseAndNoTabDenial'])
+        assert.equal(close[key],true,key);
+      Object.assign(close,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
       assert.equal(proof.dispatches.length,2);
       for (const key of ['direct','batch','unapprovedAppDenied','wrongWorkScopeDenied','canonicalWithheld','localDisplayOnly'])
         assert.equal(proof[key],true,key);

@@ -695,6 +695,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_PLAN_DISPATCH=": ("relai_work:plan", 2),
     b"RELAI_DEB_BROWSER_STATUS_DISPATCH=": ("relai_browser:status", 2),
     b"RELAI_DEB_BROWSER_TABS_DISPATCH=": ("relai_browser:tabs", 1),
+    b"RELAI_DEB_BROWSER_CLOSE_TAB_DISPATCH=": ("relai_browser:close_tab", 1),
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
     b"RELAI_DEB_COMPUTER_DISPLAYS_DISPATCH=": ("relai_computer:displays", 2),
     b"RELAI_DEB_COMPUTER_STOP_DISPATCH=": ("relai_computer:stop", 1),
@@ -868,6 +869,7 @@ ADDITIONAL_ACTION_PROBES = {
     630: "relai_ui:network",
     631: "relai_ui:network",
     640: "relai_browser:tabs",
+    668: "relai_browser:close_tab",
     530: "relai_computer:approve_app",
     660: "relai_computer:displays",
     661: "relai_computer:displays",
@@ -959,6 +961,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (632, 633) and binding == "relai_ui:console")
                 or (number in (630, 631) and binding == "relai_ui:network")
                 or (number == 640 and binding == "relai_browser:tabs")
+                or (number == 668 and binding == "relai_browser:close_tab")
                 or (number == 570 and binding == "relai_ui:snapshot")
                 or (number == 580 and binding == "relai_ui:reload")
                 or (number == 590 and binding == "relai_ui:screenshot")
@@ -1006,7 +1009,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # Each prior issuer is also an independently selected and observed Begin.
     probe_order = {104: (74, -1), 114: (110, -2), 192: (190, -1), 194: (191, -1), 322: (320, -1),
                   241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
-                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 521: (520, -11), 550: (520, -10), 620: (520, -9), 570: (520, -8), 580: (520, -7), 590: (520, -6), 600: (520, -5), 632: (520, -4), 633: (520, -3), 630: (520, -2), 631: (520, -1), 640: (520, 1), 660: (530, 1), 661: (530, 2)}
+                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 521: (520, -11), 550: (520, -10), 620: (520, -9), 570: (520, -8), 580: (520, -7), 590: (520, -6), 600: (520, -5), 632: (520, -4), 633: (520, -3), 630: (520, -2), 631: (520, -1), 640: (520, 1), 668: (520, 3), 660: (530, 1), 661: (530, 2)}
     # The two live writes and their readback must precede the stopped tail.
     remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else probe_order.get(n, (n, 0)))
     scheduled = [n for n in first if n in probes or n in actions] + remaining
@@ -3511,6 +3514,43 @@ def verify_ui_launch_custody(node_pid, service_identity, previous, root, root_pi
         return pid, ident, temporary
 
 
+def require_browser_close_tab_denial(reply, probe):
+    expected = {669: "BROWSER_SESSION_TASK_MISMATCH", 670: "NATIVE_ACTION_UNAVAILABLE"}.get(probe)
+    result = reply.get("result")
+    body = result.get("structuredContent") if isinstance(result, dict) else None
+    require(expected is not None and "error" not in reply and isinstance(body, dict)
+            and result.get("isError") is True and body.get("ok") is False and body.get("errorCode") == expected
+            and all(isinstance(part, dict) and part.get("type") == "text" for part in result.get("content", []))
+            and not any(key in body for key in ("sessionId", "tabId", "activeTabId", "tabs", "status", "url",
+                                                "title", "profile", "handoff", "count", "closeFailed", "ordinal")),
+            "The scoped installed Browser Close Tab refusal was not exact.")
+
+
+def prove_selected_deb_browser_close_tab(call, request, node_pid, owner, other, session, active, survivor):
+    # Run inside the existing headed fixture on two live ephemera. The exact
+    # same active tab must survive both denials to reach the positive close.
+    close = {"sessionId": session, "tabId": active}
+    wrong = call(669, "tools/call", request("close_tab", **close, work_id=other), refusal="browser-close-tab")
+    failures = [wrong]
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        with withheld_deb_owner(node_pid, owner):
+            failures.append(call(670, "tools/call", request("close_tab", **close), refusal="browser-close-tab"))
+    for failure in failures:
+        wire = json.dumps(failure)
+        require(not any(secret in wire for secret in (session, active, survivor)),
+                "Refused Browser Close Tab leaked private browser identity.")
+    positive = call(668, "tools/call", request("close_tab", **close), canonical=True)["structuredContent"]
+    require(positive.get("ok") is True and positive.get("workspace") == PROJECT_ALIAS
+            and positive.get("action") == "close_tab" and positive.get("status") == "closed"
+            and positive.get("sessionId") == session and positive.get("tabId") == active
+            and positive.get("activeTabId") == survivor and positive.get("profile") == "ephemeral"
+            and "handoff" not in positive and active != survivor
+            and not any(key in positive for key in ("closeFailed", "ordinal", "browserCloseTab", "browserCloseTabRequest")),
+            "The installed Browser Close Tab removed the wrong page or lost the surviving active slot.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_BROWSER_CLOSE_TAB_OWNER_LOSS=same-app authenticated denied active-tab-and-survivor", flush=True)
+
+
 def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other):
     """Real browser session on the authenticated installed service; one Tabs receipt."""
     titles = {"/first": "Installed tab one", "/second": "Installed tab two"}
@@ -3577,6 +3617,10 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other):
                 serial = json.dumps(failure)
                 require(not any(secret in serial for secret in (session, base, *titles.values())),
                         "Refused Browser Tabs disclosed fixture browser data.")
+            require(ADDITIONAL_ACTION_PROBES.get(668) == "relai_browser:close_tab",
+                    "Missing installed Browser Close Tab proof slot.")
+            prove_selected_deb_browser_close_tab(call, request, node_pid, owner, other, session,
+                                                 right["tabId"], left["tabId"])
             require(page.visits == ["/first", "/second"], "Browser Tabs unexpectedly navigated any page.")
         finally:
             try:
@@ -3954,7 +3998,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         if ui_proof and ui_start_launch is not None:
             observation["ui_start_launch"] = ui_start_launch
         # These rejected calls must not launch a selected owner.
-        if canonical or not admitted or request_id in (497, 534, 535, 558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611, 628, 629, 636, 637, 638, 639, 663, 664, 665):
+        if canonical or not admitted or refusal == "browser-close-tab" or request_id in (497, 534, 535, 558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611, 628, 629, 636, 637, 638, 639, 663, 664, 665):
             expected_owners = (2 if request_id in COMPOSE_PROBES else 1) if canonical else 0
             # A denied call still admits no witness. The finite Exec / Stop
             # pair retains its stricter rule: only the exact already-pinned
@@ -4022,6 +4066,12 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     and (request_id != 608 or not any(key in body for key in ("route", "routeFacts", "timeoutMs"))),
                     "The installed UI owner did not refuse a foreign or absent session.")
             return denied
+        if refusal == "browser-close-tab":
+            require(label == "relai_browser" and canonical is False
+                    and params.get("arguments", {}).get("action") == "close_tab",
+                    "The Browser Close Tab refusal must address a non-dispatching probe.")
+            require_browser_close_tab_denial(reply, request_id)
+            return reply["result"]
         if refusal is not None:
             # Only the scope already in these exact fixture requests may be
             # echoed inside errorDetails. Never infer authority from the reply.

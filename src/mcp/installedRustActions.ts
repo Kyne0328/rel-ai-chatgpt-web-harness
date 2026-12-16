@@ -372,6 +372,11 @@ function isBrowserTabs(request: InstalledRequest): boolean {
     && request.arguments.action === 'tabs';
 }
 
+function isBrowserCloseTab(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_browser'
+    && request.arguments.action === 'close_tab';
+}
+
 function isCompose(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_compose';
 }
@@ -539,9 +544,10 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
   }
   if (request.tool === 'relai_computer' || request.tool === 'relai_browser') {
     const args = request.arguments;
-    if ((!isComputerStatus(request) && !isComputerDisplays(request) && !isComputerStop(request) && !isComputerApp(request) && !isBrowserStatus(request) && !isBrowserTabs(request)) || value.workspaceAlias !== args.workspace || !value.workspaceAlias
+    if ((!isComputerStatus(request) && !isComputerDisplays(request) && !isComputerStop(request) && !isComputerApp(request) && !isBrowserStatus(request) && !isBrowserTabs(request) && !isBrowserCloseTab(request)) || value.workspaceAlias !== args.workspace || !value.workspaceAlias
       || value.workId !== args.work_id || value.clearRevision !== args.clearRevision || value.workPhase !== 'host') {
-      throw refusal(isBrowserTabs(request) ? 'NATIVE_BROWSER_TABS_UNAVAILABLE'
+      throw refusal(isBrowserCloseTab(request) ? 'NATIVE_BROWSER_CLOSE_TAB_UNAVAILABLE'
+        : isBrowserTabs(request) ? 'NATIVE_BROWSER_TABS_UNAVAILABLE'
         : request.tool === 'relai_browser' ? 'NATIVE_BROWSER_STATUS_UNAVAILABLE' : 'NATIVE_COMPUTER_STATUS_UNAVAILABLE');
     }
     return value as unknown as ReadyScope;
@@ -583,7 +589,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_ui:network' | 'relai_ui:console' | 'relai_ui:start' | 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:start' | 'relai_process:stop' | 'relai_publish:commit' | 'relai_publish:push' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:restore' | 'relai_edit:default' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_compose:default' | 'relai_computer:status' | 'relai_computer:displays' | 'relai_computer:stop' | 'relai_computer:approve_app' | 'relai_computer:revoke_app' | 'relai_ui:stop' | 'relai_ui:viewport' | 'relai_ui:interact' | 'relai_ui:navigate' | 'relai_ui:screenshot' | 'relai_ui:snapshot' | 'relai_ui:reload' | 'relai_browser:status' | 'relai_browser:tabs' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_ui:network' | 'relai_ui:console' | 'relai_ui:start' | 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:start' | 'relai_process:stop' | 'relai_publish:commit' | 'relai_publish:push' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:restore' | 'relai_edit:default' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_compose:default' | 'relai_computer:status' | 'relai_computer:displays' | 'relai_computer:stop' | 'relai_computer:approve_app' | 'relai_computer:revoke_app' | 'relai_ui:stop' | 'relai_ui:viewport' | 'relai_ui:interact' | 'relai_ui:navigate' | 'relai_ui:screenshot' | 'relai_ui:snapshot' | 'relai_ui:reload' | 'relai_browser:status' | 'relai_browser:tabs' | 'relai_browser:close_tab' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -610,6 +616,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isUiViewport(request) ? 'relai_ui:viewport'
     : isUiStop(request) ? 'relai_ui:stop'
     : isBrowserTabs(request) ? 'relai_browser:tabs'
+    : isBrowserCloseTab(request) ? 'relai_browser:close_tab'
     : isBrowserStatus(request) ? 'relai_browser:status'
     : isCompose(request) ? 'relai_compose:default'
     : isComputerStatus(request) ? 'relai_computer:status'
@@ -656,7 +663,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isCheckpoint(request) ? 'relai_changes:checkpoint'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !processStart && !processStop && !diagnostics && !checks && !httpProbe && !isCompose(request) && !isUiNetwork(request) && !isUiConsole(request) && !isUiStop(request) && !isUiViewport(request) && !isUiSnapshot(request) && !isUiScreenshot(request) && !isUiInteract(request) && !isUiNavigate(request) && !isUiReload(request) && !isUiStart(request) && !isComputerStatus(request) && !isComputerDisplays(request) && !isComputerStop(request) && !isComputerApp(request) && !isBrowserStatus(request) && !isBrowserTabs(request) && !isIndexedObservation(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isGoalStop(request) && !isGoalResume(request) && !isGoalUpdate(request) && !isResult(request) && !isWorkStatus(request) && !isWorkBegin(request) && !isWorkPlan(request) && !isWorkFinish(request) && !isWorkStop(request) && !isWorkCancel(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
+  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !processStart && !processStop && !diagnostics && !checks && !httpProbe && !isCompose(request) && !isUiNetwork(request) && !isUiConsole(request) && !isUiStop(request) && !isUiViewport(request) && !isUiSnapshot(request) && !isUiScreenshot(request) && !isUiInteract(request) && !isUiNavigate(request) && !isUiReload(request) && !isUiStart(request) && !isComputerStatus(request) && !isComputerDisplays(request) && !isComputerStop(request) && !isComputerApp(request) && !isBrowserStatus(request) && !isBrowserTabs(request) && !isBrowserCloseTab(request) && !isIndexedObservation(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isGoalStop(request) && !isGoalResume(request) && !isGoalUpdate(request) && !isResult(request) && !isWorkStatus(request) && !isWorkBegin(request) && !isWorkPlan(request) && !isWorkFinish(request) && !isWorkStop(request) && !isWorkCancel(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -1303,6 +1310,19 @@ function invokeInstalledBrowserObservation(
     undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,host);
 }
 
+export function invokeInstalledBrowserCloseTab(
+  config: Record<string, unknown>, args: Record<string, unknown>,
+  context: Context & {taskId?: string; authorizedWorkspaces?: string[]}, host: ObservationTurn
+) {
+  if (INSTALLED_READ_OWNER === 'unselected' || args.action !== 'close_tab'
+    || typeof args.workspace !== 'string' || !context.authorizedWorkspaces?.includes(args.workspace)
+    || (String(context.taskId || '').trim() || null) !== args.work_id) throw refusal('AUTHORIZATION_DENIED');
+  assertAuthorizedToolCall({principal:context.principal,operationName:OP.BROWSER,workspace:args.workspace});
+  return invokeInstalledAction(config,{method:'tools/call',tool:'relai_browser',arguments:args},
+    context,process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1',
+    undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,host);
+}
+
 // Inspect remains behind the existing optional Work admission,
 // first-bind, inline settlement, cancellation and read-only queue.
 // Semantic Search is admitted by the ordinary Work queue, like Related.
@@ -1720,16 +1740,18 @@ async function invokeInstalledAction(
   const uiScreenshot = isUiScreenshot(request), uiInteract = isUiInteract(request), uiNavigate = isUiNavigate(request), uiStart = isUiStart(request);
   if (Boolean(automationStatus?.deferStartDispatch) !== uiStart
     || Boolean(automationStatus?.checkInteraction) !== uiInteract) throw refusal();
+  const browserCloseTab = isBrowserCloseTab(request);
   const browserTabs = isBrowserTabs(request);
   const browserStatus = isBrowserStatus(request) || browserTabs;
   const computerDisplays = isComputerDisplays(request);
   const computerStop = isComputerStop(request);
   const computerApp = isComputerApp(request);
   const statusFailure = uiNetwork ? 'NATIVE_UI_NETWORK_UNAVAILABLE' : uiConsole ? 'NATIVE_UI_CONSOLE_UNAVAILABLE' : uiStart ? 'NATIVE_UI_START_UNAVAILABLE' : uiInteract ? 'NATIVE_UI_INTERACT_UNAVAILABLE' : uiNavigate ? 'NATIVE_UI_NAVIGATE_UNAVAILABLE' : uiScreenshot ? 'NATIVE_UI_SCREENSHOT_UNAVAILABLE' : uiReload ? 'NATIVE_UI_RELOAD_UNAVAILABLE' : uiSnapshot ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : uiViewport ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : uiStop ? 'NATIVE_UI_STOP_UNAVAILABLE' : browserTabs ? 'NATIVE_BROWSER_TABS_UNAVAILABLE' : browserStatus ? 'NATIVE_BROWSER_STATUS_UNAVAILABLE'
+    : browserCloseTab ? 'NATIVE_BROWSER_CLOSE_TAB_UNAVAILABLE'
     : computerDisplays ? 'NATIVE_COMPUTER_DISPLAYS_UNAVAILABLE'
       : computerStop ? 'NATIVE_COMPUTER_STOP_UNAVAILABLE'
       : computerApp ? 'NATIVE_COMPUTER_APP_UNAVAILABLE' : 'NATIVE_COMPUTER_STATUS_UNAVAILABLE';
-  if (Boolean(automationStatus) !== (isComputerStatus(request) || computerDisplays || computerStop || computerApp || browserStatus || uiNetwork || uiConsole || uiStop || uiViewport || uiSnapshot || uiScreenshot || uiReload || uiInteract || uiNavigate || uiStart)
+  if (Boolean(automationStatus) !== (isComputerStatus(request) || computerDisplays || computerStop || computerApp || browserStatus || browserCloseTab || uiNetwork || uiConsole || uiStop || uiViewport || uiSnapshot || uiScreenshot || uiReload || uiInteract || uiNavigate || uiStart)
     || (request.method === 'tools/call' && (request.tool === 'relai_computer' || request.tool === 'relai_browser' || request.tool === 'relai_ui')
       && !automationStatus)) throw refusal();
   if (Boolean(readiness) !== isIndexedObservation(request)
@@ -2191,10 +2213,10 @@ async function invokeInstalledAction(
           }).catch(() => fail(refusal('NATIVE_COMPOSE_UNAVAILABLE')));
           return;
         }
-        if (Object.hasOwn(value,'uiNetworkRequest') || Object.hasOwn(value,'uiConsoleRequest') || Object.hasOwn(value,'uiStartRequest') || Object.hasOwn(value,'uiInteractRequest') || Object.hasOwn(value,'uiNavigateRequest') || Object.hasOwn(value,'uiScreenshotRequest') || Object.hasOwn(value,'uiReloadRequest') || Object.hasOwn(value,'uiSnapshotRequest') || Object.hasOwn(value,'uiViewportRequest') || Object.hasOwn(value,'uiStopRequest') || Object.hasOwn(value,'browserStatusRequest') || Object.hasOwn(value,'computerStatusRequest')
+        if (Object.hasOwn(value,'uiNetworkRequest') || Object.hasOwn(value,'uiConsoleRequest') || Object.hasOwn(value,'uiStartRequest') || Object.hasOwn(value,'uiInteractRequest') || Object.hasOwn(value,'uiNavigateRequest') || Object.hasOwn(value,'uiScreenshotRequest') || Object.hasOwn(value,'uiReloadRequest') || Object.hasOwn(value,'uiSnapshotRequest') || Object.hasOwn(value,'uiViewportRequest') || Object.hasOwn(value,'uiStopRequest') || Object.hasOwn(value,'browserStatusRequest') || Object.hasOwn(value,'browserCloseTabRequest') || Object.hasOwn(value,'computerStatusRequest')
           || Object.hasOwn(value,'computerDisplaysRequest') || Object.hasOwn(value,'computerStopRequest') || Object.hasOwn(value,'computerAppRequest')) {
           const observationRequest = uiNetwork ? value.uiNetworkRequest : uiConsole ? value.uiConsoleRequest : uiStart ? value.uiStartRequest : uiInteract ? value.uiInteractRequest : uiNavigate ? value.uiNavigateRequest : uiScreenshot ? value.uiScreenshotRequest : uiReload ? value.uiReloadRequest : uiSnapshot ? value.uiSnapshotRequest : uiViewport ? value.uiViewportRequest : uiStop ? value.uiStopRequest : browserStatus ? value.browserStatusRequest
-            : computerDisplays ? value.computerDisplaysRequest
+            : browserCloseTab ? value.browserCloseTabRequest : computerDisplays ? value.computerDisplaysRequest
               : computerStop ? value.computerStopRequest : computerApp ? value.computerAppRequest : value.computerStatusRequest;
           if (!automationStatus || !running || witnessed.receipt || sizeOfFrame > 1024
             || Object.keys(value).length !== 3 || !object(observationRequest)) throw refusal();
@@ -2218,8 +2240,8 @@ async function invokeInstalledAction(
               watchDiagnostics(Math.min(60_000,remaining));
             } else checkOpen();
             const message = JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,
-              [uiNetwork ? 'uiNetwork' : uiConsole ? 'uiConsole' : uiStart ? 'uiStart' : uiInteract ? 'uiInteract' : uiNavigate ? 'uiNavigate' : uiScreenshot ? 'uiScreenshot' : uiReload ? 'uiReload' : uiSnapshot ? 'uiSnapshot' : uiViewport ? 'uiViewport' : uiStop ? 'uiStop' : browserStatus ? 'browserStatus' : computerStop ? 'computerStop' : computerApp ? 'computerApp' : computerDisplays ? 'computerDisplays' : 'computerStatus']:observation}) + '\n';
-            if (Buffer.byteLength(message) > (uiNetwork || uiConsole || browserStatus || uiStop || uiViewport || uiSnapshot || uiScreenshot || uiReload || uiInteract || uiNavigate || uiStart ? 4096 : computerStop || computerApp ? 1024 : computerDisplays ? 6 * 1024 * 1024 + 1024 : 1024 * 1024)) throw refusal(statusFailure);
+              [uiNetwork ? 'uiNetwork' : uiConsole ? 'uiConsole' : uiStart ? 'uiStart' : uiInteract ? 'uiInteract' : uiNavigate ? 'uiNavigate' : uiScreenshot ? 'uiScreenshot' : uiReload ? 'uiReload' : uiSnapshot ? 'uiSnapshot' : uiViewport ? 'uiViewport' : uiStop ? 'uiStop' : browserStatus ? 'browserStatus' : browserCloseTab ? 'browserCloseTab' : computerStop ? 'computerStop' : computerApp ? 'computerApp' : computerDisplays ? 'computerDisplays' : 'computerStatus']:observation}) + '\n';
+            if (Buffer.byteLength(message) > (uiNetwork || uiConsole || browserStatus || uiStop || uiViewport || uiSnapshot || uiScreenshot || uiReload || uiInteract || uiNavigate || uiStart ? 4096 : browserCloseTab || computerStop || computerApp ? 1024 : computerDisplays ? 6 * 1024 * 1024 + 1024 : 1024 * 1024)) throw refusal(statusFailure);
             writingHints = false;
             child.stdin.write(message);
           }).catch(() => fail(refusal(statusFailure)));
@@ -2644,7 +2666,7 @@ async function invokeInstalledAction(
             fail(Object.assign(new Error(String(final.value.error)), {code:final.value.errorCode,retryable:false}));
             return;
           }
-          if ((uiNetwork || uiConsole || uiStop || uiViewport || uiSnapshot || uiScreenshot || uiReload || uiInteract || uiNavigate || uiStart || computerDisplays || computerStop || computerApp) && traceDispatch && Boolean(witnessed.receipt) !== (final.value.ok === true)) {
+          if ((uiNetwork || uiConsole || uiStop || uiViewport || uiSnapshot || uiScreenshot || uiReload || uiInteract || uiNavigate || uiStart || browserCloseTab || computerDisplays || computerStop || computerApp) && traceDispatch && Boolean(witnessed.receipt) !== (final.value.ok === true)) {
             fail(refusal(statusFailure)); return;
           }
           if (rosterSource) {

@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkBegin, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedBrowserCloseTabOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkBeginOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1168,6 +1168,57 @@ async function checkInstalledDrains() {
       for (const tab of tabs) assert(!serialized.includes(tab.tabId) && !serialized.includes(tab.url)
         && !serialized.includes(tab.title));
     }
+  }
+
+  // Rust must issue exactly one closed-tab intent and confirm the matching result.
+  const {browserCloseTab} = await import(staged('browser/closeTabOwner.js'));
+  const privateTab = {sessionId:'private-browser',tabId:'private-tab',activeTabId:'survivor',profile:'ephemeral',handoff:null};
+  for (const phase of ['early','wrong-scope','foreign-key','duplicate','lost','failure','closed']) {
+    const owner = once(calls,'owner');
+    const fault = new Error('owned page rejected its close');
+    let count = 0;
+    const result = browserCloseTab(project,config,{action:'close_tab',...privateTab},context,{
+      check() {}, checkSession() {},
+      async close() {
+        count++;
+        if (phase === 'failure') throw fault;
+      },
+      facts() { return privateTab; }
+    }).catch(error => error);
+    const [{child}] = await owner;
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.deepEqual(request,{method:'tools/call',tool:'relai_browser',arguments:{
+      action:'close_tab',workspace:project.alias,work_id:null,clearRevision:null}});
+    const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    const next = async () => {
+      if (!child.stdin.readableLength) await once(child.stdin,'readable');
+      return JSON.parse(child.stdin.read().toString());
+    };
+    emit({ready:{workspaceAlias:phase === 'wrong-scope' ? 'other' : project.alias,workPhase:'host',
+      workId:null,clearRevision:null}});
+    if (phase !== 'wrong-scope') {
+      assert.equal((await next()).runAdmitted,true);
+      if (phase !== 'early') emit({running:true});
+      emit({browserCloseTabRequest:phase === 'foreign-key' ? {ordinal:0,tabId:privateTab.tabId} : {ordinal:0}});
+    }
+    const touched = !['early','wrong-scope','foreign-key'].includes(phase);
+    const terminal = phase === 'closed' || phase === 'failure';
+    const successfulBody = {ok:true,workspace:project.alias,action:'close_tab',status:'closed'};
+    if (touched) {
+      assert.deepEqual(await next(),{version,requestId,browserCloseTab:{ordinal:0,closed:phase !== 'failure'}});
+      if (phase === 'duplicate') emit({browserCloseTabRequest:{ordinal:0}});
+      if (terminal) emit({ok:true,value:phase === 'failure'
+        ? {ok:false,workspace:project.alias,action:'close_tab',closeFailed:true}
+        : successfulBody});
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    child.emit('close',terminal ? 0 : 1);
+    const reply = await result;
+    assert.equal(count,Number(touched));
+    if (phase === 'closed') assert.deepEqual(reply,{...successfulBody,...privateTab});
+    else if (phase === 'failure') assert.equal(reply,fault);
+    else if (touched) assert.deepEqual([reply.code,reply.retryable],['BROWSER_CLOSE_TAB_OUTCOME_UNKNOWN',false]);
+    else assert(reply instanceof Error, phase);
   }
 
   // A public readiness observation may reach only its fixed indexed-query
@@ -2780,6 +2831,21 @@ try {
   assert.throws(() => verifyPackedReadSidecar(archive('browser-tabs-restored'),withTabs),/Browser tabs|oversized/);
   fs.writeFileSync(path.join(stage,browserTabsFile),registeredTabs);
 
+  const closeTabFile = 'src/browser/closeTabOwner.js';
+  const oldCloseTab = fs.readFileSync(path.join(stage,closeTabFile));
+  assert.throws(() => stagePackagedBrowserCloseTabOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,closeTabFile)),oldCloseTab);
+  const installedBrowserCloseTabOwnership = stagePackagedBrowserCloseTabOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withCloseTab = {...withTabs,installedBrowserCloseTabOwnership};
+  const registeredCloseTab = fs.readFileSync(path.join(stage,closeTabFile));
+  assert.equal(registeredCloseTab.toString(),"export { browserCloseTab } from '../mcp/installedBrowserCloseTab.js';\n");
+  archivedFiles.push(closeTabFile);
+  verifyPackedReadSidecar(archive('browser-close-tab'),withCloseTab);
+  fs.writeFileSync(path.join(stage,closeTabFile),oldCloseTab);
+  assert.throws(() => verifyPackedReadSidecar(archive('browser-close-tab-restored'),withCloseTab),/Browser Close Tab|oversized/);
+  fs.writeFileSync(path.join(stage,closeTabFile),registeredCloseTab);
+
   const uiStopFile = 'src/computer/uiStopOwner.js';
   const oldUiStop = fs.readFileSync(path.join(stage,uiStopFile));
   assert.throws(() => stagePackagedUiStopOwnership({stagingRoot:stage,
@@ -2790,7 +2856,7 @@ try {
     nativeAction:receipts.nativeAction}),/unexpected staged UI Stop owner/);
   fs.writeFileSync(path.join(stage,uiStopFile),oldUiStop);
   const installedUiStopOwnership = stagePackagedUiStopOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withUiStop = {...withTabs,installedUiStopOwnership};
+  const withUiStop = {...withCloseTab,installedUiStopOwnership};
   const registeredUiStop = fs.readFileSync(path.join(stage,uiStopFile));
   assert.equal(registeredUiStop.toString(),"export { uiConsole, uiInteract, uiNavigate, uiNetwork, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n");
   archivedFiles.push(uiStopFile);

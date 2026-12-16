@@ -102,12 +102,13 @@ async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, p
     assert(reply?.isError === false && reply.structuredContent?.ok === true, 'Installed Browser fixture call failed.');
     return reply.structuredContent;
   };
-  const reject = (reply, code) => {
+  const reject = (reply, code, tabId) => {
     const body = reply?.structuredContent;
     assert(reply?.isError === true && body?.ok === false && body.errorCode === code,
       'Installed Browser Tabs did not refuse the scoped request.');
-    assert(!['tabs','tabId','activeTabId','sessionId','title','url','count'].some(key => Object.hasOwn(body,key))
-      && !JSON.stringify(reply).includes(sessionId) && !JSON.stringify(reply).includes(route['/first'])
+    assert(!['tabs','tabId','activeTabId','sessionId','title','url','count','status','closeFailed','ordinal']
+      .some(key => Object.hasOwn(body,key))
+      && (!tabId || !JSON.stringify(reply).includes(tabId)) && !JSON.stringify(reply).includes(sessionId) && !JSON.stringify(reply).includes(route['/first'])
       && !JSON.stringify(reply).includes(route['/second']), 'A refused Tabs call disclosed the browser inventory.');
   };
   const marks = () => [peer.launches.length,peer.stage2Frames.length];
@@ -142,18 +143,67 @@ async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, p
     reject(await call('tabs',{workspace:wrongWorkspace,sessionId}), 'BROWSER_SESSION_WORKSPACE_MISMATCH');
     assert.deepEqual(peer.launches.slice(wrong[0]),[true],'Wrong-workspace Tabs used an unexpected owner.');
     assert.equal(peer.stage2Frames.length,wrong[1],'Wrong-workspace Tabs emitted a successful dispatch.');
+    const wrongClose = marks();
+    reject(await call('close_tab',{workspace:wrongWorkspace,sessionId,tabId:right.tabId}),
+      'BROWSER_SESSION_WORKSPACE_MISMATCH',right.tabId);
+    assert.deepEqual(marks(),wrongClose,'Foreign Close Tab launched an owner or closed a page.');
+
+    const closeDispatches = [];
+    const close = async (tabId, survivor) => {
+      const [start, receipt] = marks();
+      const closed = clean(await call('close_tab',{sessionId,tabId}));
+      assert.deepEqual([closed.workspace,closed.action,closed.sessionId,closed.tabId,closed.status,
+        closed.activeTabId,closed.profile],[workspace,'close_tab',sessionId,tabId,'closed',survivor,'ephemeral']);
+      assert(compact ? !Object.hasOwn(closed,'handoff') : closed.handoff === null,
+        'Close Tab changed the stock transport shape.');
+      closeDispatches.push(...await waitForInstalledStage2Dispatch(peer.stage2Frames,receipt,{
+        transport,routedBinding:'relai_browser:close_tab',label:'public Browser Close Tab',
+        correlations:peer.stage2Correlations}));
+      assert.deepEqual(peer.launches.slice(start),[true]);
+    };
+    // The denied target is still live. Closing it leaves its actual sibling
+    // inspectable, but the exact closed tab is gone.
+    await close(right.tabId,left.tabId);
+    const remaining = clean(await call('snapshot',{sessionId,tabId:left.tabId,detail:'semantic'}));
+    assert(remaining.sessionId === sessionId && remaining.tabId === left.tabId && remaining.url === base + '/first',
+      'The other same-session page must survive Close Tab.');
+    const gone = await call('snapshot',{sessionId,tabId:right.tabId,detail:'semantic'});
+    assert(gone?.isError === true && gone.structuredContent?.errorCode === 'BROWSER_TAB_NOT_FOUND',
+      'The exact closed tab remained available.');
+    // Stock permits closing the final live tab, but there is no tab to
+    // close a second time. This error is distinct from missing authority.
+    await close(left.tabId,'');
+    const noTab = marks();
+    // The public schema requires tabId. A stale-ID error may repeat the
+    // caller's own ID in its message, never the session or another tab.
+    reject(await call('close_tab',{sessionId,tabId:left.tabId}),'BROWSER_TAB_NOT_FOUND',right.tabId);
+    assert.deepEqual(marks(),noTab,'An empty session dispatched a close or disclosed a tab.');
+    // Mask only at the end: renaming the executable changes its pinned
+    // ctime even after restoration. Use an actual live target, not a stale ID.
+    const protectedPage = clean(await call('open_tab',{sessionId,url:base + '/first'}));
+    assert(protectedPage.sessionId === sessionId && protectedPage.tabId === protectedPage.activeTabId
+      && /^tab_[A-Za-z0-9_-]{20,160}$/.test(protectedPage.tabId)
+      && ![left.tabId,right.tabId].includes(protectedPage.tabId),
+    'The owner-loss proof requires a new attributable active tab.');
     const before = marks(), pin = fs.lstatSync(canonical,{bigint:true});
     const withheld = canonical + '.tabs-withheld';
     assert(!fs.existsSync(withheld));
     fs.renameSync(canonical,withheld);
     try {
       reject(await call('tabs',{sessionId}), 'NATIVE_ACTION_UNAVAILABLE');
-      assert.deepEqual(marks(),before, 'Withheld Browser Tabs launched an owner or emitted success.');
+      reject(await call('close_tab',{sessionId,tabId:protectedPage.tabId}), 'NATIVE_ACTION_UNAVAILABLE',protectedPage.tabId);
+      assert.deepEqual(marks(),before, 'Withheld Browser Tabs or Close Tab launched an owner or emitted success.');
     } finally { fs.renameSync(withheld,canonical); }
     const restored = fs.lstatSync(canonical,{bigint:true});
     assert(restored.dev === pin.dev && restored.ino === pin.ino,'The pinned Browser Tabs owner was not restored.');
-    assert.deepEqual(visits,['/first','/second'],'Tabs observed or denied a live session without navigation.');
-    return {dispatches,twoOwnedTabs:true,wrongWorkspaceDenied:true,canonicalWithheld:true,closed:true};
+
+    const live = clean(await call('snapshot',{sessionId,tabId:protectedPage.tabId,detail:'semantic'}));
+    assert(live.sessionId === sessionId && live.tabId === protectedPage.tabId && live.url === base + '/first',
+      'The withheld owner must not close its target through another path.');
+    assert.deepEqual(visits,['/first','/second','/first'],'Browser Tabs or Close Tab unexpectedly navigated a page.');
+    return {dispatches,twoOwnedTabs:true,wrongWorkspaceDenied:true,canonicalWithheld:true,closed:true,
+      closeTab:{dispatches:closeDispatches,wrongWorkspaceDenied:true,canonicalWithheld:true,withheldTargetAlive:true,
+        survivorConfirmed:true,finalCloseAndNoTabDenial:true}};
   } finally {
     try {
       if (sessionId) {

@@ -1,6 +1,7 @@
 import * as crypto from 'node:crypto';
 import { browserStatus } from './statusOwner.js';
 import { browserTabs } from './tabsOwner.js';
+import { browserCloseTab } from './closeTabOwner.js';
 import { throwIfAborted, withAbort, withAbortResource } from '../abortablePromise.ts';
 import { readConfig } from '../config.js';
 import { browserProfilePrincipalFingerprint } from '../mcp/principal.ts';
@@ -30,7 +31,7 @@ const MAX_ACTIVE_BROWSER_TABS_PER_SESSION = 8;
 const BROWSER_SESSION_ID = /^browser_[A-Za-z0-9_-]{20,160}$/;
 const BROWSER_TAB_ID = /^tab_[A-Za-z0-9_-]{20,160}$/;
 
-type BrowserContext = AutomationContext & Readonly<Record<string, unknown>>;
+type BrowserContext = AutomationContext & Readonly<Record<string, unknown> & { signal?: AbortSignal }>;
 type BrowserArgs = Readonly<Record<string, unknown> & StructuredInteractionArgs & {
   work_id?: unknown;
   sessionId?: unknown;
@@ -81,7 +82,7 @@ interface BrowserRuntime {
   start(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
   listTabs(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
   openTab(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
-  closeTab(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext): Promise<Record<string, unknown>>;
+  closeTab(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
   navigate(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
   snapshot(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
   interact(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
@@ -105,6 +106,7 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
   const pendingStarts = new Set<{ attribution: AutomationAttribution; profileKey: string; cancelled: boolean; done: Promise<void> }>();
   const pendingProfiles = new Set<string>();
   const closingSessions = new Map<string, Promise<void>>();
+  const closingTabs = new Set<BrowserTabRecord>();
   const taskCleanups = new Map<string, Promise<{ stopped: number }>>();
   let shutdownPromise: Promise<{ stopped: number }> | null = null;
 
@@ -347,15 +349,48 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
   async function closeTab(
     workspace: AutomationWorkspace,
     args: BrowserArgs = {},
-    context: BrowserContext = {}
+    context: BrowserContext = {},
+    config?: unknown
   ): Promise<Record<string, unknown>> {
+    throwIfAborted(context.signal, browserCancellationError);
     const record = requireSession(workspace, args, context);
     assertAiControl(record, 'close a tab');
     const tab = requireTab(record, args.tabId);
-    await tab.page.close();
-    record.tabs.delete(tab.tabId);
-    if (record.activeTabId === tab.tabId) record.activeTabId = firstTabId(record);
-    return sessionResult(record, 'close_tab', { tabId: tab.tabId, status: 'closed', activeTabId: record.activeTabId });
+    if (closingTabs.has(tab)) throw taskError('BROWSER_TAB_CLOSING', 'Wait for the owned tab to close.');
+    const attribution = record.attribution;
+    const checkSession = () => {
+      throwIfAborted(context.signal, browserCancellationError);
+      if (requireSession(workspace, args, context) !== record || record.attribution !== attribution) {
+        throw taskError('BROWSER_SESSION_NOT_FOUND', 'The owned browser session changed.');
+      }
+      assertAiControl(record, 'close a tab');
+    };
+    const check = () => {
+      checkSession();
+      if (requireTab(record, args.tabId) !== tab) {
+        throw taskError('BROWSER_TAB_NOT_FOUND', 'The owned tab selection changed.');
+      }
+    };
+    closingTabs.add(tab);
+    try {
+      return await browserCloseTab(workspace, config, args, context, Object.freeze({
+        check,
+        checkSession,
+        async close() {
+          check();
+          await tab.page.close();
+          forgetTab(record, tab);
+        },
+        facts() {
+          checkSession();
+          if (record.tabs.has(tab.tabId)) throw taskError('BROWSER_TAB_CLOSING', 'The owned tab has not closed.');
+          return { sessionId: record.sessionId, tabId: tab.tabId, activeTabId: record.activeTabId,
+            profile: record.profileMode, handoff: record.handoff };
+        }
+      }));
+    } finally {
+      closingTabs.delete(tab);
+    }
   }
 
   async function navigate(
@@ -576,10 +611,7 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
     };
     record.tabs.set(tab.tabId, tab);
     if (active || !record.activeTabId) record.activeTabId = tab.tabId;
-    const remove = () => {
-      record.tabs.delete(tab.tabId);
-      if (record.activeTabId === tab.tabId) record.activeTabId = firstTabId(record);
-    };
+    const remove = () => forgetTab(record, tab);
     page.onClosed(remove);
     page.onCrashed(remove);
     return tab;
@@ -742,6 +774,13 @@ function assertBrowserTabId(value: unknown): string {
   const tabId = String(value || '').trim();
   if (!BROWSER_TAB_ID.test(tabId)) throw new Error('Invalid browser tabId.');
   return tabId;
+}
+
+// The same registry operation handles page events and completed driver closes.
+function forgetTab(record: BrowserSessionRecord, tab: BrowserTabRecord): void {
+  if (record.tabs.get(tab.tabId) !== tab) return;
+  record.tabs.delete(tab.tabId);
+  if (record.activeTabId === tab.tabId) record.activeTabId = firstTabId(record);
 }
 
 function firstTabId(record: BrowserSessionRecord): string {

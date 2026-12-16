@@ -146,6 +146,52 @@ class BrowserTabsInstalledFixture(unittest.TestCase):
                 check(reply(errorCode="WRONG"), kind)
 
 
+class BrowserCloseTabInstalledFixture(unittest.TestCase):
+    def test_close_tab_denials_reject_wrong_codes_and_private_inventory(self):
+        check = SMOKE["require_browser_close_tab_denial"]
+        for probe, code in ((669, "BROWSER_SESSION_TASK_MISMATCH"), (670, "NATIVE_ACTION_UNAVAILABLE")):
+            def reply(**extra):
+                return {"result": {"isError": True, "structuredContent": {
+                    "ok": False, "errorCode": code, **extra}, "content": [{"type": "text"}]}}
+            check(reply(), probe)
+            for field in ("sessionId", "tabId", "activeTabId", "status", "tabs", "url", "count", "closeFailed", "ordinal"):
+                with self.assertRaisesRegex(RuntimeError, "refusal was not exact"):
+                    check(reply(**{field: "withheld-fixture-data"}), probe)
+            for invalid, wrong_probe in ((reply(errorCode="WRONG"), probe), (reply(), 668)):
+                with self.assertRaisesRegex(RuntimeError, "refusal was not exact"):
+                    check(invalid, wrong_probe)
+
+    def test_close_tab_schedules_only_one_success_for_same_denied_active_slot(self):
+        from contextlib import nullcontext
+
+        dispatch = SMOKE["prove_selected_deb_browser_close_tab"]
+        seen, workspace = [], SMOKE["PROJECT_ALIAS"]
+        session, active, survivor = "browser-private-fixture", "tab-private-right", "tab-private-left"
+
+        def request(action, **args):
+            return {"name": "relai_browser", "arguments": {
+                "workspace": workspace, "work_id": "work-owner", "action": action, **args}}
+
+        def call(probe, method, params, **kw):
+            seen.append((probe, method, params, kw))
+            if probe != 668:
+                return {"structuredContent": {"ok": False, "errorCode": "inert negative"}}
+            return {"structuredContent": {"ok": True, "workspace": workspace, "action": "close_tab",
+                "status": "closed", "sessionId": session, "tabId": active, "activeTabId": survivor,
+                "profile": "ephemeral"}}
+
+        with mock.patch.dict(dispatch.__globals__, WITHHELD_OBSERVER_ORIGIN=object(),
+                             withheld_deb_owner=lambda *_: nullcontext()), mock.patch("builtins.print"):
+            dispatch(call, request, 10, object(), "work-other", session, active, survivor)
+        self.assertEqual(seen, [
+            (669, "tools/call", request("close_tab", sessionId=session, tabId=active, work_id="work-other"),
+             {"refusal": "browser-close-tab"}),
+            (670, "tools/call", request("close_tab", sessionId=session, tabId=active),
+             {"refusal": "browser-close-tab"}),
+            (668, "tools/call", request("close_tab", sessionId=session, tabId=active), {"canonical": True}),
+        ])
+
+
 class DebOpenboxReadiness(unittest.TestCase):
     def setUp(self):
         self.now = 0
@@ -1301,6 +1347,18 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def test_browser_close_tab_replaces_only_its_public_registration(self):
+        relative, file, data = self.seed_automation_status("browser", "closeTabOwner.js")
+        modules = PACKAGE["browser_close_tab_release_modules"]()
+        self.assertEqual(set(modules), {relative})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_browser_close_tab_payload"]
+        verify(self.stage)
+        self.assertEqual(file.read_bytes(), b"export { browserCloseTab } from '../mcp/installedBrowserCloseTab.js';\n")
+        file.write_bytes(data)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def test_computer_status_replaces_only_the_public_registration(self):
         relative, file, data = self.seed_automation_status("computer")
         modules = PACKAGE["computer_status_release_modules"]()
@@ -1602,6 +1660,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_automation_status("browser")
         self.seed_automation_status("browser", "tabsOwner.js")
         self.seed_automation_status("computer", "uiStopOwner.js")
+        self.seed_automation_status("browser", "closeTabOwner.js")
         self.seed_snapshot()
         self.seed_process_actions()
         self.seed_search()
@@ -2097,6 +2156,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_automation_status("browser")
         self.seed_automation_status("browser", "tabsOwner.js")
         self.seed_automation_status("computer", "uiStopOwner.js")
+        self.seed_automation_status("browser", "closeTabOwner.js")
         self.seed_snapshot()
         self.seed_process_actions()
         self.seed_search()
@@ -2133,6 +2193,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_ui_stop_payload"](self.stage)
         PACKAGE["verify_released_browser_status_payload"](self.stage)
         PACKAGE["verify_released_browser_tabs_payload"](self.stage)
+        PACKAGE["verify_released_browser_close_tab_payload"](self.stage)
         PACKAGE["verify_released_computer_status_payload"](self.stage)
         PACKAGE["verify_released_computer_displays_payload"](self.stage)
         PACKAGE["verify_released_inspect_readiness_payload"](self.stage)
@@ -2188,7 +2249,10 @@ class DebReadDispatch(unittest.TestCase):
     def setUp(self):
         # Keep the original Read-only controls independent of the additional
         # selected routes; exercise their exact merged sequence below.
-        self.network_actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.close_tab_actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.network_actions = dict(self.close_tab_actions)
+        self.assertEqual(self.network_actions.pop(668), "relai_browser:close_tab")
+        self.assertTrue({669, 670}.isdisjoint(self.close_tab_actions))
         self.grouped_actions = dict(self.network_actions)
         self.assertEqual([self.grouped_actions.pop(i) for i in (630, 631)], ["relai_ui:network"] * 2)
         self.assertTrue({638, 639}.isdisjoint(self.network_actions))
@@ -3388,6 +3452,48 @@ class DebReadDispatch(unittest.TestCase):
         for bad in (b"".join([*lines, lines[0]]), lines[0].replace(b"tools/call", b"resources/read")):
             with self.assertRaisesRegex(RuntimeError, "dispatch frame was invalid"):
                 parse(bad + self.end)
+
+        self.assert_installed_close_tab_receipt(proof, verify, joined, pending)
+
+    def assert_installed_close_tab_receipt(self, receipt, verify, observations, pending):
+        # A real Close Tab is a distinct tools/call immediately following
+        # the observed Tabs inventory in this matrix. Neither denial is a row.
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        index = next(i for i, (number, _, _) in enumerate(observations) if number == 640) + 1
+        frames = receipt["read_frames"][:]
+        at = next(i for i, row in enumerate(frames) if row[2] == "00000000-0000-4000-8000-000000000640") + 1
+        pid, key = 2147483647 - 668, "00000000-0000-4000-8000-000000000668"
+        line = f"RELAI_DEB_BROWSER_CLOSE_TAB_DISPATCH={pid} tools/call {key}\n".encode()
+        marker = SMOKE["private_read_dispatches"](line + self.end)
+        self.assertEqual(marker, [[pid, "tools/call", key, "relai_browser:close_tab"]])
+        frames[at:at] = marker
+        expected = [*observations[:index], (668, "tools/call", pid), *observations[index:]]
+        proof = {**receipt, "read_frames": frames}
+        encoded = encode(proof)
+        self.assertEqual(len(frames), 171 if pending else 170)
+        self.assertTrue(json.loads(encoded)[4].startswith(f"v11:{len(frames):03d}:"))
+        self.assertLessEqual(len(encoded.encode("ascii")), 4096)
+        decoded = read(io.StringIO(encoded))
+        self.assertEqual(decoded, proof)
+        actions = self.close_tab_actions
+        with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=actions):
+            self.assertEqual(verify(expected, decoded["read_frames"], withheld=True, pending_start=pending),
+                             [13, 27, 14, 15, 16, 23, 32])
+            swapped = [*expected[:index - 1], expected[index], expected[index - 1], *expected[index + 1:]]
+            for bad_rows, bad_frames in (
+                (observations, frames), (expected, receipt["read_frames"]), (observations, receipt["read_frames"]),
+                ([*expected[:index], (668, "tools/call", pid - 1), *expected[index + 1:]], frames),
+                ([*expected[:index], (670, "tools/call", pid), *expected[index + 1:]], frames),
+                (swapped, [*frames[:at - 1], frames[at], frames[at - 1], *frames[at + 1:]]),
+                (expected, [*frames[:at], [pid, "tools/call", key, "relai_browser:tabs"], *frames[at + 1:]]),
+                (expected, [*frames[:at], [pid, "tools/call", frames[at - 1][2], marker[0][3]], *frames[at + 1:]]),
+                (expected, [*frames[:at], [pid, "resources/read", key, marker[0][3]], *frames[at + 1:]]),
+            ):
+                with self.assertRaises(RuntimeError):
+                    verify(bad_rows, bad_frames, withheld=True, pending_start=pending)
+        for bad in (line + line, line.replace(b"tools/call", b"resources/read")):
+            with self.assertRaisesRegex(RuntimeError, "dispatch frame was invalid"):
+                SMOKE["private_read_dispatches"](bad + self.end)
 
     def assert_projected_v10_receipt(self, receipt, verify, observations, pending):
         # Reserve no public probe numbers: this isolates the projected full
