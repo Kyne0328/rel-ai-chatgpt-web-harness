@@ -213,6 +213,45 @@ class DebReadOwnership(unittest.TestCase):
         # Earlier separate package and ownership proof steps took about 28 minutes.
         self.assertGreaterEqual(int(job_minutes[0]) - int(step_minutes[0]), 35)
 
+    def test_clean_snapshot_local_archive_is_verified_before_cache_publication(self):
+        runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
+        start = runtime.index("    stage_declared_local_archive()")
+        end = runtime.index("    download_declared_snapshot()", start)
+        definitions = runtime[start:end].replace(" \\\n", " ")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            local = root / "relai-native.deb"
+            local.write_bytes(b"exact locally built archive")
+            local.chmod(0o444)
+            digest = hashlib.sha256(local.read_bytes()).hexdigest()
+            cache = root / "archives"
+            partial = cache / "partial"
+            partial.mkdir(parents=True)
+            target = cache / "relai-mcp-native-cutover_1.3.0~native2_amd64.deb"
+
+            def stage(expected):
+                return subprocess.run(["bash", "-euo", "pipefail", "-c",
+                                       definitions + 'stage_declared_local_archive "$@"', "bash",
+                                       str(local), str(target), expected],
+                                      capture_output=True, timeout=5, check=False)
+
+            self.assertNotEqual(stage("0" * 64).returncode, 0)
+            self.assertFalse(target.exists())
+            self.assertEqual(list(partial.iterdir()), [])
+            target.symlink_to(root / "absent")
+            self.assertNotEqual(stage(digest).returncode, 0)
+            self.assertTrue(target.is_symlink())
+            target.unlink()
+            target.write_bytes(b"preexisting cache entry")
+            self.assertNotEqual(stage(digest).returncode, 0)
+            self.assertEqual(target.read_bytes(), b"preexisting cache entry")
+            target.unlink()
+            result = stage(digest)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(target.read_bytes(), local.read_bytes())
+            self.assertEqual(target.stat().st_mode & 0o777, 0o444)
+            self.assertEqual(list(partial.iterdir()), [])
+
     def test_clean_snapshot_declared_plan_is_complete_before_any_fetch(self):
         runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
         start = runtime.index("    parse_declared_snapshot_plan()")

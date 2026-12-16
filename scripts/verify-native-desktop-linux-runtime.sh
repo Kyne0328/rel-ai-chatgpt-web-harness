@@ -58,6 +58,7 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # Reject SDKs, not the pinned systemd-dev dependency (D-Bus and unit metadata only).
 # Prefetch the signed declared plan with four bounded workers. APT still
 # installs the exact local archive with downloads disabled and verifies closure.
+# APT --no-download requires the verified local archive at its planned cache basename.
 # APT quotes source-name plus and archive filename tilde as %2b and %7e.
 # Fetch the one previously corrupt fixture package in isolation, with no resume.
 # Retry only an outer timeout, in a fresh partial path. Both attempts, their
@@ -140,18 +141,32 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
         done; \
         return 1; \
     }; \
+    stage_declared_local_archive() { \
+        local archive=$1 target=$2 digest=$3 partial; \
+        [[ ! -e "$target" && ! -L "$target" ]] || return 1; \
+        partial=$(mktemp -- "${target%/*}/partial/relai-local.XXXXXXXX") || return 1; \
+        if ! install -m 0444 -- "$archive" "$partial" \
+            || ! printf '%s  %s\n' "$digest" "$partial" | sha256sum --check --strict --status \
+            || ! ln -T -- "$partial" "$target"; then \
+            rm -f -- "$partial"; return 1; \
+        fi; \
+        rm -- "$partial"; \
+    }; \
     download_declared_snapshot() { \
-        local origin=$1 package=$2 plan archive_version archive_size; \
+        local origin=$1 package=$2 plan archive_version archive_name archive_size; \
         shift 2; \
         shopt -s nullglob; \
         local -a existing=(/var/cache/apt/archives/*.deb); \
         (( ${#existing[@]} == 0 )) || return 1; \
         archive_version=$(dpkg-deb -f /tmp/relai-native.deb Version) || return 1; \
+        [[ "$archive_version" =~ ^[0-9][A-Za-z0-9.+~-]{0,127}$ ]] || return 1; \
+        archive_name="${package}_${archive_version}_amd64.deb"; \
         archive_size=$(stat -c %s /tmp/relai-native.deb) || return 1; \
         plan=$("$@" -qq -o Acquire::ForceHash=SHA256 --print-uris install --yes --no-install-recommends \
             --download-only /tmp/relai-native.deb) || return 1; \
-        parse_declared_snapshot_plan "$plan" "$origin" "${package}_${archive_version}_amd64.deb" "$archive_size" \
-            | xargs -0 -r -n 4 -P 4 bash -euo pipefail -c 'fetch_declared_snapshot_file "$@" || exit 255' bash; \
+        parse_declared_snapshot_plan "$plan" "$origin" "$archive_name" "$archive_size" \
+            | xargs -0 -r -n 4 -P 4 bash -euo pipefail -c 'fetch_declared_snapshot_file "$@" || exit 255' bash || return 1; \
+        stage_declared_local_archive /tmp/relai-native.deb "/var/cache/apt/archives/$archive_name" "$ARCHIVE_SHA"; \
     }; \
     package=relai-mcp-native-cutover; \
     desktop=/usr/bin/relai-desktop; \
@@ -179,7 +194,7 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
         58485edbf4b1f531eda35ab6533a1bab5d2425bd0bf9661bb58b35d4faccb281 "${metadata}_noble-security_InRelease" \
         | sha256sum --check; \
     printf 'RELAI_DEB_PINNED_INDEX archive=%s snapshot=%s\n' "$ARCHIVE_SHA" "$snapshot"; \
-    export -f parse_declared_snapshot_plan fetch_declared_snapshot_file download_declared_snapshot; \
+    export -f parse_declared_snapshot_plan fetch_declared_snapshot_file stage_declared_local_archive download_declared_snapshot; \
     apt_phase declared-download 45m bash -euo pipefail -c 'download_declared_snapshot "$@"' bash "$origin" "$package" "${apt[@]}"; \
     apt_phase declared-install 2m "${apt[@]}" -o Acquire::Retries=0 --no-download install --yes --no-install-recommends /tmp/relai-native.deb; \
     test "$(dpkg-query -W -f='${db:Status-Status}' "$package")" = installed; \
