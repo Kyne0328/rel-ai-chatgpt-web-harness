@@ -3,7 +3,8 @@
 set -euo pipefail
 
 if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ||
-      ${GITHUB_REF:-} != refs/heads/rust-port ]]; then
+      ${GITHUB_REF:-} != refs/heads/rust-port || ${GITHUB_JOB:-} != debian-candidate ||
+      ${RUNNER_OS:-} != Linux || ${RUNNER_ARCH:-} != X64 ]]; then
   echo 'The clean .deb gate runs only on the disposable rust-port hosted runner.' >&2
   exit 1
 fi
@@ -109,6 +110,63 @@ build_with_metadata_retry() {
 export -f base_metadata_throttled build_with_metadata_retry
 
 trap cleanup EXIT
+# Use a fresh client and only the disposable runner's local Docker daemon.
+# A public, digest-pinned base must not depend on inherited Hub credentials.
+unset DOCKER_CONTEXT DOCKER_AUTH_CONFIG DOCKER_TLS_VERIFY DOCKER_CERT_PATH BUILDX_BUILDER BUILDKIT_HOST
+export DOCKER_HOST=unix:///var/run/docker.sock DOCKER_CONFIG="$work/docker-client"
+mkdir -m 700 "$DOCKER_CONFIG"
+
+# Docker's documented registry mirror preserves the Docker Hub FROM digest.
+# Only the runner daemon sees this setting, never the package or build context.
+mirror_state() {
+  timeout --kill-after=2s 10s docker info --format '{{json .RegistryConfig.Mirrors}}' 2>/dev/null |
+    jq -esr '
+      if length != 1 then error("unexpected mirror response") else .[0] end |
+      if . == null or (type == "array" and all(.[]; type == "string")) then
+        if .[0] == "https://mirror.gcr.io" or .[0] == "https://mirror.gcr.io/" then "ready" else "needed" end
+      else error("unexpected mirror settings") end' 2>/dev/null
+}
+state=$(mirror_state)
+if [[ $state == needed ]]; then
+  # Keep existing daemon options private; validate an atomic replacement.
+  timeout --kill-after=2s 15s sudo -n /usr/bin/python3 -I - >/dev/null 2>&1 <<'MIRROR'
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+def distinct(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("duplicate daemon key")
+    return dict(pairs)
+
+def with_mirror(raw):
+    config = json.loads(raw, object_pairs_hook=distinct)
+    mirrors = config.get("registry-mirrors", [])
+    if not isinstance(mirrors, list) or not all(isinstance(m, str) for m in mirrors):
+        raise ValueError("invalid mirror settings")
+    first = "https://mirror.gcr.io"
+    config["registry-mirrors"] = [first] + [m for m in mirrors if m not in (first, first + "/")]
+    return json.dumps(config, allow_nan=False) + "\n"
+
+target = Path("/etc/docker/daemon.json")
+target.parent.mkdir(mode=0o755, exist_ok=True)
+if target.parent.is_symlink() or target.is_symlink() or (target.exists() and not target.is_file()):
+    raise SystemExit(1)
+updated = with_mirror(target.read_bytes() if target.exists() else b"{}")
+with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+    pending = Path(directory) / "daemon.json"
+    pending.touch(mode=0o600)
+    pending.write_text(updated)
+    subprocess.run(["/usr/bin/dockerd", "--validate", "--config-file", pending], check=True, timeout=8)
+    os.replace(pending, target)
+MIRROR
+  timeout --kill-after=2s 40s sudo -n /usr/bin/systemctl restart docker.service >/dev/null 2>&1
+  state=$(mirror_state)
+fi
+[[ $state == ready ]] || exit 1
+echo 'RELAI_DEB_BASE_MIRROR=google-dockerhub-cache digest-pinned'
 install -Dm644 "$1" "$work/build/relai-native.deb"
 # Trust comes from Canonical's signed archive keyrings in the base root. The
 # public CA bundle is needed for HTTPS transport from the minimal image only.

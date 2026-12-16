@@ -426,6 +426,64 @@ class DebReadOwnership(unittest.TestCase):
         # Earlier separate package and ownership proof steps took about 28 minutes.
         self.assertGreaterEqual(int(job_minutes[0]) - int(step_minutes[0]), 35)
 
+    def test_clean_runner_mirror_preserves_daemon_settings_and_pinned_source(self):
+        runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
+        self.assertIn("${GITHUB_JOB:-} != debian-candidate", runtime)
+        self.assertIn("DOCKER_HOST=unix:///var/run/docker.sock", runtime)
+        self.assertIn('DOCKER_CONFIG="$work/docker-client"', runtime)
+        self.assertIn('"/usr/bin/dockerd", "--validate", "--config-file", pending', runtime)
+        self.assertLess(runtime.index('"--validate"'), runtime.index("os.replace(pending, target)"))
+        self.assertIn("FROM docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486", runtime)
+        self.assertNotIn("FROM mirror.gcr.io", runtime)
+
+        # Run only the pure JSON transform. Never read or modify a host daemon.
+        program = runtime.split("<<'MIRROR'\n", 1)[1].split("\nMIRROR", 1)[0]
+        ast.parse(program)
+        scope = {"json": json}
+        exec(program[program.index("def distinct("):program.index("target = Path(")], scope)
+        merge = scope["with_mirror"]
+        mirror = "https://mirror.gcr.io"
+        original = {"features": {"buildkit": True}, "log-opts": {"max-size": "10m"},
+                    "registry-mirrors": ["https://a.invalid", mirror + "/", "https://b.invalid", mirror]}
+        merged = json.loads(merge(json.dumps(original)))
+        self.assertEqual(merged, {**original, "registry-mirrors": [mirror, "https://a.invalid", "https://b.invalid"]})
+        self.assertEqual(json.loads(merge(json.dumps(merged))), merged)
+        self.assertEqual(json.loads(merge("{}")), {"registry-mirrors": [mirror]})
+        for invalid in ('{"registry-mirrors":null}', '{"registry-mirrors":[0]}',
+                        '{"registry-mirrors":{},"registry-mirrors":[]}', 'not json'):
+            with self.assertRaises(ValueError):
+                merge(invalid)
+
+        # Exercise the real state check and bounded setup with inert command stubs.
+        guarded = runtime[runtime.index("mirror_state()"):runtime.index('install -Dm644 "$1"')]
+        stub = r"""
+timeout() {
+    shift 2
+    case "$1 $2" in
+      'docker info') if [[ -e restarted ]]; then echo "$after"; else echo "$before"; fi ;;
+      'sudo -n')
+        case "$3" in
+          /usr/bin/python3) cat >/dev/null; touch merged ;;
+          /usr/bin/systemctl) [[ -f merged ]] || exit 42; touch restarted ;;
+          *) exit 43 ;;
+        esac ;;
+      *) exit 44 ;;
+    esac
+}
+"""
+        for before, after, success, changed in (
+            ([mirror + "/"], [], True, False), ([], [mirror], True, True),
+            (None, [mirror + "/"], True, True), (["https://a.invalid", mirror], [mirror], True, True),
+            ([], [], False, True), ({"unexpected": "private-value"}, [], False, False),
+        ):
+            with self.subTest(before=before, after=after), tempfile.TemporaryDirectory() as tmp:
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c", stub + guarded], cwd=tmp,
+                                        env={**os.environ, "before": json.dumps(before), "after": json.dumps(after)},
+                                        timeout=5, capture_output=True)
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+                self.assertEqual((Path(tmp) / "restarted").exists(), changed)
+                self.assertNotIn(b"private-value", result.stdout + result.stderr)
+
     def test_clean_build_retries_only_the_exact_ubuntu_metadata_throttle(self):
         runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
         helpers = runtime[runtime.index("base_metadata_throttled()"):runtime.index("trap cleanup EXIT")]
@@ -466,6 +524,7 @@ build_with_metadata_retry Dockerfile log 'fixture-archive' docker build --no-cac
             ("preexisting success", "#5 [1/1] RUN apt-get install\n", 0, 1, 1, 0),
             ("RUN may have started", "#5 [1/1] RUN apt-get install\n" + throttle, 1, 0, 1, 1),
             ("mixed phase after metadata", throttle + "#5 [internal] load build context\n", 1, 0, 1, 1),
+            ("unauthorized", throttle.replace("429 Too Many Requests", "401 Unauthorized"), 1, 0, 1, 1),
             ("unrelated 429", throttle.replace("https://auth.docker.io/token", "https://snapshot.ubuntu.com/"), 1, 0, 1, 1),
             ("unrelated digest", throttle.replace(ref, ref[:-1] + "0"), 1, 0, 1, 1),
             ("ambiguous summary", throttle.replace(summary, "ERROR: failed to build"), 1, 0, 1, 1),
