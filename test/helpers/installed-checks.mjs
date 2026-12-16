@@ -285,9 +285,15 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     const clicked = await request(interact(first.id));
     assert.equal(clicked?.isError,false,clicked?.structuredContent?.errorCode);
     const effect = clicked.structuredContent;
-    assert.deepEqual([effect.ok,effect.action,effect.workspace,effect.sessionId,effect.url,effect.title,
-      effect.interaction,effect.target,visits,navigationVisits],
-    [true,'interact',alias,first.id,view.url,'Owned UI fixture','click',interact(first.id).target,1,[]]);
+    assert.deepEqual([effect.ok,effect.action,effect.workspace,effect.sessionId,effect.url,effect.title,visits,navigationVisits],
+      [true,'interact',alias,first.id,view.url,'Owned UI fixture',1,[]]);
+    if (transport === 'streamable-http') {
+      // The compact connector omits identical input echoes on both stock
+      // and Rust. The retained session's Snapshot below proves the effect.
+      assert(!Object.hasOwn(effect,'interaction') && !Object.hasOwn(effect,'target'));
+    } else {
+      assert.deepEqual([effect.interaction,effect.target],['click',interact(first.id).target]);
+    }
     for (const key of ['ordinal','input','key','selectValue','interactionFacts','state','timeoutMs']) assert(!Object.hasOwn(effect,key));
     const interactDispatches = await waitForInstalledStage2Dispatch(stage2Frames,interactFrames,{
       transport,label:'public UI Interact',routedBinding:'relai_ui:interact',correlations

@@ -3102,8 +3102,10 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
             require(clicked.get("ok") is True and clicked.get("action") == "interact"
                     and clicked.get("workspace") == PROJECT_ALIAS and clicked.get("sessionId") == sid
                     and clicked.get("work_id", work) == work and clicked.get("url") == data["url"]
-                    and clicked.get("title") == data["title"] and clicked.get("interaction") == "click"
-                    and clicked.get("target") == interact["arguments"]["target"]
+                    and clicked.get("title") == data["title"]
+                    # The normal HTTP connector omits exact input echoes.
+                    # Snapshot verifies the click on this exact owned page.
+                    and "interaction" not in clicked and "target" not in clicked
                     and not any(key in clicked for key in ("ordinal", "input", "key", "selectValue", "interactionFacts", "state", "timeoutMs"))
                     and page.visits == 1 and not page.navigation_visits and process_identity(pid) == ident and temporary.is_dir(),
                     "UI Interact did not operate the exact owned session.")

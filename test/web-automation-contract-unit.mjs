@@ -392,7 +392,23 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
       } else {
         const expected = await call(stock);
         const expectedCalls = calls.splice(0);
-        assert.deepEqual(await call(uiInteract),expected);
+        const actual = await call(uiInteract);
+        assert.deepEqual(actual,expected);
+        if (interaction === 'click' && target.by === 'text') {
+          // Check the same public response boundary used by installed
+          // stdio and the authenticated compact HTTP connector.
+          assert.deepEqual(toolResult(actual,false).structuredContent.interaction,'click');
+          assert.deepEqual(toolResult(actual,false).structuredContent.target,target);
+          const workId = 'owned-work-fixture';
+          const scopedArgs = {...args,work_id:workId};
+          const compact = value => serializeConnectorResult({publicName:'relai_ui',action:'interact',
+            operationName:'ui',value,args:scopedArgs,workId});
+          const publicBody = toolResult(compact(actual),false).structuredContent;
+          assert.deepEqual(publicBody,toolResult(compact(expected),false).structuredContent);
+          assert.deepEqual(publicBody,{ok:true,workspace:workspace.alias,action:'interact',
+            sessionId,title:'Inert',url:'http://127.0.0.1:3000/'});
+          await validateToolOutput({},'relai_ui',scopedArgs,publicBody);
+        }
         assert.deepEqual(calls,expectedCalls);
         assert.equal(calls[0][0],names[target.by]);
         assert.deepEqual(calls[1],['nth',0]);
