@@ -24,7 +24,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import time
 
 BINARY = Path("/usr/bin/relai-desktop")
@@ -1516,8 +1516,56 @@ def selected_deb_read_owner(home, archive_extract):
     return pin, sha256
 
 
+def preexisting_action_children(node_pid):
+    # Arm the outside sampler before sending the compact Status call. A
+    # child already present cannot witness this request, even if it has the
+    # exact executable. Identity includes its start tick, not just its PID.
+    prior = set()
+    for child in direct_children(node_pid):
+        require(child.isdecimal(), "Invalid service child identity.")
+        pid = int(child)
+        try:
+            parent, started = process_identity(pid)
+            if parent == node_pid:
+                prior.add((pid, started))
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return prior
+
+
+def request_with_action_observation(send, observe, observed, *, compact_status=False):
+    armed = Event() if compact_status else None
+
+    def request():
+        if armed is not None:
+            armed.wait()
+        return send()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(request)
+        # Compact Work Status can finish in less than an observer sleep.
+        # Yield to the actual installed request without delaying its effect;
+        # keep the inexpensive 500us cadence after witnessing a child or
+        # consuming the 100ms front-loaded scheduling window.
+        rapid_until = time.monotonic() + 0.100 if compact_status else 0
+        if armed is not None:
+            armed.set()
+        while not pending.done():
+            observe()
+            if compact_status and not observed and time.monotonic() < rapid_until:
+                os.sched_yield()
+            else:
+                time.sleep(0.0005)
+        result = pending.result()
+        if compact_status:
+            # Completion can race the last loop condition. This is still a
+            # live /proc observation, never reconstruction from the reply.
+            observe()
+        return result
+
+
 def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=False, diagnostic_units=None, owner_fds=None,
-                             pending_exec=None):
+                             pending_exec=None, prior_children=()):
     expected = [b"--installed-mcp-action", b"authenticated-http"]
     if exec_owner:
         expected.append(b"--exec-stdio")
@@ -1528,6 +1576,7 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
         try:
             parent, started = process_identity(child_pid)
             if (parent != node_pid or (child_pid, started) in observed or (child_pid, started) == pending_exec
+                    or (child_pid, started) in prior_children
                     or (diagnostic_units is not None and (child_pid, started) in diagnostic_units)):
                 continue
             args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
@@ -3416,17 +3465,21 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             observation["ui_start_launch"] = ui_start_launch
         # These rejected UI requests must not launch a selected browser-effect turn.
         if canonical or not admitted or request_id in (558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611, 628, 629, 636, 637):
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                pending = pool.submit(local_service_request, "POST", "/mcp", token=credential, payload=payload,
-                                      **observation)
-                while not pending.done():
-                    observe_owned_read_child(node_pid, pin, sha256, observed,
-                                             exec_owner=params.get("name") == "relai_exec",
-                                             diagnostic_units=diagnostic_units, owner_fds=owner_fds, pending_exec=pending_exec)
-                    if needs_ceiling and not budget_seen:
-                        budget_seen = observed_search_ceiling(node_pid, observed)
-                    time.sleep(0.0005)
-                status, response = pending.result()
+            compact_status = canonical and request_id in STATUS_OBSERVATIONS
+            prior_children = preexisting_action_children(node_pid) if compact_status else ()
+
+            def observe():
+                nonlocal budget_seen
+                observe_owned_read_child(node_pid, pin, sha256, observed,
+                                         exec_owner=params.get("name") == "relai_exec",
+                                         diagnostic_units=diagnostic_units, owner_fds=owner_fds,
+                                         pending_exec=pending_exec, prior_children=prior_children)
+                if needs_ceiling and not budget_seen:
+                    budget_seen = observed_search_ceiling(node_pid, observed)
+
+            status, response = request_with_action_observation(
+                lambda: local_service_request("POST", "/mcp", token=credential, payload=payload, **observation),
+                observe, observed, compact_status=compact_status)
             require(not needs_ceiling or budget_seen,
                     f"Missing the installed Search child address-space ceiling for request {request_id}.")
             expected_owners = 2 if request_id in COMPOSE_PROBES else 1

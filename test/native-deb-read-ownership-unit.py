@@ -3878,6 +3878,123 @@ class DebReadDispatch(unittest.TestCase):
                 with self.subTest(key=key), mock.patch.dict(layer, {key: replacement}), self.assertRaises(RuntimeError):
                     check(call, tool, work, pending)
 
+    @unittest.skipUnless(sys.platform.startswith("linux") and Path("/usr/bin/echo").is_file(),
+                         "requires the Linux process descriptor interface and an inert ELF")
+    def test_compact_status_arms_a_live_pinned_child_witness_before_reply(self):
+        from threading import Event
+
+        observe = SMOKE["observe_owned_read_child"]
+        request = SMOKE["request_with_action_observation"]
+        preflight = SMOKE["preexisting_action_children"]
+        require_witness = SMOKE["require_action_child_witnesses"]
+        node = os.getpid()
+        success = (200, b'{"id":43,"result":{"isError":false,"structuredContent":{"ok":true}}}')
+        with Path("/usr/bin/echo").open("rb") as elf:
+            pin, pin_hash = os.fstat(elf.fileno()), hashlib.file_digest(elf, "sha256").hexdigest()
+            argv = [f"/proc/{node}/fd/{elf.fileno()}", "--installed-mcp-action", "authenticated-http"]
+
+            def blocked_child():
+                # A full pipe holds the inert ELF after actual exec, with
+                # the same direct-parent argv/descriptor shape as the owner.
+                reader, writer = os.pipe()
+                os.set_blocking(writer, False)
+                try:
+                    while True:
+                        os.write(writer, b"x" * 4096)
+                except BlockingIOError:
+                    pass
+                os.set_blocking(writer, True)
+                try:
+                    child = subprocess.Popen(argv, stdout=writer, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return child, reader
+                finally:
+                    os.close(writer)
+
+            previous, previous_reader = blocked_child()
+            known = {str(previous.pid)}
+            enumerate_children = SMOKE["direct_children"]
+            if not Path(f"/proc/{node}/task/{node}/children").exists():
+                # Some executor kernels omit the proc children index. The
+                # test can supply only its own known disposable candidates;
+                # live parent/start, executable fstat and hash remain real.
+                enumerate_children = lambda _parent: set(known)
+            try:
+                with mock.patch.dict(preflight.__globals__, direct_children=enumerate_children):
+                    ignored = preflight(node)
+                old_identity = (previous.pid, SMOKE["process_identity"](previous.pid)[1])
+                self.assertIn(old_identity, ignored)
+                witnessed = {}
+                ready = Event()
+
+                def send_exact():
+                    child, reader = blocked_child()
+                    known.add(str(child.pid))
+                    try:
+                        # No artificial production delay: this local test
+                        # seam releases the fixture immediately on custody.
+                        self.assertTrue(ready.wait(2), "did not measure the actual fixture executable")
+                        os.read(reader, 8192)
+                        self.assertEqual(child.wait(timeout=2), 0)
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                            child.wait(timeout=2)
+                        os.close(reader)
+                        known.discard(str(child.pid))
+                    return success
+
+                def sample():
+                    with mock.patch.dict(observe.__globals__, direct_children=enumerate_children):
+                        observe(node, pin, pin_hash, witnessed, prior_children=ignored)
+                    if witnessed and all(witnessed.values()):
+                        ready.set()
+
+                status, response = request(send_exact, sample, witnessed, compact_status=True)
+                self.assertEqual((status, response), success)
+                require_witness(witnessed, 1, 43, status=status, response=response)
+                [(pid, started)] = witnessed
+                self.assertNotEqual((pid, started), old_identity)
+                # The same successful tool body and the earlier exact
+                # executable still cannot replace this request's witness.
+                witnessed.clear()
+                self.assertEqual(request(lambda: success, sample, witnessed, compact_status=True), success)
+                with self.assertRaisesRegex(RuntimeError, "probe=43.*observed=0, shape=zero, response=tool-success"):
+                    require_witness(witnessed, 1, 43, status=status, response=response)
+            finally:
+                previous.kill()
+                previous.wait(timeout=2)
+                os.close(previous_reader)
+
+    def test_compact_status_takes_a_trailing_scan_even_if_response_already_completed(self):
+        request = SMOKE["request_with_action_observation"]
+        process, future, sample = mock.Mock(), mock.Mock(), mock.Mock()
+        process.__enter__ = mock.Mock(return_value=process)
+        process.__exit__ = mock.Mock(return_value=False)
+        process.submit.return_value = future
+        future.done.return_value = True
+        future.result.return_value = (200, b"")
+        with mock.patch.dict(request.__globals__, ThreadPoolExecutor=lambda max_workers: process):
+            self.assertEqual(request(lambda: None, sample, {}, compact_status=True), (200, b""))
+            sample.assert_called_once_with()
+            sample.reset_mock()
+            self.assertEqual(request(lambda: None, sample, {}), (200, b""))
+            sample.assert_not_called()
+
+    def test_compact_status_rapid_observation_is_bounded_and_keeps_normal_cadence(self):
+        request = SMOKE["request_with_action_observation"]
+        process, future, sample, clock, scheduler = (mock.MagicMock() for _ in range(5))
+        process.__enter__.return_value = process
+        process.submit.return_value = future
+        future.done.side_effect = [False, False, True]
+        future.result.return_value = (200, b"")
+        clock.monotonic.side_effect = [0.0, 0.050, 0.110]
+        with mock.patch.dict(request.__globals__, ThreadPoolExecutor=lambda max_workers: process,
+                             time=clock, os=scheduler):
+            self.assertEqual(request(lambda: None, sample, {}, compact_status=True), (200, b""))
+        scheduler.sched_yield.assert_called_once_with()
+        clock.sleep.assert_called_once_with(0.0005)
+        self.assertEqual(sample.call_count, 3)
+
     def test_live_child_witness_failure_is_bounded_and_keeps_exact_identity_count(self):
         check = SMOKE["require_action_child_witnesses"]
         private = "fixture-identity-never-report"
