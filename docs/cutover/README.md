@@ -8,23 +8,23 @@ only to the last fully verified candidate and binary pinned in
 
 | Stage | Requirement | Exactly at stage | Confirmed at this stage or above |
 | --- | --- | ---: | ---: |
-| 0 | Unimplemented, verified explicitly | 0 | 64 |
-| 1 | Rust implementation exists | 0 | 64 |
-| 2 | Production route uses Rust | 64 | 64 |
+| 0 | Unimplemented, verified explicitly | 0 | 66 |
+| 1 | Rust implementation exists | 0 | 66 |
+| 2 | Production route uses Rust | 66 | 66 |
 | 3 | Positive production-shaped smoke passes | 0 | 0 |
 | 4 | Differential parity passes | 0 | 0 |
 | 5 | Production-certified | 0 | 0 |
 
-**37 bindings are unverified**, not confirmed absent. The bounded ledger
-has 64 current Rust witnesses, no prior-only rows and 37 not established.
-The [previous 63-binding index](receipts/67af6b0bc032abe28cbe9351fe87b44bed5acb2441379da4e0b52fe52e096ef0.json)
+**35 bindings are unverified**, not confirmed absent. The bounded ledger
+has 66 current Rust witnesses, no prior-only rows and 35 not established.
+The [previous 64-binding index](receipts/6f152baf844d23cd978294469fac8801b33545cb0f87877b9a7f847002f11ca2.json)
 and earlier receipts remain intact. No earlier positive was carried over without
 a dispatch from the new executable.
 
 ## Hard-cutover scoreboard
 
-**Stage 2: 64 / 101.** On the normal Linux x64 Debian release role, commit
-`d6c7bbd043a871cd126afa12bea8c0c747ce3753` verified these bindings:
+**Stage 2: 66 / 101.** On the normal Linux x64 Debian release role, commit
+`614b91e94bc3868326408c38b1d3de16853281c0` verified these bindings:
 
 | Public tool | Verified action |
 | --- | --- |
@@ -36,19 +36,27 @@ a dispatch from the new executable.
 | `relai_inspect` | `diagnostics`, `symbol`, `hover`, `references`, `definition`, `implementation`, `impact`, `related`, `trace`, `audit`, `architecture` |
 | `relai_validate` | `diagnostics`, `checks`, `http` |
 | `relai_browser` | `status`, `tabs` |
-| `relai_computer` | `status`, `stop`, `approve_app`, `revoke_app` |
+| `relai_computer` | `status`, `displays`, `stop`, `approve_app`, `revoke_app` |
 | `relai_ui` | `start`, `stop`, `viewport`, `interact`, `snapshot`, `reload`, `screenshot`, `navigate`, `console` |
-| `relai_publish` | `draft_pr`, `commit` (local only) |
+| `relai_publish` | `draft_pr`, `commit` (local only), `push` (disposable local proof) |
 
-The [hosted build, upgrade and fresh install](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49819401629/job/153497349821)
+The [hosted build, upgrade and fresh install](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49854493629/job/153622423513)
 used the release workflow's `--release` and `--inspect --sbom-out` paths.
 The same release-input DEB passed upgrade and fresh install. Its SHA-256 is
-`a4c6640b725f763037b1b6adeb0a89dfec86afff658559a2e1625858f8aa2e70`. The installed canonical
-service SHA-256 is `f296a43487843fe3fe0780ddfe6e27abaad052f74b7e2f89ee95bb174caf18d1`.
+`111167643a22564e07507cdb521af8a369b9c64147a72a5de70d8cc92611387f`. The installed canonical
+service SHA-256 is `a39acdd6de7d0f55e57b8b4cd8b0088545908640fe1d83b02334e4df376e8815`.
 The job also passed the no-SDK clean runtime check on its separate candidate
 DEB; that package is not the source of the ownership receipts. No package was
 published. The score does not certify another OS, package, entrypoint or later
 commit.
+
+* Git Push (490) verified a configured disposable local bare remote, the amended
+  branch and its exact upstream. Invalid scope and the same-app missing Rust
+  owner were refused; no network remote was contacted by this proof.
+* Computer Displays (660 and 661) verified the synthetic approved Xvfb display
+  directly and through a stock Batch coordinator. Both paths denied requests
+  with the Rust owner withheld, without returning display metadata. This does
+  not promote Computer Batch.
 
 * On both installs, authenticated `tools/call` probe 13 matched the requested
   line and the full-file digest. Probe 40 listed the expected project source
@@ -461,6 +469,16 @@ receipt. A direct or transitive staging dependency or a cross-source import
 blocks promotion even if the crate builds or the installed call succeeds.
 
 ### Separate Linux x64 npm checks
+
+At `614b91e`, [installed-default run 258](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49854493506/job/153622424771)
+verified all 66 bindings over ordinary stdio and authenticated HTTP. The
+[exact artifact receipt](receipts/23f0c9248753c6f6cc288d3814cbd291e417c89954fd4157ac3edb216268eb27.json)
+pins the ZIP, tarball, executable and acceptance JSON. It contains 198 stdio
+and 172 authenticated HTTP `tools/call` dispatches, plus one `resources/read`
+per transport. Both transports verified Git Push and Computer Displays,
+including the withheld-owner denials. This is independent of the
+[Debian proof](receipts/e32d3b51c60ad3e01a76e56f9d7a34ba50c5d1d104f6fd6e72e593f8692c313f.json).
+
 
 At `d6c7bbd`, [installed-default run 254](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49819402053/job/153497353423)
 verified all 64 bindings through both ordinary npm transports. The

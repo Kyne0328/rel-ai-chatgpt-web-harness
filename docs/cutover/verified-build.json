@@ -40,6 +40,10 @@
       "installed-deb-fresh-computer-approve-app-530",
       "installed-deb-upgrade-computer-approve-app-530"
     ],
+    "relai_computer:displays": [
+      "installed-deb-fresh-computer-displays-660",
+      "installed-deb-upgrade-computer-displays-660"
+    ],
     "relai_computer:revoke_app": [
       "installed-deb-fresh-computer-revoke-app-536",
       "installed-deb-upgrade-computer-revoke-app-536"
@@ -131,6 +135,10 @@
     "relai_publish:draft_pr": [
       "installed-deb-fresh-draft-pr-330",
       "installed-deb-upgrade-draft-pr-330"
+    ],
+    "relai_publish:push": [
+      "installed-deb-fresh-publish-push-490",
+      "installed-deb-upgrade-publish-push-490"
     ],
     "relai_read:default": [
       "installed-deb-fresh-work-read-13",
@@ -258,13 +266,13 @@
     ]
   },
   "boundedPriorOnlyWitnesses": [],
-  "candidateCommit": "d6c7bbd043a871cd126afa12bea8c0c747ce3753",
+  "candidateCommit": "614b91e94bc3868326408c38b1d3de16853281c0",
   "evidenceVersion": 1,
-  "linuxServiceSha256": "f296a43487843fe3fe0780ddfe6e27abaad052f74b7e2f89ee95bb174caf18d1",
+  "linuxServiceSha256": "a39acdd6de7d0f55e57b8b4cd8b0088545908640fe1d83b02334e4df376e8815",
   "sourceArtifactsSha256": {
-    "boundedLedger": "ac32892219d6339e74ca75972ac1b4d865fe1f89dc2c3c5e1b5f41aa672da3bf",
-    "linkedVerification": "cba162d255b2d12e58dca7310fde2078d6e942d85bd67bbddb607ceb9aa43770"
+    "boundedLedger": "4cd425dccad2b201aea5c580dc6577ace83e52bb04ca46ed4f9814b8e4c44176",
+    "linkedVerification": "e32d3b51c60ad3e01a76e56f9d7a34ba50c5d1d104f6fd6e72e593f8692c313f"
   },
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
-  "verifiedGateCount": 128
+  "verifiedGateCount": 132
 }

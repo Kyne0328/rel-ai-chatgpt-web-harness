@@ -1,0 +1,53 @@
+{
+  "binding": "relai_search:semantic",
+  "candidateCommit": "614b91e94bc3868326408c38b1d3de16853281c0",
+  "canonicalClosureSha256": "9833fb1dfe028d7873f2fb7a3ed371f4861c1340e5fa93cf416e690bbf3f45f3",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-search-semantic",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49854493629/job/153622423513",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      430
+    ],
+    "upgrade": [
+      430
+    ]
+  },
+  "linkedVerificationSha256": "e32d3b51c60ad3e01a76e56f9d7a34ba50c5d1d104f6fd6e72e593f8692c313f",
+  "linuxServiceSha256": "a39acdd6de7d0f55e57b8b4cd8b0088545908640fe1d83b02334e4df376e8815",
+  "originalResultProbe": 432,
+  "passed": true,
+  "preservedSharedOwner": "Rust fuses scoped search provider ranks and selects result and snippet slots. The host supplies indexed observations.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "111167643a22564e07507cdb521af8a369b9c64147a72a5de70d8cc92611387f",
+    "routedBinding": "relai_search:semantic",
+    "serviceSha256": "a39acdd6de7d0f55e57b8b4cd8b0088545908640fe1d83b02334e4df376e8815",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/repository/intelligence/publicSemantic.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/repository/intelligence/fusion.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "semanticSearch": 439
+  },
+  "selectedAdapter": "src/mcp/installedSemanticSearch.js",
+  "selectedBridgeSha256": "e3d193a4fbde5aa63b6bba2715e3d4ed090e6d9c1286184383321baffa1cfc45",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "taskProbe": 430,
+  "unauthenticatedDenied": 438,
+  "workStatusProbe": 431
+}
