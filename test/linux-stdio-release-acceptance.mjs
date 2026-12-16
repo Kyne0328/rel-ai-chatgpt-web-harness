@@ -26,7 +26,7 @@ import { checkInstalledArtifactRead } from './helpers/installed-artifact-read.mj
 import { checkPackagedHttpSpill } from './helpers/installed-retained-output-http.mjs';
 import { createHttpMcpSession } from './helpers/http-mcp.mjs';
 import { observeInstalledBegin, waitForInstalledStage2Dispatch, detectInstalledStage2Artifact, observeInstalledExecutableDescriptors,
-  reserveHttpTestPort, startHttpTestServer, stopHttpTestServer } from './helpers/http-test-server.mjs';
+  readInstalledHttpShutdownFailure, reserveHttpTestPort, startHttpTestServer, stopHttpTestServer } from './helpers/http-test-server.mjs';
 
 const [tarball, archiveSha, helperSha, canonicalSha, npmCli, cache, ...extra] = process.argv.slice(2);
 const requireRustRead = extra.length === 2 && extra[0] === '--expect-installed-read-owner' && extra[1] === 'rust';
@@ -149,7 +149,10 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
             'http-port-in-use']
         ].filter(([pattern]) => pattern.test(lines)).map(([,label]) => label);
         const marker = facts.length === 1 ? facts[0] : facts.length ? 'ambiguous' : 'none';
-        diagnostic += ` (marker=${marker}, exitObservedBeforeSignal=${exitObservedBeforeSignal}, signalSent=${signalSent})`;
+        const shutdown = readInstalledHttpShutdownFailure(stderr);
+        const phases = shutdown
+          ? `, httpClose=${shutdown.http}, ownerCleanup=${shutdown.owner}, ownerSteps=${shutdown.ownerSteps.join('|') || 'none'}` : '';
+        diagnostic += ` (marker=${marker}${phases}, exitObservedBeforeSignal=${exitObservedBeforeSignal}, signalSent=${signalSent})`;
       }
       assert.deepEqual(result, [0, null], diagnostic);
     } finally { clearTimeout(timer); }

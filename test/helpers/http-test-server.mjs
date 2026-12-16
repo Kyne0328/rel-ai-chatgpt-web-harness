@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import http from 'node:http';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { HTTP_SHUTDOWN_OWNER_STEPS } from '../../src/http/close-server.js';
 
 const DEFAULT_HOST = '127.0.0.1';
 const LISTEN_TIMEOUT_MS = 30_000;
@@ -975,4 +976,22 @@ export async function assertInstalledExecUnavailable({ artifact, alreadyWithheld
   }
 }
 
-export { localHttpFetch, reserveHttpTestPort, startHttpTestServer, stopHttpTestServer };
+function readInstalledHttpShutdownFailure(stderr) {
+  if (typeof stderr !== 'string') return null;
+  const tail = stderr.slice(-16_384);
+  const firstBreak = tail.indexOf('\n');
+  const lines = stderr.length <= tail.length ? tail : firstBreak < 0 ? '' : tail.slice(firstBreak + 1);
+  // A complete exact line is required. Duplicate or malformed markers must
+  // not make a private stderr buffer look like a confirmed diagnosis.
+  if (lines.split('RELAI_HTTP_SHUTDOWN_FAILURE=').length !== 2) return null;
+  const match = /^RELAI_HTTP_SHUTDOWN_FAILURE=http:(closed|timeout|close-error),owner:(confirmed|unconfirmed|missing),ownerSteps:([a-zA-Z|]{1,320})\n/m.exec(lines);
+  if (!match) return null;
+  const [,http,owner,steps] = match;
+  if (http === 'closed' && owner !== 'unconfirmed') return null;
+  const ownerSteps = steps === 'none' ? [] : steps.split('|');
+  if ((owner === 'unconfirmed') !== (ownerSteps.length > 0)
+    || ownerSteps.join('|') !== HTTP_SHUTDOWN_OWNER_STEPS.filter(step => ownerSteps.includes(step)).join('|')) return null;
+  return {http,owner,ownerSteps};
+}
+
+export { localHttpFetch, readInstalledHttpShutdownFailure, reserveHttpTestPort, startHttpTestServer, stopHttpTestServer };

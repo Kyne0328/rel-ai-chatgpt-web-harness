@@ -41,4 +41,30 @@ function errorMessage(error) {
   return error instanceof Error ? error.message : String(error || 'Unknown error');
 }
 
-export { closeHttpServer };
+// The cleanup paths already return these fixed step IDs. Never log their
+// associated errors, process IDs, counts, receipt data, or unknown strings.
+const HTTP_SHUTDOWN_OWNER_STEPS = Object.freeze([
+  'httpRequest', 'mcpTransport', 'mcpConnectionManager', 'httpShutdown',
+  'fallbackResults', 'managedProcesses', 'browserSessions', 'uiSessions',
+  'repositoryIntelligence', 'goalMonitor', 'mutationRecovery', 'audit',
+  'taskHistory', 'analytics', 'telemetry', 'stateMaintenance',
+  'knowledgeMaintenance', 'coreRuntime', 'other'
+]);
+
+function classifyHttpShutdownOwnerSteps(cleanup) {
+  if (cleanup?.clean !== false) return [];
+  const failures = new Set();
+  for (const item of Array.isArray(cleanup.errors) ? cleanup.errors : []) {
+    const step = item?.step;
+    failures.add(HTTP_SHUTDOWN_OWNER_STEPS.includes(step) ? step : 'other');
+  }
+  const managed = cleanup.managedProcesses;
+  if (managed && (managed.complete !== true || managed.unresolved > 0 || managed.orphaned > 0)) {
+    failures.add('managedProcesses');
+  }
+  if (cleanup.repositoryIntelligence?.closed === false) failures.add('repositoryIntelligence');
+  if (failures.size === 0) failures.add('other');
+  return HTTP_SHUTDOWN_OWNER_STEPS.filter(step => failures.has(step));
+}
+
+export { closeHttpServer, classifyHttpShutdownOwnerSteps, HTTP_SHUTDOWN_OWNER_STEPS };

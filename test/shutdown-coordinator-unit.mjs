@@ -1,7 +1,24 @@
 import assert from 'node:assert/strict';
 
 import { createShutdownCoordinator } from '../electron/shutdown-coordinator.js';
-import { closeHttpServer } from '../src/http/close-server.js';
+import { classifyHttpShutdownOwnerSteps, closeHttpServer, HTTP_SHUTDOWN_OWNER_STEPS } from '../src/http/close-server.js';
+
+assert.deepEqual(classifyHttpShutdownOwnerSteps(undefined),[]);
+assert.deepEqual(classifyHttpShutdownOwnerSteps({clean:true,errors:[{step:'httpRequest'}]}),[]);
+assert.deepEqual(classifyHttpShutdownOwnerSteps({clean:false}),['other']);
+assert.deepEqual(classifyHttpShutdownOwnerSteps({clean:false,errors:[{step:'httpShutdown',error:'private route'}]}),
+  ['httpShutdown']);
+assert.deepEqual(classifyHttpShutdownOwnerSteps({clean:false,errors:[
+  {step:'taskHistory',error:'private Work'},
+  {step:'httpRequest',error:'private request'},
+  {step:'taskHistory',error:'private path'},
+  {step:'private data from an unknown step'},
+],managedProcesses:{complete:false,unresolved:2,orphaned:1},repositoryIntelligence:{closed:false}}),
+  ['httpRequest','managedProcesses','repositoryIntelligence','taskHistory','other']);
+for (const managedProcesses of [{complete:false}, {complete:true,unresolved:1}, {complete:true,orphaned:1}]) {
+  assert.deepEqual(classifyHttpShutdownOwnerSteps({clean:false,managedProcesses}),['managedProcesses']);
+}
+assert(HTTP_SHUTDOWN_OWNER_STEPS.join('|').length <= 320, 'all safe steps must fit in the observer receipt');
 
 const calls = [];
 const coordinator = createShutdownCoordinator({

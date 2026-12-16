@@ -4,11 +4,29 @@ import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } from '@modelcontextprotocol/server';
 import { MCP_VERSION } from './helpers/mcp-client.mjs';
+import { readInstalledHttpShutdownFailure } from './helpers/http-test-server.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
+
+// A closed HTTP listener with failed private cleanup must remain distinct
+// from the real held-stream timeout exercised below.
+const cleanupMarker = 'RELAI_HTTP_SHUTDOWN_FAILURE=http:closed,owner:unconfirmed,ownerSteps:uiSessions|taskHistory\n';
+const cleanupFacts = {http:'closed',owner:'unconfirmed',ownerSteps:['uiSessions','taskHistory']};
+assert.deepEqual(readInstalledHttpShutdownFailure(cleanupMarker),cleanupFacts);
+assert.deepEqual(readInstalledHttpShutdownFailure('x'.repeat(16_384) + '\n' + cleanupMarker),cleanupFacts);
+assert.deepEqual(readInstalledHttpShutdownFailure('RELAI_HTTP_SHUTDOWN_FAILURE=http:close-error,owner:missing,ownerSteps:none\n'),
+  {http:'close-error',owner:'missing',ownerSteps:[]});
+for (const invalid of [cleanupMarker.trimEnd(), cleanupMarker + cleanupMarker, 'quoted ' + cleanupMarker,
+  cleanupMarker.replace('unconfirmed','other'), cleanupMarker.replace('unconfirmed','confirmed'),
+  cleanupMarker.replace('uiSessions|taskHistory','taskHistory|uiSessions'),
+  cleanupMarker.replace('uiSessions|taskHistory','uiSessions|uiSessions'),
+  cleanupMarker.replace('uiSessions|taskHistory','secret'), cleanupMarker.replace('uiSessions|taskHistory','none'),
+  cleanupMarker.replace('\n',' extra\n'), cleanupMarker + 'x'.repeat(16_384)]) {
+  assert.equal(readInstalledHttpShutdownFailure(invalid),null);
+}
 
 // Observe the real default stdio launcher on both signal and natural EOF.
 if (process.platform !== 'win32') {
@@ -142,7 +160,8 @@ async function verifyShutdown(signal, openStream) {
       REL_AI_MCP_CONFIG: config,
       REL_AI_MCP_STATE_DIR: state,
       REL_AI_MCP_TOKEN: token,
-      REL_AI_MCP_ISOLATED: '1'
+      REL_AI_MCP_ISOLATED: '1',
+      REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH: '1'
     }
   });
   let stderr = '';
@@ -184,7 +203,12 @@ async function verifyShutdown(signal, openStream) {
     ]);
     assert.equal(deliveredSignal, null);
     assert.equal(code, openStream ? 1 : 0, stderr);
-    if (openStream) assert.match(stderr, /Shutdown cleanup could not be confirmed/);
+    if (openStream) {
+      assert.match(stderr, /Shutdown cleanup could not be confirmed/);
+      assert.deepEqual(readInstalledHttpShutdownFailure(stderr),{http:'timeout',owner:'confirmed',ownerSteps:[]});
+    } else {
+      assert.doesNotMatch(stderr,/^RELAI_HTTP_SHUTDOWN_FAILURE=/m);
+    }
   } finally {
     clearTimeout(timer);
     controller.abort();

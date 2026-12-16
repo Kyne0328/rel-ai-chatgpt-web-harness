@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Command, InvalidArgumentError } from 'commander';
 import { startHttpServer } from '../src/httpServer.ts';
-import { closeHttpServer } from '../src/http/close-server.js';
+import { classifyHttpShutdownOwnerSteps, closeHttpServer } from '../src/http/close-server.js';
 import { initializeLocalSetup } from '../src/localSetup.js';
 
 function parsePort(value) {
@@ -63,6 +63,14 @@ async function stop(signal) {
       const cleanup = await server?.waitForShutdown?.();
       if (!result.closed || cleanup?.clean === false) {
         console.error('[rel-ai-mcp-http] Shutdown cleanup could not be confirmed.');
+        if (process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1') {
+          // Fixed acceptance diagnostics only: neither close errors nor cleanup
+          // receipts may expose process, profile or request data in job logs.
+          const http = result.closed ? 'closed' : result.forced ? 'timeout' : 'close-error';
+          const owner = cleanup?.clean === false ? 'unconfirmed' : cleanup?.clean === true ? 'confirmed' : 'missing';
+          const steps = classifyHttpShutdownOwnerSteps(cleanup).join('|') || 'none';
+          console.error(`RELAI_HTTP_SHUTDOWN_FAILURE=http:${http},owner:${owner},ownerSteps:${steps}`);
+        }
         process.exitCode = 1;
       } else {
         process.exitCode = 0;
