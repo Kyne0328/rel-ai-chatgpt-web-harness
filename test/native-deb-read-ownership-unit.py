@@ -213,6 +213,86 @@ class DebReadOwnership(unittest.TestCase):
         # Earlier separate package and ownership proof steps took about 28 minutes.
         self.assertGreaterEqual(int(job_minutes[0]) - int(step_minutes[0]), 35)
 
+    def test_clean_snapshot_declared_plan_is_complete_before_any_fetch(self):
+        runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
+        start = runtime.index("    parse_declared_snapshot_plan()")
+        end = runtime.index("    fetch_declared_snapshot_file()", start)
+        definitions = runtime[start:end].replace(" \\\n", " ")
+        origin = "https://snapshot.ubuntu.com/ubuntu/20261205T000000Z/"
+        local = "'file:/tmp/relai-native.deb' relai-mcp-native-cutover_1.3.0~native2_amd64.deb 100 "
+        sha = "SHA256:" + "a" * 64
+        remote = f"'{origin}pool/main/a/alpha/alpha_1_amd64.deb' alpha_1_amd64.deb 123 {sha}"
+        alternative = f"'{origin}pool/universe/b/beta/beta_1_all.deb' beta_1_all.deb 7 {sha}"
+        def call(plan):
+            return subprocess.run(["bash", "-euo", "pipefail", "-c",
+                                   definitions + 'parse_declared_snapshot_plan "$@"', "bash",
+                                   plan, origin, "relai-mcp-native-cutover_1.3.0~native2_amd64.deb", "100"],
+                                  capture_output=True, timeout=5, check=False)
+        valid = call("\n".join((local, remote, alternative)))
+        self.assertEqual(valid.returncode, 0, valid.stderr)
+        rows = valid.stdout.split(b"\0")
+        self.assertEqual(rows[1:4], [b"alpha_1_amd64.deb", b"123", sha.encode()])
+        self.assertEqual(rows[5:8], [b"beta_1_all.deb", b"7", sha.encode()])
+        self.assertEqual(len(rows), 9)
+        for malformed in (
+            (remote,), (local, local, remote), (local, remote, remote),
+            (local, remote, remote.replace("/a/alpha/", "/b/beta/")),
+            (local, remote, remote.replace("' alpha_1", "' other_1")),
+            (local, remote, alternative.replace("snapshot.ubuntu.com/", "example.invalid/")),
+            (local, remote, alternative.replace("pool/universe", "pool/../universe")),
+            (local, remote, alternative.replace("/beta_1_", "/beta%2f_")),
+            (local, remote, alternative.replace("SHA256:", "MD5Sum:")),
+            (local, remote, alternative.replace(" 7 ", " 67108865 ")),
+            (local, remote, "Unexpected extra line"),
+            (local.replace(" 100 ", " 99 "), remote),
+            (local.rstrip() + " " + sha, remote),
+            (local, *(remote.replace("alpha", f"alpha{i}").replace(" 123 ", " 60000000 ") for i in range(7))),
+            (local, *(remote.replace("alpha", f"alpha{i}") for i in range(385))),
+        ):
+            refused = call("\n".join(malformed))
+            self.assertNotEqual(refused.returncode, 0, malformed[:3])
+            self.assertEqual(refused.stdout, b"", "a failed plan must emit no worker input")
+
+    def test_clean_snapshot_declared_fetch_retries_only_transport_and_verifies_cache_bytes(self):
+        runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
+        start = runtime.index("    fetch_declared_snapshot_file()")
+        end = runtime.index("    download_declared_snapshot()", start)
+        definitions = runtime[start:end].replace(" \\\n", " ").replace("/var/cache/apt/archives", "$PWD")
+        stub = r"""
+timeout() {
+    local path=${@: -2:1}
+    [[ ! -e "$path" && ! -L "$path" ]] || return 98
+    printf '%s\n' "${path##*/}" >>attempts
+    case "$CASE:$path" in
+        timeout:*.relai-1) printf partial >"$path"; return 124 ;;
+        temporary:*.relai-1) echo '  503  Service Unavailable [IP: 127.0.0.1 443]'; return 100 ;;
+        corruption:*) printf '  503  Service Unavailable\nHash Sum mismatch\n'; return 100 ;;
+        apparent:*) printf corrupt >"$path"; return 0 ;;
+        size:*) printf 'verified+' >"$path"; return 0 ;;
+        *) printf verified >"$path"; return 0 ;;
+    esac
+}
+sleep() { :; }
+sha=$(printf verified | sha256sum | cut -d' ' -f1)
+fetch_declared_snapshot_file https://snapshot.ubuntu.com/fixture fixture.deb 8 "SHA256:$sha"
+"""
+        for case, success, attempts in (("direct", True, 1), ("timeout", True, 2), ("temporary", True, 2),
+                                        ("corruption", False, 1), ("apparent", False, 1), ("size", False, 1)):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "partial").mkdir()
+                r = subprocess.run(["bash", "-euo", "pipefail", "-c", definitions + stub],
+                                   cwd=root, env={**os.environ, "CASE": case}, capture_output=True,
+                                   timeout=5, check=False)
+                self.assertEqual(r.returncode == 0, success, r.stderr)
+                self.assertEqual((root / "attempts").read_text().splitlines(),
+                                 [f"fixture.deb.relai-{i}" for i in range(1, attempts + 1)])
+                if success:
+                    self.assertEqual((root / "fixture.deb").read_bytes(), b"verified")
+                    self.assertEqual(list((root / "partial").iterdir()), [])
+                else:
+                    self.assertFalse((root / "fixture.deb").exists())
+
     def test_clean_candidate_python_gi_only_retries_timeout_with_fresh_partial(self):
         runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
         start = runtime.index("    gi_cache=")

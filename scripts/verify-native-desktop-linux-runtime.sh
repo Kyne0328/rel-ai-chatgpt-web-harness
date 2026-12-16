@@ -56,8 +56,8 @@ ARG DESKTOP_SHA
 ARG MCP_SHA
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # Reject SDKs, not the pinned systemd-dev dependency (D-Bus and unit metadata only).
-# Prefetch via the signed snapshot before each install. Apt then uses its verified
-# local cache and the original local DEB pathname, with no second retry loop.
+# Prefetch the signed declared plan with four bounded workers. APT still
+# installs the exact local archive with downloads disabled and verifies closure.
 # Fetch the one previously corrupt fixture package in isolation, with no resume.
 # Retry only an outer timeout, in a fresh partial path. Both attempts, their
 # kill grace and the bulk display download share the same 12-minute allocation.
@@ -73,11 +73,84 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
     apt_phase() { \
         local phase=$1 budget=$2 status=0; shift 2; \
         printf 'RELAI_DEB_APT_PHASE phase=%s budget=%s archive=%s snapshot=%s\n' "$phase" "$budget" "$ARCHIVE_SHA" "$snapshot"; \
-        timeout --kill-after=5s "$budget" "${apt[@]}" "$@" || status=$?; \
+        timeout --kill-after=5s "$budget" "$@" || status=$?; \
         if ((status != 0)); then \
             printf 'RELAI_DEB_APT_BLOCKED phase=%s exit=%s archive=%s snapshot=%s\n' "$phase" "$status" "$ARCHIVE_SHA" "$snapshot" >&2; \
             return "$status"; \
         fi; \
+    }; \
+    parse_declared_snapshot_plan() { \
+        local plan=$1 origin=$2 archive_name=$3 archive_size=$4; \
+        local line uri name size sha local_count=0 count=0 bytes=0; \
+        local row="^'([^']+)' ([^ ]+) ([1-9][0-9]{0,8}) (SHA256:[a-f0-9]{64})?$"; \
+        local deb='^[a-z0-9][a-z0-9+.-]*_([A-Za-z0-9.+:~_-]|%3[aA]|%2[bB])+_(amd64|all)[.]deb$'; \
+        local pool='^(main|universe)/[a-z0-9][a-z0-9+.-]*/[a-z0-9][a-z0-9+.-]*/([A-Za-z0-9.+~_-]|%3[aA]|%2[bB])+[.]deb$'; \
+        local -A names=() uris=(); \
+        local -a items=(); \
+        (( ${#plan} <= 262144 )) || return 1; \
+        while IFS= read -r line; do \
+            [[ "$line" =~ $row ]] || return 1; \
+            uri=${BASH_REMATCH[1]} name=${BASH_REMATCH[2]} size=${BASH_REMATCH[3]} sha=${BASH_REMATCH[4]}; \
+            [[ "$name" =~ $deb ]] || return 1; \
+            if [[ "$uri" == file:/tmp/relai-native.deb ]]; then \
+                [[ "$name" == "$archive_name" && "$size" == "$archive_size" && -z "$sha" ]] || return 1; \
+            else \
+                [[ "$uri" == "$origin"pool/* && "${uri#"$origin"pool/}" =~ $pool && -n "$sha" ]] || return 1; \
+            fi; \
+            [[ -z "${names[$name]+present}" && -z "${uris[$uri]+present}" ]] || return 1; \
+            names[$name]=1 uris[$uri]=1; \
+            if [[ "$uri" == file:/tmp/relai-native.deb ]]; then \
+                local_count=$((local_count + 1)); \
+                continue; \
+            fi; \
+            count=$((count + 1)); \
+            bytes=$((bytes + size)); \
+            ((count <= 384 && size <= 67108864 && bytes <= 402653184)) || return 1; \
+            items+=("$uri" "$name" "$size" "$sha"); \
+        done <<<"$plan"; \
+        ((local_count == 1 && count > 0)) || return 1; \
+        printf 'RELAI_DEB_DECLARED_SNAPSHOT_PLAN files=%s bytes=%s\n' "$count" "$bytes" >&2; \
+        printf '%s\0' "${items[@]}"; \
+    }; \
+    fetch_declared_snapshot_file() { \
+        local uri=$1 name=$2 size=$3 sha=$4 attempt status partial log target; \
+        target="/var/cache/apt/archives/$name"; \
+        [[ ! -e "$target" && ! -L "$target" ]] || return 1; \
+        for attempt in 1 2 3; do \
+            partial="/var/cache/apt/archives/partial/$name.relai-$attempt"; \
+            log="$partial.log"; \
+            [[ ! -e "$partial" && ! -L "$partial" && ! -e "$log" && ! -L "$log" ]] || return 1; \
+            if timeout --foreground --kill-after=5s 75s /usr/lib/apt/apt-helper -o Acquire::Retries=0 \
+                -o Acquire::https::Timeout=75 -o Acquire::https::No-Cache=true \
+                -o Acquire::https::CaInfo=/tmp/archive-ca.pem download-file "$uri" "$partial" "$sha" >"$log" 2>&1; then \
+                [[ -f "$partial" && ! -L "$partial" && "$(stat -c %s "$partial")" == "$size" ]] || return 1; \
+                printf '%s  %s\n' "${sha#SHA256:}" "$partial" | sha256sum --check --strict --status || return 1; \
+                mv -T -- "$partial" "$target" || return 1; \
+                rm -- "$log"; \
+                return; \
+            else \
+                status=$?; \
+            fi; \
+            printf 'RELAI_DEB_APT_ARCHIVE_FAILED package=%s attempt=%s exit=%s\n' "$name" "$attempt" "$status" >&2; \
+            if ((attempt == 3)) || grep -Eq 'Hash Sum mismatch|unexpected size|Hashes of expected file' "$log"; then return 1; fi; \
+            if ((status != 124)) && { ((status != 100)) || ! grep -Eq '^  503  Service Unavailable( \[IP: [a-fA-F0-9.:]+ [0-9]+\])?$' "$log"; }; then return 1; fi; \
+            rm -f -- "$partial" "$log" || return 1; \
+            sleep "$attempt"; \
+        done; \
+        return 1; \
+    }; \
+    download_declared_snapshot() { \
+        local origin=$1 package=$2 plan archive_version archive_size; \
+        shift 2; \
+        shopt -s nullglob; \
+        local -a existing=(/var/cache/apt/archives/*.deb); \
+        (( ${#existing[@]} == 0 )) || return 1; \
+        archive_version=$(dpkg-deb -f /tmp/relai-native.deb Version) || return 1; \
+        archive_size=$(stat -c %s /tmp/relai-native.deb) || return 1; \
+        plan=$("$@" -qq -o Acquire::ForceHash=SHA256 --print-uris install --yes --no-install-recommends \
+            --download-only /tmp/relai-native.deb) || return 1; \
+        parse_declared_snapshot_plan "$plan" "$origin" "${package}_${archive_version}_amd64.deb" "$archive_size" \
+            | xargs -0 -r -n 4 -P 4 bash -euo pipefail -c 'fetch_declared_snapshot_file "$@" || exit 255' bash; \
     }; \
     package=relai-mcp-native-cutover; \
     desktop=/usr/bin/relai-desktop; \
@@ -97,7 +170,7 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
     test "$(dpkg-deb -f /tmp/relai-native.deb Architecture)" = amd64; \
     plan=$("${apt[@]}" --print-uris update); \
     test "$(grep -Fc "$origin" <<<"$plan")" = "$(wc -l <<<"$plan")"; \
-    apt_phase signed-index-update 4m -o APT::Update::Error-Mode=any update; \
+    apt_phase signed-index-update 4m "${apt[@]}" -o APT::Update::Error-Mode=any update; \
     metadata="/var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_${snapshot}_dists"; \
     printf '%s  %s\n' \
         cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0 "${metadata}_noble_InRelease" \
@@ -105,8 +178,9 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
         58485edbf4b1f531eda35ab6533a1bab5d2425bd0bf9661bb58b35d4faccb281 "${metadata}_noble-security_InRelease" \
         | sha256sum --check; \
     printf 'RELAI_DEB_PINNED_INDEX archive=%s snapshot=%s\n' "$ARCHIVE_SHA" "$snapshot"; \
-    apt_phase declared-download 45m install --yes --no-install-recommends --download-only /tmp/relai-native.deb; \
-    apt_phase declared-install 2m -o Acquire::Retries=0 install --yes --no-install-recommends /tmp/relai-native.deb; \
+    export -f parse_declared_snapshot_plan fetch_declared_snapshot_file download_declared_snapshot; \
+    apt_phase declared-download 45m bash -euo pipefail -c 'download_declared_snapshot "$@"' bash "$origin" "$package" "${apt[@]}"; \
+    apt_phase declared-install 2m "${apt[@]}" -o Acquire::Retries=0 --no-download install --yes --no-install-recommends /tmp/relai-native.deb; \
     test "$(dpkg-query -W -f='${db:Status-Status}' "$package")" = installed; \
     test -z "$(dpkg --audit)"; \
     no_sdk; \
@@ -146,8 +220,8 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
     printf '%s  %s\n' "$gi_sha" "$gi_partial" | sha256sum --check --strict; \
     mv -T -- "$gi_partial" "$gi_cache"; \
     display=(xvfb xauth dbus-x11 at-spi2-core gir1.2-atspi-2.0 libglib2.0-bin "python3-gi:amd64=$gi_version" openbox wmctrl); \
-    apt_phase display-download 595s install --yes --no-install-recommends --download-only "${display[@]}"; \
-    apt_phase display-install 1m -o Acquire::Retries=0 install --yes --no-install-recommends "${display[@]}"; \
+    apt_phase display-download 595s "${apt[@]}" install --yes --no-install-recommends --download-only "${display[@]}"; \
+    apt_phase display-install 1m "${apt[@]}" -o Acquire::Retries=0 install --yes --no-install-recommends "${display[@]}"; \
     no_sdk; \
     groupadd --gid 10001 relai-ci; \
     useradd --uid 10001 --gid 10001 --home-dir /home/relai-ci --create-home relai-ci; \
