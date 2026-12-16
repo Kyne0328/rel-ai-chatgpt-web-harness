@@ -1,0 +1,66 @@
+{
+  "binding": "relai_work:goal_stop",
+  "candidateCommit": "9d1ad73616bc8656ad3dac54d7675425fe9174bc",
+  "canonicalClosureSha256": "fba6f0804ad7458249dbfe3c561fd846d9b54008b26624f9fdf886178ac2f03a",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-goal-stop",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49804705187/job/153445634585",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      240,
+      241,
+      242,
+      243
+    ],
+    "upgrade": [
+      240,
+      241,
+      242,
+      243
+    ]
+  },
+  "linkedVerificationSha256": "db3a394d536f711cfb5078f9df2c44fdb8c514ec7ca86a1937d80c6f4ce20f85",
+  "linuxServiceSha256": "9a0cb2c8cc3cf2610f686f29a29587fe7b1970ee13a48bcdc3acc137d5a3fb0d",
+  "passed": true,
+  "pausedStopProbes": [
+    242,
+    243
+  ],
+  "preservedSharedOwner": "Rust selects the permitted stop and revision, including an already-paused controller. The host retains its single Goal writer and monitor.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "9c5f56b1ed268390f80e2050c9774642f038a1af861235227322b8c48618e19f",
+    "routedBinding": "relai_work:goal_stop",
+    "serviceSha256": "9a0cb2c8cc3cf2610f686f29a29587fe7b1970ee13a48bcdc3acc137d5a3fb0d",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/tools/legacyGoalStop.js"
+  ],
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "runningStopProbes": [
+    240,
+    241
+  ],
+  "sameAppOwnerWithheld": {
+    "goalStop": 249,
+    "unchanged": true
+  },
+  "selectedAdapter": "src/mcp/installedGoalStopOwnership.js",
+  "selectedAdapterSha256": "c15ccaa9a590a35271d208c851c4c8ca6608b0357cf2b68ed302f844e96bf06c",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 248,
+  "verifiedRevisions": [
+    2,
+    3
+  ]
+}

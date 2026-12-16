@@ -1,0 +1,51 @@
+{
+  "approvalTier": "full",
+  "binding": "relai_computer:approve_app",
+  "candidateCommit": "9d1ad73616bc8656ad3dac54d7675425fe9174bc",
+  "canonicalClosureSha256": "fba6f0804ad7458249dbfe3c561fd846d9b54008b26624f9fdf886178ac2f03a",
+  "deviceAcquired": false,
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-computer-approve-app",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "inertSessionMemberProbe": 530,
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49804705187/job/153445634585",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      530
+    ],
+    "upgrade": [
+      530
+    ]
+  },
+  "linkedVerificationSha256": "db3a394d536f711cfb5078f9df2c44fdb8c514ec7ca86a1937d80c6f4ce20f85",
+  "linuxServiceSha256": "9a0cb2c8cc3cf2610f686f29a29587fe7b1970ee13a48bcdc3acc137d5a3fb0d",
+  "passed": true,
+  "preservedSharedOwner": "The host retains the existing session approval set. Rust validates and normalizes the one admitted app under the same workspace barrier.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "9c5f56b1ed268390f80e2050c9774642f038a1af861235227322b8c48618e19f",
+    "routedBinding": "relai_computer:approve_app",
+    "serviceSha256": "9a0cb2c8cc3cf2610f686f29a29587fe7b1970ee13a48bcdc3acc137d5a3fb0d",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/computer/statusOwner.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "computerApproveApp": 534
+  },
+  "selectedAdapter": "src/mcp/installedComputerStatus.js",
+  "selectedBridgeSha256": "b440d163c37ddd47efed921f9565944f5e0e97cfe89bb3d916a9d9118ab7ece9",
+  "sessionOnly": true,
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 532
+}

@@ -8,23 +8,23 @@ only to the last fully verified candidate and binary pinned in
 
 | Stage | Requirement | Exactly at stage | Confirmed at this stage or above |
 | --- | --- | ---: | ---: |
-| 0 | Unimplemented, verified explicitly | 0 | 62 |
-| 1 | Rust implementation exists | 0 | 62 |
-| 2 | Production route uses Rust | 62 | 62 |
+| 0 | Unimplemented, verified explicitly | 0 | 63 |
+| 1 | Rust implementation exists | 0 | 63 |
+| 2 | Production route uses Rust | 63 | 63 |
 | 3 | Positive production-shaped smoke passes | 0 | 0 |
 | 4 | Differential parity passes | 0 | 0 |
 | 5 | Production-certified | 0 | 0 |
 
-**39 bindings are unverified**, not confirmed absent. The bounded ledger
-has 62 current Rust witnesses, no prior-only rows and 39 not established.
-The [previous 60-binding index](receipts/2fd721351208c4d445438909596e35697b6f35a9d63a9a58021f0195fba8b876.json)
+**38 bindings are unverified**, not confirmed absent. The bounded ledger
+has 63 current Rust witnesses, no prior-only rows and 38 not established.
+The [previous 62-binding index](receipts/95508ac28ac989dc1d8948062db93dd143da40b4f852b0ddfd22cae041b648ed.json)
 and earlier receipts remain intact. No earlier positive was carried over without
 a dispatch from the new executable.
 
 ## Hard-cutover scoreboard
 
-**Stage 2: 62 / 101.** On the normal Linux x64 Debian release role, commit
-`f0cad1568ecbd65ea607d06734ac00adb9e84cae` verified these bindings:
+**Stage 2: 63 / 101.** On the normal Linux x64 Debian release role, commit
+`9d1ad73616bc8656ad3dac54d7675425fe9174bc` verified these bindings:
 
 | Public tool | Verified action |
 | --- | --- |
@@ -37,14 +37,14 @@ a dispatch from the new executable.
 | `relai_validate` | `diagnostics`, `checks`, `http` |
 | `relai_browser` | `status` |
 | `relai_computer` | `status`, `stop`, `approve_app`, `revoke_app` |
-| `relai_ui` | `start`, `stop`, `viewport`, `interact`, `snapshot`, `reload`, `screenshot`, `navigate` |
+| `relai_ui` | `start`, `stop`, `viewport`, `interact`, `snapshot`, `reload`, `screenshot`, `navigate`, `console` |
 | `relai_publish` | `draft_pr`, `commit` (local only) |
 
-The [hosted build, upgrade and fresh install](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49788060282/job/153388205942)
+The [hosted build, upgrade and fresh install](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49804705187/job/153445634585)
 used the release workflow's `--release` and `--inspect --sbom-out` paths.
 The same release-input DEB passed upgrade and fresh install. Its SHA-256 is
-`cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5`. The installed canonical
-service SHA-256 is `28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932`.
+`9c5f56b1ed268390f80e2050c9774642f038a1af861235227322b8c48618e19f`. The installed canonical
+service SHA-256 is `9a0cb2c8cc3cf2610f686f29a29587fe7b1970ee13a48bcdc3acc137d5a3fb0d`.
 The job also passed the no-SDK clean runtime check on its separate candidate
 DEB; that package is not the source of the ownership receipts. No package was
 published. The score does not certify another OS, package, entrypoint or later
@@ -217,8 +217,14 @@ commit.
   same session, Chrome process and profile returned a new title, HTTP 200
   and a URL with its query redacted. Neither a wrong Work (608) nor a
   withheld Rust owner (609) reached the redirect or its destination.
+* Console (632) returned the newest two seeded entries from the bounded
+  tail of the same owned session, with the URL query redacted, and cleared
+  its buffer once. Readback (633) returned zero entries and did not clear
+  again. Compact HTTP omitted the empty array while keeping count zero and
+  cleared false. Missing credentials (635), wrong Work (636) and a withheld
+  canonical owner (637) disclosed no entries. The owned page did not reload.
 * The complete installed proof joined the independently measured ELF and
-  archive to 161 Rust dispatches across 159 request IDs per install. Process Start
+  archive to 163 Rust dispatches across 161 request IDs per install. Process Start
   returned inline in both cases, so neither needed Result probe 104.
   The proof covers direct, retained and nested Compose Read, artifact
   issue and `resources/read`,
@@ -339,13 +345,13 @@ commit.
 * Direct installed exports replace the selected Edit owner in
   `src/bridge/editOwner.js`, the Stop and session approval owners in
   `src/computer/statusOwner.js`, and UI Start, Stop, Viewport, Interact,
-  Snapshot, Reload, Screenshot and Navigate in
+  Snapshot, Reload, Screenshot, Navigate and Console in
   `src/computer/uiStopOwner.js`. The normal installed package does not
   retain those legacy effect bodies in their selected role. Node retains
   authenticated session/Work handling and the existing opaque browser and
   platform operations.
-* The [measured job lines](receipts/c5342abd0bb2214f7065713ca528f75fde8f1ace21c63f68e7357aca9a5ea642.json)
-  retain the emitted crate name. All 62 milestones resolve it to
+* The [measured job lines](receipts/db3a394d536f711cfb5078f9df2c44fdb8c514ec7ca86a1937d80c6f4ce20f85.json)
+  retain the emitted crate name. All 63 milestones resolve it to
   `crates/relai-mcp` using the verified Cargo manifest and closure.
 
 Every promotion follows this order:
@@ -368,7 +374,7 @@ what still has to move; it is not evidence for a Stage-2 promotion.
 
 | Area | Current owner or release role | Required hard-cutover action |
 | --- | --- | --- |
-| MCP bindings | Canonical Rust owns the 62 bindings listed above in the verified Linux DEB. Node still brokers authentication, Work settlement and HTTP transport. | Verify each following whole action and remove its previous owner before recording a milestone. |
+| MCP bindings | Canonical Rust owns the 63 bindings listed above in the verified Linux DEB. Node still brokers authentication, Work settlement and HTTP transport. | Verify each following whole action and remove its previous owner before recording a milestone. |
 | Local service | `bin/rel-ai-mcp-http.js`, `scripts/stage-node-service-resources.mjs`, `scripts/verify-node-service-resources.mjs`, and `vendor/node-runtime/**` remain in native service packaging | Transfer each service responsibility to `relai-mcp`, verify the installed path, then delete the Node entrypoint, runtime resources, stager/verifier, and dependencies that no longer have a caller |
 | Windows release | Rust generates `latest.yml` for the ordinary Windows release. Electron still builds the NSIS installer, sibling block map and portable EXE and owns the installed update client. Native Windows packaging is separate. | Switch the normal release producer and updater ownership only after native installed replacement and every required public action are verified |
 | Linux release | Rust generates `latest-linux.yml` from the final AppImage. Electron still builds the AppImage and owns the installed update client. Native Debian is a separate Rust release role. | Verify the existing client can upgrade to the native AppImage and that the native client can install the next update before replacing the Electron AppImage and client. |
@@ -447,7 +453,19 @@ blocks promotion even if the crate builds or the installed call succeeds.
 
 ### Separate Linux x64 npm checks
 
-At `f0cad156`, [installed-default run 250](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49788060248/job/153388205031)
+At `9d1ad736`, [installed-default run 252](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49804705153/job/153445634756)
+verified all 63 bindings through both ordinary npm transports. The
+[separate npm receipt](receipts/3a373a761d6b737ff35f1af7591a4bf1c24e14df86724c084cfa75d513fd36a7.json)
+binds GitHub artifact 17003384489 and its measured ZIP, tarball,
+executable and acceptance JSON. It records 191 stdio and 165 authenticated
+HTTP `tools/call` dispatches, plus one `resources/read` per transport.
+All 358 correlations were distinct UUIDv4s. Both transports verified two
+Console calls against the same owned session: the bounded tail, the clear
+and the zero-entry readback. Both denied a wrong scope and a withheld
+canonical owner. Only stdio retained the empty array. HTTP used Work after
+restart. The npm ELF and tarball are separate from the Debian evidence.
+
+At the previous `f0cad156`, [installed-default run 250](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49788060248/job/153388205031)
 verified all 62 bindings through both ordinary npm transports. The
 [separate npm receipt](receipts/7f9a72c897d750da66b09653835352e87ceb3452369f95cfacf06cd780ffce09.json) binds GitHub artifact
 16995902855 and its measured ZIP, tarball, executable and acceptance JSON.

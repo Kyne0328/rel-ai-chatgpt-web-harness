@@ -1,0 +1,54 @@
+{
+  "binding": "relai_work:finish",
+  "candidateCommit": "9d1ad73616bc8656ad3dac54d7675425fe9174bc",
+  "canonicalClosureSha256": "fba6f0804ad7458249dbfe3c561fd846d9b54008b26624f9fdf886178ac2f03a",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-work-finish",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "iterationOnlyProbe": 353,
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49804705187/job/153445634585",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      351,
+      353
+    ],
+    "upgrade": [
+      351,
+      353
+    ]
+  },
+  "linkedVerificationSha256": "db3a394d536f711cfb5078f9df2c44fdb8c514ec7ca86a1937d80c6f4ce20f85",
+  "linuxServiceSha256": "9a0cb2c8cc3cf2610f686f29a29587fe7b1970ee13a48bcdc3acc137d5a3fb0d",
+  "loopIssuer": 352,
+  "ordinaryClosureProbe": 351,
+  "passed": true,
+  "preservedSharedOwner": "Rust decides whether to record a Loop iteration or close ordinary Work. The host retains validation evidence, process handles and its only terminal writer.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "9c5f56b1ed268390f80e2050c9774642f038a1af861235227322b8c48618e19f",
+    "routedBinding": "relai_work:finish",
+    "serviceSha256": "9a0cb2c8cc3cf2610f686f29a29587fe7b1970ee13a48bcdc3acc137d5a3fb0d",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "projectlessIssuer": 350,
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/tools/legacyWorkFinish.js"
+  ],
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "unchanged": true,
+    "workFinish": 358
+  },
+  "selectedAdapter": "src/mcp/installedWorkFinishOwnership.js",
+  "selectedAdapterSha256": "345780165cecf24330e084c90fb9b5a9c5d7bcf1e0e99010c8ad4c46cedfdb1d",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 356
+}

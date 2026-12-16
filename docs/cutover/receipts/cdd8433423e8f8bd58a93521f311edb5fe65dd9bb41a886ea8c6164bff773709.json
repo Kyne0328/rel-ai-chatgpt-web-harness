@@ -1,0 +1,50 @@
+{
+  "binding": "relai_inspect:implementation",
+  "candidateCommit": "9d1ad73616bc8656ad3dac54d7675425fe9174bc",
+  "canonicalClosureSha256": "fba6f0804ad7458249dbfe3c561fd846d9b54008b26624f9fdf886178ac2f03a",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-inspect-implementation",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49804705187/job/153445634585",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      310
+    ],
+    "upgrade": [
+      310
+    ]
+  },
+  "linkedVerificationSha256": "db3a394d536f711cfb5078f9df2c44fdb8c514ec7ca86a1937d80c6f4ce20f85",
+  "linuxServiceSha256": "9a0cb2c8cc3cf2610f686f29a29587fe7b1970ee13a48bcdc3acc137d5a3fb0d",
+  "originalResultProbe": 312,
+  "passed": true,
+  "preservedSharedOwner": "Rust selects the implementation query, anchor and result. The host retains the index, language-server session and authorized location slots.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "9c5f56b1ed268390f80e2050c9774642f038a1af861235227322b8c48618e19f",
+    "routedBinding": "relai_inspect:implementation",
+    "serviceSha256": "9a0cb2c8cc3cf2610f686f29a29587fe7b1970ee13a48bcdc3acc137d5a3fb0d",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/repository/intelligence/publicImplementation.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "inspectImplementation": 319
+  },
+  "selectedAdapter": "src/mcp/installedInspectHover.js",
+  "selectedBridgeSha256": "a3dd6544f975792ad616856b85c9123742d41c3dafa00949cbff374ff13f6a3f",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "taskProbe": 310,
+  "unauthenticatedDenied": 318,
+  "workStatusProbe": 311
+}
