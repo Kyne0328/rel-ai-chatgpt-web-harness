@@ -8,23 +8,23 @@ only to the last fully verified candidate and binary pinned in
 
 | Stage | Requirement | Exactly at stage | Confirmed at this stage or above |
 | --- | --- | ---: | ---: |
-| 0 | Unimplemented, verified explicitly | 0 | 66 |
-| 1 | Rust implementation exists | 0 | 66 |
-| 2 | Production route uses Rust | 66 | 66 |
+| 0 | Unimplemented, verified explicitly | 0 | 67 |
+| 1 | Rust implementation exists | 0 | 67 |
+| 2 | Production route uses Rust | 67 | 67 |
 | 3 | Positive production-shaped smoke passes | 0 | 0 |
 | 4 | Differential parity passes | 0 | 0 |
 | 5 | Production-certified | 0 | 0 |
 
-**35 bindings are unverified**, not confirmed absent. The bounded ledger
-has 66 current Rust witnesses, no prior-only rows and 35 not established.
-The [previous 64-binding index](receipts/6f152baf844d23cd978294469fac8801b33545cb0f87877b9a7f847002f11ca2.json)
+**34 bindings are unverified**, not confirmed absent. The bounded ledger
+has 67 current Rust witnesses, no prior-only rows and 34 not established.
+The [previous 66-binding index](receipts/a66796f4a840b482d50d2d9cadcd5c04d2d9284f9f7f0c048504cfa5b3637128.json)
 and earlier receipts remain intact. No earlier positive was carried over without
 a dispatch from the new executable.
 
 ## Hard-cutover scoreboard
 
-**Stage 2: 66 / 101.** On the normal Linux x64 Debian release role, commit
-`614b91e94bc3868326408c38b1d3de16853281c0` verified these bindings:
+**Stage 2: 67 / 101.** On the normal Linux x64 Debian release role, commit
+`bf8d0f555b44e7b2db61b7fe0b928327c244e065` verified these bindings:
 
 | Public tool | Verified action |
 | --- | --- |
@@ -37,18 +37,22 @@ a dispatch from the new executable.
 | `relai_validate` | `diagnostics`, `checks`, `http` |
 | `relai_browser` | `status`, `tabs` |
 | `relai_computer` | `status`, `displays`, `stop`, `approve_app`, `revoke_app` |
-| `relai_ui` | `start`, `stop`, `viewport`, `interact`, `snapshot`, `reload`, `screenshot`, `navigate`, `console` |
+| `relai_ui` | `start`, `stop`, `viewport`, `interact`, `snapshot`, `reload`, `screenshot`, `navigate`, `console`, `network` |
 | `relai_publish` | `draft_pr`, `commit` (local only), `push` (disposable local proof) |
 
-The [hosted build, upgrade and fresh install](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49854493629/job/153622423513)
+The [hosted build, upgrade and fresh install](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49863142249/job/153653053934)
 used the release workflow's `--release` and `--inspect --sbom-out` paths.
 The same release-input DEB passed upgrade and fresh install. Its SHA-256 is
-`111167643a22564e07507cdb521af8a369b9c64147a72a5de70d8cc92611387f`. The installed canonical
-service SHA-256 is `a39acdd6de7d0f55e57b8b4cd8b0088545908640fe1d83b02334e4df376e8815`.
+`cf179b468ab74055415fbaf0a4af4ca255d24e90d26f586db125c0dffc7356b8`. The installed canonical
+service SHA-256 is `f5e37776007840f7503a6885ea9c4f69dd56db3a47102842eeb269bb3395b1bc`.
 The job also passed the no-SDK clean runtime check on its separate candidate
 DEB; that package is not the source of the ownership receipts. No package was
 published. The score does not certify another OS, package, entrypoint or later
 commit.
+
+* UI Network (630 and 631) read and cleared one query-redacted same-origin 404
+  in the already-owned browser session. The second read confirmed an empty
+  buffer. Wrong Work (638) and the withheld owner (639) did not read it.
 
 * Git Push (490) verified a configured disposable local bare remote, the amended
   branch and its exact upstream. Invalid scope and the same-app missing Rust
@@ -469,6 +473,15 @@ receipt. A direct or transitive staging dependency or a cross-source import
 blocks promotion even if the crate builds or the installed call succeeds.
 
 ### Separate Linux x64 npm checks
+
+At `bf8d0f5`, [installed-default run 259](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49863142124/job/153653054628)
+verified all 67 bindings over ordinary stdio and authenticated HTTP. The
+[exact npm receipt](receipts/890aa81ed755cf78fd9a1c13a2737b7668b0989b9fa913c5aac00658223e21a2.json)
+records 200 stdio and 174 authenticated HTTP `tools/call` dispatches, plus one
+`resources/read` per transport. Both transports verified UI Network and the
+withheld-owner denial, independently of the
+[Debian proof](receipts/fa478dd326bdb5a14a3da1610fe30e50acd93b19707111a748a47c0fbd6ea8e6.json).
+
 
 At `614b91e`, [installed-default run 258](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49854493506/job/153622424771)
 verified all 66 bindings over ordinary stdio and authenticated HTTP. The
