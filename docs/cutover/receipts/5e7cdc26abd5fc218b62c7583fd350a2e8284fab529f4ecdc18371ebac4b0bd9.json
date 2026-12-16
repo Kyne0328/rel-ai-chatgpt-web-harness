@@ -1,0 +1,50 @@
+{
+  "binding": "relai_inspect:definition",
+  "candidateCommit": "6ca11042cc7b987b4042fe003d44c9399e0fb284",
+  "canonicalClosureSha256": "bfab4b4b5b9238673edb5e0d1c9e3b6110df37da70dcf3a480a735da417e4bda",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-inspect-definition",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49871947417/job/153684216417",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      290
+    ],
+    "upgrade": [
+      290
+    ]
+  },
+  "linkedVerificationSha256": "a9b2d673ff58af8872286891b3fe4bd3afae4b41b3b3e5d2531676831b317fd7",
+  "linuxServiceSha256": "45ac30fd037dd93057d5feaa237e39751bde67478b6251a32b0a3e27d395c9cd",
+  "originalResultProbe": 292,
+  "passed": true,
+  "preservedSharedOwner": "Rust selects the anchor and definition answer. The host retains the index and language-server session and resolves the authorized result slots.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "c339607ba5ce5a926338329d000937e69e045ee50d9333ff943c72171b9ed6ba",
+    "routedBinding": "relai_inspect:definition",
+    "serviceSha256": "45ac30fd037dd93057d5feaa237e39751bde67478b6251a32b0a3e27d395c9cd",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/repository/intelligence/publicDefinition.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "inspectDefinition": 299
+  },
+  "selectedAdapter": "src/mcp/installedInspectHover.js",
+  "selectedBridgeSha256": "c1c300dbe87f66ca3f4f099e6eed10a4f33b0edaa519f465b68fd2594fb24713",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "taskProbe": 290,
+  "unauthenticatedDenied": 298,
+  "workStatusProbe": 291
+}

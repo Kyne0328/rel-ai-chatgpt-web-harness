@@ -1,0 +1,54 @@
+{
+  "binding": "relai_work:cancel",
+  "cancellationProbe": 320,
+  "candidateCommit": "6ca11042cc7b987b4042fe003d44c9399e0fb284",
+  "canonicalClosureSha256": "bfab4b4b5b9238673edb5e0d1c9e3b6110df37da70dcf3a480a735da417e4bda",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-work-cancel",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49871947417/job/153684216417",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      320,
+      321
+    ],
+    "upgrade": [
+      320,
+      321
+    ]
+  },
+  "linkedVerificationSha256": "a9b2d673ff58af8872286891b3fe4bd3afae4b41b3b3e5d2531676831b317fd7",
+  "linuxServiceSha256": "45ac30fd037dd93057d5feaa237e39751bde67478b6251a32b0a3e27d395c9cd",
+  "passed": true,
+  "preservedSharedOwner": "Rust decides whether the authorized Work can be cancelled, which workspace can be cleaned and whether a request is a terminal duplicate. The existing writer and host own durable settlement and live controllers.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "c339607ba5ce5a926338329d000937e69e045ee50d9333ff943c72171b9ed6ba",
+    "routedBinding": "relai_work:cancel",
+    "serviceSha256": "45ac30fd037dd93057d5feaa237e39751bde67478b6251a32b0a3e27d395c9cd",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/tools/legacyWorkCancel.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "unchangedPlan": true,
+    "workCancel": 329
+  },
+  "selectedAdapter": "src/mcp/installedWorkCancelOwnership.js",
+  "selectedAdapterSha256": "9567ed44752447247f60a8a379ce05b82b6ab39aa97be1d030165d66c64a2cd1",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "taskIssuer": 322,
+  "terminalDuplicateProbe": 321,
+  "terminalReasonPreserved": true,
+  "unauthenticatedDenied": 328
+}

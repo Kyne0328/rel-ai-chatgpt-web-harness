@@ -1,0 +1,338 @@
+{
+  "acceptanceJsonSha256": "4ab84dff5f1c08adac7724dced74c6e8daca858b00c0248773d45eb37841d777",
+  "artifactZipBytes": 86702783,
+  "artifactZipSha256": "1eec669592c1eff05101b15e21c9f34899ff8b048e3a1c9045b3ddc915d2df77",
+  "bindingCounts": {
+    "stdio": {
+      "relai_browser:close_tab": 2,
+      "relai_browser:status": 1,
+      "relai_browser:tabs": 1,
+      "relai_changes:checkpoint": 2,
+      "relai_changes:diff": 6,
+      "relai_changes:replay": 2,
+      "relai_changes:restore": 2,
+      "relai_changes:tidy_plan": 3,
+      "relai_changes:tidy_run": 2,
+      "relai_compose:default": 2,
+      "relai_computer:approve_app": 1,
+      "relai_computer:displays": 2,
+      "relai_computer:revoke_app": 1,
+      "relai_computer:status": 1,
+      "relai_computer:stop": 1,
+      "relai_edit:default": 5,
+      "relai_exec:default": 1,
+      "relai_inspect:architecture": 1,
+      "relai_inspect:audit": 2,
+      "relai_inspect:definition": 2,
+      "relai_inspect:diagnostics": 1,
+      "relai_inspect:hover": 3,
+      "relai_inspect:impact": 2,
+      "relai_inspect:implementation": 2,
+      "relai_inspect:references": 2,
+      "relai_inspect:related": 2,
+      "relai_inspect:symbol": 1,
+      "relai_inspect:trace": 1,
+      "relai_process:list": 7,
+      "relai_process:read": 4,
+      "relai_process:start": 3,
+      "relai_process:stop": 2,
+      "relai_process:write": 2,
+      "relai_publish:commit": 2,
+      "relai_publish:draft_pr": 2,
+      "relai_publish:push": 3,
+      "relai_read:default": 11,
+      "relai_search:semantic": 2,
+      "relai_search:text": 11,
+      "relai_snapshot:default": 10,
+      "relai_ui:console": 2,
+      "relai_ui:interact": 1,
+      "relai_ui:navigate": 1,
+      "relai_ui:network": 2,
+      "relai_ui:reload": 1,
+      "relai_ui:screenshot": 1,
+      "relai_ui:snapshot": 1,
+      "relai_ui:start": 2,
+      "relai_ui:stop": 1,
+      "relai_ui:viewport": 1,
+      "relai_validate:checks": 3,
+      "relai_validate:diagnostics": 2,
+      "relai_validate:http": 6,
+      "relai_work:begin": 20,
+      "relai_work:cancel": 3,
+      "relai_work:complete": 3,
+      "relai_work:context": 4,
+      "relai_work:finish": 3,
+      "relai_work:goal_pause": 2,
+      "relai_work:goal_resume": 2,
+      "relai_work:goal_status": 2,
+      "relai_work:goal_stop": 4,
+      "relai_work:goal_update": 4,
+      "relai_work:history": 8,
+      "relai_work:plan": 2,
+      "relai_work:result": 2,
+      "relai_work:status": 3,
+      "relai_work:stop": 3
+    },
+    "streamable-http": {
+      "relai_browser:close_tab": 2,
+      "relai_browser:status": 1,
+      "relai_browser:tabs": 1,
+      "relai_changes:checkpoint": 2,
+      "relai_changes:diff": 4,
+      "relai_changes:replay": 2,
+      "relai_changes:restore": 2,
+      "relai_changes:tidy_plan": 3,
+      "relai_changes:tidy_run": 2,
+      "relai_compose:default": 2,
+      "relai_computer:approve_app": 1,
+      "relai_computer:displays": 2,
+      "relai_computer:revoke_app": 1,
+      "relai_computer:status": 1,
+      "relai_computer:stop": 1,
+      "relai_edit:default": 2,
+      "relai_exec:default": 1,
+      "relai_inspect:architecture": 1,
+      "relai_inspect:audit": 2,
+      "relai_inspect:definition": 2,
+      "relai_inspect:diagnostics": 1,
+      "relai_inspect:hover": 3,
+      "relai_inspect:impact": 2,
+      "relai_inspect:implementation": 2,
+      "relai_inspect:references": 2,
+      "relai_inspect:related": 2,
+      "relai_inspect:symbol": 1,
+      "relai_inspect:trace": 1,
+      "relai_process:list": 4,
+      "relai_process:read": 4,
+      "relai_process:start": 3,
+      "relai_process:stop": 2,
+      "relai_process:write": 2,
+      "relai_publish:commit": 2,
+      "relai_publish:draft_pr": 2,
+      "relai_publish:push": 3,
+      "relai_read:default": 6,
+      "relai_search:semantic": 2,
+      "relai_search:text": 11,
+      "relai_snapshot:default": 2,
+      "relai_ui:console": 2,
+      "relai_ui:interact": 1,
+      "relai_ui:navigate": 1,
+      "relai_ui:network": 2,
+      "relai_ui:reload": 1,
+      "relai_ui:screenshot": 1,
+      "relai_ui:snapshot": 1,
+      "relai_ui:start": 2,
+      "relai_ui:stop": 1,
+      "relai_ui:viewport": 1,
+      "relai_validate:checks": 2,
+      "relai_validate:diagnostics": 2,
+      "relai_validate:http": 7,
+      "relai_work:begin": 16,
+      "relai_work:cancel": 3,
+      "relai_work:complete": 3,
+      "relai_work:context": 4,
+      "relai_work:finish": 2,
+      "relai_work:goal_pause": 2,
+      "relai_work:goal_resume": 2,
+      "relai_work:goal_status": 4,
+      "relai_work:goal_stop": 4,
+      "relai_work:goal_update": 4,
+      "relai_work:history": 2,
+      "relai_work:plan": 2,
+      "relai_work:result": 2,
+      "relai_work:status": 7,
+      "relai_work:stop": 3
+    }
+  },
+  "browserCloseTab": {
+    "stdio": {
+      "canonicalWithheld": true,
+      "finalCloseAndNoTabDenial": true,
+      "survivorConfirmed": true,
+      "withheldTargetAlive": true,
+      "wrongWorkspaceDenied": true
+    },
+    "streamable-http": {
+      "canonicalWithheld": true,
+      "finalCloseAndNoTabDenial": true,
+      "survivorConfirmed": true,
+      "withheldTargetAlive": true,
+      "wrongWorkspaceDenied": true
+    }
+  },
+  "browserTabs": {
+    "stdio": {
+      "canonicalWithheld": true,
+      "closed": true,
+      "twoOwnedTabs": true,
+      "wrongWorkspaceDenied": true
+    },
+    "streamable-http": {
+      "canonicalWithheld": true,
+      "closed": true,
+      "twoOwnedTabs": true,
+      "wrongWorkspaceDenied": true
+    }
+  },
+  "candidateCommit": "6ca11042cc7b987b4042fe003d44c9399e0fb284",
+  "canonicalExecutable": {
+    "mode": "0o755",
+    "sha256": "9d9984e5a3f23c3cd8e03a58af30b3204fba3632f316aaa5bdfbe33787086f73",
+    "size": 17540936
+  },
+  "distinctUuidV4Dispatches": 380,
+  "evidenceVersion": 1,
+  "finiteReadHelper": {
+    "mode": "0o755",
+    "sha256": "9cd37d9f839d68b9457f28e3333aa13a0399db1a26bd87ac97b68375e96d10a2",
+    "size": 5194512
+  },
+  "handler": "rust",
+  "job": "installed-default",
+  "jobId": 153684217001,
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49871947319/job/153684217001",
+  "newBindings": {
+    "stdio": {
+      "computerDisplays": {
+        "batch": true,
+        "canonicalWithheld": true,
+        "direct": true,
+        "localDisplayOnly": true,
+        "unapprovedAppDenied": true,
+        "wrongWorkScopeDenied": true
+      },
+      "push": {
+        "disposableBranchPublished": true,
+        "dryRunUnchanged": true,
+        "exactUpstream": true,
+        "foreignPrincipalDenied": true,
+        "ownerWithheld": true,
+        "refspecDenied": true,
+        "unknownRemoteDenied": true
+      }
+    },
+    "streamable-http": {
+      "computerDisplays": {
+        "batch": true,
+        "canonicalWithheld": true,
+        "direct": true,
+        "localDisplayOnly": true,
+        "unapprovedAppDenied": true,
+        "wrongWorkScopeDenied": true
+      },
+      "push": {
+        "disposableBranchPublished": true,
+        "dryRunUnchanged": true,
+        "exactUpstream": true,
+        "ownerWithheld": true,
+        "refspecDenied": true,
+        "unknownRemoteDenied": true
+      }
+    }
+  },
+  "officialArtifactId": 17034988040,
+  "packageJsonSha256": "2110a382e7bb110117eee489142dffb1cf97c1e3f88472e3cf19292eab8d55ad",
+  "regularTgzMembers": 20439,
+  "resourceReadCounts": {
+    "stdio": 1,
+    "streamable-http": 1
+  },
+  "runId": 49871947319,
+  "runNumber": 260,
+  "scope": "Independent ordinary npm install over stdio and authenticated streamable HTTP. Not the Debian package.",
+  "selectedBridgeSha256": {
+    "src/bridge/editOwner.js": "7497f4505e419792d0bf00eb26244bdd05f7b152b4473bac970fcb19090e2bab",
+    "src/browser/closeTabOwner.js": "3ae61a08ffc71976b7640dbd0d258c3f750166eff2161180465b9f353a9dc5c4",
+    "src/browser/statusOwner.js": "b7037d35c6a79b64b2e816b50e48a0ad7a6d6d2070d1b2fe2aa08d55ee5b6b97",
+    "src/browser/tabsOwner.js": "a93412ab9004d02b631798a520bee102fd5a6f97e49ec0db8564906bcbf88d43",
+    "src/computer/displaysOwner.js": "926ae1e431ae949f986a3d025cdb90b2e6e931da0b13932db19213e96c08ef4c",
+    "src/computer/statusOwner.js": "b440d163c37ddd47efed921f9565944f5e0e97cfe89bb3d916a9d9118ab7ece9",
+    "src/computer/uiStopOwner.js": "549eab15dc1651c48cf421b390d1a90894bd2bc6e5ac84244ab4edbf58fddf95",
+    "src/repo/publicPush.js": "de778153d9bee56be7b3611233fb83cb89c28f864e1c0b857fd2679aa75b0839"
+  },
+  "terminalRunConclusion": "success",
+  "tgzBytes": 87737925,
+  "tgzSha256": "a509d89b767f085b2fff76126f34688f6658063cb87dba29c542b63e1b00d37f",
+  "toolsCallCounts": {
+    "stdio": 202,
+    "streamable-http": 176
+  },
+  "uiConsole": {
+    "stdio": {
+      "canonicalUnavailable": true,
+      "clearedWholeBuffer": true,
+      "exactBoundedTail": true,
+      "workAfterRestart": false,
+      "wrongWorkspaceDenied": true
+    },
+    "streamable-http": {
+      "canonicalUnavailable": true,
+      "clearedWholeBuffer": true,
+      "exactBoundedTail": true,
+      "workAfterRestart": true,
+      "wrongWorkspaceDenied": true
+    }
+  },
+  "uiInteract": {
+    "stdio": {
+      "canonicalUnavailable": true,
+      "confirmedDisclosure": true,
+      "workAfterRestart": false,
+      "wrongWorkspaceDenied": true
+    },
+    "streamable-http": {
+      "canonicalUnavailable": true,
+      "confirmedDisclosure": true,
+      "workAfterRestart": true,
+      "wrongWorkspaceDenied": true
+    }
+  },
+  "uiNavigate": {
+    "stdio": {
+      "canonicalUnavailable": true,
+      "confirmedRedirect": true,
+      "redactedQuery": true,
+      "workAfterRestart": false,
+      "wrongWorkspaceDenied": true
+    },
+    "streamable-http": {
+      "canonicalUnavailable": true,
+      "confirmedRedirect": true,
+      "redactedQuery": true,
+      "workAfterRestart": true,
+      "wrongWorkspaceDenied": true
+    }
+  },
+  "uiNetwork": {
+    "stdio": {
+      "canonicalUnavailable": true,
+      "clearedWholeBuffer": true,
+      "redactedLocalError": true,
+      "workAfterRestart": false,
+      "wrongWorkspaceDenied": true
+    },
+    "streamable-http": {
+      "canonicalUnavailable": true,
+      "clearedWholeBuffer": true,
+      "redactedLocalError": true,
+      "workAfterRestart": true,
+      "wrongWorkspaceDenied": true
+    }
+  },
+  "uiStart": {
+    "stdio": {
+      "canonicalUnavailable": true,
+      "verifiedOwnedStarts": 2,
+      "withheldProspectiveScope": true,
+      "workAfterRestart": false
+    },
+    "streamable-http": {
+      "canonicalUnavailable": true,
+      "verifiedOwnedStarts": 2,
+      "withheldProspectiveScope": true,
+      "workAfterRestart": true
+    }
+  },
+  "usedLegacyFallback": false,
+  "workflow": "Linux Rust stdio artifact"
+}
