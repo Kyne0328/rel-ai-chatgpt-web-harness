@@ -281,10 +281,14 @@ function clearUnsentContinuation(config, claimed) {
   }, { transaction: true });
 }
 
-function assertCompletionRevision(current, options) {
+function assertCompletionRecord(current, workId, options) {
   if (current && options.expectedRevision !== undefined && options.expectedRevision !== current.revision) {
     throw Object.assign(new Error('Goal state changed while completion evidence was being collected; retry against the current goal.'),
       { code: 'GOAL_STATE_CHANGED' });
+  }
+  if (options.onAdmitted && (!current || current.workId !== workId
+    || current.owner !== options.owner || current.workspace !== options.workspace)) {
+    throw Object.assign(new Error('Goal/Loop ownership changed during completion.'), { code: 'GOAL_STATE_CHANGED' });
   }
 }
 
@@ -298,11 +302,7 @@ function recordLoopMilestone(config, workId, milestone, options = {}) {
     options.onAdmitted?.();
     const row = readGoalRow(db, workId);
     const current = row?.goal;
-    assertCompletionRevision(current, options);
-    if (options.onAdmitted && (!current || current.workId !== workId
-      || current.owner !== options.owner || current.workspace !== options.workspace)) {
-      throw Object.assign(new Error('Loop ownership changed during completion.'), { code: 'GOAL_STATE_CHANGED' });
-    }
+    assertCompletionRecord(current, workId, options);
     if (!current?.active || current.mode !== 'loop' || current.state === 'stopped') return null;
     if (milestone.operationId && milestone.operationId === current.lastMilestone?.operationId) return current;
     const iterationCount = current.iterationCount + 1;
@@ -319,9 +319,12 @@ function recordGoalCompletionRequest(config, workId, completion, options = {}) {
     throw new TypeError('Goal completion request must be an object.');
   }
   return withStateDatabase(config, db => {
+    // First statement after BEGIN IMMEDIATE: after this point a failure
+    // may not retry the original adaptive completion request.
+    options.onAdmitted?.();
     const row = readGoalRow(db, workId);
     const current = row?.goal;
-    assertCompletionRevision(current, options);
+    assertCompletionRecord(current, workId, options);
     if (!current || current.mode !== 'goal' || current.strategy !== 'adaptive'
       || current.objectiveAchieved || current.state === 'stopped') return null;
     if (completion.operationId && completion.operationId === current.completionRequest?.operationId) return current;

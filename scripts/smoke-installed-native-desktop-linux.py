@@ -3740,18 +3740,27 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other):
             def open_page(number, route, title_path, *, distinct_from):
                 require(ADDITIONAL_ACTION_PROBES.get(number) == "relai_browser:open_tab",
                         "Missing installed Browser Open Tab proof slot.")
+                visit_start = len(page.visits)
                 opened = call(number, "tools/call", request("open_tab", sessionId=session, url=base + route),
                               canonical=True)["structuredContent"]
                 tab_id = opened.get("tabId")
+                # Compact HTTP omits an unchanged URL, but not an actual redirect.
+                if route == title_path:
+                    url_matches = "url" not in opened
+                    expected_visits = [route]
+                else:
+                    url_matches = opened.get("url") == base + title_path
+                    expected_visits = [route, title_path]
                 require(opened.get("ok") is True and opened.get("workspace") == PROJECT_ALIAS
                         and opened.get("action") == "open_tab" and opened.get("sessionId") == session
                         and opened.get("profile") == "ephemeral" and tab_id not in distinct_from
                         and isinstance(tab_id, str) and re.fullmatch(r"tab_[A-Za-z0-9_-]{20,160}", tab_id)
                         and opened.get("activeTabId") == tab_id
-                        and opened.get("url") == base + title_path and opened.get("title") == titles[title_path]
+                        and url_matches and opened.get("title") == titles[title_path]
                         and opened.get("statusCode") == 200 and "handoff" not in opened
-                        and not any(key in opened for key in ("destination", "ordinal", "browserOpenTabRequest")),
-                        "Browser Open Tab did not preserve the exact newly active tab and its response.")
+                        and not any(key in opened for key in ("destination", "ordinal", "browserOpenTabRequest"))
+                        and page.visits[visit_start:] == expected_visits,
+                        f"Browser Open Tab probe {number} did not preserve the exact newly active tab and its response.")
                 return opened
 
             right = open_page(645, "/go-second", "/second", distinct_from=(left.get("tabId"),))

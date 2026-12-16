@@ -1246,8 +1246,11 @@ async function checkInstalledDrains() {
   const {createBrowserRuntime} = await import(staged('browser/browserRuntime.runtime.js'));
   const inertTarget = 'http://127.0.0.1:8777/local?fixture=private';
   const inertReported = 'http://127.0.0.1:8777/redirected?[redacted]';
-  for (const phase of ['blank','navigate','wrong-work','early','extra','cross-binding',
+  for (const phase of ['blank','navigate','navigate-direct','wrong-work','early','extra','cross-binding',
     'wrong-operation','owner-unavailable','lost-ack','cancel','driver-error','invalid-url','stale']) {
+    const direct = phase === 'navigate-direct';
+    const requestedUrl = direct ? 'http://127.0.0.1:8777/local-direct' : inertTarget;
+    const reportedUrl = direct ? requestedUrl : inertReported;
     let created = 0, navigation = 0, described = 0, closed = 0, spawns = 0;
     const latch = Promise.withResolvers(), release = Promise.withResolvers();
     const failDriver = new Error('inert browser operation failed');
@@ -1267,10 +1270,10 @@ async function checkInstalledDrains() {
           async describe() { described++; return {url:'about:blank',title:''}; },
           async navigate(url,timeout) {
             navigation++;
-            assert.deepEqual([url,timeout],[inertTarget,850]);
+            assert.deepEqual([url,timeout],[requestedUrl,850]);
             if (phase === 'driver-error') throw failDriver;
             if (phase === 'cancel') { latch.resolve(); await release.promise; }
-            return {url:inertReported,title:'inert redirected',statusCode:202,
+            return {url:reportedUrl,title:'inert opened tab',statusCode:202,
               frames:[{index:0,name:'private frame',url:'about:blank'}]};
           }
         };
@@ -1280,7 +1283,7 @@ async function checkInstalledDrains() {
     const startContext = phase === 'wrong-work' ? {...context,taskId:'work_A'} : context;
     const {sessionId,tabId} = await runtime.start(project,{profile:'ephemeral'},startContext);
     const args = {action:'open_tab',sessionId, timeoutMs:850,
-      ...(phase === 'blank' ? {} : {url:phase === 'invalid-url' ? '/invalid-relative' : inertTarget})};
+      ...(phase === 'blank' ? {} : {url:phase === 'invalid-url' ? '/invalid-relative' : requestedUrl})};
     const operationContext = {...context,signal:caller.signal,
       ...(phase === 'wrong-work' ? {taskId:'work_B'} : {})};
     const count = () => { spawns++; };
@@ -1315,7 +1318,7 @@ async function checkInstalledDrains() {
       else emit({browserOpenTabRequest:phase === 'extra' ? {...turn,url:inertTarget}
         : phase === 'wrong-operation' ? {...turn,destination:'blank'} : turn});
     }
-    const valid = ['blank','navigate','lost-ack','stale'].includes(phase);
+    const valid = ['blank','navigate','navigate-direct','lost-ack','stale'].includes(phase);
     if (valid) {
       assert.deepEqual(await next(),{version,requestId,browserOpenTab:phase === 'blank'
         ? {ordinal:0,kind:'blank'} : {ordinal:0,kind:'navigated',statusCode:202}});
@@ -1332,13 +1335,26 @@ async function checkInstalledDrains() {
     const reply = await result;
     calls.off('owner',count);
     assert.equal(spawns,1);
-    if (phase === 'blank' || phase === 'navigate') {
+    if (phase === 'blank' || phase === 'navigate' || direct) {
       assert.notEqual(reply.tabId,tabId);
       assert.deepEqual(reply,{ok:true,workspace:project.alias,action:'open_tab',sessionId,
         tabId:reply.tabId,activeTabId:reply.tabId,profile:'ephemeral',handoff:null,
-        ...(phase==='blank' ? {url:'about:blank',title:''} : {url:inertReported,title:'inert redirected',
+        ...(phase==='blank' ? {url:'about:blank',title:''} : {url:reportedUrl,title:'inert opened tab',
           statusCode:202,frames:[{index:0,name:'private frame',url:'about:blank'}]})});
       assert.deepEqual([created,navigation,described,closed],phase==='blank' ? [2,0,2,0] : [2,1,1,0]);
+      if (phase !== 'blank') {
+        const publicArgs = {workspace:project.alias,...args};
+        const compact = serializeConnectorResult({publicName:'relai_browser',action:'open_tab',
+          operationName:'browser',value:reply,args:publicArgs});
+        const fullReply = toolResult(reply,false).structuredContent;
+        const compactReply = toolResult(compact,false).structuredContent;
+        assert.equal(fullReply.url,reportedUrl);
+        const {url,handoff,...shared} = fullReply;
+        assert.equal(handoff,null);
+        assert.deepEqual(compactReply,direct ? shared : {...shared,url});
+        await validateToolOutput({},'relai_browser',publicArgs,fullReply);
+        await validateToolOutput({},'relai_browser',publicArgs,compactReply);
+      }
     } else if (['lost-ack','stale','cancel','driver-error','invalid-url'].includes(phase)) {
       assert(reply instanceof Error);
       if (phase === 'driver-error') assert.equal(reply,failDriver);

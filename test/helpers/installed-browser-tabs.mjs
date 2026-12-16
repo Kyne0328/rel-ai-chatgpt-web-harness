@@ -153,9 +153,17 @@ async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, p
     const openDispatches = [];
     const open = async (routeEntry,target) => {
       const [before,frame] = marks();
+      const visitStart = visits.length;
       const tab = clean(await call('open_tab',{sessionId,url:base + routeEntry}));
-      assert.deepEqual([tab.action,tab.workspace,tab.sessionId,tab.tabId,tab.profile,tab.url,tab.title,tab.statusCode],
-        ['open_tab',workspace,sessionId,tab.activeTabId,'ephemeral',base + target,route[target],200]);
+      assert.deepEqual([tab.action,tab.workspace,tab.sessionId,tab.tabId,tab.profile,tab.title,tab.statusCode],
+        ['open_tab',workspace,sessionId,tab.activeTabId,'ephemeral',route[target],200]);
+      if (compact && routeEntry === target) {
+        assert(!Object.hasOwn(tab,'url'),'Compact Browser Open Tab must omit the unchanged request URL.');
+      } else {
+        assert.equal(tab.url,base + target,'Browser Open Tab did not return the exact final URL.');
+      }
+      assert.deepEqual(visits.slice(visitStart),routeEntry === target ? [target] : [routeEntry,target],
+        'Browser Open Tab did not make exactly the expected inert listener visit(s).');
       assert(/^tab_[A-Za-z0-9_-]{20,160}$/.test(tab.tabId)
         && (compact ? !Object.hasOwn(tab,'handoff') : tab.handoff === null)
         && !['destination','ordinal','browserOpenTabRequest'].some(key => Object.hasOwn(tab,key)),
