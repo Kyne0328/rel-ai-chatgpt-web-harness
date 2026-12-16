@@ -268,7 +268,7 @@ def withheld_deb_owner(node_pid, owner):
                         "The app-owned service changed during the withheld requests.")
 
 
-def require_withheld_reply(reply, kind, *, probe_id=None):
+def require_withheld_reply(reply, kind, *, probe_id=None, expected_work_id=None):
     require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "push", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-displays", "computer-displays-unapproved", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "browser-tabs", "browser-tabs-task", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     # Only the hard-coded harness probe ID, allowlisted refusal kind, and
     # fixed shape label reach CI. Do not include values or keys from the reply.
@@ -365,6 +365,11 @@ def require_withheld_reply(reply, kind, *, probe_id=None):
                                                   "tabs", "handoff", "profile", "browserEngine", "slot", "ordinal"))
                 and "chromium" not in json.dumps(reply),
                 "Withheld Browser status returned a session inventory.")
+    if expected_work_id is not None:
+        require((probe_id, kind) in ((534, "computer-approve-app"), (535, "computer-revoke-app"))
+                and isinstance(expected_work_id, str)
+                and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", expected_work_id) is not None,
+                "Unexpected scoped Computer refusal fixture.")
     if kind in ("computer-stop", "computer-approve-app", "computer-revoke-app"):
         # The queue enters "running" before a non-Exec handler checks
         # availability. Only that admission timeline may report execution.
@@ -380,8 +385,10 @@ def require_withheld_reply(reply, kind, *, probe_id=None):
                 and value == {"ok": False, "errorCode": code, "error": NATIVE_UNAVAILABLE, "retryable": False, **facts,
                               "errorDetails": {"code": code, "source": "rel-ai-mcp", "operation": "write",
                                                "retryable": False, "requiresUserConfirmation": False,
-                                               "allowedAlternatives": [], **facts}},
-                "Withheld Computer action returned a session effect or private metadata.")
+                                               "allowedAlternatives": [], **facts,
+                                               **({"taskId": expected_work_id} if expected_work_id else {})}},
+                envelope_failure("Withheld Computer action returned a session effect or private metadata.",
+                                 "computer-scope-mismatch"))
     if kind in ("computer-displays", "computer-displays-unapproved"):
         require(not any(key in value for key in ("displays", "results", "image", "count", "engine")),
                 "A refused display disclosure returned metadata.")
@@ -3746,7 +3753,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         if ui_proof and ui_start_launch is not None:
             observation["ui_start_launch"] = ui_start_launch
         # These rejected calls must not launch a selected owner.
-        if canonical or not admitted or request_id in (497, 558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611, 628, 629, 636, 637, 663, 664, 665):
+        if canonical or not admitted or request_id in (497, 534, 535, 558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611, 628, 629, 636, 637, 663, 664, 665):
             expected_owners = (2 if request_id in COMPOSE_PROBES else 1) if canonical else 0
             # A denied call still admits no witness. The finite Exec / Stop
             # pair retains its stricter rule: only the exact already-pinned
@@ -3806,7 +3813,12 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     "The installed UI owner did not refuse a foreign or absent session.")
             return denied
         if refusal is not None:
-            require_withheld_reply(reply, refusal, probe_id=request_id)
+            # Only the scope already in these exact fixture requests may be
+            # echoed inside errorDetails. Never infer authority from the reply.
+            expected_work_id = (params.get("arguments", {}).get("work_id")
+                                if (request_id, refusal) in ((534, "computer-approve-app"), (535, "computer-revoke-app"))
+                                else None)
+            require_withheld_reply(reply, refusal, probe_id=request_id, expected_work_id=expected_work_id)
             framed = json.dumps(reply)
             require(text.rstrip() not in framed and base64.b64encode(artifact[:48]).decode("ascii") not in framed,
                     "The withheld failure included fixture bytes outside the expected result.")

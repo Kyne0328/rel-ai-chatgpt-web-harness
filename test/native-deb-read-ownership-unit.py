@@ -4948,8 +4948,22 @@ class WithheldObserverTests(unittest.TestCase):
         details = {"code": code, "operation": "write", "source": "rel-ai-mcp", "retryable": False,
                    "requiresUserConfirmation": False, "allowedAlternatives": [], "timeline": timeline, **timing}
         stopped = {**unavailable, **timing, "retryable": False, "timeline": timeline, "errorDetails": details}
-        for kind in ("computer-approve-app", "computer-revoke-app"):
+        for probe, kind in ((534, "computer-approve-app"), (535, "computer-revoke-app")):
             refusal(tool(stopped), kind)
+            work = "12345678-abcd-4000-8123-abcdefabcdef"
+            exact = {**stopped, "errorDetails": {**details, "taskId": work}}
+            refusal(tool(exact), kind, probe_id=probe, expected_work_id=work)
+            for rejected, expected in (
+                (stopped, work),
+                (exact, None),
+                ({**exact, "errorDetails": {**details, "taskId": "fedcba98-abcd-4000-8123-abcdefabcdef"}}, work),
+                ({**exact, "errorDetails": {**details, "taskId": work, "approvedApps": []}}, work),
+                ({**exact, "taskId": work}, work),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "computer-scope-mismatch"):
+                    refusal(tool(rejected), kind, probe_id=probe, expected_work_id=expected)
+            with self.assertRaises(RuntimeError):
+                refusal(tool(exact), kind, probe_id=531, expected_work_id=work)
             for key in ("approved", "app", "approvedApps", "warning", "tier", "change",
                         "evict", "member", "configured", "approvedCount", "slot", "ordinal"):
                 with self.assertRaises(RuntimeError):
