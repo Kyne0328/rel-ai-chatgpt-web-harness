@@ -102,7 +102,8 @@ if (process.platform === 'linux' && process.versions.node === '26.8.2') {
   const opt = process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH,
     parent = process.env.REL_AI_MCP_PARENT_CONTROL, entry = process.argv[1], oldWrite = process.stderr.write;
   try {
-    const [{withInstalledUiStartProbe:probe, recordInstalledUiStartPhase:phase, confirmInstalledUiStartLaunch:confirm},
+    const [{withInstalledUiStartProbe:probe, recordInstalledUiStartPhase:phase, confirmInstalledUiStartLaunch:confirm,
+      beginInstalledBrowserLaunch:beginBrowser},
       {channel}, {createHash}, {tmpdir}, {join}, {AsyncResource}] = await Promise.all([
       import(hookScope.href), import('node:diagnostics_channel'), import('node:crypto'), import('node:os'),
       import('node:path'), import('node:async_hooks')
@@ -172,9 +173,45 @@ if (process.platform === 'linux' && process.versions.node === '26.8.2') {
     assert.deepEqual(await attempt('post-exec-edit'), [['x-relai-acceptance-ui-launch',proof]]);
     for (const mode of ['other-scope','other-file','duplicate','conflict','separator','late',
       'cancelled','wrong-parent','recycled-pid','wrong-profile-inode']) assert.deepEqual(await attempt(mode), [], mode);
+    const browser = 'browser_' + 'b'.repeat(32);
+    const browserProof = createHash('sha256').update(['relai-deb-browser-launch-v1',nonce,browser,process.pid,54,759,
+      9,41,4,77,name,4,88].join('\0')).digest('hex');
+    async function headed(mode, extra = []) {
+      const headers = [];
+      const res = Object.assign(new EventEmitter(), {setHeader:(name,value) => headers.push([name,value])});
+      const child = channelChild(extra);
+      child.spawnargs.splice(1,1);
+      await probe(res, async () => {
+        const finish = mode === 'reuse' ? undefined : beginBrowser(mode === 'wrong-session' ? sid : browser);
+        if (mode === 'other-scope') outside.runInAsyncScope(() => events.publish({process:child}));
+        else events.publish({process:child});
+        if (mode === 'duplicate') events.publish({process:child});
+        child.pid = 54;
+        child.emit('spawn');
+        if (mode === 'cancelled') res.emit('close');
+        if (mode === 'wrong-parent') synthetic.ppid++;
+        if (mode === 'recycled-pid') synthetic.stamp = '760';
+        if (mode === 'wrong-profile-inode') synthetic.inode++;
+        if (mode === 'second-start') beginBrowser(browser);
+        if (mode !== 'failed-navigation') finish?.();
+      }, mode === 'no-nonce' ? undefined : nonce, 'browser');
+      synthetic.ppid = process.pid;
+      synthetic.inode = 88n;
+      synthetic.stamp = '759';
+      assert.equal(child.listenerCount('spawn'), 0);
+      assert.equal(events.hasSubscribers, baseline);
+      return headers;
+    }
+    assert.deepEqual(await headed('exact'), [['x-relai-acceptance-browser-launch',browserProof]]);
+    for (const mode of ['reuse','other-scope','wrong-session','duplicate','cancelled','recycled-pid','wrong-parent',
+      'wrong-profile-inode','second-start','failed-navigation','no-nonce']) assert.deepEqual(await headed(mode), [], mode);
+    for (const flag of ['--headless','--headless=false','-headless','--disable-headless','--type=renderer',
+      '--remote-debugging-pipe','--remote-debugging-port=9222','--user-data-dir=' + profile,'--'])
+      assert.deepEqual(await headed('exact',[flag]), [], flag);
     assert.deepEqual(await attempt('exact','not-a-nonce'), []);
     process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH = '0';
     assert.deepEqual(await attempt('exact'), []);
+    assert.deepEqual(await headed('exact'), []);
     outside.emitDestroy();
   } finally {
     process.stderr.write = oldWrite;

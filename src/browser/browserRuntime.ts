@@ -1,4 +1,5 @@
 import * as crypto from 'node:crypto';
+import { beginInstalledBrowserLaunch } from '../transportTiming.ts';
 import { browserStatus } from './statusOwner.js';
 import { browserHandoff } from './handoffOwner.js';
 import { browserNavigate } from './navigateOwner.js';
@@ -218,6 +219,7 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
       if (pendingStart.cancelled) throw taskError('BROWSER_OPERATION_CANCELLED', 'Local browser startup was cancelled during cleanup.');
     };
     try {
+      const confirmLaunch = profileMode === 'ephemeral' ? beginInstalledBrowserLaunch(sessionId) : undefined;
       launching = launch({
         viewport,
         ignoreHTTPSErrors: args.ignoreHTTPSErrors === true,
@@ -264,6 +266,7 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
         : await withAbort(tab.page.describe(options.signal), options.signal, browserCancellationError);
       if (profileDirectory && initial.url && !record.driver.recordsPersistentSites) await recordPersistentBrowserSite(profileDirectory, initial.url);
       assertStartActive();
+      confirmLaunch?.();
       return sessionResult(record, 'start', {
         tabId: tab.tabId,
         viewport,

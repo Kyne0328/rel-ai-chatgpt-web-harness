@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { observeInstalledUiLaunch, UI_LAUNCH_HEADER } from './installedUiLaunchEvidence.ts';
+import { BROWSER_LAUNCH_HEADER, observeInstalledUiLaunch, UI_LAUNCH_HEADER, type LaunchFixture } from './installedUiLaunchEvidence.ts';
 
 const phases = new Set([
   'http_entry', 'body_complete', 'runtime_dispatch', 'call_tool_entry',
@@ -53,6 +53,7 @@ export function withHttpTransportTiming<T>(
 const uiStartPhases = ['admitted', 'launch-entered', 'launch-resolved', 'context-created',
   'routes-ready', 'page-created', 'navigation-entered', 'navigation-resolved'] as const;
 interface UiStartProbe {
+  readonly fixture: LaunchFixture;
   phase: number;
   valid: boolean;
   closed: boolean;
@@ -61,15 +62,18 @@ interface UiStartProbe {
 }
 const uiStartProbe = new AsyncLocalStorage<UiStartProbe>();
 
-// Only the authenticated installed #521 caller enters this scope. The
+// Only authenticated installed UI #521 and Browser #644 enter this scope. The
 // delivery close is diagnostic only; it is not a Work cancellation signal.
-export function withInstalledUiStartProbe<T>(res: ServerResponse, call: () => T, nonce?: unknown): T {
+export function withInstalledUiStartProbe<T>(
+  res: ServerResponse, call: () => T, nonce?: unknown, fixture: LaunchFixture = 'ui'
+): T {
   if (process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH !== '1'
     || process.env.REL_AI_MCP_PARENT_CONTROL !== '1'
     || process.argv[1] !== '/usr/libexec/rel-ai-mcp-launcher/resources/bin/rel-ai-mcp-http.js') return call();
-  const state: UiStartProbe = {phase:0, valid:true, closed:false, res};
+  const state: UiStartProbe = {fixture, phase:0, valid:true, closed:false, res};
   state.launch = observeInstalledUiLaunch(nonce, () =>
-    uiStartProbe.getStore() === state && state.valid && !state.closed && state.phase === 2);
+    uiStartProbe.getStore() === state && state.valid && !state.closed
+      && state.phase === (fixture === 'browser' ? 1 : 2), fixture);
   const disposeLaunch = () => {
     state.launch?.dispose();
     state.launch = null;
@@ -79,7 +83,7 @@ export function withInstalledUiStartProbe<T>(res: ServerResponse, call: () => T,
   res.once('close', () => {
     state.closed = true;
     disposeLaunch();
-    if (res.writableFinished || (!state.phase && state.valid)) return;
+    if (fixture !== 'ui' || res.writableFinished || (!state.phase && state.valid)) return;
     const prefix = state.valid ? '01234567'.slice(0, state.phase) : 'invalid';
     try { process.stderr.write('REL_AI_ACCEPTANCE_UI_START_INTERRUPTED=' + prefix + '\n'); }
     catch { /* This observer never changes the request result. */ }
@@ -94,19 +98,37 @@ export function withInstalledUiStartProbe<T>(res: ServerResponse, call: () => T,
   }
 }
 
+// Bracket only a newly allocated ephemeral session. Reuse, a failed navigation,
+// a concurrent request or a second launch cannot supply this receipt.
+export function beginInstalledBrowserLaunch(sessionId: string): (() => void) | undefined {
+  const state = uiStartProbe.getStore();
+  if (state?.fixture !== 'browser' || !state.launch || state.closed) return;
+  if (state.phase !== 0) { state.valid = false; return; }
+  state.phase = 1;
+  return () => {
+    if (uiStartProbe.getStore() !== state || state.phase !== 1) return;
+    state.phase = 2;
+    confirmLaunch(state, sessionId, BROWSER_LAUNCH_HEADER);
+  };
+}
+
 export function confirmInstalledUiStartLaunch(sessionId: string): void {
   const state = uiStartProbe.getStore();
-  if (!state?.launch || !state.valid || state.closed || state.res.destroyed || state.res.headersSent
-    || state.phase !== uiStartPhases.length) return;
+  if (state?.fixture !== 'ui' || state.phase !== uiStartPhases.length) return;
+  confirmLaunch(state, sessionId, UI_LAUNCH_HEADER);
+}
+
+function confirmLaunch(state: UiStartProbe, sessionId: string, header: string): void {
+  if (!state.launch || !state.valid || state.closed || state.res.destroyed || state.res.headersSent) return;
   const digest = state.launch.confirm(sessionId);
   if (!digest) return;
-  try { state.res.setHeader(UI_LAUNCH_HEADER, digest); }
+  try { state.res.setHeader(header, digest); }
   catch { /* A missing witness fails only the installed acceptance fixture. */ }
 }
 
 export function recordInstalledUiStartPhase(phase: (typeof uiStartPhases)[number]): void {
   const state = uiStartProbe.getStore();
-  if (!state || state.closed || !state.valid) return;
+  if (state?.fixture !== 'ui' || state.closed || !state.valid) return;
   if (uiStartPhases[state.phase] !== phase) state.valid = false;
   else state.phase++;
 }

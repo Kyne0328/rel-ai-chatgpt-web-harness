@@ -10,6 +10,8 @@ const CHROME = '/opt/google/chrome/chrome';
 const browserSpawn = channel('tracing:child_process.spawn:end');
 
 export const UI_LAUNCH_HEADER = 'x-relai-acceptance-ui-launch';
+export const BROWSER_LAUNCH_HEADER = 'x-relai-acceptance-browser-launch';
+export type LaunchFixture = 'ui' | 'browser';
 
 interface ProfileIdentity {
   readonly profile: string;
@@ -29,7 +31,7 @@ function profileIdentity(profile: string): ProfileIdentity | null {
   return Object.freeze({profile,rootDev:root.dev,rootIno:root.ino,dev:leaf.dev,ino:leaf.ino});
 }
 
-function launchProfile(file: string, args: unknown): ProfileIdentity | null {
+function launchProfile(file: string, args: unknown, fixture: LaunchFixture): ProfileIdentity | null {
   if (!Array.isArray(args) || args.length > 256 || args[0] !== file
     || args.some(arg => typeof arg !== 'string' || arg.length > 16_384 || arg.includes('\0'))
     || args.reduce((bytes, arg) => bytes + Buffer.byteLength(arg) + 1, 0) > 16_384) return null;
@@ -40,7 +42,7 @@ function launchProfile(file: string, args: unknown): ProfileIdentity | null {
   const headless = flags.filter(flag => /^-{1,2}(?:headless|disable-headless)(?:=|$)/i.test(flag));
   const pipe = flags.filter(flag => /^-{1,2}remote-debugging-pipe(?:=|$)/i.test(flag));
   const dir = flags.filter(flag => /^-{1,2}user-data-dir(?:=|$)/i.test(flag));
-  if (headless.length !== 1 || headless[0] !== '--headless'
+  if ((fixture === 'browser' ? headless.length !== 0 : headless.length !== 1 || headless[0] !== '--headless')
     || pipe.length !== 1 || pipe[0] !== '--remote-debugging-pipe'
     || dir.length !== 1 || !dir[0].startsWith('--user-data-dir=')) return null;
   return profileIdentity(dir[0].slice('--user-data-dir='.length));
@@ -64,7 +66,7 @@ function kernelChrome(pid: number) {
   return {stamp,dev:executable.dev,ino:executable.ino};
 }
 
-export function observeInstalledUiLaunch(nonce: unknown, isLaunch: () => boolean) {
+export function observeInstalledUiLaunch(nonce: unknown, isLaunch: () => boolean, fixture: LaunchFixture) {
   if (process.platform !== 'linux' || process.versions.node !== '26.8.2'
     || typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce)) return null;
 
@@ -96,7 +98,7 @@ export function observeInstalledUiLaunch(nonce: unknown, isLaunch: () => boolean
     seen = true;
     try {
       if (!candidate || realpathSync(file) !== WRAPPER) return;
-      profile = launchProfile(file, candidate.spawnargs);
+      profile = launchProfile(file, candidate.spawnargs, fixture);
       if (!profile) return;
       child = candidate;
       // Node 26.8.2 publishes end before assigning ChildProcess.pid.
@@ -116,7 +118,8 @@ export function observeInstalledUiLaunch(nonce: unknown, isLaunch: () => boolean
   return {
     dispose,
     confirm(sessionId: string): string | null {
-      if (!active || invalid || !pid || !spawnEpoch || !profile || !/^ui_[A-Za-z0-9_-]{32}$/.test(sessionId)) return null;
+      const session = fixture === 'browser' ? /^browser_[A-Za-z0-9_-]{32}$/ : /^ui_[A-Za-z0-9_-]{32}$/;
+      if (!active || invalid || !pid || !spawnEpoch || !profile || !session.test(sessionId)) return null;
       try {
         const before = kernelChrome(pid);
         const current = profileIdentity(profile.profile);
@@ -126,7 +129,8 @@ export function observeInstalledUiLaunch(nonce: unknown, isLaunch: () => boolean
           || before.ino !== after.ino || profile.dev !== current.dev || profile.ino !== current.ino
           || profile.rootDev !== current.rootDev || profile.rootIno !== current.rootIno) return null;
         return createHash('sha256').update([
-          'relai-deb-ui-launch-v1', nonce, sessionId, process.pid, pid, before.stamp, before.dev, before.ino,
+          fixture === 'browser' ? 'relai-deb-browser-launch-v1' : 'relai-deb-ui-launch-v1',
+          nonce, sessionId, process.pid, pid, before.stamp, before.dev, before.ino,
           current.rootDev,current.rootIno,basename(current.profile),current.dev,current.ino
         ].join('\0')).digest('hex');
       } catch { return null; }

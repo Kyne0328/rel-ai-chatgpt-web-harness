@@ -4887,6 +4887,38 @@ class DebReadDispatch(unittest.TestCase):
             self.assertEqual(response.headers.get_all.call_count, int(qualified))
             stream.close.assert_called_once_with()
 
+    def test_headed_browser_start_launch_header_only_for_exact_probe(self):
+        request = SMOKE["local_service_request"]
+        nonce, digest = "a" * 32, "b" * 64
+        start = {"jsonrpc": "2.0", "id": 644, "method": "tools/call", "params": {
+            "name": "relai_browser", "arguments": {"action": "start", "work_id": "work",
+                "workspace": SMOKE["PROJECT_ALIAS"], "profile": "ephemeral", "url": "http://127.0.0.1:4040/first"}}}
+        for token, probe, received, expected in (
+                ("fixture", 644, [digest], digest), ("fixture", 644, [digest, digest], None),
+                ("fixture", 644, ["malformed"], None), ("fixture", 521, [digest], None), (None, 644, [digest], None)):
+            stream = mock.Mock()
+            response = stream.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b"{}"
+            response.headers.get_all.return_value = received
+            launch = {"nonce": nonce}
+            with mock.patch.dict(request.__globals__, HTTPConnection=lambda *a, **b: stream):
+                request("POST", "/mcp", token=token, payload={**start, "id": probe}, browser_start_launch=launch)
+            headers = stream.request.call_args.kwargs["headers"]
+            qualified = token is not None and probe == 644
+            self.assertEqual(headers.get(SMOKE["BROWSER_START_LAUNCH_NONCE"]), nonce if qualified else None)
+            self.assertNotIn(SMOKE["UI_START_LAUNCH_NONCE"], headers)
+            self.assertEqual(launch.get("digest"), expected)
+            if qualified:
+                response.headers.get_all.assert_called_once_with(SMOKE["BROWSER_START_LAUNCH_HEADER"], [])
+            else:
+                response.headers.get_all.assert_not_called()
+        for key, value in (("url", "http://127.0.0.1:4040/other"), ("profile", "persistent"), ("work_id", "")):
+            args = {**start["params"]["arguments"], key: value}
+            with self.assertRaisesRegex(RuntimeError, "Invalid disposable Browser launch challenge"):
+                request("POST", "/mcp", token="fixture", payload={**start, "params": {**start["params"], "arguments": args}},
+                        browser_start_launch={"nonce": nonce})
+
     def test_ui_start_custody_joins_nonce_pid_epoch_and_profile_inode(self):
         verify = SMOKE["verify_ui_launch_custody"]
         signed = SMOKE["ui_launch_digest"]
@@ -4926,7 +4958,34 @@ class DebReadDispatch(unittest.TestCase):
                                  direct_children=lambda _: children):
                 def run(witness=launch, actual_sid=sid, old=(), owner=parent):
                     return verify(47, owner, set(), root, pin, set(old), image.stat(), actual_sid, witness)
-                self.assertEqual(run(), (52, child, profile))
+                self.assertEqual(run(), (52, child, profile, leaf))
+                browser = "browser_" + "b" * 32
+                headed = {"nonce": nonce, "digest": signed(nonce, browser, 47, 52, 709, image.stat(), pin,
+                                                           profile.name, leaf, browser=True)}
+                def headed_run(witness=headed, caller=browser):
+                    return verify(47, parent, set(), root, pin, set(), image.stat(), caller, witness, browser=True)
+                command.write_bytes(b"/opt/google/chrome/chrome rewritten title without switches\0")
+                self.assertEqual(headed_run(), (52, child, profile, leaf))
+                wrong_domain = signed(nonce, browser, 47, 52, 709, image.stat(), pin, profile.name, leaf)
+                for witness, caller in ((launch, sid), (launch, browser), ({"nonce": nonce}, browser),
+                                        ({**headed, "digest": wrong_domain}, browser),
+                                        ({**headed, "nonce": "d" * 32}, browser),
+                                        (headed, "browser_" + "e" * 32)):
+                    with self.assertRaises(RuntimeError):
+                        headed_run(witness, caller)
+                command.write_bytes(b"/other/chrome --remote-debugging-pipe\0")
+                with self.assertRaisesRegex(RuntimeError, "Unexpected live"):
+                    headed_run()
+                flags = [b"/opt/google/chrome/chrome", b"--remote-debugging-pipe",
+                         b"--user-data-dir=" + os.fsencode(profile)]
+                command.write_bytes(b"\0".join(flags) + b"\0")
+                self.assertEqual(headed_run(), (52, child, profile, leaf))
+                for invalid in ([*flags, b"--headless"], [flags[0], flags[2]],
+                                [*flags[:2], b"--user-data-dir=/wrong"]):
+                    command.write_bytes(b"\0".join(invalid) + b"\0")
+                    with self.assertRaises(RuntimeError):
+                        headed_run()
+                command.write_bytes(b"/opt/google/chrome/chrome --headless --remote-debugging-pipe\0")
                 broken = mock.Mock(side_effect=RuntimeError("synthetic-private-path"))
                 with mock.patch.object(Path, "resolve", broken), \
                      self.assertRaisesRegex(RuntimeError, "^Installed UI launch custody observation was interrupted.$") as error:
@@ -4959,7 +5018,7 @@ class DebReadDispatch(unittest.TestCase):
                 raw = [b"/usr/bin/google-chrome", b"--headless", b"--remote-debugging-pipe",
                        b"--user-data-dir=" + os.fsencode(profile)]
                 command.write_bytes(b"\0".join(raw) + b"\0")
-                self.assertEqual(run(), (52, child, profile))
+                self.assertEqual(run(), (52, child, profile, leaf))
                 command.write_bytes(b"\0".join([raw[0], b"--headless=false", *raw[2:]]) + b"\0")
                 with self.assertRaisesRegex(RuntimeError, "argv disagreed"):
                     run()

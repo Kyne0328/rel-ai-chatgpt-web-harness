@@ -1631,7 +1631,7 @@ def ui_proof_http_probe(method, route, payload, ui_proof):
 
 
 def local_service_request(method, route, *, token=None, payload=None, ui_proof=False, ui_start_timeout=None,
-                          ui_start_launch=None):
+                          ui_start_launch=None, browser_start_launch=None):
     headers = {"Accept": "application/json, text/event-stream"}
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
@@ -1656,6 +1656,17 @@ def local_service_request(method, route, *, token=None, payload=None, ui_proof=F
                   and (payload or {}).get("id") == 644 and payload.get("method") == "tools/call"
                   and payload.get("params", {}).get("name") == "relai_browser"
                   and payload["params"].get("arguments", {}).get("action") == "start")
+    browser_observer = tabs_start and browser_start_launch is not None
+    if browser_observer:
+        args = payload["params"]["arguments"]
+        require(set(args) == {"action", "workspace", "work_id", "profile", "url"}
+                and args["workspace"] == PROJECT_ALIAS and args["profile"] == "ephemeral"
+                and isinstance(args["work_id"], str) and args["work_id"]
+                and re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}/first", args["url"])
+                and re.fullmatch(r"[a-f0-9]{32}", browser_start_launch["nonce"]),
+                "Invalid disposable Browser launch challenge.")
+        headers[BROWSER_START_LAUNCH_NONCE] = browser_start_launch["nonce"]
+        browser_start_launch["digest"] = None
     connection = HTTPConnection(LOOPBACK, SERVICE_PORT, timeout=25 if ui_probe == 521 or tabs_start else 5)
     phase = "send-request"
     try:
@@ -1665,10 +1676,11 @@ def local_service_request(method, route, *, token=None, payload=None, ui_proof=F
         phase = "response-body"
         body = response.read(262145)
         require(len(body) <= 262144, "Unexpected oversized response from local fixture.")
-        if launch_observer:
-            witness = response.headers.get_all(UI_START_LAUNCH_HEADER, [])
+        if launch_observer or browser_observer:
+            launch = browser_start_launch if browser_observer else ui_start_launch
+            witness = response.headers.get_all(BROWSER_START_LAUNCH_HEADER if browser_observer else UI_START_LAUNCH_HEADER, [])
             if len(witness) == 1 and re.fullmatch(r"[a-f0-9]{64}", witness[0]):
-                ui_start_launch["digest"] = witness[0]
+                launch["digest"] = witness[0]
         return response.status, body
     except TimeoutError:
         if ui_probe == 521 and ui_start_timeout is not None:
@@ -3592,6 +3604,8 @@ def ui_start_timeout_chrome_status(node_pid, parent_identity, previous):
 
 UI_START_LAUNCH_NONCE = "X-Relai-Acceptance-Ui-Nonce"
 UI_START_LAUNCH_HEADER = "X-Relai-Acceptance-Ui-Launch"
+BROWSER_START_LAUNCH_NONCE = "X-Relai-Acceptance-Browser-Nonce"
+BROWSER_START_LAUNCH_HEADER = "X-Relai-Acceptance-Browser-Launch"
 
 
 @contextmanager
@@ -3620,15 +3634,19 @@ def ui_launch_profiles(root):
     return names
 
 
-def ui_launch_digest(nonce, sid, node_pid, pid, stamp, chrome, root, name, profile):
-    fields = ("relai-deb-ui-launch-v1", nonce, sid, node_pid, pid, stamp, chrome.st_dev, chrome.st_ino,
+def ui_launch_digest(nonce, sid, node_pid, pid, stamp, chrome, root, name, profile, *, browser=False):
+    domain = "relai-deb-browser-launch-v1" if browser else "relai-deb-ui-launch-v1"
+    fields = (domain, nonce, sid, node_pid, pid, stamp, chrome.st_dev, chrome.st_ino,
               root.st_dev, root.st_ino, name, profile.st_dev, profile.st_ino)
     return hashlib.sha256("\0".join(map(str, fields)).encode("ascii")).hexdigest()
 
 
-def verify_ui_launch_custody(node_pid, service_identity, previous, root, root_pin, profiles, chrome_pin, sid, launch):
+def verify_ui_launch_custody(node_pid, service_identity, previous, root, root_pin, profiles, chrome_pin, sid, launch,
+                             *, browser=False):
     with ui_launch_observation():
-        require(re.fullmatch(r"[a-f0-9]{64}", launch.get("digest") or "") is not None
+        session_pattern = r"browser_[A-Za-z0-9_-]{32}" if browser else r"ui_[A-Za-z0-9_-]{32}"
+        require(re.fullmatch(session_pattern, sid) and re.fullmatch(r"[a-f0-9]{32}", launch.get("nonce") or "")
+                and re.fullmatch(r"[a-f0-9]{64}", launch.get("digest") or "") is not None
                 and process_identity(node_pid) == service_identity,
                 "Missing request-bound UI launch witness or changed installed service.")
         chrome = Path("/opt/google/chrome/chrome")
@@ -3654,7 +3672,8 @@ def verify_ui_launch_custody(node_pid, service_identity, previous, root, root_pi
         leaf = temporary.lstat()
         require(stat.S_ISDIR(leaf.st_mode) and not leaf.st_mode & 0o077 and leaf.st_uid == os.getuid()
                 and resolve_ui_launch_path(temporary) == temporary, "UI launch profile is not owner-private and canonical.")
-        expected = ui_launch_digest(launch["nonce"], sid, node_pid, pid, ident[1], exe, root_pin, temporary.name, leaf)
+        expected = ui_launch_digest(launch["nonce"], sid, node_pid, pid, ident[1], exe, root_pin, temporary.name, leaf,
+                                    browser=browser)
         require(secrets.compare_digest(launch["digest"], expected), "UI launch witness did not match the live child and profile.")
 
         with (proc / "cmdline").open("rb") as stream:
@@ -3665,6 +3684,9 @@ def verify_ui_launch_custody(node_pid, service_identity, previous, root, root_pi
             # Linux may display one flattened process title. This branch never
             # reads switches from it; the matched pre-exec witness owns argv.
             require(args[0].startswith(os.fsencode(chrome) + b" "), "Unexpected live UI Chrome process title.")
+        elif browser:
+            require(browser_stop_process_profile(node_pid, ident, payload, proc / "exe", chrome_pin) == temporary,
+                    "Live Browser profile disagreed with the launch witness.")
         else:
             dirs = [Path(os.fsdecode(item[16:])) for item in args if item.startswith(b"--user-data-dir=")]
             require(dirs == [temporary] and ui_browser_profile_refusal(
@@ -3674,7 +3696,7 @@ def verify_ui_launch_custody(node_pid, service_identity, previous, root, root_pi
                 and process_identity(pid) == ident and process_identity(node_pid) == service_identity
                 and os.path.samestat(root.stat(), root_pin) and os.path.samestat(temporary.lstat(), leaf),
                 "UI Chrome, profile or parent changed during custody observation.")
-        return pid, ident, temporary
+        return pid, ident, temporary, leaf
 
 
 def require_browser_close_tab_denial(reply, probe):
@@ -3782,42 +3804,30 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other):
         server = Thread(target=page.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         server.start()
         base = f"http://127.0.0.1:{page.server_port}"
-        previous = direct_children(node_pid)
         try:
-            left = call(644, "tools/call", request("start", profile="ephemeral", url=base + "/first"))["structuredContent"]
+            parent_identity = process_identity(node_pid)
+            previous = direct_children(node_pid)
+            with ui_launch_observation():
+                root = resolve_ui_launch_path(Path(tempfile.gettempdir()))
+                root_pin = root.stat()
+                profiles = ui_launch_profiles(root)
+                chrome_pin = Path("/opt/google/chrome/chrome").stat()
+            launch = {"nonce": secrets.token_hex(16)}
+            left = call(644, "tools/call", request("start", profile="ephemeral", url=base + "/first"),
+                        browser_start_launch=launch)["structuredContent"]
             session = left.get("sessionId")
             require(left.get("ok") is True and left.get("workspace") == PROJECT_ALIAS
                     and left.get("action") == "start" and "profile" not in left and isinstance(session, str)
                     and re.fullmatch(r"browser_[A-Za-z0-9_-]{32}", session),
                     "The installed Browser Start did not return the compact attributed session.")
-            # Pin the one new headed Chromium child and its ephemeral profile.
-            candidates = []
-            chrome = Path("/opt/google/chrome/chrome")
-            chrome_pin = chrome.stat()
-            for key in direct_children(node_pid) - previous:
-                proc = Path("/proc") / key
-                try:
-                    if (proc / "exe").resolve(strict=True) != chrome:
-                        continue
-                    ident = process_identity(int(key))
-                    with (proc / "cmdline").open("rb") as stream:
-                        payload = stream.read(16 * 1024 + 1)
-                    profile = browser_stop_process_profile(node_pid, ident, payload, proc / "exe", chrome_pin)
-                    leaf = profile.lstat()
-                    require(profile.resolve(strict=True) == profile and stat.S_ISDIR(leaf.st_mode)
-                            and leaf.st_uid == os.getuid() and not leaf.st_mode & 0o077
-                            and profile.parent in (Path(tempfile.gettempdir()).resolve(), Path("/tmp"))
-                            and re.fullmatch(r"playwright_chromiumdev_profile-[A-Za-z0-9]+", profile.name)
-                            and process_identity(int(key)) == ident,
-                            "Browser Stop did not observe the owned disposable profile.")
-                    candidates.append((int(key), ident, profile, leaf))
-                except (FileNotFoundError, ProcessLookupError):
-                    continue
-            require(len(candidates) == 1, "Browser Stop did not observe exactly one new headed process.")
-            browser_pid, browser_ident, tmp_profile, profile_pin = candidates[0]
+            # The authenticated pre-exec witness, not a flattened process
+            # title, identifies the headed flags and the one disposable profile.
+            browser_pid, browser_ident, tmp_profile, profile_pin = verify_ui_launch_custody(
+                node_pid, parent_identity, previous, root, root_pin, profiles, chrome_pin, session, launch, browser=True)
 
             def require_browser_alive():
-                require(process_identity(browser_pid) == browser_ident
+                require(process_identity(node_pid) == parent_identity and os.path.samestat(root.stat(), root_pin)
+                        and process_identity(browser_pid) == browser_ident
                         and resolve_ui_launch_path(tmp_profile) == tmp_profile
                         and os.path.samestat(tmp_profile.lstat(), profile_pin)
                         and os.path.samestat((Path("/proc") / str(browser_pid) / "exe").stat(), chrome_pin),
@@ -4173,7 +4183,7 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
                     and data.get("url") == f"http://127.0.0.1:{page.server_port}/" and page.visits == 1
                     and re.fullmatch(r"ui_[A-Za-z0-9_-]{32}", sid or ""),
                     "The disposable UI browser did not serve the one inert loopback page.")
-            pid, ident, temporary = verify_ui_launch_custody(
+            pid, ident, temporary, _ = verify_ui_launch_custody(
                 node_pid, parent_identity, previous, root, root_pin, profiles, chrome_pin, sid, launch)
             stop = {"name": "relai_ui", "arguments": {
                 "workspace": PROJECT_ALIAS, "work_id": work, "action": "stop", "sessionId": sid}}
@@ -4392,7 +4402,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     observations = []
 
     def call(request_id, method, params, *, canonical=False, admitted=True, refusal=None,
-             finite_owner=None, pending_exec=None, ui_proof=False, ui_start_timeout=None, ui_start_launch=None):
+             finite_owner=None, pending_exec=None, ui_proof=False, ui_start_timeout=None, ui_start_launch=None,
+             browser_start_launch=None):
         if pending_exec is not None:
             # Only the just-pinned pending producer may overlap this call. It
             # cannot stand in for the independently measured Work Stop child.
@@ -4412,6 +4423,10 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             observation["ui_start_timeout"] = ui_start_timeout
         if ui_proof and ui_start_launch is not None:
             observation["ui_start_launch"] = ui_start_launch
+        if browser_start_launch is not None:
+            require(request_id == 644 and admitted and refusal is None and not ui_proof,
+                    "Unexpected Browser launch witness request.")
+            observation["browser_start_launch"] = browser_start_launch
         if request_id in BROWSER_RESUME_DENIALS:
             kind, _, action = BROWSER_RESUME_DENIALS[request_id]
             require(admitted and not canonical and refusal == kind and method == "tools/call"

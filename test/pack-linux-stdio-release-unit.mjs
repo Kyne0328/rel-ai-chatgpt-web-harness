@@ -16,11 +16,11 @@ import { verifyPackedReadSidecar } from '../scripts/packaged-read-sidecar.mjs';
 // must survive, but an unrelated frame must never prolong a stuck request.
 mock.timers.enable({apis:['Date','setTimeout']});
 try {
-  const fixture = () => {
+  const fixture = (options = {}) => {
     const server = Object.assign(new EventEmitter(), {
       stdout:new PassThrough(), stdin:new PassThrough(), kill(signal) { this.signalCode = signal; }
     });
-    const call = installedStdioRpc(server,{watchdog:true});
+    const call = installedStdioRpc(server,{watchdog:true,...options});
     const reply = id => server.stdout.write(JSON.stringify({jsonrpc:'2.0',id,result:{ok:true}}) + '\n');
     return {server,call,reply};
   };
@@ -57,6 +57,33 @@ try {
   closed.server.emit('close');
   await assert.rejects(waiting,/closed before reply: .*watchdog=no/);
   await assert.rejects(closed.call(2,'tools/call'),/closed before request: .*watchdog=no/);
+  const late = fixture({fixture:'foreign',peer:2,watchdog:false});
+  const discovery = late.call(1,'server/discover');
+  late.reply(1);
+  await discovery;
+  const first = late.call('secret-id','tools/call',{name:'relai_read',arguments:{path:'secret-path'}});
+  const second = late.call(3,'tools/call',{name:'secret-name'});
+  late.server.stdout.emit('end');
+  mock.timers.tick(249);
+  late.server.exitCode = 23;
+  late.server.emit('exit',23,null);
+  late.server.emit('close',23,null);
+  for (const [pending,suffix] of [[first,'2 operation=tools/call:relai_read'],[second,'3 operation=tools/call:other']]) {
+    await assert.rejects(pending,error => {
+      assert.match(error.message,/exit=23 signal=- watchdog=no fixture=foreign-2 request=/);
+      assert(error.message.endsWith('request=' + suffix));
+      assert.doesNotMatch(error.message,/secret/);
+      return true;
+    });
+  }
+  const unknown = fixture({fixture:'primary'});
+  const unanswered = unknown.call('secret-id','secret-method');
+  unknown.server.stdout.emit('end');
+  mock.timers.tick(250);
+  await assert.rejects(unanswered,/exit=- signal=- watchdog=no fixture=primary request=1 operation=other$/);
+  assert.equal(unknown.server.listenerCount('exit'),0);
+  assert.equal(unknown.server.signalCode,undefined);
+  unknown.server.emit('close');
   mock.timers.tick(90_000);
   assert.equal(closed.server.signalCode,undefined);
 } finally { mock.timers.reset(); }

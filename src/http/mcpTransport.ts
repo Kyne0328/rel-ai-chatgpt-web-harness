@@ -268,12 +268,21 @@ async function handleMcpStreamableObserved(ctx: HttpRouteContext): Promise<void>
         const dispatch = () => getCoreNodeHandler()(ctx.req as unknown as Parameters<CoreNodeHandler>[0], ctx.res, message);
         const ui = message?.id === 521 && message.method === 'tools/call' && params.name === 'relai_ui'
           ? objectValue(params.arguments) : null;
+        const browser = message?.id === 644 && message.method === 'tools/call' && params.name === 'relai_browser'
+          ? objectValue(params.arguments) : null;
         if (ui?.action === 'start' && ui.workspace === 'RelaiLinuxProjectsProof'
           && ui.headless === true && ui.host === '127.0.0.1' && ui.route === '/'
           && typeof ui.work_id === 'string' && ui.work_id.length > 0
           && ctx.req.socket.remoteAddress === '127.0.0.1') {
           await withInstalledUiStartProbe(requestContext, ctx.res, dispatch,
             ctx.req.headers['x-relai-acceptance-ui-nonce']);
+        } else if (browser?.action === 'start' && browser.workspace === 'RelaiLinuxProjectsProof'
+          && browser.profile === 'ephemeral' && typeof browser.work_id === 'string' && browser.work_id.length > 0
+          && typeof browser.url === 'string' && /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/first$/.test(browser.url)
+          && Object.keys(browser).length === 5 && ctx.req.socket.remoteAddress === '127.0.0.1'
+          && typeof ctx.req.headers['x-relai-acceptance-browser-nonce'] === 'string') {
+          await withInstalledUiStartProbe(requestContext, ctx.res, dispatch,
+            ctx.req.headers['x-relai-acceptance-browser-nonce'], 'browser');
         } else {
           await dispatch();
         }

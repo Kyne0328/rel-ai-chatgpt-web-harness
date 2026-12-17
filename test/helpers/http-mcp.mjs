@@ -51,8 +51,19 @@ export function mcpBody(id, method, params = {}, options = {}) {
 // One reader for Exec and its concurrent Work.cancel: replies may arrive in
 // either order. A completed request from this same child, not stderr, another
 // launcher, or an unsolicited notification, demonstrates forward progress.
-export function installedStdioRpc(server, {watchdog = false} = {}) {
+export function installedStdioRpc(server, {watchdog = false, fixture, peer} = {}) {
   const pending = new Map();
+  const role = fixture === 'primary' ? 'primary'
+    : fixture === 'foreign' && Number.isSafeInteger(peer) && peer > 0 ? 'foreign-' + peer : 'unknown';
+  let ordinal = 0;
+  // Never copy raw IDs, request arguments, URLs, or child output into CI errors.
+  const operation = (method, name) => {
+    if (method === 'server/discover' || method === 'resources/read') return method;
+    if (method !== 'tools/call') return 'other';
+    return ['relai_browser','relai_changes','relai_compose','relai_computer','relai_exec','relai_inspect',
+      'relai_process','relai_publish','relai_read','relai_search','relai_snapshot','relai_ui','relai_validate',
+      'relai_work'].includes(name) ? 'tools/call:' + name : 'tools/call:other';
+  };
   const lines = createInterface({input:server.stdout});
   const started = Date.now();
   let last = started, expired = '', timer;
@@ -92,11 +103,31 @@ export function installedStdioRpc(server, {watchdog = false} = {}) {
       waiter.resolve(message);
     } catch (error) { rejectPending(error); }
   });
-  lines.once('close',() => rejectPending(Error('installed stdio closed before reply: ' + detail())));
+  lines.once('close',() => {
+    if (!pending.size) return;
+    // EOF is always fatal. The launcher’s exit notification can lag the pipe;
+    // wait only for diagnostic status, without retrying or extending either watchdog.
+    let deadline;
+    const fail = () => {
+      clearTimeout(deadline);
+      server.off('exit',fail);
+      server.off('close',fail);
+      for (const {reject,request,op} of pending.values()) {
+        reject(Error('installed stdio closed before reply: ' + detail()
+          + ' fixture=' + role + ' request=' + request + ' operation=' + op));
+      }
+      pending.clear();
+    };
+    if (server.exitCode != null || server.signalCode != null) return fail();
+    server.once('exit',fail);
+    server.once('close',fail);
+    deadline = setTimeout(fail,250);
+  });
   return async function rpc(id, method, params = {}) {
     assert(!pending.has(id),'duplicate pending installed stdio request');
     assert(!expired && !lines.closed, 'installed stdio closed before request: ' + detail());
-    const result = new Promise((resolve,reject) => pending.set(id,{resolve,reject}));
+    const request = ++ordinal, op = operation(method,params?.name);
+    const result = new Promise((resolve,reject) => pending.set(id,{resolve,reject,request,op}));
     server.stdin.write(mcpBody(id, method, params) + '\n');
     return result;
   };

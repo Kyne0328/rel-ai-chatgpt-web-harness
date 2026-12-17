@@ -106,10 +106,11 @@ export function withInstalledUiStartProbe<T>(
   context: CoreMcpRequestContext,
   response: ServerResponse,
   dispatch: () => T,
-  nonce?: unknown
+  nonce?: unknown,
+  fixture: 'ui' | 'browser' = 'ui'
 ): T {
   return installedActionTransport(context.principal) === 'authenticated-http'
-    ? observeInstalledUiStart(response, dispatch, nonce) : dispatch();
+    ? observeInstalledUiStart(response, dispatch, nonce, fixture) : dispatch();
 }
 
 export function validateMcpRequestEnvelope(message: unknown): McpEnvelopeValidation {

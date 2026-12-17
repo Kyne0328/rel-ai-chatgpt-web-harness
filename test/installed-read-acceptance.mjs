@@ -330,7 +330,7 @@ try {
     witnessedOwners.push(owner);
     observations.push(owner !== 'unverified');
   });
-  const rawRpc = installedStdioRpc(child,{watchdog:true});
+  const rawRpc = installedStdioRpc(child,{watchdog:true,fixture:'primary'});
   const beginIssuers = [];
   const rpc = (id,method,params) => execArtifact && method === 'tools/call' && params?.name === 'relai_work'
     && params.arguments?.action === 'begin'
@@ -432,6 +432,7 @@ try {
     processRead = {...evidence,serviceSha256:execArtifact.serviceSha256,releaseArtifactSha256:packageSha256};
   }
   assert.equal(otherLaunches.length, beforeProcessList, 'Process List or Read spawned a non-helper executable');
+  let foreignPeer = 0;
   const foreignStatus = async (run, { nativeReadDenial = false, nativeHistoryDenial = false } = {}) => {
     // A separate default launcher on the same private state creates a distinct stdio principal.
     const peer = spawn(entry, [], options);
@@ -444,7 +445,7 @@ try {
     });
     peer.stdin.on('error', () => {});
     try {
-      await run(installedStdioRpc(peer));
+      await run(installedStdioRpc(peer,{fixture:'foreign',peer:++foreignPeer}));
       peer.stdin.end();
       assert.equal(await exited, 0);
       assert.deepEqual(spawns, (stage2Artifact && nativeReadDenial) || (historyArtifact && nativeHistoryDenial)
