@@ -24,9 +24,21 @@ const runtime = createBrowserRuntime({ launch: fake.launch, getProfileConfig: ()
   const {bindInstalledStdioPrincipal} = await import('../src/mcp/installedActionProtocol.ts');
   const runtimeUrl = new URL('../src/browser/browserRuntime.ts?installed-browser-stop',import.meta.url).href;
   const ownerUrl = new URL('../src/mcp/installedBrowserStop.js?installed-browser-stop',import.meta.url).href;
+  const shotUrl = new URL('../src/mcp/installedBrowserScreenshot.js?installed-browser-screenshot',import.meta.url).href;
+  const downloadUrl = new URL('../src/mcp/installedBrowserDownload.js?installed-browser-download',import.meta.url).href;
+  const downloadStub = 'data:text/javascript,' + encodeURIComponent(
+    'export const invokeInstalledBrowserDownload = (...args) => globalThis.__relaiBrowserDownloadTurn(...args);');
+  const shotStub = 'data:text/javascript,' + encodeURIComponent(
+    'export const invokeInstalledBrowserScreenshot = (...args) => globalThis.__relaiBrowserShotTurn(...args);');
   const stub = 'data:text/javascript,' + encodeURIComponent(
     'export const invokeInstalledBrowserStop = (...args) => globalThis.__relaiBrowserStopTurn(...args);');
   const hooks = registerHooks({resolve(specifier,context,next) {
+    if (context.parentURL === runtimeUrl && specifier === './downloadOwner.js') return {url:downloadUrl,shortCircuit:true};
+    if (context.parentURL === downloadUrl && specifier === '../browser/downloadOwner.js') return {url:downloadUrl,shortCircuit:true};
+    if (context.parentURL === downloadUrl && specifier === './installedRustActions.ts') return {url:downloadStub,shortCircuit:true};
+    if (context.parentURL === runtimeUrl && specifier === './screenshotOwner.js') return {url:shotUrl,shortCircuit:true};
+    if (context.parentURL === shotUrl && specifier === '../browser/screenshotOwner.js') return {url:shotUrl,shortCircuit:true};
+    if (context.parentURL === shotUrl && specifier === './installedRustActions.ts') return {url:shotStub,shortCircuit:true};
     if (context.parentURL === runtimeUrl && specifier === './stopOwner.js') return {url:ownerUrl,shortCircuit:true};
     if (context.parentURL === ownerUrl && specifier === '../browser/stopOwner.js') return {url:ownerUrl,shortCircuit:true};
     if (context.parentURL === ownerUrl && specifier === './installedRustActions.ts') return {url:stub,shortCircuit:true};
@@ -61,6 +73,117 @@ const runtime = createBrowserRuntime({ launch: fake.launch, getProfileConfig: ()
         ...(receipt.kind === 'closed' ? {status:'stopped'} : {closeFailed:true})});
     };
     const sessionId = await start();
+    {
+      // The driver can change the implicit active slot while Rust is
+      // admitting a capture. A later handoff and release must never
+      // authorize pixels captured by a previous control generation.
+      const driver = owned.state.drivers.at(-1), first = driver.pages[0];
+      const tabId = (await registry.listTabs(workspace,{sessionId},caller)).activeTabId;
+      let captures = 0, beforeShot, afterShot, afterFinish;
+      const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR42mNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=';
+      const image = {mimeType:'image/png',bytes:Buffer.from(data,'base64').length,width:1,height:1,fullPage:false};
+      const viewport = {width:1,height:1};
+      first.screenshot = async () => {
+        captures++;
+        return {...await first.describe(),viewport,image:{...image,data}};
+      };
+      globalThis.__relaiBrowserShotTurn = async (_config,request,_context,host) => {
+        await beforeShot?.();
+        await host.exchange({ordinal:0,fullPage:false},new AbortController().signal);
+        await afterShot?.();
+        const projected = await host.finish({ok:true,workspace:request.workspace,action:'screenshot',viewport,image});
+        await afterFinish?.();
+        return projected;
+      };
+      const shoot = (extra = {}) => registry.screenshot(workspace,{sessionId,action:'screenshot',...extra},caller);
+      let activePopup;
+      beforeShot = async () => { activePopup = await driver.createPage(); };
+      await assert.rejects(shoot(),{code:'BROWSER_TAB_NOT_FOUND'});
+      assert.equal(captures,0);
+      assert.notEqual((await registry.listTabs(workspace,{sessionId},caller)).activeTabId,tabId);
+      beforeShot = undefined;
+      assert.equal((await shoot({tabId})).image.data,data);
+      assert.equal(captures,1);
+      await activePopup.close();
+      afterShot = async () => {
+        await registry.handoff(workspace,{sessionId,reason:'user_input'},caller);
+        await registry.resume(workspace,{sessionId},caller);
+      };
+      await assert.rejects(shoot({tabId}),{code:'BROWSER_HANDOFF_SCOPE_CHANGED',retryable:false});
+      assert.equal(captures,2);
+      afterFinish = afterShot;
+      afterShot = undefined;
+      await assert.rejects(shoot({tabId}),{code:'BROWSER_HANDOFF_SCOPE_CHANGED',retryable:false});
+      assert.equal(captures,3);
+      afterFinish = undefined;
+      assert.equal((await shoot()).image.data,data);
+      assert.equal(captures,4);
+    }
+
+
+    {
+      // The Download proof's owner-loss check still needs an independent
+      // AI gate and exact active-tab witness after Screenshot is selected.
+      const {performStructuredInteraction} = await import('../src/browser/playwrightPrimitives.ts');
+      const fixture = createFakeBrowserHarness();
+      const heldRuntime = selectedRuntime({launch:fixture.launch,getProfileConfig:() => ({stateDir})});
+      const project = {...workspace,path:fs.mkdtempSync(path.join(temp,'download-oracle-'))};
+      const actor = {...caller,taskId:'work_download_oracle'};
+      const config = {stateDir};
+      const targetUrl = 'http://127.0.0.1:3000/navigate-target';
+      const start = await heldRuntime.start(project,{profile:'ephemeral',url:targetUrl},actor);
+      const live = fixture.state.drivers.at(-1).pages[0];
+      const reportDir = path.join(project.path,'reports');
+      fs.mkdirSync(reportDir,{mode:0o700});
+      const report = path.join(reportDir,'already-downloaded.txt');
+      const generated = Buffer.from('Inert local browser download.\n');
+      fs.writeFileSync(report,generated,{mode:0o600});
+      live.beginDownload = async () => { throw new Error('Denied Download sent input or fetched bytes'); };
+      const target = {by:'role',value:'heading',name:'Inert redirected fixture',exact:true};
+      let waitCalls = 0, attempts = 0;
+      live.interact = async (args,timeout) => ({
+        ...await live.describe(),
+        ...await performStructuredInteraction({getByRole(value,opts) {
+          assert.deepEqual([value,opts],['heading',{name:target.name,exact:true}]);
+          return {async waitFor(options) {
+            assert.deepEqual(options,{state:'visible',timeout:2500});
+            waitCalls++;
+          }};
+        }},args,timeout)
+      });
+      globalThis.__relaiBrowserDownloadTurn = async (_config,request) => {
+        attempts++;
+        assert.equal(request.workspace,project.alias);
+        assert.equal(request.work_id,actor.taskId);
+        throw Object.assign(new Error('No owner'),{code:'NATIVE_ACTION_UNAVAILABLE'});
+      };
+      const navigateCount = fixture.state.navigateCount;
+      const wait = () => heldRuntime.interact(project,{action:'interact',sessionId:start.sessionId,work_id:actor.taskId,
+        interaction:'wait',target,state:'visible',timeoutMs:2500},actor);
+      try {
+        await assert.rejects(heldRuntime.download(project,{action:'download',sessionId:start.sessionId,tabId:start.tabId,
+          work_id:actor.taskId,path:'reports/withheld.txt',interaction:'click',
+          target:{by:'css',value:'#fixture-download'}},actor,{},config),{code:'NATIVE_ACTION_UNAVAILABLE'});
+        const observed = await wait();
+        assert.deepEqual([observed.action,observed.workspace,observed.sessionId,observed.tabId,observed.activeTabId,
+          observed.url,observed.title,observed.interaction,observed.target,observed.handoff],
+        ['interact',project.alias,start.sessionId,start.tabId,start.tabId,targetUrl,'Tab 1','wait',target,null]);
+        assert.deepEqual([attempts,waitCalls,fixture.state.navigateCount],[1,1,navigateCount]);
+        await heldRuntime.handoff(project,{sessionId:start.sessionId,reason:'user_input'},actor);
+        await assert.rejects(wait(),{code:'BROWSER_USER_CONTROL_ACTIVE'});
+        assert.equal(waitCalls,1);
+        const info = fs.lstatSync(report);
+        assert.equal(info.mode & 0o777,0o600);
+        assert.equal(info.nlink,1);
+        assert.deepEqual(fs.readFileSync(report),generated);
+        assert.deepEqual(fs.readdirSync(reportDir),['already-downloaded.txt']);
+      } finally {
+        await heldRuntime.shutdown();
+        delete globalThis.__relaiBrowserDownloadTurn;
+      }
+      assert.equal(fixture.state.closeCount,1);
+    }
+
     await assert.rejects(registry.stop({alias:'other'},{action:'stop',sessionId},caller,{}),
       {code:'BROWSER_SESSION_WORKSPACE_MISMATCH'});
     assert.equal(turns,0);
@@ -128,6 +251,7 @@ const runtime = createBrowserRuntime({ launch: fake.launch, getProfileConfig: ()
     assert.equal(owned.state.closeCount,3);
     assert.equal(lateRegistry.activeSessionCount(),0);
   } finally {
+    delete globalThis.__relaiBrowserShotTurn;
     delete globalThis.__relaiBrowserStopTurn;
     hooks.deregister();
   }

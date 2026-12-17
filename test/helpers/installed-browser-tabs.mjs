@@ -125,10 +125,12 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
       'Content-Security-Policy':"default-src 'none'; base-uri 'none'; form-action 'none'" + (uploadPage ? uploadCsp : ''),'Cache-Control':'no-store',Connection:'close'});
     const anchor = req.url === navigateTo
       ? '<a id="fixture-download" href="/fixture.txt" download="fixture.txt">Download</a>' : '';
-    const heading = req.url === '/first' ? 'Browser semantic fixture Ω 🚀' : 'Browser layout fixture';
+    const heading = req.url === '/first' ? 'Browser semantic fixture Ω 🚀'
+      : req.url === navigateTo ? 'Inert redirected fixture' : 'Browser layout fixture';
+    const tall = req.url === '/first' ? '<svg aria-hidden="true" width="1" height="1500"></svg>' : '';
     const rows = req.url === '/second' ? Array.from({length:390},(_,i) =>
       '<button id="layout-row-' + String(i) + '-' + 'x'.repeat(180) + '" aria-label="Layout marker 🚀">Inert</button>').join('') : '';
-    res.end('<!doctype html><title>' + route[req.url] + '</title><main><h1>' + heading + '</h1>' + rows + anchor + controls + '</main>');
+    res.end('<!doctype html><title>' + route[req.url] + '</title><main><h1>' + heading + '</h1>' + tall + rows + anchor + controls + '</main>');
   });
   const seenProfiles = new Set();
   let sessionId, work, base;
@@ -170,7 +172,7 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
     assert(work !== foreign,'Browser Open Tab requires a distinct foreign Work.');
     const firstChildren = directUiChildren(parent);
     const [setupLaunch,setupFrame] = marks();
-    const left = clean(await call('start',{profile:'ephemeral',url:base + '/first'}));
+    const left = clean(await call('start',{profile:'ephemeral',url:base + '/first',width:800,height:600}));
     const setupDispatches = await waitForInstalledStage2Dispatch(peer.stage2Frames,setupFrame,{
       transport,routedBinding:'relai_browser:start',label:'Close Tab ephemeral Browser Start',
       correlations:peer.stage2Correlations});
@@ -231,6 +233,43 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
     reject(await call('tabs',{workspace:wrongWorkspace,sessionId}), 'BROWSER_SESSION_WORKSPACE_MISMATCH');
     assert.deepEqual(peer.launches.slice(wrong[0]),[true],'Wrong-workspace Tabs used an unexpected owner.');
     assert.equal(peer.stage2Frames.length,wrong[1],'Wrong-workspace Tabs emitted a successful dispatch.');
+    const shot = (extra = {}) => call('screenshot',{sessionId,work_id:work,...extra});
+    const screenshotDispatches = [];
+    for (const [fullPage,pageId,pathName] of [[false,right.tabId,'/second'],[true,left.tabId,'/first']]) {
+      const [first,offset] = marks();
+      const reply = await shot(fullPage ? {tabId:pageId,fullPage:true} : {});
+      const body = clean(reply), parts = (reply.content || []).filter(part => part.type === 'image');
+      assert.deepEqual([body.action,body.workspace,body.sessionId,body.tabId,body.activeTabId,body.url,body.title],
+        ['screenshot',workspace,sessionId,pageId,pageId,base + pathName,route[pathName]]);
+      assert.deepEqual(body.viewport,{width:800,height:600});
+      assert(body.image?.mimeType === 'image/png' && body.image.fullPage === fullPage && !Object.hasOwn(body.image,'data')
+        && parts.length === 1 && parts[0].mimeType === 'image/png'
+        && typeof parts[0].data === 'string' && parts[0].data.length < 128 * 1024);
+      const png = Buffer.from(parts[0].data,'base64');
+      assert(png.length >= 24 && png.length === body.image.bytes && png.toString('base64') === parts[0].data
+        && png.subarray(0,16).equals(Buffer.from('89504e470d0a1a0a0000000d49484452','hex'))
+        && png.readUInt32BE(16) === body.image.width && body.image.width === 800
+        && png.readUInt32BE(20) === body.image.height
+        && (fullPage ? body.image.height >= 1500 : body.image.height === 600),
+      'Browser Screenshot did not publish the actual bounded viewport/full-page PNG.');
+      screenshotDispatches.push(...await waitForInstalledStage2Dispatch(peer.stage2Frames,offset,{
+        transport,routedBinding:'relai_browser:screenshot',label:'public Browser Screenshot',correlations:peer.stage2Correlations
+      }));
+      assert.deepEqual(peer.launches.slice(first),[true],'Browser Screenshot did not launch one pinned native owner.');
+    }
+    const rejectShot = (reply,code,tabId) => {
+      reject(reply,code,tabId);
+      const body = reply?.structuredContent;
+      assert(reply?.isError === true && body?.ok === false && body.errorCode === code
+        && (reply.content || []).every(part => part.type === 'text')
+        && !['image','viewport','activeTabId','tabId','sessionId','title','url','frames'].some(key => Object.hasOwn(body,key))
+        && ![base,sessionId,left.tabId,right.tabId,...Object.values(route),'iVBORw0KGgo']
+          .some(secret => JSON.stringify(reply).includes(secret)),
+      'Refused Browser Screenshot disclosed fixture image or identity.');
+    };
+    const foreignShot = marks();
+    rejectShot(await shot({work_id:foreign}), 'BROWSER_SESSION_TASK_MISMATCH');
+    assert.deepEqual(marks(),foreignShot,'Foreign-Work screenshot launched or emitted a canonical receipt.');
     const snapshot = args => call('snapshot',{sessionId,work_id:work,...args});
     const snapshotDispatches = [];
     const proof = async (tab, pathName, detail) => {
@@ -291,24 +330,26 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
         correlations:peer.stage2Correlations}));
       assert.deepEqual(peer.launches.slice(start),[true]);
     };
-    // Close survival uses stock public Screenshot, not the selected Snapshot
-    // owner: executable mask+restore invalidates this peer's startup pin.
-    // If Screenshot is later selected, change this witness before that cutover.
+    // Interact must remain stock for this witness. A visible, exact wait
+    // enters the same Work/session/AI gate without input or navigation.
+    // Omit tabId so a changed active tab cannot be silently re-selected.
+    const waitOnActive = name => call('interact',{sessionId,work_id:work,interaction:'wait',
+      target:{by:'role',value:'heading',name,exact:true},state:'visible',timeoutMs:2500});
     const witnessLivePage = async (tabId, url = base + '/first', title = route['/first']) => {
       const before = marks();
-      const reply = await call('screenshot',{sessionId,work_id:work,tabId});
-      const value = clean(reply);
-      const frames = reply.content.filter(part => part.type === 'image');
+      const name = tabId === left.tabId ? 'Browser semantic fixture Ω 🚀' : 'Inert redirected fixture';
+      const value = clean(await waitOnActive(name));
       assert.deepEqual([value.action,value.workspace,value.sessionId,value.tabId,value.activeTabId,value.url,value.title],
-        ['screenshot',workspace,sessionId,tabId,tabId,url,title],
-        'Close Tab survival must return the exact same session, tab and inert page.');
-      assert(frames.length === 1 && frames[0].mimeType === 'image/png' && typeof frames[0].data === 'string');
-      const png = Buffer.from(frames[0].data,'base64');
-      assert(png.length > 24 && png.subarray(0,8).toString('hex') === '89504e470d0a1a0a'
-        && png.readUInt32BE(16) > 0 && png.readUInt32BE(20) > 0
-        && png.readUInt32BE(16) === value.image.width && png.readUInt32BE(20) === value.image.height
-        && png.length === value.image.bytes,'The surviving page must produce a real nonempty PNG.');
+        ['interact',workspace,sessionId,tabId,tabId,url,title],
+        'A visible heading must survive on the same active tab in the same session.');
+      if (compact) {
+        assert(!Object.hasOwn(value,'interaction') && !Object.hasOwn(value,'target'));
+      } else {
+        assert.equal(value.interaction,'wait');
+        assert.deepEqual(value.target,{by:'role',value:'heading',name,exact:true});
+      }
       assert((compact ? !Object.hasOwn(value,'handoff') : value.handoff === null)
+        && (value.work_id === undefined || value.work_id === work)
         && !JSON.stringify(value).includes('private=fixture'),'The witnessed tab must stay AI-owned and redacted.');
       assert.deepEqual(marks(),before,'The stock survival witness must not launch any selected owner.');
     };
@@ -377,6 +418,8 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
     assert.deepEqual(peer.launches.slice(handoffLaunch),[true],'Browser Handoff must use one pinned canonical owner.');
     const beforeGate = marks();
     reject(await call('snapshot',box),'BROWSER_USER_CONTROL_ACTIVE');
+    rejectShot(await shot({tabId:protectedPage.tabId}),'BROWSER_USER_CONTROL_ACTIVE',protectedPage.tabId);
+    reject(await waitOnActive('Inert redirected fixture'),'BROWSER_USER_CONTROL_ACTIVE',protectedPage.tabId);
     assert.deepEqual(marks(),beforeGate,'The user-control gate must reject before dispatch.');
     // Explicit release from the fixture owner; it never answers a login or
     // credential prompt and no browser data is used to infer consent.
@@ -511,7 +554,7 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
     try {
       reject(await call('tabs',{sessionId}), 'NATIVE_ACTION_UNAVAILABLE');
       rejectDownload(await download('reports/withheld.txt'),'NATIVE_ACTION_UNAVAILABLE');
-      await canObserve(); // Same tab, stock Screenshot only while the Rust owner is withheld.
+      await canObserve(); // Same tab, stock Interact wait only while the Rust owner is withheld.
       assert.deepEqual(marks(),before,'Withheld Browser Download reached an owner or emitted success.');
       rejectUpload(await upload(),'NATIVE_ACTION_UNAVAILABLE');
       assert.deepEqual(uploads(),retained);
@@ -526,7 +569,8 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
       reject(await call('open_tab',{sessionId,url:base + '/denied'}),'NATIVE_ACTION_UNAVAILABLE',protectedPage.tabId);
       assert.deepEqual(marks(),before,'Withheld Browser Open Tab reached any owner.');
       rejectSnapshot(await snapshot({tabId:protectedPage.tabId}), 'NATIVE_ACTION_UNAVAILABLE');
-      // Stock Screenshot must be able to read the same still-owned tab while
+      rejectShot(await shot({tabId:protectedPage.tabId,fullPage:true}),'NATIVE_ACTION_UNAVAILABLE',protectedPage.tabId);
+      // The stock wait must observe the same still-owned tab while
       // Handoff is actually masked; neither denial can change control.
       await canObserve();
       assert.deepEqual(marks(),before,'The stock gate witness dispatched an unexpected native action.');
@@ -552,10 +596,12 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
         workBound:true,foreignWorkDenied:true,canonicalWithheld:true,withheldSameTabObserved:true},
       openTab:{dispatches:openDispatches,ownedRedirect:true,protectedPageObserved:true,wrongWorkDenied:true,canonicalWithheld:true,noDeniedNavigation:true},
       closeTab:{dispatches:closeDispatches,setupDispatches,wrongWorkspaceDenied:true,canonicalWithheld:true,withheldTargetAlive:true,
-        survivorConfirmed:true,finalCloseAndNoTabDenial:true,survivalWitness:'stock-public-screenshot'},
+        survivorConfirmed:true,finalCloseAndNoTabDenial:true,survivalWitness:'stock-public-visible-wait'},
       handoff:{dispatches:handoffDispatches,sameTabUserGate:true,explicitRelease:true,
         wrongWorkDenied:true,canonicalWithheld:true,noDeniedControlChange:true},
 
+      screenshot:{dispatches:screenshotDispatches,viewportPng:true,fullPagePng:true,workBound:true,
+        userControlDenied:true,foreignWorkDenied:true,canonicalWithheld:true},
       snapshot:{dispatches:snapshotDispatches,workBound:true,semanticProjection:true,layoutUtf16Cap:true,
         foreignWorkDenied:true,canonicalWithheld:true},
       navigate:{dispatches:navigateDispatches,sameTab:true,redirected:true,redactedQuery:true,

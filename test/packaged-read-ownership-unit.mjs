@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkBegin, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStartOwnership, stagePackagedBrowserDownloadOwnership, stagePackagedBrowserUploadOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedBrowserOpenTabOwnership, stagePackagedBrowserStopOwnership, stagePackagedBrowserCloseTabOwnership, stagePackagedBrowserHandoffOwnership, stagePackagedBrowserResumeOwnership, stagePackagedBrowserNavigateOwnership, stagePackagedBrowserSnapshotOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedComputerBatchOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStartOwnership, stagePackagedBrowserDownloadOwnership, stagePackagedBrowserUploadOwnership, stagePackagedBrowserScreenshotOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedBrowserOpenTabOwnership, stagePackagedBrowserStopOwnership, stagePackagedBrowserCloseTabOwnership, stagePackagedBrowserHandoffOwnership, stagePackagedBrowserResumeOwnership, stagePackagedBrowserNavigateOwnership, stagePackagedBrowserSnapshotOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedComputerBatchOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkBeginOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1178,6 +1178,78 @@ async function checkInstalledDrains() {
     else assert(result instanceof Error,'an unverified Browser owner or stale observation cannot publish metadata');
   }
 
+  // A synthetic PNG is published only after the Browser owner's matching
+  // Ready/Go turn. The raw blob and private browser identity are never on the pipe.
+  const {browserScreenshot} = await import(staged('browser/screenshotOwner.js'));
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR42mNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=';
+  const bytes = Buffer.from(data,'base64').length;
+  const image = {mimeType:'image/png',bytes,width:1,height:1,fullPage:false};
+  const viewport = {width:1,height:1};
+  for (const phase of ['matched','mutated-blob','ui-frame','early','wrong-projection','stale','cancel',
+    'invalid-header','wrong-dimensions','oversize']) {
+    const owner = once(calls,'owner'), controller = new AbortController();
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const args = {action:'screenshot',sessionId:'private fixture',tabId:'private tab'};
+    const captured = {url:'http://127.0.0.1:1/inert',title:'private title',viewport,image:{...image,data}};
+    if (phase === 'invalid-header') {
+      const png = Buffer.from(data,'base64');
+      png[12] ^= 0x80; // An ASCII decoder alone would still report IHDR.
+      captured.image.data = png.toString('base64');
+    }
+    if (phase === 'wrong-dimensions') captured.image.width++;
+    if (phase === 'oversize') captured.image.bytes = 4 * 1024 * 1024 + 1;
+    let captures = 0, closed = false;
+    const pending = browserScreenshot(project,config,args,{...context,signal:controller.signal},{
+      verify() {},
+      async capture(fullPage,signal) {
+        assert.equal(fullPage,false);
+        assert.equal(signal.aborted,false);
+        captures++;
+        entered.resolve();
+        if (phase === 'cancel') await release.promise;
+        return captured;
+      }
+    }).catch(error => error).finally(() => { closed = true; });
+    const [{child}] = await owner;
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.deepEqual(request,{method:'tools/call',tool:'relai_browser',arguments:{
+      action:'screenshot',workspace:project.alias,work_id:null,clearRevision:null,fullPage:false}});
+    const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    const next = async () => {
+      if (!child.stdin.readableLength) await once(child.stdin,'readable');
+      return JSON.parse(child.stdin.read().toString());
+    };
+    emit({ready:{workspaceAlias:project.alias,workPhase:'host',workId:null,clearRevision:null}});
+    assert.equal((await next()).runAdmitted,true);
+    assert.equal(captures,0);
+    if (phase !== 'early') emit({running:true});
+    emit({[phase === 'ui-frame' ? 'uiScreenshotRequest' : 'browserScreenshotRequest']:{ordinal:0,fullPage:false}});
+    const terminal = ['matched','mutated-blob','wrong-projection','stale'].includes(phase);
+    if (terminal) {
+      assert.deepEqual(await next(),{version,requestId,browserScreenshot:{ordinal:0,fullPage:false,
+        bytes,width:1,height:1,viewportWidth:1,viewportHeight:1}});
+      if (phase === 'stale') args.tabId = 'changed';
+      if (phase === 'mutated-blob') captured.image.data = 'not-the-acknowledged-PNG';
+      emit({ok:true,value:{ok:true,workspace:project.alias,action:'screenshot',viewport,
+        image:{...image,bytes:phase === 'wrong-projection' ? 1 : bytes}}});
+    }
+    if (phase === 'cancel') { await entered.promise; controller.abort(); }
+    await new Promise(resolve => setImmediate(resolve));
+    if (['invalid-header','wrong-dimensions','oversize'].includes(phase))
+      assert.equal(child.stdin.readableLength,0,'Unverified PNG metadata reached the installed action.');
+    child.emit('close',terminal ? 0 : 1);
+    if (phase === 'cancel') {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(closed,false,'cancellation must drain its accepted capture');
+      release.resolve();
+    }
+    const reply = await pending;
+    assert.equal(captures,Number(!['ui-frame','early'].includes(phase)));
+    if (phase === 'matched' || phase === 'mutated-blob')
+      assert.deepEqual(reply,{ok:true,workspace:project.alias,action:'screenshot',...captured,image:{...image,data}});
+    else assert(reply instanceof Error,'an unmatched capture must not publish data');
+  }
+
   // Only the actual selected binding can use the pre-authorized, fixed
   // Browser Navigate slot. This inert turn cannot contact a display or host.
   const {browserNavigate} = await import(staged('browser/navigateOwner.js'));
@@ -1710,7 +1782,7 @@ async function checkInstalledDrains() {
         return {
           onClosed(fn) { listener = fn; },
           onCrashed() {},
-          async screenshot() { return {url:'about:blank',title:''}; },
+          async interact(args) { assert.equal(args.interaction,'wait'); return {url:'about:blank',title:''}; },
           async close() { closed++; listener?.(); },
           async describe() { described++; return {url:'about:blank',title:''}; },
           async navigate(url,timeout) {
@@ -1807,8 +1879,8 @@ async function checkInstalledDrains() {
       else if (phase === 'invalid-url') assert.match(reply.message,/absolute http or https/);
       else assert.deepEqual([reply.code,reply.retryable],['BROWSER_OPEN_TAB_OUTCOME_UNKNOWN',false]);
       assert.deepEqual([created,navigation,described,closed],[2,phase==='invalid-url' ? 0 : 1,1,1]);
-      // Read back the original active page through unchanged stock Screenshot.
-      const first = await runtime.screenshot(project,{sessionId},context);
+      // Read back the original active page through a stock wait, not a second selected action.
+      const first = await runtime.interact(project,{interaction:'wait',target:{by:'css',value:'body'},sessionId},context);
       assert.deepEqual([first.sessionId,first.tabId,first.activeTabId],[sessionId,tabId,tabId]);
     } else {
       assert(reply instanceof Error);
@@ -2039,7 +2111,7 @@ async function checkInstalledDrains() {
       async createPage() { return {
         onClosed() {},onCrashed() {},async close() {},
         async describe() { descriptions++; return {url:'about:blank',title:'inert tab'}; },
-        async screenshot() { return {url:'about:blank',title:'inert tab'}; }
+        async interact(args) { assert.equal(args.interaction,'wait'); return {url:'about:blank',title:'inert tab'}; }
       }; },
       async setControl(who,reason) {
         control.push([who,reason]);
@@ -2155,7 +2227,7 @@ async function checkInstalledDrains() {
           await assert.rejects(runtime.snapshot(project,{action:'snapshot',sessionId,tabId},context,{},config),{code:'BROWSER_USER_CONTROL_ACTIVE'});
         else {
           const beforeWitness = starts;
-          const observed = await runtime.screenshot(project,{sessionId,tabId},context);
+          const observed = await runtime.interact(project,{interaction:'wait',target:{by:'css',value:'body'},sessionId,tabId},context);
           assert.deepEqual([observed.sessionId,observed.tabId,observed.title],[sessionId,tabId,'inert tab']);
           assert.equal(starts,beforeWitness,'The stock gate witness must not start another native owner.');
         }
@@ -4170,6 +4242,20 @@ try {
   assert.throws(() => stagePackagedUiStopOwnership({stagingRoot:stage,
     nativeAction:receipts.nativeAction}),/unexpected staged UI Stop owner/);
   fs.writeFileSync(path.join(stage,uiStopFile),oldUiStop);
+  const browserScreenshotFile = 'src/browser/screenshotOwner.js';
+  const oldBrowserScreenshot = fs.readFileSync(path.join(stage,browserScreenshotFile));
+  assert.throws(() => stagePackagedBrowserScreenshotOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  const screenshotOwner = stagePackagedBrowserScreenshotOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const selectedBrowserScreenshot = fs.readFileSync(path.join(stage,browserScreenshotFile));
+  assert.equal(selectedBrowserScreenshot.toString(),"export { browserScreenshot } from '../mcp/installedBrowserScreenshot.js';\n");
+  archivedFiles.push(browserScreenshotFile);
+  const withBrowserScreenshot = {...withBrowserUpload,installedBrowserScreenshotOwnership:screenshotOwner};
+  verifyPackedReadSidecar(archive('browser-screenshot'),withBrowserScreenshot);
+  fs.writeFileSync(path.join(stage,browserScreenshotFile),oldBrowserScreenshot);
+  assert.throws(() => verifyPackedReadSidecar(archive('browser-screenshot-restored'),withBrowserScreenshot),/Browser screenshot|oversized/);
+  fs.writeFileSync(path.join(stage,browserScreenshotFile),selectedBrowserScreenshot);
+
   const installedUiStopOwnership = stagePackagedUiStopOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
   const browserStopFile = 'src/browser/stopOwner.js';
   const oldBrowserStop = fs.readFileSync(path.join(stage,browserStopFile));
@@ -4179,7 +4265,7 @@ try {
   const selectedBrowserStop = fs.readFileSync(path.join(stage,browserStopFile));
   assert.equal(selectedBrowserStop.toString(),"export { browserStop } from '../mcp/installedBrowserStop.js';\n");
   archivedFiles.push(browserStopFile);
-  const withBrowserStop = {...withBrowserUpload,installedBrowserStopOwnership:stopOwner};
+  const withBrowserStop = {...withBrowserScreenshot,installedBrowserStopOwnership:stopOwner};
   verifyPackedReadSidecar(archive('browser-stop'),withBrowserStop);
   fs.writeFileSync(path.join(stage,browserStopFile),oldBrowserStop);
   assert.throws(() => verifyPackedReadSidecar(archive('browser-stop-restored'),withBrowserStop),/Browser Stop|oversized/);

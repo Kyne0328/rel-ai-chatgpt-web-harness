@@ -323,6 +323,26 @@ class BrowserTabsInstalledFixture(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "non-text-content"):
                 check(reply(part="image"), kind, probe_id=probe)
 
+    def test_screenshot_denials_require_text_only_without_browser_pixels_or_metadata(self):
+        check = SMOKE["require_withheld_reply"]
+        for number, kind, code in ((696, "browser-wait-user", "BROWSER_USER_CONTROL_ACTIVE"),
+                                   (697, "browser-screenshot-user", "BROWSER_USER_CONTROL_ACTIVE"),
+                                   (698, "browser-screenshot-task", "BROWSER_SESSION_TASK_MISMATCH"),
+                                   (699, "browser-screenshot", "NATIVE_ACTION_UNAVAILABLE")):
+            def reply(part="text", **extra):
+                return {"result": {"isError": True, "structuredContent": {
+                    "ok": False, "errorCode": code, **extra}, "content": [{"type": part}]}}
+            check(reply(), kind, probe_id=number)
+            with self.assertRaisesRegex(RuntimeError, "wrong owner"):
+                check(reply(), kind, probe_id=690)
+            for key in ("image", "viewport", "sessionId", "tabId", "activeTabId", "title", "url", "frames"):
+                with self.assertRaisesRegex(RuntimeError, "disclosed pixels"):
+                    check(reply(**{key: "not-public"}), kind, probe_id=number)
+            with self.assertRaisesRegex(RuntimeError, "wrong owner"):
+                check(reply(errorCode="WRONG"), kind, probe_id=number)
+            with self.assertRaisesRegex(RuntimeError, "non-text-content"):
+                check(reply(part="image"), kind, probe_id=number)
+
 
 class BrowserCloseTabInstalledFixture(unittest.TestCase):
     def test_close_tab_denials_reject_wrong_codes_and_private_inventory(self):
@@ -1840,6 +1860,18 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def test_browser_screenshot_replaces_only_its_public_registration(self):
+        relative, file, data = self.seed_automation_status("browser", "screenshotOwner.js")
+        modules = PACKAGE["browser_screenshot_release_modules"]()
+        self.assertEqual(set(modules), {relative})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_browser_screenshot_payload"]
+        verify(self.stage)
+        self.assertEqual(file.read_bytes(), b"export { browserScreenshot } from '../mcp/installedBrowserScreenshot.js';\n")
+        file.write_bytes(data)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def test_browser_status_replaces_only_the_public_registration(self):
         relative, file, data = self.seed_automation_status("browser")
         modules = PACKAGE["browser_status_release_modules"]()
@@ -2259,6 +2291,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_automation_status("browser", "startOwner.js")
         self.seed_automation_status("browser", "downloadOwner.js")
         self.seed_automation_status("browser", "uploadOwner.js")
+        self.seed_automation_status("browser", "screenshotOwner.js")
         self.seed_automation_status("computer", "uiStopOwner.js")
         self.seed_automation_status("browser", "openTabOwner.js")
         self.seed_automation_status("browser", "closeTabOwner.js")
@@ -2771,6 +2804,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_automation_status("browser", "startOwner.js")
         self.seed_automation_status("browser", "downloadOwner.js")
         self.seed_automation_status("browser", "uploadOwner.js")
+        self.seed_automation_status("browser", "screenshotOwner.js")
         self.seed_automation_status("computer", "uiStopOwner.js")
         self.seed_automation_status("browser", "openTabOwner.js")
         self.seed_automation_status("browser", "closeTabOwner.js")
@@ -2819,6 +2853,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_browser_snapshot_payload"](self.stage)
         PACKAGE["verify_released_browser_resume_payload"](self.stage)
         PACKAGE["verify_released_browser_download_payload"](self.stage)
+        PACKAGE["verify_released_browser_screenshot_payload"](self.stage)
         PACKAGE["verify_released_computer_status_payload"](self.stage)
         PACKAGE["verify_released_computer_displays_payload"](self.stage)
         PACKAGE["verify_released_inspect_readiness_payload"](self.stage)
@@ -2874,7 +2909,11 @@ class DebReadDispatch(unittest.TestCase):
     def setUp(self):
         # Keep the original Read-only controls independent of the additional
         # selected routes; exercise their exact merged sequence below.
-        self.batch_upload_actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.screenshot_actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.batch_upload_actions = dict(self.screenshot_actions)
+        self.assertEqual([self.batch_upload_actions.pop(i) for i in (690, 691)], ["relai_browser:screenshot"] * 2)
+        self.assertTrue({696, 697, 698, 699, 709, 723, 726, 727, 766, 767, 768, 769, 778, 779}
+                        .isdisjoint(self.screenshot_actions))
         self.batch_actions = dict(self.batch_upload_actions)
         self.assertEqual(self.batch_actions.pop(760), "relai_browser:upload")
         self.download_actions = dict(self.batch_actions)
@@ -4418,7 +4457,7 @@ class DebReadDispatch(unittest.TestCase):
 
     def assert_joined_resume_stop_receipt(self, receipt, verify, observations, pending):
         # The shared live browser stays held after Handoff, is explicitly
-        # resumed, passes the stock same-tab Screenshot and denial witnesses,
+        # resumed, passes the stock same-tab inert Interact and denial witnesses,
         # then is stopped. Only the two selected successes extend the matrix.
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
         expected, frames = list(observations), list(receipt["read_frames"])
@@ -4502,6 +4541,107 @@ class DebReadDispatch(unittest.TestCase):
             for bad in ({"path": "private"}, {"ino": "1"}, {"interaction": "upload"}, {"bytes": 7}, {"ok": True}):
                 with self.assertRaises(RuntimeError):
                     check({"result": {"isError": True, "structuredContent": {**refusal, **bad}}}, kind, probe_id=probe)
+
+    def assert_browser_screenshot_receipt(self, receipt, verify, observations, pending):
+        # Keep every Batch/Start/Download/Upload row; each Screenshot success adds its own ordered child.
+        encode, read, codec = (SMOKE[key] for key in (
+            "encode_supervisor_receipt", "read_supervisor_receipt", "supervisor_binding_codec"))
+        index = next(i for i, (n, _, _) in enumerate(observations) if n == 640) + 1
+        frame_index = next(i for i, row in enumerate(receipt["read_frames"]) if row[3] == "relai_browser:tabs") + 1
+        rows = [(n, "tools/call", 2147483647 - n) for n in (690, 691)]
+        lines = [f"RELAI_DEB_BROWSER_SCREENSHOT_DISPATCH={pid} tools/call 00000000-0000-4000-8000-{n:012d}\n".encode()
+                 for n, _, pid in rows]
+        extra = SMOKE["private_read_dispatches"](b"".join(lines) + self.end)
+        self.assertEqual(extra, [[pid, "tools/call", f"00000000-0000-4000-8000-{n:012d}", "relai_browser:screenshot"]
+                                 for n, _, pid in rows])
+        frames = [*receipt["read_frames"][:frame_index], *extra, *receipt["read_frames"][frame_index:]]
+        expected = [*observations[:index], *rows, *observations[index:]]
+        schedule = [700, 701, 703, 644, 645, 640, 690, 691, 710, 711, 668, 654, 680, 720, 677, 770,
+                    760, 646, 530, 660, 661, 780]
+        self.assertEqual([n for n, _, _ in expected if n in schedule], schedule)
+        proof = {**receipt, "read_frames": frames}
+        def assert_wire(candidate, withheld):
+            line = encode(candidate)
+            size = len(line.encode("ascii"))
+            count = 188 + int(pending) - (0 if withheld else 3)
+            self.assertEqual(len(candidate["read_frames"]), count)
+            self.assertLess(size, 4096)
+            self.assertEqual(read(io.BytesIO(line.encode("ascii"))), candidate)
+            old = json.loads(line)
+            if count > SMOKE["SUPERVISOR_V12_MAX_ROWS"]:
+                dense = True
+                with self.assertRaisesRegex(RuntimeError, "receipt was ambiguous"):
+                    codec(candidate, decoding=False, v12_wire=True)
+            else:
+                old[4] = codec(candidate, decoding=False, v12_wire=True)["read_frames"]
+                v12 = json.dumps(old, separators=(",", ":")) + "\n"
+                dense = len(v12.encode("ascii")) > 4096
+                if dense:
+                    with self.assertRaisesRegex(RuntimeError, "at EOF"):
+                        read(io.BytesIO(v12.encode("ascii")))
+                else:
+                    self.assertEqual(line, v12)
+            self.assertTrue(json.loads(line)[4].startswith(f"v{13 if dense else 12}:{count:03d}:"))
+            boundary = {**candidate, "rust_bootstraps": candidate["rust_bootstraps"] * 10 ** (4096 - size)}
+            exact = encode(boundary).encode("ascii")
+            self.assertEqual(len(exact), 4096)
+            self.assertEqual(read(io.BytesIO(exact)), boundary)
+            with self.assertRaisesRegex(RuntimeError, "at EOF"):
+                read(io.BytesIO(exact[:-1] + b"x\n"))
+            if dense:
+                with self.assertRaisesRegex(RuntimeError, "proof bound"):
+                    encode({**boundary, "rust_bootstraps": boundary["rust_bootstraps"] * 10})
+        assert_wire(proof, True)
+        with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=self.screenshot_actions,
+                             COORDINATED_PROBES=SMOKE["COORDINATED_PROBES"]):
+            self.assertEqual(verify(expected, frames, withheld=True, pending_start=pending),
+                             [13, 27, 14, 15, 16, 23, 32])
+            # Start's pending retrieval (#104) either adds one row or is
+            # absent. Independently, pending Exec moves the existing #101,
+            # preserving physical receipt + request identity in both modes.
+            exec_rows, exec_frames = list(expected), list(frames)
+            result = next(row for row in expected if row[0] == 101)
+            cursor = next(row for row in expected if row[0] == 27)
+            result_frame = next(row for row in frames if row[0] == result[2])
+            cursor_frame = next(row for row in frames if row[0] == cursor[2])
+            exec_rows.remove(result)
+            exec_rows.insert(exec_rows.index(cursor), result)
+            exec_frames.remove(result_frame)
+            exec_frames.insert(exec_frames.index(cursor_frame), result_frame)
+            exec_proof = {**proof, "read_frames": exec_frames}
+            assert_wire(exec_proof, True)
+            self.assertEqual(verify(exec_rows, exec_frames, withheld=True, pending_start=pending, pending_exec=True),
+                             [13, 27, 14, 15, 16, 23, 32])
+            with self.assertRaises(RuntimeError):
+                verify(exec_rows, frames, withheld=True, pending_start=pending, pending_exec=True)
+            for pending_exec, observed, wire in ((False, expected, frames), (True, exec_rows, exec_frames)):
+                masked_only = {row[2] for row in observed if row[0] in (17, 23, 140)}
+                clean_rows = [row for row in observed if row[0] not in (17, 23, 140)]
+                clean_wire = [row for row in wire if row[0] not in masked_only]
+                assert_wire({**proof, "read_frames": clean_wire}, False)
+                self.assertEqual(verify(clean_rows, clean_wire, withheld=False, pending_start=pending,
+                                        pending_exec=pending_exec), [13, 27, 14, 15, 16, 32])
+            for probe in (647, 648, 709, 778, 779, 678, 679, 681, 683, 696, 697, 698, 699, 723, 726, 727, 766, 767, 768, 769):
+                with self.assertRaises(RuntimeError):
+                    verify([*expected, (probe, "tools/call", 144)], frames, withheld=True, pending_start=pending)
+            for bad_rows, bad_frames in (
+                (observations, frames),
+                (expected, receipt["read_frames"]),
+                (expected[:index] + expected[index + 1:], frames),
+                (expected[:index + 1] + expected[index + 2:], frames),
+                (expected, frames[:frame_index] + frames[frame_index + 1:]),
+                (expected, frames[:frame_index + 1] + frames[frame_index + 2:]),
+                (expected, frames[:frame_index] + extra + frames[frame_index:]),
+                ([*expected[:index], *reversed(rows), *expected[index + 2:]], frames),
+                (expected, [*frames[:frame_index], *reversed(extra), *frames[frame_index + 2:]]),
+                (expected, [*frames[:frame_index], [144, *extra[0][1:]], *frames[frame_index + 1:]]),
+                (expected, [*frames[:frame_index], [*extra[0][:3], "relai_browser:tabs"], *frames[frame_index + 1:]]),
+            ):
+                with self.assertRaises(RuntimeError):
+                    verify(bad_rows, bad_frames, withheld=True, pending_start=pending)
+        for bad in (b"".join([*lines, lines[0]]), lines[0].replace(b"tools/call", b"resources/read")):
+            with self.assertRaisesRegex(RuntimeError, "dispatch frame was invalid"):
+                SMOKE["private_read_dispatches"](bad + self.end)
 
     def test_browser_stop_denials_have_no_success_or_session_fields(self):
         check = SMOKE["require_withheld_reply"]
@@ -4738,6 +4878,9 @@ class DebReadDispatch(unittest.TestCase):
                         read(io.BytesIO(old.encode("ascii")))
                 else:
                     self.assertEqual(old, line)
+        self.assert_browser_screenshot_receipt(
+            {**batch_proof, "read_frames": [frame for _, rows in calls for frame in rows]},
+            verify, [row for row, _ in calls], pending_start)
 
     def assert_download_batch_wire_boundary(self, download_proof, pending):
         # This reproduces the measured next integration limit without making
