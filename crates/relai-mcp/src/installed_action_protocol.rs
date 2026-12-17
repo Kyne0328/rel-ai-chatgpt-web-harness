@@ -227,6 +227,7 @@ pub trait EffectChannel {
         Err("NATIVE_BROWSER_RESUME_UNAVAILABLE")
     }
 
+    #[cfg(target_os = "linux")]
     fn browser_start(&mut self, _alias: &str, _order: browser_start::Order) -> ActionResult {
         Err("NATIVE_BROWSER_START_UNAVAILABLE")
     }
@@ -422,6 +423,7 @@ struct HostChannel<'a, R, W> {
     browser_handoff: bool,
     #[cfg(target_os = "linux")]
     browser_resume: bool,
+    #[cfg(target_os = "linux")]
     browser_start: bool,
     #[cfg(target_os = "linux")]
     browser_download: bool,
@@ -878,6 +880,7 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         browser_resume::run(self.input, self.output, self.request_id, alias, turn)
     }
 
+    #[cfg(target_os = "linux")]
     fn browser_start(&mut self, alias: &str, order: browser_start::Order) -> ActionResult {
         if !self.started || !std::mem::take(&mut self.browser_start) {
             return Err("NATIVE_BROWSER_START_UNAVAILABLE");
@@ -1813,6 +1816,7 @@ mod diagnostics;
 mod browser_handoff;
 #[cfg(target_os = "linux")]
 mod browser_resume;
+#[cfg(target_os = "linux")]
 mod browser_start;
 #[cfg(target_os = "linux")]
 mod browser_download;
@@ -2017,6 +2021,7 @@ fn serve_frame(
     let browser_resume = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Browser, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("resume"));
+    #[cfg(target_os = "linux")]
     let browser_start = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Browser, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("start"));
@@ -2237,6 +2242,7 @@ fn serve_frame(
         browser_handoff,
         #[cfg(target_os = "linux")]
         browser_resume,
+        #[cfg(target_os = "linux")]
         browser_start,
         #[cfg(target_os = "linux")]
         browser_download,
