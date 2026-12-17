@@ -1,0 +1,54 @@
+{
+  "binding": "relai_work:complete",
+  "candidateCommit": "526c5c4909bd4b3337e9917a2f735a3b73f380b9",
+  "canonicalClosureSha256": "bbbdd5036a0f797fceb65a1b007db5251da386c56d5e8fffe1c91a5c69481d96",
+  "closeProbe": 354,
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-work-complete",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50010975391/job/154160261364",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      354,
+      355
+    ],
+    "upgrade": [
+      354,
+      355
+    ]
+  },
+  "linkedVerificationSha256": "4f63f63087a9450f4aee27f0f2b5aee2b3ef41bbd186cc21244c90eacb2befab",
+  "linuxServiceSha256": "98b8aa7c8c6c30d0f07645388ebe8f19f8b9d3bfc2bff3b438f3a61587e94938",
+  "loopIssuer": 352,
+  "passed": true,
+  "preservedSharedOwner": "Rust checks completion evidence, decides when to close and preserves the first summary on duplicate completion. The host retains the same terminal writer.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "85a22d458851c6a6ead2712f92d1e2e047701dead9bd84cf0b03e3723ee0934a",
+    "routedBinding": "relai_work:complete",
+    "serviceSha256": "98b8aa7c8c6c30d0f07645388ebe8f19f8b9d3bfc2bff3b438f3a61587e94938",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/tools/legacyWorkFinish.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "unchanged": true,
+    "workComplete": 359
+  },
+  "selectedAdapter": "src/mcp/installedWorkFinishOwnership.js",
+  "selectedAdapterSha256": "345780165cecf24330e084c90fb9b5a9c5d7bcf1e0e99010c8ad4c46cedfdb1d",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "summaryPreserved": true,
+  "terminalDuplicateProbe": 355,
+  "unauthenticatedDenied": 357
+}

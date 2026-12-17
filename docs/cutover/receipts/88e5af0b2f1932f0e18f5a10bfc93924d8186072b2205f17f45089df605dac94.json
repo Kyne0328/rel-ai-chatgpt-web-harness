@@ -1,0 +1,53 @@
+{
+  "binding": "relai_ui:interact",
+  "candidateCommit": "526c5c4909bd4b3337e9917a2f735a3b73f380b9",
+  "canonicalClosureSha256": "bbbdd5036a0f797fceb65a1b007db5251da386c56d5e8fffe1c91a5c69481d96",
+  "compactInputEchoesOmitted": true,
+  "confirmedDisclosure": true,
+  "deniedNavigationVisits": 0,
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-ui-interact",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50010975391/job/154160261364",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      620
+    ],
+    "upgrade": [
+      620
+    ]
+  },
+  "linkedVerificationSha256": "4f63f63087a9450f4aee27f0f2b5aee2b3ef41bbd186cc21244c90eacb2befab",
+  "linuxServiceSha256": "98b8aa7c8c6c30d0f07645388ebe8f19f8b9d3bfc2bff3b438f3a61587e94938",
+  "ownedUiIssuer": 521,
+  "passed": true,
+  "preservedSharedOwner": "Node retains the attributed Playwright session and one bounded locator primitive. Rust admits, selects and validates the interaction; the host executes only that one operation.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "85a22d458851c6a6ead2712f92d1e2e047701dead9bd84cf0b03e3723ee0934a",
+    "routedBinding": "relai_ui:interact",
+    "serviceSha256": "98b8aa7c8c6c30d0f07645388ebe8f19f8b9d3bfc2bff3b438f3a61587e94938",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/computer/uiStopOwner.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "uiInteract": 629
+  },
+  "sameOwnedUiSession": true,
+  "selectedAdapter": "src/mcp/installedUiStop.js",
+  "selectedBridgeSha256": "549eab15dc1651c48cf421b390d1a90894bd2bc6e5ac84244ab4edbf58fddf95",
+  "snapshotAfterInteractProbe": 570,
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "wrongWorkDenied": 628
+}
