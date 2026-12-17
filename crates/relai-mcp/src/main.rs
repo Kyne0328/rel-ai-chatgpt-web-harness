@@ -240,6 +240,8 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         tool: InstalledTool::Browser, arguments, ..
                     } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("resume") =>
                         profile.prepare_installed_browser_resume(arguments, fingerprint, aliases),
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Browser, arguments, ..
                     } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("start") =>
                         profile.prepare_installed_browser_start(arguments, fingerprint, aliases),
                     InstalledRequest::Call { tool: InstalledTool::Compose, arguments, .. } =>
