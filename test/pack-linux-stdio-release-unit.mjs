@@ -4,7 +4,8 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { mock } from 'node:test';
 import { installedStdioRpc } from './helpers/http-mcp.mjs';
-import { readInstalledHttpShutdownProgress, withHeadedHttpPeerDrain } from './helpers/http-test-server.mjs';
+import { readInstalledHttpShutdownProgress, readInstalledHttpShutdownResources, withHeadedHttpPeerDrain } from './helpers/http-test-server.mjs';
+import { classifyHttpShutdownResources } from '../src/http/close-server.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -27,6 +28,19 @@ for (const invalid of [
   entered + listener.trimEnd(), entered + 'quoted ' + listener,
   entered + shutdownLine('exit-ready'), entered + 'x'.repeat(16_384) + listener
 ]) assert.equal(readInstalledHttpShutdownProgress(invalid),null);
+
+const ready = entered + listener + joined + shutdownLine('transport-settled') + shutdownLine('core-settled') + shutdownLine('exit-ready');
+const refs = value => 'RELAI_HTTP_SHUTDOWN_REFS=' + value + '\n';
+const sampleRefs = 'timer:3plus|pipe:1|other:2';
+assert.equal(classifyHttpShutdownResources(['private raw resource','Timeout','PipeWrap','Timeout','Timeout','other private resource','Timeout']),sampleRefs);
+assert.equal(classifyHttpShutdownResources([]),'none');
+assert.equal(readInstalledHttpShutdownResources(ready + refs(sampleRefs)),sampleRefs);
+assert.equal(readInstalledHttpShutdownResources(ready + refs('none')),'none');
+for (const invalid of [
+  ready, entered + refs(sampleRefs), ready + '\n' + refs(sampleRefs), ready + refs(sampleRefs).trimEnd(),
+  ready + refs('timer:0'), ready + refs('pipe:1|timer:2'), ready + refs('pipe:1|pipe:2'),
+  ready + refs('private:1'), ready + refs('none|timer:2'), ready + refs('none') + refs(sampleRefs)
+]) assert.equal(readInstalledHttpShutdownResources(invalid),null);
 
 // No real waiting, profile, or child. A healthy sequence longer than 40 s
 // must survive, but an unrelated frame must never prolong a stuck request.
@@ -124,8 +138,11 @@ try {
   };
   const ordinary = headedPeer(true);
   const proof = Object.freeze({verifyShutdown:() => {}});
-  assert.equal(await withHeadedHttpPeerDrain(ordinary,() => proof), proof);
+  let chromeObservations = 0;
+  const headedProof = Object.freeze({...proof,watchdogChromePresent:()=>{ chromeObservations++; }});
+  assert.equal(await withHeadedHttpPeerDrain(ordinary,() => headedProof), headedProof);
   assert.deepEqual(ordinary.signals,['SIGTERM']);
+  assert.equal(chromeObservations,0);
   const earlyAssertion = headedPeer(true);
   await assert.rejects(withHeadedHttpPeerDrain(earlyAssertion,() => assert.fail('private discovery')),
     /exercise=assertion stage=discover lastRequest=none drain=normal watchdogExit=none watchdogClose=none$/);
@@ -141,13 +158,25 @@ try {
   mock.timers.tick(1);
   await assert.rejects(forced,/exercise=pass stage=actions lastRequest=browser:stop drain=watchdog watchdogExit=pending watchdogClose=pending$/);
   assert.deepEqual(hanging.signals,['SIGTERM','SIGKILL']);
-  const pendingClose = headedPeer(false,entered + listener + joined);
-  const waitingForPipes = withHeadedHttpPeerDrain(pendingClose,() => proof);
+  const pendingClose = headedPeer(false,ready + refs(sampleRefs));
+  const waitingForPipes = withHeadedHttpPeerDrain(pendingClose,() => headedProof);
   await Promise.resolve();
   pendingClose.child.exitCode = 0;
   pendingClose.child.emit('exit',0,null);
   mock.timers.tick(10_000);
-  await assert.rejects(waitingForPipes,/drain=watchdog watchdogExit=zero watchdogClose=pending shutdownStage=requests-settled listenerFailed=false$/);
+  await assert.rejects(waitingForPipes,/drain=watchdog watchdogExit=zero watchdogClose=pending shutdownStage=exit-ready listenerFailed=false exitReadyResources=timer:3plus\|pipe:1\|other:2 watchdogChrome=pinned$/);
+  assert.equal(chromeObservations,1);
+  const fadedChrome = headedPeer(false,ready + refs('none'));
+  const waitingWithMismatch = withHeadedHttpPeerDrain(fadedChrome,() => ({
+    ...proof,watchdogChromePresent:()=>{ throw new Error('private profile or PID'); }
+  }));
+  await Promise.resolve();
+  mock.timers.tick(10_000);
+  await assert.rejects(waitingWithMismatch,error => {
+    assert.match(error.message,/exitReadyResources=none watchdogChrome=unconfirmed$/);
+    assert.doesNotMatch(error.message,/private/);
+    return true;
+  });
   const badThenHanging = headedPeer(false,
     'RELAI_HTTP_SHUTDOWN_FAILURE=http:closed,owner:unconfirmed,ownerSteps:browserSessions\n');
   const both = withHeadedHttpPeerDrain(badThenHanging,note => {

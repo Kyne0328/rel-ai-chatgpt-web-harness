@@ -448,7 +448,7 @@ async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, p
         wrongWorkspaceDenied:true,canonicalWithheld:true,noDeniedNavigation:true},
       resume:{dispatches:resumeDispatches,sameTabStillOwned:true,explicitHandoffReleased:true,wrongWorkDenied:true},
       stop:{dispatches:stopDispatches,wrongWorkspaceDenied:true,foreignWorkDenied:true,canonicalWithheld:true,ownedProcessReaped:true},
-      verifyShutdown:firstBrowser.drained};
+      verifyShutdown:firstBrowser.drained,watchdogChromePresent:firstBrowser.present};
   } finally {
     if (page.listening) {
       const drain = once(page,'close');
@@ -570,7 +570,7 @@ export async function checkInstalledBrowserTabs(options) {
       assert((await peer.call('server/discover')).result?.capabilities?.tools);
       const options = {workspace,wrongWorkspace,canonical,peer,transport:'stdio',parent:peer.pid,home,environment:display,
         invoke:async params => (await peer.call('tools/call',params)).result};
-      const {verifyShutdown,...proof} = await verify(options);
+      const {verifyShutdown,watchdogChromePresent,...proof} = await verify(options);
       if (verifyShutdown) {
         await peer.drain();
         await verifyShutdown();
@@ -606,7 +606,7 @@ export async function checkInstalledBrowserTabs(options) {
           }};
         return verify(options);
       });
-      const {verifyShutdown,...receipt} = proof;
+      const {verifyShutdown,watchdogChromePresent,...receipt} = proof;
       if (verifyShutdown) {
         await verifyShutdown();
         (receipt.stop ?? receipt).ordinaryShutdownReaped = true;

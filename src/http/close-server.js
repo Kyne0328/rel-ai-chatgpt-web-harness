@@ -90,6 +90,27 @@ function httpCliPlaywrightShutdownOptions() {
 const HTTP_SHUTDOWN_PROGRESS = Object.freeze([
   'entered', 'listener-closed', 'requests-settled', 'transport-settled', 'core-settled', 'exit-ready'
 ]);
+const shutdownResourceGroups = [
+  ['timer','Timeout'], ['immediate','Immediate'], ['process','ProcessWrap'],
+  ['pipe','PipeWrap','PipeConnectWrap','PipeServerWrap'], ['tcp','TCPServerWrap','TCPSocketWrap','TCPConnectWrap'],
+  ['udp','UDPWrap'], ['worker','MessagePort'], ['signal','SignalWrap'],
+  ['file','FSReqCallback','FSReqPromise','FileHandleCloseReq','FSEventWrap','StatWatcher']
+];
+const HTTP_SHUTDOWN_RESOURCE_KINDS = Object.freeze([...shutdownResourceGroups.map(([kind]) => kind), 'other']);
+const shutdownResourceKind = new Map(shutdownResourceGroups.flatMap(([kind,...types]) => types.map(type => [type,kind])));
+
+// Counts describe one Node event-loop snapshot, not the owner, duration,
+// path, or identity of any process, pipe, timer or worker.
+function classifyHttpShutdownResources(resources) {
+  const counts = new Map();
+  for (const type of resources) {
+    const kind = shutdownResourceKind.get(type) ?? 'other';
+    counts.set(kind,Math.min(3,(counts.get(kind) ?? 0) + 1));
+  }
+  return HTTP_SHUTDOWN_RESOURCE_KINDS.filter(kind => counts.has(kind))
+    .map(kind => kind + ':' + (counts.get(kind) === 3 ? '3plus' : counts.get(kind))).join('|') || 'none';
+}
+
 let observeShutdown = false;
 function recordHttpCliShutdownProgress(stage) {
   if (stage === 'entered') {
@@ -97,9 +118,18 @@ function recordHttpCliShutdownProgress(stage) {
       && process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1';
   }
   if (observeShutdown && (HTTP_SHUTDOWN_PROGRESS.includes(stage) || stage === 'listener-failed')) {
-    try { console.error('RELAI_HTTP_SHUTDOWN_PROGRESS=' + stage); } catch {}
+    // Sample before writing to stderr so the observation doesn't add its own pipe.
+    let resources = null;
+    if (stage === 'exit-ready') {
+      try { resources = classifyHttpShutdownResources(process.getActiveResourcesInfo()); } catch {}
+    }
+    try {
+      console.error('RELAI_HTTP_SHUTDOWN_PROGRESS=' + stage);
+      if (resources !== null) console.error('RELAI_HTTP_SHUTDOWN_REFS=' + resources);
+    } catch {}
   }
 }
 
 export { closeHttpServer, classifyHttpShutdownOwnerSteps, HTTP_SHUTDOWN_OWNER_STEPS, HTTP_SHUTDOWN_PROGRESS,
-  registerHttpCliShutdownSignals, httpCliPlaywrightShutdownOptions, recordHttpCliShutdownProgress };
+  HTTP_SHUTDOWN_RESOURCE_KINDS, classifyHttpShutdownResources, registerHttpCliShutdownSignals,
+  httpCliPlaywrightShutdownOptions, recordHttpCliShutdownProgress };

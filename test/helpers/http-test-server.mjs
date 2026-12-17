@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import http from 'node:http';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { HTTP_SHUTDOWN_OWNER_STEPS, HTTP_SHUTDOWN_PROGRESS } from '../../src/http/close-server.js';
+import { HTTP_SHUTDOWN_OWNER_STEPS, HTTP_SHUTDOWN_PROGRESS, HTTP_SHUTDOWN_RESOURCE_KINDS } from '../../src/http/close-server.js';
 
 const DEFAULT_HOST = '127.0.0.1';
 const LISTEN_TIMEOUT_MS = 30_000;
@@ -172,6 +172,23 @@ export function readInstalledHttpShutdownProgress(stderr) {
   return {stage:HTTP_SHUTDOWN_PROGRESS[next - 1],listenerFailed};
 }
 
+export function readInstalledHttpShutdownResources(stderr) {
+  if (readInstalledHttpShutdownProgress(stderr)?.stage !== 'exit-ready') return null;
+  const tail = stderr.slice(-16_384);
+  if (tail.split('RELAI_HTTP_SHUTDOWN_REFS=').length !== 2) return null;
+  const match = /^RELAI_HTTP_SHUTDOWN_PROGRESS=exit-ready\nRELAI_HTTP_SHUTDOWN_REFS=([a-z0-9:|]{1,128})\n/m.exec(tail);
+  if (!match) return null;
+  if (match[1] === 'none') return 'none';
+  let previous = -1;
+  for (const row of match[1].split('|')) {
+    const [kind,count,...extra] = row.split(':');
+    const index = HTTP_SHUTDOWN_RESOURCE_KINDS.indexOf(kind);
+    if (index <= previous || extra.length || !['1','2','3plus'].includes(count)) return null;
+    previous = index;
+  }
+  return match[1];
+}
+
 const childCloseState = (code, signal) => signal ? 'signal'
   : code === 0 ? 'zero' : Number.isInteger(code) ? 'nonzero' : 'pending';
 
@@ -194,7 +211,7 @@ export async function withHeadedHttpPeerDrain({child,getStderr}, exercise) {
     outcome = error instanceof assert.AssertionError ? 'assertion' : 'error';
   }
 
-  let drain = 'early-exit', watchdogExit = 'none', watchdogClose = 'none';
+  let drain = 'early-exit', watchdogExit = 'none', watchdogClose = 'none', watchdogChrome;
   if (child.exitCode === null && child.signalCode === null) {
     const cancel = new AbortController();
     let closeState = 'pending';
@@ -208,7 +225,15 @@ export async function withHeadedHttpPeerDrain({child,getStderr}, exercise) {
       // Snapshot Node's process status separately from its aggregate stdio close.
       watchdogExit = childCloseState(child.exitCode,child.signalCode);
       watchdogClose = closeState;
-      child.kill('SIGKILL');
+      try {
+        // Reuse the existing first Chrome identity/profile pin: only local
+        // metadata reads, no await, no scan and no PID in logs.
+        if (typeof proof?.watchdogChromePresent === 'function') {
+          proof.watchdogChromePresent();
+          watchdogChrome = 'pinned';
+        }
+      } catch { watchdogChrome = 'unconfirmed'; }
+      finally { child.kill('SIGKILL'); }
     }, 10_000);
     try {
       if (!child.kill('SIGTERM')) drain = 'signal-not-sent';
@@ -226,9 +251,12 @@ export async function withHeadedHttpPeerDrain({child,getStderr}, exercise) {
     const stderr = getStderr();
     const detail = readInstalledHttpShutdownFailure(stderr);
     const progress = readInstalledHttpShutdownProgress(stderr);
+    const resources = readInstalledHttpShutdownResources(stderr);
     throw new Error('Headed HTTP peer proof failed: exercise=' + outcome + ' stage=' + fixture
       + ' lastRequest=' + request + ' drain=' + drain + ' watchdogExit=' + watchdogExit + ' watchdogClose=' + watchdogClose
       + (progress ? ' shutdownStage=' + progress.stage + ' listenerFailed=' + progress.listenerFailed : '')
+      + (resources !== null ? ' exitReadyResources=' + resources : '')
+      + (watchdogChrome ? ' watchdogChrome=' + watchdogChrome : '')
       + (detail ? ' http=' + detail.http
         + ' owner=' + detail.owner + ' steps=' + (detail.ownerSteps.join('|') || 'none') : ''));
   }
