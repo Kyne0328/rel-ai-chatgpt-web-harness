@@ -249,7 +249,9 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
         printf '%s\0' "${items[@]}"; \
     }; \
     fetch_declared_snapshot_file() { \
-        local uri=$1 name=$2 size=$3 sha=$4 attempt status partial log target; \
+        local uri=$1 name=$2 size=$3 sha=$4 attempt status partial log target cause log_size retained partial_size; \
+        local integrity='Hash Sum mismatch|unexpected size|Hashes of expected file'; \
+        local unavailable='^  503  Service Unavailable( \[IP: [a-fA-F0-9.:]+ [0-9]+\])?$'; \
         target="/var/cache/apt/archives/$name"; \
         [[ ! -e "$target" && ! -L "$target" ]] || return 1; \
         for attempt in 1 2 3; do \
@@ -267,9 +269,28 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
             else \
                 status=$?; \
             fi; \
-            printf 'RELAI_DEB_APT_ARCHIVE_FAILED package=%s attempt=%s exit=%s\n' "$name" "$attempt" "$status" >&2; \
-            if ((attempt == 3)) || grep -Eq 'Hash Sum mismatch|unexpected size|Hashes of expected file' "$log"; then return 1; fi; \
-            if ((status != 124)) && { ((status != 100)) || ! grep -Eq '^  503  Service Unavailable( \[IP: [a-fA-F0-9.:]+ [0-9]+\])?$' "$log"; }; then return 1; fi; \
+            : "Diagnose even the final failure, without printing or trusting the apt transcript for admission"; \
+            cause=other; \
+            if ((status == 124)); then cause=deadline; fi; \
+            if [[ -f "$log" && ! -L "$log" ]] && log_size=$(stat -c %s -- "$log" 2>/dev/null); then \
+                if ((log_size > 16384)); then cause=log-limit; \
+                elif head -c 16384 -- "$log" 2>/dev/null | grep -aE "$integrity" >/dev/null; then cause=integrity; \
+                elif ((status == 100)) && head -c 16384 -- "$log" 2>/dev/null | grep -aE "$unavailable" >/dev/null; then cause=http-503; fi; \
+            else cause=log-unavailable; fi; \
+            retained=absent; \
+            if [[ -e "$partial" || -L "$partial" ]]; then \
+                retained=unknown; \
+                if [[ -f "$partial" && ! -L "$partial" ]] && partial_size=$(stat -c %s -- "$partial" 2>/dev/null); then \
+                    if ((partial_size == 0)); then retained=empty; \
+                    elif ((partial_size < size)); then retained=short; \
+                    elif ((partial_size == size)); then retained=expected; \
+                    else retained=oversize; fi; \
+                fi; \
+            fi; \
+            printf 'RELAI_DEB_APT_ARCHIVE_FAILED package=%s attempt=%s exit=%s cause=%s retained=%s\n' \
+                "$name" "$attempt" "$status" "$cause" "$retained" >&2; \
+            if ((attempt == 3)) || grep -Eq "$integrity" "$log"; then return 1; fi; \
+            if ((status != 124)) && { ((status != 100)) || ! grep -Eq "$unavailable" "$log"; }; then return 1; fi; \
             rm -f -- "$partial" "$log" || return 1; \
             sleep "$attempt"; \
         done; \

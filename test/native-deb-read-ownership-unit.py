@@ -746,9 +746,13 @@ timeout() {
     [[ ! -e "$path" && ! -L "$path" ]] || return 98
     printf '%s\n' "${path##*/}" >>attempts
     case "$CASE:$path" in
-        timeout:*.relai-1) printf partial >"$path"; return 124 ;;
-        temporary:*.relai-1) echo '  503  Service Unavailable [IP: 127.0.0.1 443]'; return 100 ;;
-        corruption:*) printf '  503  Service Unavailable\nHash Sum mismatch\n'; return 100 ;;
+        timeout:*.relai-1|terminal-*:*.relai-1) printf partial >"$path"; return 124 ;;
+        temporary:*.relai-1|terminal-*:*.relai-2|terminal-503:*.relai-3)
+            echo '  503  Service Unavailable [IP: 127.0.0.1 443]'; return 100 ;;
+        corruption:*|terminal-hash:*.relai-3)
+            printf '  503  Service Unavailable\nHash Sum mismatch\nprivate apt transcript\n'; return 100 ;;
+        terminal-other:*.relai-3) echo '  503  Service Unavailable private apt transcript'; return 100 ;;
+        log-limit:*.relai-1) printf '%16384s\n' 'private apt transcript'; echo '  503  Service Unavailable'; return 100 ;;
         apparent:*) printf corrupt >"$path"; return 0 ;;
         size:*) printf 'verified+' >"$path"; return 0 ;;
         *) printf verified >"$path"; return 0 ;;
@@ -758,8 +762,17 @@ sleep() { :; }
 sha=$(printf verified | sha256sum | cut -d' ' -f1)
 fetch_declared_snapshot_file https://snapshot.ubuntu.com/fixture fixture.deb 8 "SHA256:$sha"
 """
-        for case, success, attempts in (("direct", True, 1), ("timeout", True, 2), ("temporary", True, 2),
-                                        ("corruption", False, 1), ("apparent", False, 1), ("size", False, 1)):
+        deadline = (124, "deadline", "short")
+        unavailable = (100, "http-503", "absent")
+        integrity = (100, "integrity", "absent")
+        for case, success, attempts, events in (
+            ("direct", True, 1, ()), ("timeout", True, 2, (deadline,)), ("temporary", True, 2, (unavailable,)),
+            ("corruption", False, 1, (integrity,)), ("apparent", False, 1, ()), ("size", False, 1, ()),
+            ("terminal-503", False, 3, (deadline, unavailable, unavailable)),
+            ("terminal-hash", False, 3, (deadline, unavailable, integrity)),
+            ("terminal-other", False, 3, (deadline, unavailable, (100, "other", "absent"))),
+            ("log-limit", True, 2, ((100, "log-limit", "absent"),)),
+        ):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 (root / "partial").mkdir()
@@ -769,6 +782,12 @@ fetch_declared_snapshot_file https://snapshot.ubuntu.com/fixture fixture.deb 8 "
                 self.assertEqual(r.returncode == 0, success, r.stderr)
                 self.assertEqual((root / "attempts").read_text().splitlines(),
                                  [f"fixture.deb.relai-{i}" for i in range(1, attempts + 1)])
+                self.assertEqual(r.stdout, b"")
+                self.assertEqual(r.stderr.decode("ascii").splitlines(), [
+                    f"RELAI_DEB_APT_ARCHIVE_FAILED package=fixture.deb attempt={i} "
+                    f"exit={status} cause={cause} retained={retained}"
+                    for i, (status, cause, retained) in enumerate(events, 1)
+                ])
                 if success:
                     self.assertEqual((root / "fixture.deb").read_bytes(), b"verified")
                     self.assertEqual(list((root / "partial").iterdir()), [])
