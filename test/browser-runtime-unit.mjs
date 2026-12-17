@@ -400,9 +400,25 @@ await assert.rejects(
   error => error?.code === 'BROWSER_SESSION_WORKSPACE_MISMATCH',
   'browser profile reuse must not cross workspace boundaries'
 );
-const reusedWithNavigation = await runtime.start(workspace, { url: 'http://127.0.0.1:3000/followup', work_id: nextTask.taskId }, nextTask);
+const reuseStartArgs = { workspace: workspace.alias, action: 'start',
+  url: 'http://127.0.0.1:3000/followup', work_id: nextTask.taskId };
+const reusedWithNavigation = await runtime.start(workspace, reuseStartArgs, nextTask);
 assert.equal(reusedWithNavigation.sessionId, reused.sessionId);
-assert.equal(reusedWithNavigation.url, 'http://127.0.0.1:3000/followup', 'reused browser start must honor a new requested URL');
+assert.equal(reusedWithNavigation.url, reuseStartArgs.url, 'reused browser start must honor a new requested URL');
+const fullReuseStart = toolResult(reusedWithNavigation,false).structuredContent;
+const compactReuseStart = toolResult(serializeConnectorResult({publicName:'relai_browser',
+  operationName:'browser',action:'start',value:reusedWithNavigation,args:reuseStartArgs,
+  workId:nextTask.taskId}),false).structuredContent;
+for (const reply of [fullReuseStart,compactReuseStart]) {
+  assert.equal(reply.reused,true);
+  assert.equal(reply.profile,'persistent');
+  assert(!Object.hasOwn(reply,'viewport'));
+  await validateToolOutput({},'relai_browser',reuseStartArgs,reply);
+}
+await assert.rejects(() => validateToolOutput({},'relai_browser',reuseStartArgs,
+  {...fullReuseStart,reused:'true'}),/Output validation error/);
+await assert.rejects(() => validateToolOutput({},'relai_browser',reuseStartArgs,
+  {...fullReuseStart,pty:true}),/Unexpected fields: pty/);
 await assert.rejects(
   () => runtime.snapshot(workspace, { sessionId: reused.sessionId, work_id: context.taskId }, context),
   error => error?.code === 'BROWSER_SESSION_TASK_MISMATCH'
