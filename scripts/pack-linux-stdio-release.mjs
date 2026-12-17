@@ -63,6 +63,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'ordinary package lacks the canonical Browser Navigate registration');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserResumeOwnership?.selected === true,
       'ordinary package lacks the canonical Browser Resume registration');
+    if (installedReadOwner === 'rust') requireFact(packed.installedBrowserStartOwnership?.selected === true,
+      'Browser Start must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserStatusOwnership?.selected === true,
       'Browser status must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserOpenTabOwnership?.selected === true,
@@ -200,6 +202,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       ...(packed.installedComputerStatusOwnership ? {installedComputerStatusOwnership:packed.installedComputerStatusOwnership} : {}),
       ...(packed.installedComputerDisplaysOwnership ? {installedComputerDisplaysOwnership:packed.installedComputerDisplaysOwnership} : {}),
       ...(packed.installedUiStopOwnership ? {installedUiStopOwnership:packed.installedUiStopOwnership} : {}),
+      ...(packed.installedBrowserStartOwnership ? {installedBrowserStartOwnership:packed.installedBrowserStartOwnership} : {}),
       ...(packed.installedBrowserStatusOwnership ? {installedBrowserStatusOwnership:packed.installedBrowserStatusOwnership} : {}),
       ...(packed.installedBrowserTabsOwnership ? {installedBrowserTabsOwnership:packed.installedBrowserTabsOwnership} : {}),
       ...(packed.installedBrowserOpenTabOwnership ? {installedBrowserOpenTabOwnership:packed.installedBrowserOpenTabOwnership} : {}),

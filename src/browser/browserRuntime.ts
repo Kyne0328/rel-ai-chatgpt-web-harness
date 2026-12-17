@@ -10,6 +10,7 @@ import { browserStop } from './stopOwner.js';
 import { browserCloseTab } from './closeTabOwner.js';
 import { browserSnapshot } from './snapshotOwner.js';
 import { normalizeBrowserUrl } from './navigationPolicy.ts';
+import { browserStart } from './startOwner.js';
 import { throwIfAborted, withAbort, withAbortResource } from '../abortablePromise.ts';
 import { readConfig } from '../config.js';
 import { browserProfilePrincipalFingerprint } from '../mcp/principal.ts';
@@ -22,14 +23,14 @@ import {
   type AutomationContext,
   type AutomationWorkspace
 } from '../computer/automationAttribution.ts';
-import { normalizeViewport, timeoutFor } from '../computer/webPolicy.ts';
+import { timeoutFor } from '../computer/webPolicy.ts';
 import {
   downloadBrowserFile,
   uploadAuthorizedBrowserFile,
   type BrowserLocalIoWorkspace
 } from './browserLocalIo.ts';
 import { clearBrowserProfileSession, launchBrowserDriver, type BrowserPageDriver, type BrowserPageResult, type LocalBrowserDriver } from './browserDriver.ts';
-import { assertPersistentBrowserProfileSafe, clearPersistentBrowserProfile, normalizeBrowserProfileMode, preparePersistentBrowserProfile, recordPersistentBrowserSite, type BrowserProfileMode } from './browserProfile.ts';
+import { assertPersistentBrowserProfileSafe, clearPersistentBrowserProfile, preparePersistentBrowserProfile, recordPersistentBrowserSite, type BrowserProfileMode } from './browserProfile.ts';
 import type { StructuredInteractionArgs } from './playwrightPrimitives.ts';
 import { BROWSER_HANDOFF_TTL_MS, browserHandoffExpired } from './browserHandoffPolicy.ts';
 
@@ -57,6 +58,19 @@ type BrowserArgs = Readonly<Record<string, unknown> & StructuredInteractionArgs 
 
 type BrowserOperationOptions = Readonly<{ signal?: AbortSignal }>;
 type NewPagePort = Pick<BrowserPageDriver, 'describe' | 'navigate'>;
+type BrowserStartOrder = Readonly<{
+  profile: BrowserProfileMode;
+  width: number;
+  height: number;
+  timeoutMs: number;
+  ignoreHTTPSErrors: boolean;
+}>;
+type BrowserStartObservation = Readonly<{
+  reused: boolean;
+  details: Record<string, unknown>;
+  verify(): void;
+  rollback(): Promise<void>;
+}>;
 
 type BrowserTabRecord = {
   tabId: string;
@@ -88,7 +102,7 @@ type BrowserRuntimeDependencies = Readonly<{
 
 interface BrowserRuntime {
   status(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
-  start(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
+  start(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   listTabs(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
   openTab(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   closeTab(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
@@ -151,13 +165,71 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
     workspace: AutomationWorkspace,
     args: BrowserArgs = {},
     context: BrowserContext = {},
-    options: BrowserOperationOptions = {}
+    options: BrowserOperationOptions = {},
+    config?: unknown
   ): Promise<Record<string, unknown>> {
     throwIfAborted(options.signal, browserCancellationError);
     if (shutdownPromise) throw taskError('BROWSER_RUNTIME_SHUTTING_DOWN', 'Wait for local browser shutdown to finish before starting another session.');
     const attribution = createAutomationAttribution(workspace, args, context);
-    const requestedProfile = normalizeBrowserProfileMode(args.profile);
+    // Keep the actual destination in the browser host. An installed action
+    // can order only a launch/reuse using this already validated target.
+    const preparedTarget = args.url ? normalizeBrowserUrl(args.url) : '';
+    const verify = () => {
+      throwIfAborted(options.signal, browserCancellationError);
+      if (shutdownPromise) throw taskError('BROWSER_RUNTIME_SHUTTING_DOWN', 'Wait for local browser shutdown to finish before starting another session.');
+      if (attribution.taskId && taskCleanups.has(attribution.taskId)) {
+        throw taskError('BROWSER_SESSION_CLOSING', 'Wait for this work session\'s browser cleanup to finish before starting another session.');
+      }
+      assertAutomationAttribution(attribution, workspace, args, context, { resource: 'browser' });
+    };
+    verify();
+    return browserStart(workspace, config, args, context, {
+      scheme: preparedTarget ? (preparedTarget.startsWith('https:') ? 'https' : 'http') : 'none',
+      signal: options.signal,
+      verify,
+      acquire: (order: BrowserStartOrder, signal?: AbortSignal, drainLate = false) => {
+        verify();
+        return launchOwnedBrowser(workspace, args, context, attribution, order, preparedTarget, signal ? {signal} : {}, drainLate);
+      }
+    });
+  }
+
+  async function launchOwnedBrowser(
+    workspace: AutomationWorkspace,
+    args: BrowserArgs,
+    context: BrowserContext,
+    attribution: AutomationAttribution,
+    order: BrowserStartOrder,
+    target: string,
+    options: BrowserOperationOptions,
+    drainLate: boolean
+  ): Promise<BrowserStartObservation> {
+    throwIfAborted(options.signal, browserCancellationError);
+    if (shutdownPromise) throw taskError('BROWSER_RUNTIME_SHUTTING_DOWN', 'Wait for local browser shutdown to finish before starting another session.');
+    const requestedProfile = order.profile;
     const taskId = attribution.taskId;
+    function observed(record: BrowserSessionRecord, reused: boolean, view: Record<string, unknown>): BrowserStartObservation {
+      return {
+        reused,
+        details: {
+          sessionId: record.sessionId,
+          activeTabId: record.activeTabId,
+          handoff: record.handoff,
+          browserProduct: record.browserProduct,
+          ...view
+        },
+        verify() {
+          throwIfAborted(options.signal, browserCancellationError);
+          const current = requireSession(workspace, { ...args, sessionId: record.sessionId }, context);
+          if (current !== record) throw taskError('BROWSER_SESSION_NOT_FOUND', 'The local browser session closed during startup.');
+        },
+        async rollback() {
+          // A lost newly acquired turn never closes or transfers a reused
+          // user-owned profile. It drains only the newly launched session.
+          if (!reused && sessions.get(record.sessionId) === record) await closeSession(record);
+        }
+      };
+    }
     if (taskId && taskCleanups.has(taskId)) throw taskError('BROWSER_SESSION_CLOSING', 'Wait for this work session\'s browser cleanup to finish before starting another session.');
     const existing = taskId ? [...sessions.values()].find(record =>
       record.attribution.taskId === taskId && attributionMatches(record.attribution, workspace, context)
@@ -169,10 +241,10 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
     if (existing) {
       if (existing.closeFailed || closingSessions.has(existing.sessionId) || reservedStops.has(existing)) throw taskError('BROWSER_SESSION_CLOSING', 'This browser session has not completed cleanup.');
       if (existing.profileMode !== requestedProfile) throw taskError('BROWSER_SESSION_ALREADY_ACTIVE', 'Stop the existing browser session before changing its privacy mode.');
-      return reuseBrowser(existing, args, options.signal);
+      return observed(existing, true, await reuseBrowser(existing, target, order.timeoutMs, options.signal));
     }
 
-    const viewport = normalizeViewport(args.width, args.height);
+    const viewport = { width: order.width, height: order.height };
     const sessionId = `browser_${crypto.randomBytes(24).toString('base64url')}`;
     const createdAt = new Date().toISOString();
     const profileMode = requestedProfile;
@@ -193,7 +265,7 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
         throw taskError('BROWSER_USER_CONTROL_ACTIVE', 'Finish the user browser handoff before reusing this session.');
       active.attribution = attribution;
       active.released = false;
-      return reuseBrowser(active, args, options.signal);
+      return observed(active, true, await reuseBrowser(active, target, order.timeoutMs, options.signal));
     }
     if (profileKey && pendingProfiles.has(profileKey))
       throw taskError('BROWSER_PROFILE_ALREADY_ACTIVE', 'Saved browser profile is currently starting or being cleared.');
@@ -222,7 +294,7 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
       const confirmLaunch = profileMode === 'ephemeral' ? beginInstalledBrowserLaunch(sessionId) : undefined;
       launching = launch({
         viewport,
-        ignoreHTTPSErrors: args.ignoreHTTPSErrors === true,
+        ignoreHTTPSErrors: order.ignoreHTTPSErrors,
         ...(options.signal ? { signal: options.signal } : {}),
         ...(profileDirectory ? { profileDirectory } : {})
       }).then(async driver => {
@@ -261,21 +333,13 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
       assertStartActive();
 
       const tab = await createTab(record, options.signal);
-      const initial = args.url
-        ? await navigateTab(tab, normalizeBrowserUrl(args.url), timeoutFor(args.timeoutMs), options.signal)
+      const initial = target
+        ? await navigateTab(tab, target, order.timeoutMs, options.signal)
         : await withAbort(tab.page.describe(options.signal), options.signal, browserCancellationError);
       if (profileDirectory && initial.url && !record.driver.recordsPersistentSites) await recordPersistentBrowserSite(profileDirectory, initial.url);
       assertStartActive();
       confirmLaunch?.();
-      return sessionResult(record, 'start', {
-        tabId: tab.tabId,
-        viewport,
-        browserEngine: 'chromium',
-        browserProduct: record.driver.browserProduct,
-        profile: profileMode,
-        createdAt,
-        ...initial
-      });
+      return observed(record, false, { tabId: tab.tabId, createdAt, ...initial });
     } catch (error) {
       if (record && !cleanupAttempted) await closeSession(record).catch(() => {});
       throw error;
@@ -283,27 +347,24 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
       // An aborted launch can still create a driver. Keep its profile reserved
       // until the late resource has actually been closed.
       if (launching && !launchSettled) {
-        void launching.catch(() => {}).finally(finishStart);
+        const drain = launching.catch(() => {}).finally(finishStart);
+        if (drainLate) await drain;
       } else {
         finishStart();
       }
     }
   }
 
-  async function reuseBrowser(record: BrowserSessionRecord, args: BrowserArgs, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const target = args.url ? normalizeBrowserUrl(args.url) : '';
+  async function reuseBrowser(record: BrowserSessionRecord, target: string, timeoutMs: number, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const tab = record.tabs.get(record.activeTabId);
-    const page = target && tab ? await navigateTab(tab, target, timeoutFor(args.timeoutMs), signal) : {};
+    const page = target && tab ? await navigateTab(tab, target, timeoutMs, signal) : {};
     if (target && !tab) {
       const created = await createTab(record, signal);
-      Object.assign(page, await navigateTab(created, target, timeoutFor(args.timeoutMs), signal));
+      Object.assign(page, await navigateTab(created, target, timeoutMs, signal));
     }
     if (target && record.profileDirectory && !record.driver.recordsPersistentSites)
       await recordPersistentBrowserSite(record.profileDirectory, target);
-    return sessionResult(record, 'start', {
-      reused: true, browserEngine: 'chromium', browserProduct: record.browserProduct,
-      tabs: await tabSummaries(record), ...page
-    });
+    return { tabs: await tabSummaries(record), ...page };
   }
 
   async function listTabs(

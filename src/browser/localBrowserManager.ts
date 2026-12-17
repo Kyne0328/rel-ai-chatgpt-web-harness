@@ -24,7 +24,7 @@ async function runLocalBrowserAction(
   const options = context.signal ? { signal: context.signal } : {};
   switch (action) {
     case 'status': return browserRuntime.status(workspace, args, context, config);
-    case 'start': return browserRuntime.start(workspace, args, context, options);
+    case 'start': return browserRuntime.start(workspace, args, context, options, config);
     case 'tabs': return browserRuntime.listTabs(workspace, args, context, config);
     case 'open_tab': return browserRuntime.openTab(workspace, args, context, options, config);
     case 'close_tab': return browserRuntime.closeTab(workspace, args, context, config);

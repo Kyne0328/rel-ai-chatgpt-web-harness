@@ -39,7 +39,7 @@ const INTERACT_DENIED: &str = "NATIVE_UI_INTERACT_UNAVAILABLE";
 const NAVIGATE_DENIED: &str = "NATIVE_UI_NAVIGATE_UNAVAILABLE";
 const MAX_SNAPSHOT_UNITS: u32 = 64 * 1024;
 
-fn ui_timeout(args: &mut Map<String, Value>) -> Result<u64, &'static str> {
+pub(super) fn ui_timeout(args: &mut Map<String, Value>) -> Result<u64, &'static str> {
     match args.remove("timeoutMs").ok_or(INVALID)? {
         Value::Null => Ok(10_000),
         value => value
@@ -71,7 +71,7 @@ struct StartIntent {
     headless: bool,
 }
 
-fn start_dimension(
+pub(super) fn start_dimension(
     args: &mut Map<String, Value>,
     key: &str,
     min: u16,

@@ -293,7 +293,7 @@ BROWSER_RESUME_DENIALS = {
 
 
 def require_withheld_reply(reply, kind, *, probe_id=None, expected_work_id=None):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "push", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-displays", "computer-displays-unapproved", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "browser-tabs", "browser-tabs-task", "browser-stop", "browser-stop-task", "browser-snapshot", "browser-snapshot-task", "browser-open-tab", "browser-open-tab-task", "browser-handoff", "browser-handoff-task", "browser-handoff-user", "browser-resume", "browser-resume-task", "browser-resume-handoff", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "ui-network", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "push", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-displays", "computer-displays-unapproved", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "browser-tabs", "browser-tabs-task", "browser-stop", "browser-stop-task", "browser-snapshot", "browser-snapshot-task", "browser-open-tab", "browser-open-tab-task", "browser-handoff", "browser-handoff-task", "browser-handoff-user", "browser-resume", "browser-resume-task", "browser-resume-handoff", "browser-start", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "ui-network", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     # Only the hard-coded harness probe ID, allowlisted refusal kind, and
     # fixed shape label reach CI. Do not include values or keys from the reply.
     probe = probe_id if type(probe_id) is int and 1 <= probe_id <= 9999 else "unknown"
@@ -416,6 +416,15 @@ def require_withheld_reply(reply, kind, *, probe_id=None, expected_work_id=None)
             key in value for key in ("sessionId", "activeTabId", "tabId", "tabs", "profile", "handoff", "ordinal",
                                      "status", "title", "url", "closeFailed")),
             "Refused Browser Stop used an unexpected owner or disclosed browser data.")
+        return
+
+    if kind == "browser-start":
+        require(probe == 709 and value.get("errorCode") == "NATIVE_ACTION_UNAVAILABLE"
+                and not any(key in value for key in (
+                    "sessionId", "activeTabId", "tabId", "viewport", "url", "title", "tabs", "browserEngine",
+                    "profile", "handoff", "browserProduct", "reused", "statusCode", "createdAt", "frames",
+                    "ordinal", "scheme", "timeoutMs", "browserStartRequest")),
+                "Withheld Browser Start used the wrong owner or disclosed a prospective session.")
         return
     if kind in ("browser-tabs", "browser-tabs-task"):
         expected = "BROWSER_SESSION_TASK_MISMATCH" if kind == "browser-tabs-task" else "NATIVE_ACTION_UNAVAILABLE"
@@ -758,12 +767,13 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_BROWSER_STATUS_DISPATCH=": ("relai_browser:status", 2),
     b"RELAI_DEB_BROWSER_TABS_DISPATCH=": ("relai_browser:tabs", 1),
     b"RELAI_DEB_BROWSER_OPEN_TAB_DISPATCH=": ("relai_browser:open_tab", 2),
-    b"RELAI_DEB_BROWSER_STOP_DISPATCH=": ("relai_browser:stop", 1),
+    b"RELAI_DEB_BROWSER_STOP_DISPATCH=": ("relai_browser:stop", 2),
     b"RELAI_DEB_BROWSER_CLOSE_TAB_DISPATCH=": ("relai_browser:close_tab", 1),
     b"RELAI_DEB_BROWSER_HANDOFF_DISPATCH=": ("relai_browser:handoff", 1),
     b"RELAI_DEB_BROWSER_NAVIGATE_DISPATCH=": ("relai_browser:navigate", 1),
     b"RELAI_DEB_BROWSER_SNAPSHOT_DISPATCH=": ("relai_browser:snapshot", 2),
     b"RELAI_DEB_BROWSER_RESUME_DISPATCH=": ("relai_browser:resume", 1),
+    b"RELAI_DEB_BROWSER_START_DISPATCH=": ("relai_browser:start", 3),
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
     b"RELAI_DEB_COMPUTER_DISPLAYS_DISPATCH=": ("relai_computer:displays", 2),
     b"RELAI_DEB_COMPUTER_STOP_DISPATCH=": ("relai_computer:stop", 1),
@@ -936,10 +946,14 @@ ADDITIONAL_ACTION_PROBES = {
     633: "relai_ui:console",
     630: "relai_ui:network",
     631: "relai_ui:network",
+    700: "relai_browser:start",
+    701: "relai_browser:start",
+    644: "relai_browser:start",
     645: "relai_browser:open_tab",
     654: "relai_browser:open_tab",
     640: "relai_browser:tabs",
     646: "relai_browser:stop",
+    703: "relai_browser:stop",
     668: "relai_browser:close_tab",
     720: "relai_browser:handoff",
     680: "relai_browser:navigate",
@@ -981,7 +995,8 @@ def private_read_dispatches(log):
         hit = READ_TRACE.fullmatch(payload)
         counts[binding] = counts.get(binding, 0) + 1
         require(hit and counts[binding] <= limit and int(hit[1]) <= 2147483647
-                and (prefix == READ_TRACE_PREFIX or hit[2] == b"tools/call"),
+                and (prefix == READ_TRACE_PREFIX or hit[2] == b"tools/call")
+                and (binding != "relai_browser:stop" or all(frame[2] != hit[3].decode("ascii") for frame in frames)),
                 "The installed action dispatch frame was invalid.")
         frames.append([int(hit[1]), hit[2].decode("ascii"), hit[3].decode("ascii"), binding])
     require(ended, "The installed Read observation stream did not drain.")
@@ -1036,8 +1051,9 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (632, 633) and binding == "relai_ui:console")
                 or (number in (630, 631) and binding == "relai_ui:network")
                 or (number in (645, 654) and binding == "relai_browser:open_tab")
+                or (number in (700, 701, 644) and binding == "relai_browser:start")
                 or (number == 640 and binding == "relai_browser:tabs")
-                or (number == 646 and binding == "relai_browser:stop")
+                or (number in (646, 703) and binding == "relai_browser:stop")
                 or (number == 668 and binding == "relai_browser:close_tab")
                 or (number == 720 and binding == "relai_browser:handoff")
                 or (number == 680 and binding == "relai_browser:navigate")
@@ -1090,7 +1106,8 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # Each prior issuer is also an independently selected and observed Begin.
     probe_order = {104: (74, -1), 114: (110, -2), 192: (190, -1), 194: (191, -1), 322: (320, -1),
                   241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
-                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 521: (520, -11), 550: (520, -10), 620: (520, -9), 570: (520, -8), 580: (520, -7), 590: (520, -6), 600: (520, -5), 632: (520, -4), 633: (520, -3), 630: (520, -2), 631: (520, -1), 645: (520, 0.75), 640: (520, 1), 710: (520, 1, 1), 711: (520, 1, 2), 668: (520, 3), 654: (520, 3.25), 680: (520, 3.5), 720: (520, 4), 677: (520, 5), 646: (520, 6), 660: (530, 1), 661: (530, 2)}
+                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 521: (520, -11), 550: (520, -10), 620: (520, -9), 570: (520, -8), 580: (520, -7), 590: (520, -6), 600: (520, -5), 632: (520, -4), 633: (520, -3), 630: (520, -2), 631: (520, -1),
+                  700: (520, 0.25), 701: (520, 0.5), 703: (520, 0.5625), 644: (520, 0.625), 645: (520, 0.75), 640: (520, 1), 710: (520, 1, 1), 711: (520, 1, 2), 668: (520, 3), 654: (520, 3.25), 680: (520, 3.5), 720: (520, 4), 677: (520, 5), 646: (520, 6), 660: (530, 1), 661: (530, 2)}
     # The two live writes and their readback must precede the stopped tail.
     remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else probe_order.get(n, (n, 0)))
     scheduled = [n for n in first if n in probes or n in actions] + remaining
@@ -1652,11 +1669,13 @@ def local_service_request(method, route, *, token=None, payload=None, ui_proof=F
     # Cold #521 alone gets a fixture socket budget: the installed stdio
     # 40s no-reply allowance less the existing 15s desktop close reserve.
     # This is not the Playwright deadline or the npm HTTP client policy.
+    # Persistent #700 and the independent Close Tab setup #644 are fresh
+    # headed launches, both with the existing cold-start allowance. #701 is reuse.
     tabs_start = (method == "POST" and route == "/mcp" and token is not None
-                  and (payload or {}).get("id") == 644 and payload.get("method") == "tools/call"
+                  and (payload or {}).get("id") in (700, 644) and payload.get("method") == "tools/call"
                   and payload.get("params", {}).get("name") == "relai_browser"
                   and payload["params"].get("arguments", {}).get("action") == "start")
-    browser_observer = tabs_start and browser_start_launch is not None
+    browser_observer = tabs_start and payload.get("id") == 644 and browser_start_launch is not None
     if browser_observer:
         args = payload["params"]["arguments"]
         require(set(args) == {"action", "workspace", "work_id", "profile", "url"}
@@ -3757,6 +3776,87 @@ def browser_stop_process_profile(node_pid, ident, payload, executable, chrome_pi
     raise RuntimeError(f"Browser Stop did not observe the owned headed process (check={check}{shape}).")
 
 
+def prove_selected_deb_browser_start(call, node_pid, owner, work, other):
+    """Independent headed persistent Start/reuse on the authenticated service."""
+    titles = {"/first": "Installed tab one", "/start-denied": "Prospective denied Browser"}
+    cookie = "relai_disposable_start=bound-fixture"
+
+    class InertPage(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if (self.path not in titles or self.client_address[0] != "127.0.0.1"
+                    or self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}"):
+                self.send_error(404)
+                return
+            self.server.visits.append(self.path)
+            self.send_response(200)
+            if self.path == "/first":
+                self.server.cookie_seen.append(self.headers.get("Cookie", "") == cookie)
+                self.send_header("Set-Cookie", cookie + "; Path=/; HttpOnly; SameSite=Strict")
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", "default-src 'none'; base-uri 'none'")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(f"<!doctype html><title>{titles[self.path]}</title><main>Private fixture</main>".encode())
+
+        def log_message(self, *_):
+            pass
+
+    require(work and other and work != other, "Browser Start requires separately attributed fixture Works.")
+    session = None
+
+    def request(action, **options):
+        return {"name": "relai_browser", "arguments": {
+            "workspace": PROJECT_ALIAS, "work_id": work, "action": action, **options}}
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), InertPage) as page:
+        page.visits = []
+        page.cookie_seen = []
+        server = Thread(target=page.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        server.start()
+        base = f"http://127.0.0.1:{page.server_port}"
+        try:
+            left = call(700, "tools/call", request("start", profile="persistent", url=base + "/first",
+                        width=801.75, height=602.5, timeoutMs=2500), canonical=True)["structuredContent"]
+            session = left.get("sessionId")
+            require(left.get("ok") is True and left.get("workspace") == PROJECT_ALIAS
+                    and left.get("action") == "start" and "profile" not in left and isinstance(session, str)
+                    and re.fullmatch(r"browser_[A-Za-z0-9_-]{32}", session)
+                    and left.get("browserEngine") == "chromium" and left.get("browserProduct") == "Google Chrome"
+                    and "url" not in left and left.get("title") == titles["/first"]
+                    and left.get("statusCode") == 200 and left.get("activeTabId") == left.get("tabId")
+                    and left.get("viewport") == {"width": 801, "height": 602} and "reused" not in left,
+                    "The installed Browser Start did not return the compact attributed session.")
+            reused = call(701, "tools/call", request("start", url=base + "/first", timeoutMs=2500),
+                          canonical=True)["structuredContent"]
+            require(reused.get("ok") is True and reused.get("action") == "start"
+                    and reused.get("reused") is True and reused.get("profile") == "persistent"
+                    and reused.get("sessionId") == session and reused.get("activeTabId") == left.get("tabId")
+                    and "viewport" not in reused and "url" not in reused and reused.get("title") == titles["/first"]
+                    and reused.get("statusCode") == 200 and page.cookie_seen == [False, True],
+                    "Installed Browser Start did not reuse its attributed disposable profile and synthetic cookie.")
+            if WITHHELD_OBSERVER_ORIGIN is not None:
+                with withheld_deb_owner(node_pid, owner):
+                    denied_start = call(709, "tools/call", request("start", work_id=other, profile="ephemeral",
+                                       url=base + "/start-denied"), refusal="browser-start")
+                serial = json.dumps(denied_start)
+                require(not any(secret in serial for secret in (session, base, cookie, *titles.values())),
+                        "Refused Browser Start disclosed fixture browser data.")
+            require(page.visits == ["/first", "/first"],
+                    "Browser Start reuse reached a withheld or unexpected page.")
+        finally:
+            try:
+                if session:
+                    stopped = call(703, "tools/call", request("stop", sessionId=session), canonical=True)["structuredContent"]
+                    require(stopped.get("ok") is True and stopped.get("status") == "stopped"
+                            and stopped.get("sessionId") == session, "The installed Browser Stop did not drain.")
+            finally:
+                page.shutdown()
+                server.join()
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_BROWSER_START_OWNER_LOSS=same-app authenticated denied restored closed", flush=True)
+
+
 def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other):
     """Bounded live Open Tab, Tabs, Snapshot, Close Tab, Navigate, Handoff, and Stop in one owned session."""
     navigate_from, navigate_to = "/navigate-redirect?private=fixture", "/navigate-target?private=fixture"
@@ -3814,7 +3914,7 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other):
                 chrome_pin = Path("/opt/google/chrome/chrome").stat()
             launch = {"nonce": secrets.token_hex(16)}
             left = call(644, "tools/call", request("start", profile="ephemeral", url=base + "/first"),
-                        browser_start_launch=launch)["structuredContent"]
+                        canonical=True, browser_start_launch=launch)["structuredContent"]
             session = left.get("sessionId")
             require(left.get("ok") is True and left.get("workspace") == PROJECT_ALIAS
                     and left.get("action") == "start" and "profile" not in left and isinstance(session, str)
@@ -4463,7 +4563,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         if (canonical or not admitted or refusal in ("browser-close-tab", "browser-open-tab", "browser-open-tab-task") or request_id in BROWSER_HANDOFF_DENIALS
                 or request_id in BROWSER_SNAPSHOT_DENIALS or request_id in BROWSER_RESUME_DENIALS
                 or request_id in (497, 534, 535, 558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611,
-                                  628, 629, 636, 637, 638, 639, 647, 648, 663, 664, 665, 688, 689, 723, 726, 727)):
+                                  628, 629, 636, 637, 638, 639, 647, 648, 663, 664, 665, 688, 689, 709, 723, 726, 727)):
             expected_owners = (2 if request_id in COMPOSE_PROBES else 1) if canonical else 0
             # A denied call still admits no witness. The finite Exec / Stop
             # pair retains its stricter rule: only the exact already-pinned
@@ -5292,6 +5392,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     prove_selected_deb_begin(call, node_pid, owner, state)
     prove_selected_deb_computer_stop(call, tool, project, state, node_pid, owner)
     prove_selected_deb_ui_stop(call, node_pid, owner, fresh, work)
+    prove_selected_deb_browser_start(call, node_pid, owner, fresh, work)
     prove_selected_deb_browser_tabs(call, node_pid, owner, fresh, work)
     prove_selected_deb_computer_approve(call, tool, project, state, node_pid, owner, displays_work=fresh)
     return observations, pending_start, pending_exec

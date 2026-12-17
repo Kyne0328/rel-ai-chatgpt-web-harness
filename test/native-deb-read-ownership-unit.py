@@ -158,6 +158,23 @@ class BrowserTabsInstalledFixture(unittest.TestCase):
                 record(candidate, display)
             self.assertNotIn("private-cookie", str(caught.exception))
 
+    def test_start_denial_is_only_the_withheld_probe_and_never_publishes_launch_data(self):
+        check = SMOKE["require_withheld_reply"]
+
+        def reply(**extra):
+            return {"result": {"isError": True, "structuredContent": {
+                "ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", **extra}, "content": [{"type": "text"}]}}
+
+        check(reply(), "browser-start", probe_id=709)
+        for probe, body in ((700, reply()), (701, reply()), (644, reply()), (709, reply(errorCode="WRONG"))):
+            with self.assertRaisesRegex(RuntimeError, "wrong owner"):
+                check(body, "browser-start", probe_id=probe)
+        for field in ("sessionId", "activeTabId", "tabId", "viewport", "url", "title", "tabs", "browserEngine",
+                      "profile", "handoff", "browserProduct", "reused", "statusCode", "createdAt", "frames",
+                      "ordinal", "scheme", "timeoutMs", "browserStartRequest"):
+            with self.assertRaisesRegex(RuntimeError, "disclosed a prospective session"):
+                check(reply(**{field: "private"}), "browser-start", probe_id=709)
+
     def test_open_tab_denials_require_the_exact_foreign_or_withheld_probe(self):
         check = SMOKE["require_withheld_reply"]
         for kind, probe, code in (("browser-open-tab", 667, "NATIVE_ACTION_UNAVAILABLE"),
@@ -1552,6 +1569,18 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def test_browser_start_replaces_only_its_public_registration(self):
+        relative, file, data = self.seed_automation_status("browser", "startOwner.js")
+        modules = PACKAGE["browser_start_release_modules"]()
+        self.assertEqual(set(modules), {relative})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_browser_start_payload"]
+        verify(self.stage)
+        self.assertEqual(file.read_bytes(), b"export { browserStart } from '../mcp/installedBrowserStart.js';\n")
+        file.write_bytes(data)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def test_browser_status_replaces_only_the_public_registration(self):
         relative, file, data = self.seed_automation_status("browser")
         modules = PACKAGE["browser_status_release_modules"]()
@@ -1956,6 +1985,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_automation_status("browser", "navigateOwner.js")
         self.seed_automation_status("browser", "snapshotOwner.js")
         self.seed_automation_status("browser", "resumeOwner.js")
+        self.seed_automation_status("browser", "startOwner.js")
         self.seed_automation_status("computer", "uiStopOwner.js")
         self.seed_automation_status("browser", "openTabOwner.js")
         self.seed_automation_status("browser", "closeTabOwner.js")
@@ -2458,6 +2488,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_automation_status("browser", "navigateOwner.js")
         self.seed_automation_status("browser", "snapshotOwner.js")
         self.seed_automation_status("browser", "resumeOwner.js")
+        self.seed_automation_status("browser", "startOwner.js")
         self.seed_automation_status("computer", "uiStopOwner.js")
         self.seed_automation_status("browser", "openTabOwner.js")
         self.seed_automation_status("browser", "closeTabOwner.js")
@@ -2560,7 +2591,11 @@ class DebReadDispatch(unittest.TestCase):
     def setUp(self):
         # Keep the original Read-only controls independent of the additional
         # selected routes; exercise their exact merged sequence below.
-        self.joined_resume_stop_actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.start_actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.joined_resume_stop_actions = dict(self.start_actions)
+        self.assertEqual([self.joined_resume_stop_actions.pop(i) for i in (700, 701, 644, 703)],
+                         ["relai_browser:start"] * 3 + ["relai_browser:stop"])
+        self.assertNotIn(709, self.start_actions)
         self.resume_actions = dict(self.joined_resume_stop_actions)
         self.assertEqual(self.resume_actions.pop(646), "relai_browser:stop")
         self.stop_actions = dict(self.joined_resume_stop_actions)
@@ -4045,6 +4080,7 @@ class DebReadDispatch(unittest.TestCase):
             self.assert_combined_resume_receipt(proof, verify, expected, pending)
             self.assert_browser_stop_receipt(proof, verify, expected, pending)
             self.assert_joined_resume_stop_receipt(proof, verify, expected, pending)
+            self.assert_browser_start_receipt(proof, verify, expected, pending)
 
     def assert_browser_stop_receipt(self, receipt, verify, observations, pending):
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
@@ -4140,6 +4176,65 @@ class DebReadDispatch(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     check({"result": {"isError": True, "structuredContent": {**value, **bad}}}, kind, probe_id=probe)
 
+
+
+    def assert_browser_start_receipt(self, receipt, verify, observations, pending):
+        # Retain Network and Close independently. The two persistent Start
+        # callbacks and the independent ephemeral setup each have their own PID.
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        index = next(i for i, (n, _, _) in enumerate(observations) if n == 645)
+        frame_index = next(i for i, row in enumerate(receipt["read_frames"]) if row[2] == "00000000-0000-4000-8000-000000000645")
+        rows = [(n, "tools/call", 2147483647 - n) for n in (700, 701, 703, 644)]
+        lines = [f"RELAI_DEB_BROWSER_{'STOP' if n == 703 else 'START'}_DISPATCH={pid} tools/call 00000000-0000-4000-8000-{n:012d}\n".encode()
+                 for n, _, pid in rows]
+        extra = SMOKE["private_read_dispatches"](b"".join(lines) + self.end)
+        self.assertEqual(extra, [[pid, "tools/call", f"00000000-0000-4000-8000-{n:012d}", "relai_browser:stop" if n == 703 else "relai_browser:start"]
+                                 for n, _, pid in rows])
+        frames = [*receipt["read_frames"][:frame_index], *extra, *receipt["read_frames"][frame_index:]]
+        expected = [*observations[:index], *rows, *observations[index:]]
+        self.assertEqual([n for n, _, _ in expected[index - 2:index + 12]],
+                         [631, 520, 700, 701, 703, 644, 645, 640, 710, 711, 668, 654, 680, 720])
+
+        stop_index = next(i for i, row in enumerate(expected) if row[0] == 720) + 1
+        stop_frame = next(i for i, row in enumerate(frames) if row[3] == "relai_browser:handoff") + 1
+        for number, action in ((677, "resume"), (646, "stop")):
+            pid = 2147483647 - number
+            correlation = f"00000000-0000-4000-8000-{number:012d}"
+            trace = f"RELAI_DEB_BROWSER_{action.upper()}_DISPATCH={pid} tools/call {correlation}\n".encode()
+            marker = SMOKE["private_read_dispatches"](trace + self.end)
+            self.assertEqual(marker, [[pid, "tools/call", correlation, "relai_browser:" + action]])
+            frames.insert(stop_frame, marker[0])
+            expected.insert(stop_index, (number, "tools/call", pid))
+            stop_frame += 1
+            stop_index += 1
+        self.assertEqual([number for number, _, _ in expected[stop_index - 3:stop_index + 1]], [720, 677, 646, 530])
+        proof = {**receipt, "read_frames": frames}
+        line = encode(proof)
+        self.assertEqual((len(frames), len(line.encode("ascii"))), (183, 4034) if pending else (182, 4013))
+        self.assertTrue(json.loads(line)[4].startswith(f"v12:{len(frames):03d}:"))
+        self.assertLessEqual(len(line.encode("ascii")), 4096)
+        self.assertEqual(read(io.StringIO(line)), proof)
+        boundary = {**proof, "rust_bootstraps": proof["rust_bootstraps"] * 10 ** (4096 - len(line))}
+        exact = encode(boundary)
+        self.assertEqual(len(exact.encode("ascii")), 4096)
+        self.assertEqual(read(io.StringIO(exact)), boundary)
+        with self.assertRaises(RuntimeError):
+            read(io.StringIO(exact.rstrip("\n") + "x\n"))
+        with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=self.start_actions):
+            self.assertEqual(verify(expected, frames, withheld=True, pending_start=pending),
+                             [13, 27, 14, 15, 16, 23, 32])
+            for bad_rows, bad_frames in (
+                ([*expected, (709, "tools/call", 144)], frames),
+                ([*expected[:index], *reversed(rows), *expected[index + 4:]], frames),
+                (expected, [*frames[:frame_index], *reversed(extra), *frames[frame_index + 4:]]),
+                (expected, [*frames[:frame_index], [144, *extra[0][1:]], *frames[frame_index + 1:]]),
+                (expected, [*frames[:frame_index], [*extra[0][:3], "relai_browser:tabs"], *frames[frame_index + 1:]]),
+            ):
+                with self.assertRaises(RuntimeError):
+                    verify(bad_rows, bad_frames, withheld=True, pending_start=pending)
+        for bad in (b"".join([*lines, lines[0]]), lines[0].replace(b"tools/call", b"resources/read")):
+            with self.assertRaisesRegex(RuntimeError, "dispatch frame was invalid"):
+                SMOKE["private_read_dispatches"](bad + self.end)
 
     def assert_projected_v10_receipt(self, receipt, verify, observations, pending):
         # Reserve no public probe numbers: this isolates the projected full

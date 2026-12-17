@@ -221,6 +221,10 @@ pub trait EffectChannel {
     fn browser_resume(&mut self, _alias: &str, _turn: browser_resume::Turn) -> ActionResult {
         Err("NATIVE_BROWSER_RESUME_UNAVAILABLE")
     }
+
+    fn browser_start(&mut self, _alias: &str, _order: browser_start::Order) -> ActionResult {
+        Err("NATIVE_BROWSER_START_UNAVAILABLE")
+    }
     #[cfg(target_os = "linux")]
     fn browser_status(&mut self, _alias: &str, _action: &str, _detail: bool) -> ActionResult {
         Err("NATIVE_BROWSER_STATUS_UNAVAILABLE")
@@ -405,6 +409,7 @@ struct HostChannel<'a, R, W> {
     browser_handoff: bool,
     #[cfg(target_os = "linux")]
     browser_resume: bool,
+    browser_start: bool,
     #[cfg(target_os = "linux")]
     browser_status: bool,
     #[cfg(target_os = "linux")]
@@ -844,6 +849,13 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("NATIVE_BROWSER_RESUME_UNAVAILABLE");
         }
         browser_resume::run(self.input, self.output, self.request_id, alias, turn)
+    }
+
+    fn browser_start(&mut self, alias: &str, order: browser_start::Order) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.browser_start) {
+            return Err("NATIVE_BROWSER_START_UNAVAILABLE");
+        }
+        browser_start::run(self.input, self.output, self.request_id, alias, order)
     }
     #[cfg(target_os = "linux")]
     fn browser_status(&mut self, alias: &str, action: &str, detail: bool) -> ActionResult {
@@ -1518,6 +1530,10 @@ fn observed_read(
             ("tools/call", "relai_browser:status"),
         InstalledRequest::Call {
             tool: InstalledTool::Browser, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("start") =>
+            ("tools/call", "relai_browser:start"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Browser, arguments,
         } if arguments.get("action").and_then(Value::as_str) == Some("tabs") =>
             ("tools/call", "relai_browser:tabs"),
         InstalledRequest::Call {
@@ -1744,6 +1760,7 @@ mod diagnostics;
 mod browser_handoff;
 #[cfg(target_os = "linux")]
 mod browser_resume;
+mod browser_start;
 #[cfg(target_os = "linux")]
 mod browser_status;
 #[cfg(target_os = "linux")]
@@ -1941,6 +1958,9 @@ fn serve_frame(
     let browser_resume = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Browser, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("resume"));
+    let browser_start = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Browser, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("start"));
     #[cfg(target_os = "linux")]
     let browser_status = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Browser, arguments, ..
@@ -2146,6 +2166,7 @@ fn serve_frame(
         browser_handoff,
         #[cfg(target_os = "linux")]
         browser_resume,
+        browser_start,
         #[cfg(target_os = "linux")]
         browser_status,
         #[cfg(target_os = "linux")]

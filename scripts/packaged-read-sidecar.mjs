@@ -560,6 +560,21 @@ function stagePackagedBrowserResumeOwnership(options) {
   return stagePackagedRegistration(options,BROWSER_RESUME,SELECTED_BROWSER_RESUME,'Browser resume');
 }
 
+const BROWSER_START = 'src/browser/startOwner.js';
+const SELECTED_BROWSER_START = "export { browserStart } from '../mcp/installedBrowserStart.js';\n";
+
+function compiledBrowserStart(source) {
+  requireFact(sha256(source) === 'd2d85849adaec05ab8d3337a7ca87cd80c3c2e0aad75923cf65055e8c76e0fce',
+    'unexpected Browser Start source');
+  return Buffer.from(source.toString('utf8')
+    .replace("'../computer/webPolicy.ts'", '"../computer/webPolicy.runtime.js"')
+    .replace("'./browserProfile.ts'", '"./browserProfile.runtime.js"'));
+}
+
+function stagePackagedBrowserStartOwnership(options) {
+  return stagePackagedRegistration(options,BROWSER_START,SELECTED_BROWSER_START,'Browser Start');
+}
+
 const COMPUTER_STATUS = 'src/computer/statusOwner.js';
 const SELECTED_COMPUTER_STATUS = "export { computerStatus, computerStop, computerApp } from '../mcp/installedComputerStatus.js';\n"
   + "export async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n";
@@ -725,6 +740,7 @@ function stagePackagedRegistration({stagingRoot,nativeAction},modulePath,registr
   const expected = modulePath === COMMIT ? compiledCommitCoordinator(source)
     : modulePath === UI_STOP ? compiledUiCoordinator(source)
     : modulePath === BROWSER_NAVIGATE ? compiledBrowserNavigate(source)
+    : modulePath === BROWSER_START ? compiledBrowserStart(source)
     : modulePath === BROWSER_SNAPSHOT ? Buffer.from(source.toString('utf8').replace(
       "'../computer/webPolicy.ts'",JSON.stringify('../computer/webPolicy.runtime.js'))) : source;
   requireFact(before.isFile() && before.nlink === 1 && !(before.mode & 0o111) && fs.realpathSync(target) === target
@@ -1187,6 +1203,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     receipts.installedComputerStatusOwnership = stagePackagedComputerStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedComputerDisplaysOwnership = stagePackagedComputerDisplaysOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedUiStopOwnership = stagePackagedUiStopOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+    receipts.installedBrowserStartOwnership = stagePackagedBrowserStartOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserStatusOwnership = stagePackagedBrowserStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserTabsOwnership = stagePackagedBrowserTabsOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserOpenTabOwnership = stagePackagedBrowserOpenTabOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
@@ -1302,6 +1319,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_BROWSER_SNAPSHOT);
     required.set('package/' + BROWSER_SNAPSHOT,{mode:0,sha256:sha256(bytes),
       size:bytes.length,cap:256,label:'selected Browser Snapshot'});
+  }
+  if (expected?.installedBrowserStartOwnership) {
+    const declaration = expected.installedBrowserStartOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === BROWSER_START && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Browser Start ownership receipt');
+    const bytes = Buffer.from(SELECTED_BROWSER_START);
+    required.set('package/' + BROWSER_START,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Browser Start'});
   }
   if (expected?.installedBrowserStatusOwnership) {
     const declaration = expected.installedBrowserStatusOwnership;
@@ -1955,6 +1981,7 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedComputerStatusOwnership,
   stagePackagedComputerDisplaysOwnership,
   stagePackagedUiStopOwnership,
+  stagePackagedBrowserStartOwnership,
   stagePackagedBrowserStatusOwnership,
   stagePackagedBrowserTabsOwnership,
   stagePackagedBrowserOpenTabOwnership,

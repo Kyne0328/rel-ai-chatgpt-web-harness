@@ -734,6 +734,17 @@ def verify_released_ui_stop_payload(resources):
                 "The installed UI Stop owner must be the canonical action.")
 
 
+def browser_start_release_modules():
+    return {"src/browser/startOwner.js": b"export { browserStart } from '../mcp/installedBrowserStart.js';\n"}
+
+
+def verify_released_browser_start_payload(resources):
+    for relative, data in browser_start_release_modules().items():
+        target = resources / relative
+        require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
+                "The installed Browser Start owner must be the canonical action.")
+
+
 def browser_status_release_modules():
     return {"src/browser/statusOwner.js": b"export { browserStatus } from '../mcp/installedBrowserStatus.js';\n"}
 
@@ -1081,6 +1092,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                       **browser_status_release_modules(),
                                       **browser_tabs_release_modules(),
                                       **browser_open_tab_release_modules(),
+                                      **browser_start_release_modules(),
                                       **browser_close_tab_release_modules(),
                                       **browser_stop_release_modules(),
                                       **browser_handoff_release_modules(),
@@ -1373,6 +1385,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_restore_payload(extracted / contract["resource_root"])
             verify_released_edit_payload(extracted / contract["resource_root"])
             verify_released_ui_stop_payload(extracted / contract["resource_root"])
+            verify_released_browser_start_payload(extracted / contract["resource_root"])
             verify_released_browser_status_payload(extracted / contract["resource_root"])
             verify_released_browser_tabs_payload(extracted / contract["resource_root"])
             verify_released_browser_open_tab_payload(extracted / contract["resource_root"])

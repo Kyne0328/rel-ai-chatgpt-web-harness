@@ -778,6 +778,8 @@ try {
       assert.equal(proof.serviceSha256,canonicalSha);
       assert.equal(proof.releaseArtifactSha256,archiveSha);
     }
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/startOwner.js'),'utf8'),
+      "export { browserStart } from '../mcp/installedBrowserStart.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/statusOwner.js'),'utf8'),
       "export { browserStatus } from '../mcp/installedBrowserStatus.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/handoffOwner.js'),'utf8'),
@@ -798,6 +800,7 @@ try {
       "export { browserOpenTab } from '../mcp/installedBrowserOpenTab.js';\n");
     const headedBrowser = await checkInstalledBrowserTabs({install,root,helperSha,stage2Artifact,archiveSha});
     receipt.browserStop = headedBrowser.stop;
+    receipt.browserStart = {};
     receipt.browserHandoff = {};
     receipt.browserSnapshot = {};
     receipt.browserResume = {};
@@ -847,7 +850,23 @@ try {
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/computer/displaysOwner.js'),'utf8'),
       "export { computerDisplays } from '../mcp/installedComputerDisplays.js';\n");
     for (const role of ['stdio','authenticatedHttp']) {
-      const owner = receipt.browserTabs[role], proof = owner.computerDisplays;
+      const owner = receipt.browserTabs[role], proof = owner.computerDisplays, start = headedBrowser.start[role];
+      assert.equal(start.dispatches.length,2);
+      assert.equal(new Set(start.dispatches.map(frame => frame.correlation)).size,2);
+      for (const frame of start.dispatches) {
+        assert.equal(frame.transport,role === 'stdio' ? 'stdio' : 'streamable-http');
+        assert.equal(frame.routedBinding,'relai_browser:start');
+        assert.equal(frame.entrypoint,'installed-production-default');
+        assert.equal(frame.method,'tools/call');
+        assert.equal(frame.handler,'rust');
+        assert.equal(frame.implementationCrate,'relai-mcp');
+        assert.equal(frame.usedLegacyFallback,false);
+      }
+      for (const key of ['workBound','launched','reused','syntheticCookieRetained','canonicalWithheld'])
+        assert.equal(start[key],true,key);
+      assert.equal(start.serviceSha256,canonicalSha);
+      assert.equal(start.releaseArtifactSha256,archiveSha);
+      receipt.browserStart[role] = start;
       const open = owner.openTab;
       assert.equal(open.dispatches.length,2);
       assert.equal(new Set(open.dispatches.map(frame => frame.correlation)).size,2);
@@ -866,6 +885,10 @@ try {
       const close = owner.closeTab;
       assert.equal(close.survivalWitness,'stock-public-screenshot');
       assert.equal(close.dispatches.length,2);
+      assert.equal(close.setupDispatches.length,1);
+      assert.equal(close.setupDispatches[0].routedBinding,'relai_browser:start');
+      assert.equal(close.setupDispatches[0].transport,role === 'stdio' ? 'stdio' : 'streamable-http');
+      assert.equal(close.setupDispatches[0].usedLegacyFallback,false);
       assert.equal(new Set(close.dispatches.map(frame => frame.correlation)).size,2);
       for (const frame of close.dispatches) {
         assert.equal(frame.transport,role === 'stdio' ? 'stdio' : 'streamable-http');

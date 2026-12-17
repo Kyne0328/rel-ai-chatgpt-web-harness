@@ -8,6 +8,12 @@ import readline from 'node:readline';
 import { mcpBody } from './http-mcp.mjs';
 import { observeInstalledExecutableDescriptors, waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 
+// A headed Start launches the installed owner's Chrome driver. Keep the
+// two allowlisted program identities separate from canonical owner evidence.
+export function headedBrowserLaunch(program) {
+  return ['which','/usr/bin/google-chrome'].includes(program) ? program : null;
+}
+
 const sha = b => createHash('sha256').update(b).digest('hex');
 export async function withInstalledReadFixture({install, root, helperSha, stage2Artifact, observeCheckpointGit = false, browserDisplay}, workspace, run) {
   const modules = path.join(install, 'node_modules'), pkg = path.join(modules, 'rel-ai-mcp');
@@ -58,7 +64,8 @@ export async function withInstalledReadFixture({install, root, helperSha, stage2
       if (stage2Artifact && line.startsWith('REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=')) stage2Frames.push(line);
       const launch = /^\s*file: '([^']+)',?$/u.exec(line);
       if (launch) launches.push(observeCheckpointGit && ['git','/usr/bin/git','/bin/git'].includes(launch[1])
-        ? 'git-observation' : observe(line,child.pid) === expectedOwner);
+        ? 'git-observation' : (browserDisplay ? headedBrowserLaunch(launch[1]) : null)
+          ?? (observe(line,child.pid) === expectedOwner));
     });
     const lines = readline.createInterface({input:child.stdout})[Symbol.asyncIterator]();
     let id = 0;

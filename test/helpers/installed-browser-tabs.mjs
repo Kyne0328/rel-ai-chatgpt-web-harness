@@ -12,7 +12,7 @@ import { createHttpMcpSession } from './http-mcp.mjs';
 import {
   observeInstalledExecutableDescriptors, startHttpTestServer, waitForInstalledStage2Dispatch, withHeadedHttpPeerDrain
 } from './http-test-server.mjs';
-import { withInstalledReadFixture } from './installed-stdio-read-fixture.mjs';
+import { headedBrowserLaunch, withInstalledReadFixture } from './installed-stdio-read-fixture.mjs';
 import { checkInstalledComputerDisplays, enableFixtureDisplayReads } from './installed-computer-displays.mjs';
 import { directUiChildren, disposableChrome } from './installed-checks.mjs';
 
@@ -150,7 +150,15 @@ async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, p
     const foreign = await begin('Headed Browser tab negative scope');
     assert(work !== foreign,'Browser Open Tab requires a distinct foreign Work.');
     const firstChildren = directUiChildren(parent);
+    const [setupLaunch,setupFrame] = marks();
     const left = clean(await call('start',{profile:'ephemeral',url:base + '/first'}));
+    const setupDispatches = await waitForInstalledStage2Dispatch(peer.stage2Frames,setupFrame,{
+      transport,routedBinding:'relai_browser:start',label:'Close Tab ephemeral Browser Start',
+      correlations:peer.stage2Correlations});
+    const setupPrograms = peer.launches.slice(setupLaunch);
+    assert(setupPrograms[0] === true && setupPrograms.at(-1) === '/usr/bin/google-chrome'
+      && setupPrograms.length <= 8 && setupPrograms.slice(1,-1).every(program => program === 'which'),
+    'The Close Tab fixture must launch one pinned Start owner and one disposable Chrome.');
     sessionId = left.sessionId;
     const firstBrowser = disposableChrome(parent,firstChildren,home,{headless:false,seenProfiles});
     assert(typeof sessionId === 'string' && /^browser_[A-Za-z0-9_-]{32}$/.test(sessionId)
@@ -437,7 +445,7 @@ async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, p
       'Only the permitted navigation may reach the local listener.');
     return {dispatches,twoOwnedTabs:true,wrongWorkspaceDenied:true,canonicalWithheld:true,closed:true,
       openTab:{dispatches:openDispatches,ownedRedirect:true,protectedPageObserved:true,wrongWorkDenied:true,canonicalWithheld:true,noDeniedNavigation:true},
-      closeTab:{dispatches:closeDispatches,wrongWorkspaceDenied:true,canonicalWithheld:true,withheldTargetAlive:true,
+      closeTab:{dispatches:closeDispatches,setupDispatches,wrongWorkspaceDenied:true,canonicalWithheld:true,withheldTargetAlive:true,
         survivorConfirmed:true,finalCloseAndNoTabDenial:true,survivalWitness:'stock-public-screenshot'},
       handoff:{dispatches:handoffDispatches,sameTabUserGate:true,explicitRelease:true,
         wrongWorkDenied:true,canonicalWithheld:true,noDeniedControlChange:true},
@@ -553,6 +561,132 @@ async function checkResumeOwnerLoss({workspace, invoke, canonical, peer, transpo
   }
 }
 
+async function checkBrowserStart({workspace, invoke, canonical, peer, transport}) {
+  const compact = transport === 'streamable-http';
+  const route = { '/first': 'Installed tab one', '/start-denied': 'Prospective denied Browser' };
+  const cookie = 'relai_disposable_start=bound-fixture';
+  const cookieSeen = [];
+  const visits = [];
+  const page = http.createServer((req,res) => {
+    if (req.method !== 'GET' || !Object.hasOwn(route,req.url)
+      || req.socket.remoteAddress !== '127.0.0.1' || req.headers.host !== '127.0.0.1:' + page.address().port) {
+      return res.writeHead(404,{Connection:'close'}).end();
+    }
+    visits.push(req.url);
+    if (req.url === '/first') {
+      cookieSeen.push((req.headers.cookie || '') === cookie);
+      res.setHeader('Set-Cookie',cookie + '; Path=/; HttpOnly; SameSite=Strict');
+    }
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8',
+      'Content-Security-Policy':"default-src 'none'; base-uri 'none'",'Cache-Control':'no-store',Connection:'close'});
+    res.end('<!doctype html><title>' + route[req.url] + '</title><main>Private fixture</main>');
+  });
+  let sessionId, workId;
+  const call = (action, args) => invoke({name:'relai_browser',arguments:{workspace,action,...args}});
+  const clean = reply => {
+    assert(reply?.isError === false && reply.structuredContent?.ok === true, 'Installed Browser fixture call failed.');
+    return reply.structuredContent;
+  };
+  const marks = () => [peer.launches.length,peer.stage2Frames.length];
+  try {
+    page.listen(0,'127.0.0.1');
+    await once(page,'listening');
+    const base = 'http://127.0.0.1:' + page.address().port;
+    const [workLaunch, workFrame] = marks();
+    const work = clean(await invoke({name:'relai_work',arguments:{action:'begin',workspace,mode:'normal',bootstrap:'none',
+      title:'Disposable installed Browser Start',objective:'Observe the attributed loopback page.',
+      steps:[{id:'browser',title:'Observe the attributed browser fixture.',status:'in_progress'}]}}));
+    workId = work.work_id;
+    assert(/^[a-f0-9-]{36}$/.test(workId));
+    if (compact) {
+      await waitForInstalledStage2Dispatch(peer.stage2Frames,workFrame,{transport,routedBinding:'relai_work:begin',
+        label:'Browser Start fixture Work',correlations:peer.stage2Correlations});
+      assert.deepEqual(peer.launches.slice(workLaunch),[true]);
+    }
+    const captureStart = async args => {
+      const [launch,frame] = marks();
+      const body = clean(await call('start',args));
+      const dispatches = await waitForInstalledStage2Dispatch(peer.stage2Frames,frame,{
+        transport,routedBinding:'relai_browser:start',label:'public Browser Start',correlations:peer.stage2Correlations
+      });
+      // Only discovery and the real Chrome launch may follow the one
+      // pinned owner. Reuse never discovers or launches another driver.
+      const launches = peer.launches.slice(launch);
+      if (body.reused) assert.deepEqual(launches,[true]);
+      else assert(launches[0] === true && launches.at(-1) === '/usr/bin/google-chrome'
+        && launches.length <= 8 && launches.slice(1,-1).every(program => program === 'which'),
+      'Browser Start did not launch exactly one canonical owner and one disposable Chrome.');
+      return {body,dispatches};
+    };
+    const opened = await captureStart({profile:'persistent',work_id:workId,url:base + '/first',
+      width:801.75,height:602.5,timeoutMs:2500});
+    const left = opened.body;
+    sessionId = left.sessionId;
+    assert(typeof sessionId === 'string' && /^browser_[A-Za-z0-9_-]{32}$/.test(sessionId)
+      && left.action === 'start' && left.workspace === workspace
+      && left.browserEngine === 'chromium' && left.browserProduct === 'Google Chrome'
+      && left.statusCode === 200 && left.title === route['/first']
+      && (compact ? !Object.hasOwn(left,'url') : left.url === base + '/first')
+      && !Object.hasOwn(left,'reused') && left.activeTabId === left.tabId
+      && (compact ? !Object.hasOwn(left,'profile') : left.profile === 'persistent'),
+    'Browser Start did not produce the expected public session shape.');
+    assert.deepEqual(left.viewport,{width:801,height:602});
+    const reused = await captureStart({work_id:workId,url:base + '/first',timeoutMs:2500});
+    assert(reused.body.reused === true && reused.body.sessionId === sessionId
+      && reused.body.activeTabId === left.tabId && reused.body.profile === 'persistent'
+      && reused.body.statusCode === 200 && reused.body.title === route['/first']
+      && (compact ? !Object.hasOwn(reused.body,'url') : reused.body.url === base + '/first')
+      && !Object.hasOwn(reused.body,'viewport'));
+    assert.deepEqual(cookieSeen,[false,true],'The disposable saved profile did not keep its synthetic cookie on reuse.');
+    // Confirm Stop with the same installed owner before masking its inode.
+    // Restoring the name does not restore the peer's original ctime pin.
+    const retired = sessionId;
+    const [stopLaunch,stopFrame] = marks();
+    const stopped = clean(await call('stop',{sessionId,work_id:workId}));
+    assert(stopped.status === 'stopped' && stopped.sessionId === retired,'The fixture Browser Stop did not drain.');
+    sessionId = undefined;
+    await waitForInstalledStage2Dispatch(peer.stage2Frames,stopFrame,{
+      transport,routedBinding:'relai_browser:stop',label:'Browser Start fixture Stop',correlations:peer.stage2Correlations});
+    assert.deepEqual(peer.launches.slice(stopLaunch),[true]);
+    const before = marks(), pin = fs.lstatSync(canonical,{bigint:true});
+    const withheld = canonical + '.tabs-withheld';
+    assert(!fs.existsSync(withheld));
+    fs.renameSync(canonical,withheld);
+    try {
+      const denied = await call('start',{profile:'ephemeral',url:base + '/start-denied'});
+      const value = denied?.structuredContent;
+      assert(denied?.isError === true && value?.ok === false && value.errorCode === 'NATIVE_ACTION_UNAVAILABLE'
+        && (denied.content || []).every(part => part.type === 'text')
+        && !['sessionId','activeTabId','tabId','viewport','url','title','tabs','browserEngine','profile','handoff',
+          'browserProduct','reused','statusCode','createdAt','frames','ordinal','scheme','timeoutMs','browserStartRequest']
+          .some(key => Object.hasOwn(value,key))
+        && ![base,retired,cookie,...Object.values(route)].some(secret => JSON.stringify(denied).includes(secret)),
+      'Withheld Browser Start published an unowned launch or prospective session data.');
+      assert.deepEqual(marks(),before, 'Withheld Browser Start launched an owner or emitted success.');
+    } finally { fs.renameSync(withheld,canonical); }
+    const restored = fs.lstatSync(canonical,{bigint:true});
+    assert(restored.dev === pin.dev && restored.ino === pin.ino,'The pinned Browser Tabs owner was not restored.');
+    assert.deepEqual(visits,['/first','/first'],
+      'Browser Start reuse must not visit a withheld or unexpected page.');
+    return {dispatches:[...opened.dispatches,...reused.dispatches],workBound:true,launched:true,reused:true,
+      syntheticCookieRetained:true,canonicalWithheld:true};
+  } finally {
+    try {
+      if (sessionId) {
+        const stopped = clean(await call('stop',{sessionId,work_id:workId}));
+        assert(stopped.status === 'stopped' && stopped.sessionId === sessionId,'The fixture Browser Stop did not drain.');
+      }
+    } finally {
+      if (page.listening) {
+        const drain = once(page,'close');
+        page.close();
+        page.closeAllConnections();
+        await drain;
+      }
+    }
+  }
+}
+
 export async function checkInstalledBrowserTabs(options) {
   const {stage2Artifact, install, root, archiveSha} = options;
   assert(stage2Artifact?.binaryPath && /^[a-f0-9]{64}$/.test(archiveSha));
@@ -587,7 +721,8 @@ export async function checkInstalledBrowserTabs(options) {
         server = await startHttpTestServer({root:packageRoot,configPath:config,stateDir:state,token,
           onStderrLine:(line,pid) => {
             if (line.startsWith('REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=')) peer.stage2Frames.push(line);
-            if (/^\s*file: '/.test(line)) peer.launches.push(observe(line,pid) === 'canonical');
+            const launch = /^\s*file: '([^']+)',?$/u.exec(line);
+            if (launch) peer.launches.push(headedBrowserLaunch(launch[1]) ?? (observe(line,pid) === 'canonical'));
           }, env:{HOME:home,TMPDIR:home,PATH:path.dirname(process.execPath) + ':/usr/bin:/bin',LC_ALL:'C',
             DISPLAY:display.DISPLAY,XAUTHORITY:display.XAUTHORITY,WAYLAND_DISPLAY:'',
             REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',REL_AI_MCP_ISOLATED:'0',REL_AI_REDUCED_BACKGROUND_WORK:'1',
@@ -615,9 +750,11 @@ export async function checkInstalledBrowserTabs(options) {
     });
     // A rename-and-restore changes canonical ctime even when inode and hash
     // are restored. Start each disposable peer after the prior mask and drain.
+    const stdioStart = await runStdio('browser-start-stdio',checkBrowserStart);
     const stdio = await runStdio('browser-tabs-stdio',checkBrowserTabs);
     const stdioDisplays = await runStdio('displays-stdio',checkInstalledComputerDisplays);
     const stdioResumeOwnerLoss = await runStdio('resume-withheld-stdio',checkResumeOwnerLoss);
+    const httpStart = await runHttp('browser-start-http',checkBrowserStart);
     const authenticatedHttp = await runHttp('browser-tabs-http',checkBrowserTabs);
     const httpDisplays = await runHttp('displays-http',checkInstalledComputerDisplays);
     const httpResumeOwnerLoss = await runHttp('resume-withheld-http',checkResumeOwnerLoss);
@@ -628,6 +765,7 @@ export async function checkInstalledBrowserTabs(options) {
     return {
       tabs:{stdio:{...stdioTabs,computerDisplays:stdioDisplays,browserResumeOwnerLoss:stdioResumeOwnerLoss,...pin},
         authenticatedHttp:{...httpTabs,computerDisplays:httpDisplays,browserResumeOwnerLoss:httpResumeOwnerLoss,...pin}},
+      start:{stdio:{...stdioStart,...pin},authenticatedHttp:{...httpStart,...pin}},
       stop:{stdio:{...stdioStop,...pin},authenticatedHttp:{...httpStop,...pin}}
     };
   });
