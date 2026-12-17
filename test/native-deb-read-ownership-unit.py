@@ -799,6 +799,111 @@ fetch_declared_snapshot_file https://snapshot.ubuntu.com/fixture fixture.deb 8 "
                 else:
                     self.assertFalse((root / "fixture.deb").exists())
 
+    def test_clean_snapshot_uses_exact_carrier_only_after_two_empty_snapshot_503s(self):
+        runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
+        start = runtime.index("    declared_snapshot_carrier()")
+        end = runtime.index("    stage_declared_local_archive()", start)
+        definitions = runtime[start:end].replace(" \\\n", " ").replace("/var/cache/apt/archives", "$PWD")
+        base = "https://snapshot.ubuntu.com/ubuntu/20261205T000000Z/pool"
+        librarian = "https://launchpadlibrarian.net"
+        dbus = "dbus-session-bus-common_1.14.10-4ubuntu4.1_all.deb"
+        systemd = "systemd-dev_255.4-1ubuntu8.19_all.deb"
+        records = (
+            (f"{base}/main/d/dbus/{dbus}", dbus, "80550",
+             "SHA256:aa88bf2f2107e7d948d0e01001b447fc6cae81b285a6e7daf33dcb62737de62f",
+             f"{librarian}/742976066/{dbus}"),
+            (f"{base}/main/s/systemd/{systemd}", systemd, "107504",
+             "SHA256:f476e942684b1dc5a17ddfc5f375047bcdfe50f9ef57a43dcd74a18c93906622",
+             f"{librarian}/883780410/{systemd}"),
+        )
+        def shell(command, args, **kwargs):
+            return subprocess.run(["bash", "-euo", "pipefail", "-c", command, "bash", *args],
+                                  capture_output=True, timeout=5, check=False, **kwargs)
+
+        for uri, name, size, sha, carrier in records:
+            exact = (uri, name, size, sha)
+            lookup = definitions + 'declared_snapshot_carrier "$@"'
+            selected = shell(lookup, exact)
+            self.assertEqual((selected.returncode, selected.stdout, selected.stderr), (0, carrier.encode(), b""))
+            for mismatch in (
+                (uri.replace("20261205", "20261206"), name, size, sha),
+                (uri.replace("snapshot.ubuntu.com", "archive.ubuntu.com"), name, size, sha),
+                (uri.replace("/main/", "/universe/"), name, size, sha),
+                (uri + "?download=1", name, size, sha),
+                (uri, name + ".other", size, sha),
+                (uri, name, str(int(size) + 1), sha),
+                (uri, name, size, "SHA256:" + "a" * 64),
+            ):
+                denied = shell(lookup, mismatch)
+                self.assertNotEqual(denied.returncode, 0, mismatch)
+                self.assertEqual((denied.stdout, denied.stderr), (b"", b""))
+
+        # Keep the sealed production mapping tested above; give the same real
+        # fetch and publication guards a disposable body and its own SHA/size.
+        uri, name, size, sha, carrier = records[0]
+        digest = "SHA256:" + hashlib.sha256(b"verified").hexdigest()
+        body = definitions.replace(f"{size} {sha}", f"8 {digest}")
+        stub = r'''
+timeout() {
+    local uri=${@: -3:1} path=${@: -2:1} attempt
+    attempt=${path##*-}
+    printf '%s\n' "$uri" >>attempts
+    if [[ "$uri" == "$expected_carrier" ]]; then
+        [[ "$attempt" == 3 && " $* " == *" -o Acquire::https::AllowRedirect=false "* ]] || return 97
+        case "$CASE" in
+            redirect) echo '  303  See Other PRIVATE_SENTINEL'; return 100 ;;
+            corrupt) printf corrupt! >"$path"; return 0 ;;
+            short) printf verifie >"$path"; return 0 ;;
+            oversized) printf 'verified+' >"$path"; return 0 ;;
+            *) printf verified >"$path"; return 0 ;;
+        esac
+    fi
+    [[ "$uri" == "$expected_uri" ]] || return 96
+    ((attempt < 3)) || { echo '  503  Service Unavailable'; return 100; }
+    case "$CASE:$attempt" in
+        one-503:2) printf verified >"$path"; return 0 ;;
+        deadline:1) return 124 ;;
+        partial:2) printf fragment >"$path" ;;
+        failed:2) printf fragment >"$path.FAILED" ;;
+        dangling:2) ln -s absent "$path.FAILED" ;;
+        hash:2) echo 'Hash Sum mismatch PRIVATE_SENTINEL' ;;
+        ambiguous:2) echo '  404  Not Found' ;;
+        duplicate:2) echo '  503  Service Unavailable' ;;
+        oversized-log:2) printf '%17000s\n' 'PRIVATE_SENTINEL' ;;
+    esac
+    echo '  503  Service Unavailable [IP: 127.0.0.1 443]'
+    return 100
+}
+sleep() { :; }
+expected_uri=$1
+expected_carrier=$5
+fetch_declared_snapshot_file "$1" "$2" "$3" "$4"
+'''
+        for case, success, attempts in (
+            ("one-503", True, [uri] * 2), ("valid", True, [uri, uri, carrier]),
+            ("redirect", False, [uri, uri, carrier]), ("corrupt", False, [uri, uri, carrier]),
+            ("short", False, [uri, uri, carrier]), ("oversized", False, [uri, uri, carrier]),
+            ("hash", False, [uri] * 2), ("unknown-tuple", False, [uri] * 3),
+            *((case, False, [uri] * 3) for case in (
+                "deadline", "partial", "failed", "dangling", "ambiguous", "duplicate", "oversized-log",
+            )),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "partial").mkdir()
+                value = "SHA256:" + "c" * 64 if case == "unknown-tuple" else digest
+                result = shell(body + stub, (uri, name, "8", value, carrier),
+                               cwd=tmp, env={**os.environ, "CASE": case})
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+                self.assertEqual((root / "attempts").read_text().splitlines(), attempts)
+                self.assertEqual(result.stderr.count(b"source=canonical-librarian"), int(carrier in attempts))
+                self.assertNotIn(b"PRIVATE_SENTINEL", result.stderr)
+                if success:
+                    self.assertEqual((root / name).read_bytes(), b"verified")
+                    self.assertEqual(list((root / "partial").iterdir()), [])
+                else:
+                    self.assertFalse((root / name).exists())
+
     def test_clean_candidate_python_gi_only_retries_timeout_with_fresh_partial(self):
         runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
         start = runtime.index("    gi_cache=")

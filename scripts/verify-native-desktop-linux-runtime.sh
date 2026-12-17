@@ -248,8 +248,23 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
         printf 'RELAI_DEB_DECLARED_SNAPSHOT_PLAN files=%s bytes=%s\n' "$count" "$bytes" >&2; \
         printf '%s\0' "${items[@]}"; \
     }; \
+    declared_snapshot_carrier() { \
+        local base=https://snapshot.ubuntu.com/ubuntu/20261205T000000Z/pool; \
+        local dbus=dbus-session-bus-common_1.14.10-4ubuntu4.1_all.deb; \
+        local systemd=systemd-dev_255.4-1ubuntu8.19_all.deb; \
+        : "Only exact signed-plan rows with independently matched immutable Canonical bytes have a carrier"; \
+        case "$1 $2 $3 $4" in \
+            "$base/main/d/dbus/$dbus $dbus 80550 SHA256:aa88bf2f2107e7d948d0e01001b447fc6cae81b285a6e7daf33dcb62737de62f") \
+                printf '%s' "https://launchpadlibrarian.net/742976066/$dbus" ;; \
+            "$base/main/s/systemd/$systemd $systemd 107504 SHA256:f476e942684b1dc5a17ddfc5f375047bcdfe50f9ef57a43dcd74a18c93906622") \
+                printf '%s' "https://launchpadlibrarian.net/883780410/$systemd" ;; \
+            *) return 1 ;; \
+        esac; \
+    }; \
     fetch_declared_snapshot_file() { \
         local uri=$1 name=$2 size=$3 sha=$4 attempt status partial log target cause log_size retained partial_size; \
+        local request carrier clean_503=0; \
+        local -a carrier_options=(); \
         local integrity='Hash Sum mismatch|unexpected size|Hashes of expected file'; \
         local unavailable='^  503  Service Unavailable( \[IP: [a-fA-F0-9.:]+ [0-9]+\])?$'; \
         target="/var/cache/apt/archives/$name"; \
@@ -257,11 +272,20 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
         for attempt in 1 2 3; do \
             partial="/var/cache/apt/archives/partial/$name.relai-$attempt"; \
             log="$partial.log"; \
-            [[ ! -e "$partial" && ! -L "$partial" && ! -e "$log" && ! -L "$log" ]] || return 1; \
+            [[ ! -e "$partial" && ! -L "$partial" && ! -e "$partial.FAILED" && ! -L "$partial.FAILED" \
+               && ! -e "$log" && ! -L "$log" ]] || return 1; \
+            request=$uri; \
+            if ((attempt == 3 && clean_503 == 2)) \
+               && carrier=$(declared_snapshot_carrier "$uri" "$name" "$size" "$sha"); then \
+                request=$carrier; \
+                carrier_options=(-o Acquire::https::AllowRedirect=false); \
+                printf 'RELAI_DEB_APT_ARCHIVE_CARRIER package=%s attempt=%s source=canonical-librarian\n' "$name" "$attempt" >&2; \
+            fi; \
             : "Allow ordinary HTTPS cache reuse only for signed, digest-pinned pool payloads"; \
             if timeout --foreground --kill-after=5s 75s /usr/lib/apt/apt-helper -o Acquire::Retries=0 \
                 -o Acquire::https::Timeout=75 -o Acquire::https::No-Cache=false \
-                -o Acquire::https::CaInfo=/tmp/archive-ca.pem download-file "$uri" "$partial" "$sha" >"$log" 2>&1; then \
+                -o Acquire::https::CaInfo=/tmp/archive-ca.pem "${carrier_options[@]}" \
+                download-file "$request" "$partial" "$sha" >"$log" 2>&1; then \
                 [[ -f "$partial" && ! -L "$partial" && "$(stat -c %s "$partial")" == "$size" ]] || return 1; \
                 printf '%s  %s\n' "${sha#SHA256:}" "$partial" | sha256sum --check --strict --status || return 1; \
                 mv -T -- "$partial" "$target" || return 1; \
@@ -292,6 +316,10 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
                 "$name" "$attempt" "$status" "$cause" "$retained" >&2; \
             if ((attempt == 3)) || grep -Eq "$integrity" "$log"; then return 1; fi; \
             if ((status != 124)) && { ((status != 100)) || ! grep -Eq "$unavailable" "$log"; }; then return 1; fi; \
+            if [[ "$cause" == http-503 && "$retained" == absent && ! -e "$partial.FAILED" && ! -L "$partial.FAILED" \
+               && "$(grep -acE '^  [1-5][0-9]{2}  ' -- "$log")" == 1 ]]; then \
+                clean_503=$((clean_503 + 1)); \
+            else clean_503=0; fi; \
             rm -f -- "$partial" "$log" || return 1; \
             sleep "$attempt"; \
         done; \
@@ -350,7 +378,7 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
         58485edbf4b1f531eda35ab6533a1bab5d2425bd0bf9661bb58b35d4faccb281 "${metadata}_noble-security_InRelease" \
         | sha256sum --check; \
     printf 'RELAI_DEB_PINNED_INDEX archive=%s snapshot=%s\n' "$ARCHIVE_SHA" "$snapshot"; \
-    export -f parse_declared_snapshot_plan fetch_declared_snapshot_file stage_declared_local_archive download_declared_snapshot; \
+    export -f parse_declared_snapshot_plan declared_snapshot_carrier fetch_declared_snapshot_file stage_declared_local_archive download_declared_snapshot; \
     apt_phase declared-download 45m bash -euo pipefail -c 'download_declared_snapshot "$@"' bash "$origin" "$package" "${apt[@]}"; \
     apt_phase declared-install 2m "${apt[@]}" -o Acquire::Retries=0 --no-download install --yes --no-install-recommends /tmp/relai-native.deb; \
     test "$(dpkg-query -W -f='${db:Status-Status}' "$package")" = installed; \
