@@ -1,0 +1,50 @@
+{
+  "binding": "relai_inspect:hover",
+  "candidateCommit": "a06a3fbc02c71285b00acbda9ca5c83741564e4b",
+  "canonicalClosureSha256": "393f207ee44e8e25d1dff3356670f7ad1082fbfbf0ff854731a1bac6d6610088",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-inspect-hover",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50087945995/job/154426074502",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      260
+    ],
+    "upgrade": [
+      260
+    ]
+  },
+  "linkedVerificationSha256": "38567382049db6cee66f3b87572c6bdc9381c7a7b9b94abdb001b62e00da4062",
+  "linuxServiceSha256": "efbcc2761e14d4b3798140151709ed4ec78596c896828595026e036bb226971b",
+  "originalResultProbe": 262,
+  "passed": true,
+  "preservedSharedOwner": "The host retains the index and language-server session. Rust selects the anchor, requests the authorized provider observation and chooses the hover result.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "b7033631e99383eebd7b166c3d3a50812dc6abd944a2bf71e7834bd1b00c3c5d",
+    "routedBinding": "relai_inspect:hover",
+    "serviceSha256": "efbcc2761e14d4b3798140151709ed4ec78596c896828595026e036bb226971b",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/repository/intelligence/publicHover.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "inspectHover": 269
+  },
+  "selectedAdapter": "src/mcp/installedInspectHover.js",
+  "selectedBridgeSha256": "e4f6c9ed6ed979ced27e5c0a269be3a90e7144565c2c280600dc5672a586311c",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "taskProbe": 260,
+  "unauthenticatedDenied": 268,
+  "workStatusProbe": 261
+}

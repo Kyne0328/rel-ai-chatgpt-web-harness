@@ -1,0 +1,57 @@
+{
+  "binding": "relai_ui:navigate",
+  "candidateCommit": "a06a3fbc02c71285b00acbda9ca5c83741564e4b",
+  "canonicalClosureSha256": "393f207ee44e8e25d1dff3356670f7ad1082fbfbf0ff854731a1bac6d6610088",
+  "deniedNavigationVisits": 0,
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-ui-navigate",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50087945995/job/154426074502",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      600
+    ],
+    "upgrade": [
+      600
+    ]
+  },
+  "linkedVerificationSha256": "38567382049db6cee66f3b87572c6bdc9381c7a7b9b94abdb001b62e00da4062",
+  "linuxServiceSha256": "efbcc2761e14d4b3798140151709ed4ec78596c896828595026e036bb226971b",
+  "navigationVisits": [
+    "redirect",
+    "document"
+  ],
+  "ownedUiIssuer": 521,
+  "passed": true,
+  "preservedSharedOwner": "Node retains the attributed browser, route policy and private URL. Rust selects and validates the navigation for the admitted page. The host performs the opaque page operation.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "b7033631e99383eebd7b166c3d3a50812dc6abd944a2bf71e7834bd1b00c3c5d",
+    "routedBinding": "relai_ui:navigate",
+    "serviceSha256": "efbcc2761e14d4b3798140151709ed4ec78596c896828595026e036bb226971b",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "redactedQuery": true,
+  "replacedWithDirectExports": [
+    "src/computer/uiStopOwner.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "uiNavigate": 609
+  },
+  "sameOwnedUiSession": true,
+  "screenshotBeforeNavigateProbe": 590,
+  "selectedAdapter": "src/mcp/installedUiStop.js",
+  "selectedBridgeSha256": "549eab15dc1651c48cf421b390d1a90894bd2bc6e5ac84244ab4edbf58fddf95",
+  "stage": 2,
+  "statusCode": 200,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "wrongWorkDenied": 608
+}

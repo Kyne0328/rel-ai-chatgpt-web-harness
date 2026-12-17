@@ -1,0 +1,53 @@
+{
+  "binding": "relai_work:stop",
+  "candidateCommit": "a06a3fbc02c71285b00acbda9ca5c83741564e4b",
+  "canonicalClosureSha256": "393f207ee44e8e25d1dff3356670f7ad1082fbfbf0ff854731a1bac6d6610088",
+  "emptyProbe": 251,
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-work-stop",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50087945995/job/154426074502",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      250,
+      251
+    ],
+    "upgrade": [
+      250,
+      251
+    ]
+  },
+  "linkedVerificationSha256": "38567382049db6cee66f3b87572c6bdc9381c7a7b9b94abdb001b62e00da4062",
+  "linuxServiceSha256": "efbcc2761e14d4b3798140151709ed4ec78596c896828595026e036bb226971b",
+  "passed": true,
+  "preservedSharedOwner": "Rust selects the admitted operation set and validates one stop acknowledgement. The host retains live abort controllers and waits for cleanup. This does not cancel the Work.",
+  "producerProbe": 252,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "b7033631e99383eebd7b166c3d3a50812dc6abd944a2bf71e7834bd1b00c3c5d",
+    "routedBinding": "relai_work:stop",
+    "serviceSha256": "efbcc2761e14d4b3798140151709ed4ec78596c896828595026e036bb226971b",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/tools/legacyWorkStop.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "workStop": 259
+  },
+  "selectedAdapter": "src/mcp/installedWorkStopOwnership.js",
+  "selectedAdapterSha256": "8287b60fc4ecb6f73216c0812633fa9bcf241eeaafbd6911cfb4c653d6c20256",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "targetedProbe": 250,
+  "unauthenticatedDenied": 258,
+  "workRemainsOpen": true
+}

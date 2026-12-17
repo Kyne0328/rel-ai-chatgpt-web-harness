@@ -1,0 +1,664 @@
+{
+  "bindings": {
+    "relai_browser": {
+      "close_tab": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-browser-close-tab-668",
+          "installed-deb-upgrade-browser-close-tab-668"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "download": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-browser-download-770",
+          "installed-deb-upgrade-browser-download-770"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "handoff": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-browser-handoff-720",
+          "installed-deb-upgrade-browser-handoff-720"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "interact": {
+        "status": "not_established"
+      },
+      "navigate": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-browser-navigate-680",
+          "installed-deb-upgrade-browser-navigate-680"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "open_tab": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-browser-open-tab-645",
+          "installed-deb-upgrade-browser-open-tab-645"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "resume": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-browser-resume-677",
+          "installed-deb-upgrade-browser-resume-677"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "screenshot": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-browser-screenshot-690",
+          "installed-deb-upgrade-browser-screenshot-690"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "snapshot": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-browser-snapshot-710",
+          "installed-deb-upgrade-browser-snapshot-710"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "start": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-browser-start-644-700-701",
+          "installed-deb-upgrade-browser-start-644-700-701"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "status": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-browser-status-340",
+          "installed-deb-upgrade-browser-status-340"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "stop": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-browser-stop-646",
+          "installed-deb-upgrade-browser-stop-646"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "tabs": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-browser-tabs-640",
+          "installed-deb-upgrade-browser-tabs-640"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "upload": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-browser-upload-760",
+          "installed-deb-upgrade-browser-upload-760"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_changes": {
+      "checkpoint": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-task-changes-checkpoint-66",
+          "installed-deb-upgrade-task-changes-checkpoint-66"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "diff": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-explicit-tracked-diff-130",
+          "installed-deb-upgrade-explicit-tracked-diff-130"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "replay": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-explicit-changes-replay-60",
+          "installed-deb-upgrade-explicit-changes-replay-60"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "restore": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-changes-restore-460",
+          "installed-deb-upgrade-changes-restore-460"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "tidy_plan": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-tidy-plan-owned-161",
+          "installed-deb-upgrade-tidy-plan-owned-161"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "tidy_run": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-changes-tidy-run-470",
+          "installed-deb-upgrade-changes-tidy-run-470"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_compose": {
+      "default": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-compose-default-14",
+          "installed-deb-upgrade-compose-default-14"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_computer": {
+      "activate": {
+        "status": "not_established"
+      },
+      "approve_app": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-computer-approve-app-530",
+          "installed-deb-upgrade-computer-approve-app-530"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "batch": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-computer-batch-661",
+          "installed-deb-upgrade-computer-batch-661"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "click": {
+        "status": "not_established"
+      },
+      "displays": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-computer-displays-660",
+          "installed-deb-upgrade-computer-displays-660"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "double_click": {
+        "status": "not_established"
+      },
+      "drag": {
+        "status": "not_established"
+      },
+      "hotkey": {
+        "status": "not_established"
+      },
+      "key": {
+        "status": "not_established"
+      },
+      "move": {
+        "status": "not_established"
+      },
+      "observe": {
+        "status": "not_established"
+      },
+      "revoke_app": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-computer-revoke-app-536",
+          "installed-deb-upgrade-computer-revoke-app-536"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "right_click": {
+        "status": "not_established"
+      },
+      "screenshot": {
+        "status": "not_established"
+      },
+      "scroll": {
+        "status": "not_established"
+      },
+      "set_value": {
+        "status": "not_established"
+      },
+      "status": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-computer-status-200",
+          "installed-deb-upgrade-computer-status-200"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "stop": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-computer-stop-510",
+          "installed-deb-upgrade-computer-stop-510"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "type": {
+        "status": "not_established"
+      },
+      "wait_for_change": {
+        "status": "not_established"
+      },
+      "wait_for_stable": {
+        "status": "not_established"
+      }
+    },
+    "relai_desktop": {
+      "clipboard_read": {
+        "status": "not_established"
+      },
+      "clipboard_write": {
+        "status": "not_established"
+      },
+      "launch_application": {
+        "status": "not_established"
+      },
+      "open_path": {
+        "status": "not_established"
+      },
+      "open_uri": {
+        "status": "not_established"
+      },
+      "reveal_path": {
+        "status": "not_established"
+      }
+    },
+    "relai_edit": {
+      "default": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-edit-162",
+          "installed-deb-upgrade-edit-162"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_exec": {
+      "default": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-retained-exec-26",
+          "installed-deb-upgrade-retained-exec-26"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_inspect": {
+      "architecture": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-inspect-architecture-420",
+          "installed-deb-upgrade-inspect-architecture-420"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "audit": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-inspect-audit-410",
+          "installed-deb-upgrade-inspect-audit-410"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "definition": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-inspect-definition-290",
+          "installed-deb-upgrade-inspect-definition-290"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "diagnostics": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-work-inspect-diagnostics-180",
+          "installed-deb-upgrade-work-inspect-diagnostics-180"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "hover": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-inspect-hover-260",
+          "installed-deb-upgrade-inspect-hover-260"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "impact": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-inspect-impact-380",
+          "installed-deb-upgrade-inspect-impact-380"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "implementation": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-inspect-implementation-310",
+          "installed-deb-upgrade-inspect-implementation-310"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "references": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-inspect-references-270",
+          "installed-deb-upgrade-inspect-references-270"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "related": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-inspect-related-390",
+          "installed-deb-upgrade-inspect-related-390"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "symbol": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-inspect-symbol-220",
+          "installed-deb-upgrade-inspect-symbol-220"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "trace": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-inspect-trace-370",
+          "installed-deb-upgrade-inspect-trace-370"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_process": {
+      "list": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-configured-process-list-70",
+          "installed-deb-upgrade-configured-process-list-70"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "read": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-retained-process-read-75",
+          "installed-deb-upgrade-retained-process-read-75"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "start": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-process-start-73",
+          "installed-deb-upgrade-process-start-73"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "stop": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-process-stop-360",
+          "installed-deb-upgrade-process-stop-360"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "write": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-process-write-230",
+          "installed-deb-upgrade-process-write-230"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_publish": {
+      "commit": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-publish-commit-480",
+          "installed-deb-upgrade-publish-commit-480"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "draft_pr": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-draft-pr-330",
+          "installed-deb-upgrade-draft-pr-330"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "push": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-publish-push-490",
+          "installed-deb-upgrade-publish-push-490"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_read": {
+      "default": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-work-read-13",
+          "installed-deb-upgrade-work-read-13"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_search": {
+      "semantic": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-search-semantic-430",
+          "installed-deb-upgrade-search-semantic-430"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "text": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-inferred-text-search-50",
+          "installed-deb-upgrade-inferred-text-search-50"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_snapshot": {
+      "default": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-configured-snapshot-40",
+          "installed-deb-upgrade-configured-snapshot-40"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_ui": {
+      "console": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-ui-console-632-633",
+          "installed-deb-upgrade-ui-console-632-633"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "interact": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-ui-interact-620",
+          "installed-deb-upgrade-ui-interact-620"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "navigate": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-ui-navigate-600",
+          "installed-deb-upgrade-ui-navigate-600"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "network": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-ui-network-630",
+          "installed-deb-upgrade-ui-network-630"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "reload": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-ui-reload-580",
+          "installed-deb-upgrade-ui-reload-580"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "screenshot": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-ui-screenshot-590",
+          "installed-deb-upgrade-ui-screenshot-590"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "snapshot": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-ui-snapshot-570",
+          "installed-deb-upgrade-ui-snapshot-570"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "start": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-ui-start-521",
+          "installed-deb-upgrade-ui-start-521"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "stop": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-ui-stop-520",
+          "installed-deb-upgrade-ui-stop-520"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "viewport": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-ui-viewport-550",
+          "installed-deb-upgrade-ui-viewport-550"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_validate": {
+      "checks": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-work-validation-checks-121",
+          "installed-deb-upgrade-work-validation-checks-121"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "diagnostics": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-work-diagnostics-91",
+          "installed-deb-upgrade-work-diagnostics-91"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "http": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-validate-http-work-151",
+          "installed-deb-upgrade-validate-http-work-151"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_work": {
+      "begin": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-work-begin-440",
+          "installed-deb-upgrade-work-begin-440"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "cancel": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-work-cancel-320",
+          "installed-deb-upgrade-work-cancel-320"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "complete": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-work-complete-354",
+          "installed-deb-upgrade-work-complete-354"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "context": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-work-context-210",
+          "installed-deb-upgrade-work-context-210"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "finish": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-work-finish-351",
+          "installed-deb-upgrade-work-finish-351"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "goal_pause": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-goal-pause-190",
+          "installed-deb-upgrade-goal-pause-190"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "goal_resume": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-goal-resume-280",
+          "installed-deb-upgrade-goal-resume-280"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "goal_status": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-work-loop-goal-status-111",
+          "installed-deb-upgrade-work-loop-goal-status-111"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "goal_stop": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-goal-stop-240",
+          "installed-deb-upgrade-goal-stop-240"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "goal_update": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-goal-update-300",
+          "installed-deb-upgrade-goal-update-300"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "history": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-work-history-cursor-81",
+          "installed-deb-upgrade-work-history-cursor-81"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "plan": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-work-plan-replacement-170",
+          "installed-deb-upgrade-work-plan-replacement-170"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "result": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-work-result-by-operation-102",
+          "installed-deb-upgrade-work-result-by-operation-102"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "status": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-work-status-cursor-142",
+          "installed-deb-upgrade-work-status-cursor-142"
+        ],
+        "status": "current_scoped_positive"
+      },
+      "stop": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-work-stop-250",
+          "installed-deb-upgrade-work-stop-250"
+        ],
+        "status": "current_scoped_positive"
+      }
+    }
+  },
+  "candidateCommit": "a06a3fbc02c71285b00acbda9ca5c83741564e4b",
+  "countsByStatus": {
+    "current_scoped_positive": 79,
+    "not_established": 22,
+    "prior_only_scoped_positive": 0
+  },
+  "linuxServiceSha256": "efbcc2761e14d4b3798140151709ed4ec78596c896828595026e036bb226971b",
+  "priorVerifiedBuildSha256": "1c519a8018546450b0c508ae4416c67589b5c91d3ea895fccc913bc23762a722",
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376"
+}
