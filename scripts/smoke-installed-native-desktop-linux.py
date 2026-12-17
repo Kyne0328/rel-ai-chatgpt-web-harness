@@ -3714,6 +3714,27 @@ def prove_selected_deb_browser_close_tab(call, request, node_pid, owner, other, 
         print("RELAI_INSTALLED_DEB_BROWSER_CLOSE_TAB_OWNER_LOSS=same-app authenticated denied active-tab-and-survivor", flush=True)
 
 
+def browser_stop_process_profile(node_pid, ident, payload, executable, chrome_pin):
+    require(len(payload) <= 16 * 1024, "Browser Stop process arguments exceeded their bound.")
+    argv = payload.rstrip(b"\0").split(b"\0")
+    profiles = [Path(os.fsdecode(arg[16:])) for arg in argv if arg.startswith(b"--user-data-dir=")]
+    if ident[0] != node_pid:
+        check = "parent"
+    elif b"--remote-debugging-pipe" not in argv:
+        check = "debug-pipe"
+    elif any(re.fullmatch(rb"--headless(?:=.*)?", arg) for arg in argv):
+        check = "headless"
+    elif len(profiles) != 1:
+        check = "profile-arity"
+    elif not os.path.samestat(executable.stat(), chrome_pin):
+        check = "executable-inode"
+    else:
+        return profiles[0]
+    # Only describe the argv shape after refusal. A flattened title cannot authorize any switch.
+    shape = ui_browser_headless_argv_shape(payload)
+    raise RuntimeError(f"Browser Stop did not observe the owned headed process (check={check}{shape}).")
+
+
 def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other):
     """Bounded live Open Tab, Tabs, Snapshot, Close Tab, Navigate, Handoff, and Stop in one owned session."""
     navigate_from, navigate_to = "/navigate-redirect?private=fixture", "/navigate-target?private=fixture"
@@ -3781,14 +3802,7 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other):
                     ident = process_identity(int(key))
                     with (proc / "cmdline").open("rb") as stream:
                         payload = stream.read(16 * 1024 + 1)
-                    require(len(payload) <= 16 * 1024, "Browser Stop process arguments exceeded their bound.")
-                    argv = payload.rstrip(b"\0").split(b"\0")
-                    profiles = [Path(os.fsdecode(arg[16:])) for arg in argv if arg.startswith(b"--user-data-dir=")]
-                    require(ident[0] == node_pid and b"--remote-debugging-pipe" in argv
-                            and not any(re.fullmatch(rb"--headless(?:=.*)?", arg) for arg in argv)
-                            and len(profiles) == 1 and os.path.samestat((proc / "exe").stat(), chrome_pin),
-                            "Browser Stop did not observe the owned headed process.")
-                    profile = profiles[0]
+                    profile = browser_stop_process_profile(node_pid, ident, payload, proc / "exe", chrome_pin)
                     leaf = profile.lstat()
                     require(profile.resolve(strict=True) == profile and stat.S_ISDIR(leaf.st_mode)
                             and leaf.st_uid == os.getuid() and not leaf.st_mode & 0o077

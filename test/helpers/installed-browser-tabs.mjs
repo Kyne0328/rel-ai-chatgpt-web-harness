@@ -87,7 +87,8 @@ async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, p
   const compact = transport === 'streamable-http';
   const navigateFrom = '/navigate-redirect?private=fixture', navigateTo = '/navigate-target?private=fixture';
   const route = { '/first': 'Installed tab one', '/second': 'Installed tab two',
-    '/denied': 'Browser denied-route canary', [navigateTo]: 'Installed Navigate destination' };
+    '/denied': 'Browser denied-route canary', '/stop-owned': 'Installed Stop destination',
+    [navigateTo]: 'Installed Navigate destination' };
   const visits = [];
   const page = http.createServer((req,res) => {
     if (req.method !== 'GET' || (!Object.hasOwn(route,req.url) && req.url !== navigateFrom && req.url !== '/go-second')
@@ -376,8 +377,19 @@ async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, p
     assert.deepEqual(marks(),wrongStop,'Wrong-Work Browser Stop launched or reported success.');
     firstBrowser.present();
     const secondChildren = directUiChildren(parent);
-    const second = clean(await call('start',{profile:'ephemeral',work_id:foreign}));
-    assert.equal(second.action,'start');
+    const startMarks = marks(), startVisits = visits.length;
+    const missingUrl = await call('start',{profile:'ephemeral',work_id:foreign});
+    assert(missingUrl?.isError === true && missingUrl.structuredContent?.errorCode === 'INVALID_TOOL_ARGUMENTS'
+      && missingUrl.structuredContent.validation?.issues?.some(issue => issue.field === 'url'),
+    'Browser Start did not reject a missing URL.');
+    assert.deepEqual(marks(),startMarks);
+    assert.equal(visits.length,startVisits);
+    assert.deepEqual([...directUiChildren(parent)].sort(),[...secondChildren].sort());
+    const second = clean(await call('start',{profile:'ephemeral',work_id:foreign,url:base + '/stop-owned'}));
+    assert(second.action === 'start' && second.workspace === workspace
+      && (compact ? !Object.hasOwn(second,'profile') : second.profile === 'ephemeral'),
+    'The Stop fixture did not start its own Work browser.');
+    assert.deepEqual(visits.slice(startVisits),['/stop-owned']);
     assert.match(second.sessionId,/^browser_[A-Za-z0-9_-]{32}$/);
     assert.notEqual(second.sessionId,sessionId);
     const secondBrowser = disposableChrome(parent,secondChildren,home,{headless:false,seenProfiles});
@@ -419,7 +431,7 @@ async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, p
     assert(restored.dev === pin.dev && restored.ino === pin.ino,'The pinned Browser Tabs owner was not restored.');
 
     await canObserve();
-    assert.deepEqual(visits,['/first','/go-second','/second','/first',navigateFrom,navigateTo],
+    assert.deepEqual(visits,['/first','/go-second','/second','/first',navigateFrom,navigateTo,'/stop-owned'],
       'Only the permitted navigation may reach the local listener.');
     return {dispatches,twoOwnedTabs:true,wrongWorkspaceDenied:true,canonicalWithheld:true,closed:true,
       openTab:{dispatches:openDispatches,ownedRedirect:true,protectedPageObserved:true,wrongWorkDenied:true,canonicalWithheld:true,noDeniedNavigation:true},

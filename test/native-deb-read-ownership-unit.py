@@ -118,6 +118,33 @@ finally:
 
 
 class BrowserTabsInstalledFixture(unittest.TestCase):
+    def test_browser_stop_process_refusals_are_bounded_and_never_admit_a_title(self):
+        observe = SMOKE["browser_stop_process_profile"]
+        chrome = b"/opt/google/chrome/chrome"
+        pipe = b"--remote-debugging-pipe"
+        profile = b"--user-data-dir=/private-profile-sentinel"
+        payload = b"\0".join((chrome, pipe, profile)) + b"\0"
+        executable = Path(__file__)
+        pin = executable.stat()
+        self.assertEqual(observe(47, (47, 155), payload, executable, pin), Path("/private-profile-sentinel"))
+        for parent, raw, expected, reason in (
+            (49, payload, pin, "parent"),
+            (47, chrome + b"\0" + profile, pin, "debug-pipe"),
+            (47, payload + b"--headless\0", pin, "headless"),
+            (47, payload + b"--headless=secret-sentinel\0", pin, "headless"),
+            (47, chrome + b"\0" + pipe, pin, "profile-arity"),
+            (47, payload + profile, pin, "profile-arity"),
+            (47, payload, PACKAGER.stat(), "executable-inode"),
+            (47, b" ".join((chrome, pipe, profile)) + b"\0", pin, "debug-pipe; argv=flattened-title"),
+        ):
+            with self.subTest(reason=reason), self.assertRaises(RuntimeError) as caught:
+                observe(47, (parent, 155), raw, executable, expected)
+            message = str(caught.exception)
+            self.assertIn("check=" + reason, message)
+            self.assertNotRegex(message, r"sentinel|/|155")
+        with self.assertRaisesRegex(RuntimeError, "exceeded their bound"):
+            observe(47, (47, 155), payload + b"x" * 16384, executable, pin)
+
     def test_xauthority_record_requires_only_the_intended_local_display(self):
         record = SMOKE["require_disposable_x11_record"]
         fields = (b"fixture-local", b"165", b"MIT-MAGIC-COOKIE-1", b"private-cookie!!")
