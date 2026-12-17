@@ -153,6 +153,55 @@ function requestBody(value) {
   return Buffer.from(String(value), 'utf8');
 }
 
+// Use only the synthetic peer's normal signal, and keep exercise failures
+// separate from drain failures. Neither exception contains safe log text.
+export async function withHeadedHttpPeerDrain({child,getStderr}, exercise) {
+  let fixture = 'discover', request = 'none', outcome = 'pass', proof;
+  const noteRequest = params => {
+    fixture = 'actions';
+    const action = params?.arguments?.action;
+    if (params?.name === 'relai_browser' && ['start','open_tab','tabs','close_tab','snapshot','navigate',
+      'handoff','resume','screenshot','stop'].includes(action)) request = 'browser:' + action;
+    else if (params?.name === 'relai_work' && action === 'begin') request = 'work:begin';
+    else if (params?.name === 'relai_computer' && action === 'displays') request = 'computer:displays';
+    else request = 'other';
+  };
+  try {
+    proof = await exercise(noteRequest);
+  } catch (error) {
+    outcome = error instanceof assert.AssertionError ? 'assertion' : 'error';
+  }
+
+  let drain = 'early-exit';
+  if (child.exitCode === null && child.signalCode === null) {
+    const cancel = new AbortController();
+    const closed = once(child, 'close', {signal:cancel.signal}).catch(() => null);
+    let watchdog = false;
+    const timer = setTimeout(() => {
+      watchdog = true;
+      child.kill('SIGKILL');
+    }, 10_000);
+    try {
+      if (!child.kill('SIGTERM')) drain = 'signal-not-sent';
+      else {
+        const status = await closed;
+        drain = watchdog ? 'watchdog' : !status ? 'process-error' : status[1] ? 'signal'
+          : status[0] === 0 ? 'normal' : 'nonzero';
+      }
+    } finally {
+      clearTimeout(timer);
+      cancel.abort();
+    }
+  }
+  if (outcome !== 'pass' || drain !== 'normal') {
+    const detail = readInstalledHttpShutdownFailure(getStderr());
+    throw new Error('Headed HTTP peer proof failed: exercise=' + outcome + ' stage=' + fixture
+      + ' lastRequest=' + request + ' drain=' + drain + (detail ? ' http=' + detail.http
+        + ' owner=' + detail.owner + ' steps=' + (detail.ownerSteps.join('|') || 'none') : ''));
+  }
+  return proof;
+}
+
 async function stopHttpTestServer(child) {
   if (!child || child.exitCode != null) return;
   child.kill('SIGKILL');

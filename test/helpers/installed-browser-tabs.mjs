@@ -9,7 +9,9 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHttpMcpSession } from './http-mcp.mjs';
-import { observeInstalledExecutableDescriptors, startHttpTestServer, waitForInstalledStage2Dispatch } from './http-test-server.mjs';
+import {
+  observeInstalledExecutableDescriptors, startHttpTestServer, waitForInstalledStage2Dispatch, withHeadedHttpPeerDrain
+} from './http-test-server.mjs';
 import { withInstalledReadFixture } from './installed-stdio-read-fixture.mjs';
 import { checkInstalledComputerDisplays, enableFixtureDisplayReads } from './installed-computer-displays.mjs';
 import { directUiChildren, disposableChrome } from './installed-checks.mjs';
@@ -593,24 +595,17 @@ export async function checkInstalledBrowserTabs(options) {
             REL_AI_CHATGPT_WEB_BEARER:'',REL_AI_CHATGPT_WEB_COOKIE:'',
             NODE_DEBUG:'child_process',REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH:'1'}});
       } catch { throw new Error('The private headed installed HTTP peer could not start.'); }
-      let proof;
-      try {
+      const proof = await withHeadedHttpPeerDrain(server,async noteRequest => {
         const session = await createHttpMcpSession(server.base,{token});
         const options = {workspace,wrongWorkspace,canonical,peer,transport:'streamable-http',parent:server.child.pid,home,environment:display,
           invoke:async params => {
+            noteRequest(params);
             const result = await session.request('tools/call',params);
             assert.equal(result.response.status,200);
             return result.body.result;
           }};
-        proof = await verify(options);
-      } finally {
-        const drain = once(server.child,'close');
-        const timer = setTimeout(() => server.child.kill('SIGKILL'),10_000);
-        try {
-          assert(server.child.kill('SIGTERM'),'The headed HTTP peer exited before normal drain.');
-          assert.deepEqual(await drain,[0,null],'The headed HTTP peer did not exit normally.');
-        } finally { clearTimeout(timer); }
-      }
+        return verify(options);
+      });
       const {verifyShutdown,...receipt} = proof;
       if (verifyShutdown) {
         await verifyShutdown();

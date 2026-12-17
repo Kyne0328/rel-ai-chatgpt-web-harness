@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { mock } from 'node:test';
 import { installedStdioRpc } from './helpers/http-mcp.mjs';
+import { withHeadedHttpPeerDrain } from './helpers/http-test-server.mjs';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -86,6 +87,56 @@ try {
   unknown.server.emit('close');
   mock.timers.tick(90_000);
   assert.equal(closed.server.signalCode,undefined);
+
+  const headedPeer = (normalExit, marker = '') => {
+    const signals = [];
+    const child = Object.assign(new EventEmitter(), {
+      exitCode:null, signalCode:null,
+      kill(signal) {
+        signals.push(signal);
+        if (signal === 'SIGKILL') {
+          this.signalCode = signal;
+          this.emit('close',null,signal);
+        } else if (normalExit) {
+          this.exitCode = 0;
+          this.emit('close',0,null);
+        }
+        return true;
+      }
+    });
+    return {child,signals,getStderr:() => 'private child text\n' + marker};
+  };
+  const ordinary = headedPeer(true);
+  const proof = Object.freeze({verifyShutdown:() => {}});
+  assert.equal(await withHeadedHttpPeerDrain(ordinary,() => proof), proof);
+  assert.deepEqual(ordinary.signals,['SIGTERM']);
+  const earlyAssertion = headedPeer(true);
+  await assert.rejects(withHeadedHttpPeerDrain(earlyAssertion,() => assert.fail('private discovery')),
+    /exercise=assertion stage=discover lastRequest=none drain=normal$/);
+  const hanging = headedPeer(false);
+  const forced = withHeadedHttpPeerDrain(hanging,note => {
+    note({name:'relai_browser',arguments:{action:'stop',url:'private route'}});
+    return proof;
+  });
+  await Promise.resolve();
+  assert.deepEqual(hanging.signals,['SIGTERM']);
+  mock.timers.tick(9999);
+  assert.deepEqual(hanging.signals,['SIGTERM']);
+  mock.timers.tick(1);
+  await assert.rejects(forced,/exercise=pass stage=actions lastRequest=browser:stop drain=watchdog$/);
+  assert.deepEqual(hanging.signals,['SIGTERM','SIGKILL']);
+  const badThenHanging = headedPeer(false,
+    'RELAI_HTTP_SHUTDOWN_FAILURE=http:closed,owner:unconfirmed,ownerSteps:browserSessions\n');
+  const both = withHeadedHttpPeerDrain(badThenHanging,note => {
+    note({name:'relai_browser',arguments:{action:'private action'}});
+    assert.fail('private assertion detail');
+  });
+  mock.timers.tick(10_000);
+  await assert.rejects(both,error => {
+    assert.match(error.message,/exercise=assertion stage=actions lastRequest=other drain=watchdog http=closed owner=unconfirmed steps=browserSessions$/);
+    assert.doesNotMatch(error.message,/private/);
+    return true;
+  });
 } finally { mock.timers.reset(); }
 
 // The synthetic package below is not Read-selected. Check the outer receipt,
