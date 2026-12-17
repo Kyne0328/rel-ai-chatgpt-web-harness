@@ -550,7 +550,7 @@ struct ScreenshotHost {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ScreenshotAck {
+pub(super) struct ScreenshotAck {
     ordinal: u8,
     full_page: bool,
     bytes: u32,
@@ -570,10 +570,21 @@ pub(super) fn screenshot(
     let frame = json!({"version":VERSION,"requestId":id,
         "uiScreenshotRequest":{"ordinal":0,"fullPage":full_page}});
     let reply: ScreenshotHost = round_trip(input, output, &frame, SCREENSHOT_DENIED)?;
-    let ack = reply.ui_screenshot;
-    if reply.version != VERSION
-        || reply.request_id != id
-        || ack.ordinal != 0
+    if reply.version != VERSION || reply.request_id != id {
+        return Err(SCREENSHOT_DENIED);
+    }
+    screenshot_projection(alias, full_page, reply.ui_screenshot, SCREENSHOT_DENIED)
+}
+
+// The same bounded PNG projection serves UI and Browser, but neither
+// accepts the other tool's host frame.
+pub(super) fn screenshot_projection(
+    alias: &str,
+    full_page: bool,
+    ack: ScreenshotAck,
+    denied: &'static str,
+) -> ActionResult {
+    if ack.ordinal != 0
         || ack.full_page != full_page
         || !(1..=MAX_SCREENSHOT_BYTES).contains(&ack.bytes)
         || [
@@ -584,7 +595,7 @@ pub(super) fn screenshot(
         ]
         .contains(&0)
     {
-        return Err(SCREENSHOT_DENIED);
+        return Err(denied);
     }
     Ok(json!({"ok":true,"workspace":alias,"action":"screenshot",
         "viewport":{"width":ack.viewport_width,"height":ack.viewport_height},

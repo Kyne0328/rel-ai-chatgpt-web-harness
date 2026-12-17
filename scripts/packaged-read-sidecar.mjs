@@ -589,6 +589,13 @@ function stagePackagedBrowserUploadOwnership(options) {
   return stagePackagedRegistration(options,BROWSER_UPLOAD,SELECTED_BROWSER_UPLOAD,'Browser Upload');
 }
 
+const BROWSER_SCREENSHOT = 'src/browser/screenshotOwner.js';
+const SELECTED_BROWSER_SCREENSHOT = "export { browserScreenshot } from '../mcp/installedBrowserScreenshot.js';\n";
+
+function stagePackagedBrowserScreenshotOwnership(options) {
+  return stagePackagedRegistration(options,BROWSER_SCREENSHOT,SELECTED_BROWSER_SCREENSHOT,'Browser screenshot');
+}
+
 const COMPUTER_STATUS = 'src/computer/statusOwner.js';
 const SELECTED_COMPUTER_STATUS = "export { computerStatus, computerStop, computerApp } from '../mcp/installedComputerStatus.js';\n"
   + "export async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n";
@@ -1227,6 +1234,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     receipts.installedUiStopOwnership = stagePackagedUiStopOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserStartOwnership = stagePackagedBrowserStartOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserDownloadOwnership = stagePackagedBrowserDownloadOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+    receipts.installedBrowserScreenshotOwnership = stagePackagedBrowserScreenshotOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserStatusOwnership = stagePackagedBrowserStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserTabsOwnership = stagePackagedBrowserTabsOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserOpenTabOwnership = stagePackagedBrowserOpenTabOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
@@ -1379,6 +1387,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_BROWSER_UPLOAD);
     required.set('package/' + BROWSER_UPLOAD,{mode:0,sha256:sha256(bytes),
       size:bytes.length,cap:256,label:'selected Browser Upload'});
+  }
+  if (expected?.installedBrowserScreenshotOwnership) {
+    const declaration = expected.installedBrowserScreenshotOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === BROWSER_SCREENSHOT && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Browser screenshot ownership receipt');
+    const bytes = Buffer.from(SELECTED_BROWSER_SCREENSHOT);
+    required.set('package/' + BROWSER_SCREENSHOT,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Browser screenshot'});
   }
   if (expected?.installedBrowserStatusOwnership) {
     const declaration = expected.installedBrowserStatusOwnership;
@@ -2035,6 +2052,7 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedUiStopOwnership,
   stagePackagedBrowserStartOwnership,
   stagePackagedBrowserDownloadOwnership,
+  stagePackagedBrowserScreenshotOwnership,
   stagePackagedBrowserStatusOwnership,
   stagePackagedBrowserTabsOwnership,
   stagePackagedBrowserOpenTabOwnership,

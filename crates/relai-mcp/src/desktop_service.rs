@@ -542,6 +542,7 @@ const OBSERVED_BROWSER_HANDOFF: &str = "RELAI_DEB_BROWSER_HANDOFF_DISPATCH=";
 const OBSERVED_BROWSER_START: &str = "RELAI_DEB_BROWSER_START_DISPATCH=";
 const OBSERVED_BROWSER_DOWNLOAD: &str = "RELAI_DEB_BROWSER_DOWNLOAD_DISPATCH=";
 const OBSERVED_BROWSER_UPLOAD: &str = "RELAI_DEB_BROWSER_UPLOAD_DISPATCH=";
+const OBSERVED_BROWSER_SCREENSHOT: &str = "RELAI_DEB_BROWSER_SCREENSHOT_DISPATCH=";
 const OBSERVED_BROWSER_STATUS: &str = "RELAI_DEB_BROWSER_STATUS_DISPATCH=";
 const OBSERVED_BROWSER_SNAPSHOT: &str = "RELAI_DEB_BROWSER_SNAPSHOT_DISPATCH=";
 const OBSERVED_BROWSER_TABS: &str = "RELAI_DEB_BROWSER_TABS_DISPATCH=";
@@ -660,6 +661,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_browser:handoff", "tools/call") => OBSERVED_BROWSER_HANDOFF,
         ("relai_browser:start", "tools/call") => OBSERVED_BROWSER_START,
         ("relai_browser:download", "tools/call") => OBSERVED_BROWSER_DOWNLOAD,
+        ("relai_browser:screenshot", "tools/call") => OBSERVED_BROWSER_SCREENSHOT,
         ("relai_browser:status", "tools/call") => OBSERVED_BROWSER_STATUS,
         ("relai_browser:tabs", "tools/call") => OBSERVED_BROWSER_TABS,
         ("relai_browser:open_tab", "tools/call") => OBSERVED_BROWSER_OPEN_TAB,
@@ -1203,6 +1205,7 @@ mod tests {
             ("relai_browser:handoff", OBSERVED_BROWSER_HANDOFF),
             ("relai_browser:start", OBSERVED_BROWSER_START),
             ("relai_browser:download", OBSERVED_BROWSER_DOWNLOAD),
+            ("relai_browser:screenshot", OBSERVED_BROWSER_SCREENSHOT),
             ("relai_browser:status", OBSERVED_BROWSER_STATUS),
             ("relai_browser:tabs", OBSERVED_BROWSER_TABS),
             ("relai_browser:open_tab", OBSERVED_BROWSER_OPEN_TAB),

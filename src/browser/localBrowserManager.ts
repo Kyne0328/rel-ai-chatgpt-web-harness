@@ -31,7 +31,7 @@ async function runLocalBrowserAction(
     case 'navigate': return browserRuntime.navigate(workspace, args, context, options, config);
     case 'snapshot': return browserRuntime.snapshot(workspace, args, context, options, config);
     case 'interact': return browserRuntime.interact(workspace, args, context, options);
-    case 'screenshot': return browserRuntime.screenshot(workspace, args, context, options);
+    case 'screenshot': return browserRuntime.screenshot(workspace, args, context, options, config);
     case 'upload': return browserRuntime.upload(workspace, args, context, options, config);
     case 'download': return browserRuntime.download(workspace, args, context, options, config);
     case 'handoff': return browserRuntime.handoff(workspace, args, context, config);

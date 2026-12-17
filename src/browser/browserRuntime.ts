@@ -14,6 +14,7 @@ import { browserCloseTab } from './closeTabOwner.js';
 import { browserSnapshot } from './snapshotOwner.js';
 import { normalizeBrowserUrl } from './navigationPolicy.ts';
 import { browserStart } from './startOwner.js';
+import { browserScreenshot } from './screenshotOwner.js';
 import { throwIfAborted, withAbort, withAbortResource } from '../abortablePromise.ts';
 import { readConfig } from '../config.js';
 import { browserProfilePrincipalFingerprint } from '../mcp/principal.ts';
@@ -113,7 +114,7 @@ interface BrowserRuntime {
   navigate(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   snapshot(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   interact(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
-  screenshot(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
+  screenshot(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   upload(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   download(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   handoff(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
@@ -619,10 +620,41 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
     workspace: AutomationWorkspace,
     args: BrowserArgs = {},
     context: BrowserContext = {},
-    options: BrowserOperationOptions = {}
+    options: BrowserOperationOptions = {},
+    config?: unknown
   ): Promise<Record<string, unknown>> {
-    return withTab(workspace, args, context, 'screenshot', options, (record, tab) =>
-      withAbort(tab.page.screenshot(args.fullPage === true, options.signal), options.signal, browserCancellationError).then(result => sessionResult(record, 'screenshot', { tabId: tab.tabId, ...result })));
+    throwIfAborted(options.signal, browserCancellationError);
+    const record = requireSession(workspace, args, context);
+    assertAiControl(record, 'screenshot');
+    const tab = requireTab(record, args.tabId);
+    const {attribution, handoffGeneration} = record;
+    const verify = () => {
+      throwIfAborted(options.signal, browserCancellationError);
+      const current = requireSession(workspace, args, context);
+      assertAiControl(current, 'screenshot');
+      if (current !== record || current.attribution !== attribution || current.handoffGeneration !== handoffGeneration) {
+        throw taskError('BROWSER_HANDOFF_SCOPE_CHANGED', 'Browser control changed before screenshot completion.', {retryable:false});
+      }
+      // A popup may have changed the implicit active slot while waiting
+      // for admission. An explicit, still-owned tab remains selectable.
+      if (requireTab(current, args.tabId) !== tab) {
+        throw taskError('BROWSER_TAB_NOT_FOUND', 'The owned tab selection changed.');
+      }
+    };
+    const result = await browserScreenshot(workspace, config, args, context, {
+      verify,
+      signal: options.signal,
+      awaitCapture: (pending: ReturnType<BrowserPageDriver['screenshot']>) =>
+        withAbort(pending, options.signal, browserCancellationError),
+      capture: (fullPage: boolean, signal?: AbortSignal) => {
+        verify();
+        record.activeTabId = tab.tabId;
+        return tab.page.screenshot(fullPage, signal);
+      }
+    });
+    // Final owner cleanup may itself yield after validating the PNG.
+    verify();
+    return sessionResult(record, 'screenshot', { tabId: tab.tabId, ...result });
   }
 
   async function upload(
@@ -1010,7 +1042,7 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
   ): Promise<T> {
     throwIfAborted(options.signal, browserCancellationError);
     const record = requireSession(workspace, args, context);
-    if (['interact', 'screenshot'].includes(_action)) assertAiControl(record, _action);
+    if (_action === 'interact') assertAiControl(record, _action);
     const tab = requireTab(record, args.tabId);
     record.activeTabId = tab.tabId;
     return callback(record, tab);
