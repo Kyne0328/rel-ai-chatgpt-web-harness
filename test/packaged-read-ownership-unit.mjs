@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkBegin, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStartOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedBrowserOpenTabOwnership, stagePackagedBrowserStopOwnership, stagePackagedBrowserCloseTabOwnership, stagePackagedBrowserHandoffOwnership, stagePackagedBrowserResumeOwnership, stagePackagedBrowserNavigateOwnership, stagePackagedBrowserSnapshotOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStartOwnership, stagePackagedBrowserDownloadOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedBrowserOpenTabOwnership, stagePackagedBrowserStopOwnership, stagePackagedBrowserCloseTabOwnership, stagePackagedBrowserHandoffOwnership, stagePackagedBrowserResumeOwnership, stagePackagedBrowserNavigateOwnership, stagePackagedBrowserSnapshotOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkBeginOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1238,6 +1238,109 @@ async function checkInstalledDrains() {
     else assert(reply instanceof Error,'an unconfirmed Browser launch cannot publish a session');
   }
 
+  // Real scoped driver-stream and file primitives, inert Rust pipe. Staging
+  // is never sufficient for a publication, even after a successful download.
+  {
+    const {browserDownload} = await import(staged('browser/downloadOwner.js'));
+    const {browserDownloadLease} = await import(staged('browser/browserDownloadLease.runtime.js'));
+    const fs = await import('node:fs'), path = await import('node:path');
+    const {Readable} = await import('node:stream');
+    const {createHash} = await import('node:crypto');
+    const digest = (value,encoding) => createHash('sha256').update(value,encoding).digest('hex');
+    const content = Buffer.from('inert browser fixture\n'), bytes = content.length, sha256 = digest(content);
+    const filenameSha256 = digest('report.txt','utf16le');
+    const dir = fs.mkdtempSync(path.join(project.path,'download-lease-'));
+    const args = {action:'download',sessionId:'browser_private',interaction:'click',target:{by:'css',value:'#private'}};
+    const leaseFor = (options,page,verify,signal) => browserDownloadLease(dir,page,options,signal,verify,() => {});
+    fs.mkdirSync(path.join(dir,'.git'));
+    fs.symlinkSync('.git',path.join(dir,'metadata'));
+    fs.symlinkSync('..',path.join(dir,'external'));
+    for (const invalid of ['../outside.txt','source:2/elsewhere','.git/config','.env','/tmp/absolute',
+      'external/outside.txt','metadata/config']) {
+      assert.throws(() => leaseFor({...args,path:invalid},{},() => {}));
+    }
+    for (const phase of ['matched','missing-go','wrong-kind','wrong-path','changed-target','duplicate',
+      'wrong-digest','wrong-size','cancel','foreign','interloper','stale','retarget','lost','wrong-result']) {
+      const controller = new AbortController(), owner = once(calls,'owner');
+      const label = 'reports/' + phase + '.txt', dest = path.join(dir,label);
+      const options = {...args,path:label,target:{...args.target},timeoutMs:4321.75};
+      let starts = 0, deletes = 0, revoked = false;
+      const lease = leaseFor(options,{
+        async beginDownload(raw,timeout) {
+          assert.equal(raw,options);
+          assert.equal(timeout,4321);
+          starts++;
+          return {suggestedFilename:'..\\private\\report.txt',createReadStream:async () => Readable.from([content]),
+            async cancel() {},async delete() { deletes++; }};
+        }
+      },() => { if (revoked) throw new Error('Revoked lease.'); },controller.signal);
+      const pending = browserDownload(project,config,options,{...context,signal:controller.signal},lease)
+        .catch(error => error).finally(lease.dispose);
+      const [{child}] = await owner;
+      const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+      assert.deepEqual(request,{method:'tools/call',tool:'relai_browser',arguments:{
+        action:'download',workspace:project.alias,work_id:null,clearRevision:null,path:label,interaction:'click',
+        timeoutMs:4321.75,rootDev:lease.rootDev,rootIno:lease.rootIno}});
+      const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+      const next = async () => {
+        if (!child.stdin.readableLength) await once(child.stdin,'readable');
+        return JSON.parse(child.stdin.read().toString());
+      };
+      emit({ready:{workspaceAlias:project.alias,workPhase:'host',workId:null,clearRevision:null}});
+      assert.equal((await next()).runAdmitted,true);
+      assert.equal(starts,0);
+      if (phase !== 'missing-go') emit({running:true});
+      if (phase === 'changed-target') options.target.value = '#wrong';
+      const pathSha256 = digest(label);
+      const first = {ordinal:0,pathSha256:phase === 'wrong-path' ? digest('other') : pathSha256,interaction:'click',timeoutMs:4321};
+      emit({[phase === 'wrong-kind' ? 'browserStatusRequest' : 'browserDownloadRequest']:first});
+      const stagedFile = !['missing-go','wrong-kind','wrong-path','changed-target'].includes(phase);
+      const published = ['matched','lost','wrong-result'].includes(phase);
+      if (stagedFile) {
+        const stage = {ordinal:0,bytes,sha256,filenameSha256,filenameUnits:10};
+        assert.deepEqual(await next(),{version,requestId,browserDownload:stage});
+        assert.equal(fs.existsSync(dest),false);
+        if (phase === 'wrong-digest') stage.sha256 = '0'.repeat(64);
+        if (phase === 'wrong-size') stage.bytes++;
+        if (phase === 'foreign') revoked = true;
+        if (phase === 'interloper') fs.writeFileSync(dest,'winner',{flag:'wx'});
+        if (phase === 'retarget') {
+          fs.renameSync(path.join(dir,'reports'),path.join(dir,'held'));
+          fs.symlinkSync('..',path.join(dir,'reports'));
+        }
+        if (phase === 'stale') fs.writeFileSync(path.join(dir,'reports',fs.readdirSync(path.join(dir,'reports'))
+          .find(name => name.endsWith('.relai-download'))),'changed');
+        if (phase === 'cancel') controller.abort();
+        else emit({browserDownloadRequest:phase === 'duplicate' ? first : {ordinal:1,pathSha256,stage}});
+        if (published) {
+          assert.deepEqual(await next(),{version,requestId,browserDownload:{ordinal:1,bytes,linked:true}});
+          if (phase !== 'lost') emit({ok:true,value:{ok:true,workspace:project.alias,action:'download',changed:true,
+            path:phase === 'wrong-result' ? 'other' : label,bytes,sha256,filenameSha256}});
+        }
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      child.emit('close',published && phase !== 'lost' ? 0 : 1);
+      const reply = await pending;
+      if (phase === 'retarget') {
+        assert(!fs.existsSync(path.join(project.path,'retarget.txt')));
+        fs.unlinkSync(path.join(dir,'reports'));
+        fs.renameSync(path.join(dir,'held'),path.join(dir,'reports'));
+      }
+      assert.equal(starts,Number(stagedFile));
+      assert.equal(deletes,starts);
+      if (phase === 'matched') assert.deepEqual(reply,{ok:true,workspace:project.alias,action:'download',changed:true,
+        path:label,bytes,sha256,suggestedFilename:'report.txt'});
+      else assert(reply instanceof Error);
+      if (published) {
+        assert.deepEqual(fs.readFileSync(dest),content);
+        assert.equal(fs.statSync(dest).mode & 0o777,0o600);
+        if (phase !== 'matched') assert.equal(reply.code,'BROWSER_DOWNLOAD_OUTCOME_UNKNOWN');
+      } else if (phase === 'interloper') assert.equal(fs.readFileSync(dest,'utf8'),'winner');
+      else assert.equal(fs.existsSync(dest),false);
+      assert(!fs.readdirSync(path.join(dir,'reports')).some(name => name.endsWith('.relai-download')));
+    }
+  }
+
   const {browserTabs} = await import(staged('browser/tabsOwner.js'));
   const {serializeConnectorResult} = await import(staged('tools/connector.js'));
   const {serializeToolError} = await import(staged('tools/errors.js'));
@@ -1615,6 +1718,138 @@ async function checkInstalledDrains() {
     await new Promise(resolve=>setImmediate(resolve));
     child.emit('close',0);
     return invocation;
+  }
+  // Exercise the selected Download adapter through the actual tab registry.
+  // A popup or handoff is driven by inert local driver events, never a live page.
+  for (const phase of ['popup-before-go','popup-before-effect','handoff-before-go',
+    'handoff-before-publish','cancel-launch','cancel-stream','explicit-popup']) {
+    const {Readable} = await import('node:stream');
+    const {createHash} = await import('node:crypto');
+    const {existsSync,lstatSync,readdirSync} = await import('node:fs');
+    const caller = new AbortController();
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const acquiring = Promise.withResolvers(), release = Promise.withResolvers();
+    const content = Buffer.from('Held inert download.'), bytes = content.length;
+    const hash = (value, encoding) => createHash('sha256').update(value,encoding).digest('hex');
+    const sha256 = hash(content), filenameSha256 = hash('receipt.txt','utf16le');
+    let created, starts = 0, streams = 0, cancels = 0, deletes = 0, settled = false;
+    const page = {
+      onClosed() {}, onCrashed() {}, async close() {},
+      async describe() { return {url:'about:blank',title:'Owned tab'}; },
+      async beginDownload() {
+        starts++;
+        if (phase === 'cancel-launch') { acquiring.resolve(); await release.promise; }
+        return {suggestedFilename:'receipt.txt',
+          async createReadStream() {
+            streams++;
+            if (phase === 'cancel-stream') { acquiring.resolve(); await release.promise; }
+            return Readable.from([content]);
+          },
+          async cancel() { cancels++; },
+          async delete() { deletes++; }};
+      }
+    };
+    const driver = {
+      browserProduct:'inert',onDisconnected() {},async close() {},async setControl() {},
+      onPageCreated(listener) { created = listener; },
+      async createPage() { return page; }
+    };
+    const runtime = createBrowserRuntime({launch:async () => driver});
+    const {sessionId,tabId} = await startFixtureBrowser(runtime,context,
+      () => assert.deepEqual([starts,streams,cancels,deletes],[0,0,0,0]));
+    const label = 'download-scope/' + phase + '.txt', destination = project.path + '/' + label;
+    const owner = once(calls,'owner');
+    const pending = runtime.download(project,{action:'download',sessionId,interaction:'click',target:{by:'css',value:'#inert'},
+      timeoutMs:1000,path:label,...(phase === 'explicit-popup' ? {tabId} : {})},
+      {...context,signal:caller.signal},{signal:caller.signal},config)
+      .catch(error => error).finally(() => { settled = true; });
+    const [{child}] = await Promise.race([owner,pending.then(value=>{ throw value; })]);
+    const {version,requestId} = JSON.parse(child.stdin.read().toString());
+    const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    const next = async () => {
+      if (!child.stdin.readableLength) await once(child.stdin,'readable');
+      return JSON.parse(child.stdin.read().toString());
+    };
+    const popup = () => created({...page, beginDownload() { return assert.fail('must not switch to a different download tab'); }},true);
+    const handoffResume = async () => {
+      const held = await driveFixtureControl(runtime,'handoff',{sessionId,tabId,reason:'user_input'},context,'create');
+      assert.equal(held.handoff?.active,true);
+      const resumed = await driveFixtureControl(runtime,'resume',{sessionId},context,'activeHandoff');
+      assert.equal(resumed.handoff,null);
+      assert.equal(resumed.activeTabId,tabId);
+    };
+    try {
+      if (phase === 'popup-before-go' || phase === 'explicit-popup') popup();
+      if (phase === 'handoff-before-go') await handoffResume();
+      emit({ready:{workspaceAlias:project.alias,workPhase:'host',workId:null,clearRevision:null}});
+      if (phase.endsWith('before-go')) {
+        await tick();
+        const permit = child.stdin.read();
+        child.emit('close',1);
+        const error = await pending;
+        assert.equal(permit,null,'a stale tab/control generation must not reach the real Ready/Go admission: '+phase);
+        assert(error instanceof Error);
+        assert.equal(error.retryable,false);
+        assert.equal(starts,0);
+        assert(!existsSync(destination));
+        continue;
+      }
+      assert.deepEqual(await next(),{version,requestId,runAdmitted:true});
+      emit({running:true});
+      if (phase === 'popup-before-effect') popup();
+      const pathSha256 = hash(label);
+      emit({browserDownloadRequest:{ordinal:0,pathSha256,interaction:'click',timeoutMs:1000}});
+      if (phase.startsWith('cancel-')) {
+        await acquiring.promise;
+        caller.abort();
+        child.emit('close',1);
+        await tick();
+        const waited = !settled, requestedCancel = cancels;
+        release.resolve();
+        const error = await pending;
+        assert(waited,'the selected download must drain the underlying accepted acquisition: '+phase);
+        assert.equal(requestedCancel,phase === 'cancel-stream' ? 1 : 0);
+        assert(error instanceof Error);
+        assert.equal(error.retryable,false);
+        assert.deepEqual([starts,streams,cancels,deletes],[1,phase === 'cancel-stream' ? 1 : 0,1,1]);
+        assert(!existsSync(destination));
+        continue;
+      }
+      if (phase === 'popup-before-effect') {
+        await tick();
+        child.emit('close',1);
+        assert((await pending) instanceof Error);
+        assert.equal(starts,0,'an implicit download must not click its previous active tab');
+        assert(!existsSync(destination));
+        continue;
+      }
+      const stage = {ordinal:0,bytes,sha256,filenameSha256,filenameUnits:11};
+      assert.deepEqual(await next(),{version,requestId,browserDownload:stage});
+      assert(!existsSync(destination),'staging cannot publish');
+      if (phase === 'handoff-before-publish') await handoffResume();
+      emit({browserDownloadRequest:{ordinal:1,pathSha256,stage}});
+      if (phase === 'handoff-before-publish') {
+        await tick();
+        child.emit('close',1);
+        const error = await pending;
+        assert(error instanceof Error);
+        assert.equal(error.retryable,false);
+        assert(!existsSync(destination),'stale work cannot publish a staged file after control returned');
+      } else {
+        assert.deepEqual(await next(),{version,requestId,browserDownload:{ordinal:1,bytes,linked:true}});
+        emit({ok:true,value:{ok:true,workspace:project.alias,action:'download',changed:true,path:label,bytes,sha256,filenameSha256}});
+        await tick();
+        child.emit('close',0);
+        const reply = await pending;
+        assert.deepEqual([reply.ok,reply.tabId,reply.activeTabId,reply.path],[true,tabId,tabId,label]);
+        assert.equal(lstatSync(destination).mode & 0o777,0o600);
+      }
+      assert.deepEqual([starts,streams,cancels,deletes],[1,1,0,1]);
+      assert(!readdirSync(project.path + '/download-scope').some(name => name.endsWith('.relai-download')));
+    } finally {
+      release.resolve();
+      await runtime.shutdown();
+    }
   }
   for (const phase of ['new','keep','expired','wrong-work','wrong-tab','early','extra','cross-binding',
     'wrong-order','withheld','lost','cancel','released-midflight','driver-error']) {
@@ -3697,6 +3932,20 @@ try {
   assert.throws(() => verifyPackedReadSidecar(archive('browser-start-restored'),withBrowserStart),/Browser Start|oversized/);
   fs.writeFileSync(path.join(stage,browserStartFile),selectedBrowserStart);
 
+  const browserDownloadFile = 'src/browser/downloadOwner.js';
+  const oldBrowserDownload = fs.readFileSync(path.join(stage,browserDownloadFile));
+  assert.throws(() => stagePackagedBrowserDownloadOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  const downloadOwner = stagePackagedBrowserDownloadOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const selectedBrowserDownload = fs.readFileSync(path.join(stage,browserDownloadFile));
+  assert.equal(selectedBrowserDownload.toString(),"export { browserDownload } from '../mcp/installedBrowserDownload.js';\n");
+  archivedFiles.push(browserDownloadFile);
+  const withBrowserDownload = {...withBrowserStart,installedBrowserDownloadOwnership:downloadOwner};
+  verifyPackedReadSidecar(archive('browser-download'),withBrowserDownload);
+  fs.writeFileSync(path.join(stage,browserDownloadFile),oldBrowserDownload);
+  assert.throws(() => verifyPackedReadSidecar(archive('browser-download-restored'),withBrowserDownload),/Browser download|oversized/);
+  fs.writeFileSync(path.join(stage,browserDownloadFile),selectedBrowserDownload);
+
   const uiStopFile = 'src/computer/uiStopOwner.js';
   const oldUiStop = fs.readFileSync(path.join(stage,uiStopFile));
   assert.throws(() => stagePackagedUiStopOwnership({stagingRoot:stage,
@@ -3715,7 +3964,7 @@ try {
   const selectedBrowserStop = fs.readFileSync(path.join(stage,browserStopFile));
   assert.equal(selectedBrowserStop.toString(),"export { browserStop } from '../mcp/installedBrowserStop.js';\n");
   archivedFiles.push(browserStopFile);
-  const withBrowserStop = {...withBrowserStart,installedBrowserStopOwnership:stopOwner};
+  const withBrowserStop = {...withBrowserDownload,installedBrowserStopOwnership:stopOwner};
   verifyPackedReadSidecar(archive('browser-stop'),withBrowserStop);
   fs.writeFileSync(path.join(stage,browserStopFile),oldBrowserStop);
   assert.throws(() => verifyPackedReadSidecar(archive('browser-stop-restored'),withBrowserStop),/Browser Stop|oversized/);

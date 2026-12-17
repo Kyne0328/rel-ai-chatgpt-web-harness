@@ -217,6 +217,11 @@ pub trait EffectChannel {
     fn browser_open_tab(&mut self, _alias: &str, _destination: browser_open_tab::Destination, _timeout: u64) -> ActionResult {
         Err("NATIVE_BROWSER_OPEN_TAB_UNAVAILABLE")
     }
+
+    #[cfg(target_os = "linux")]
+    fn browser_download(&mut self, _alias: &str, _intent: &browser_download::Intent<'_>) -> ActionResult {
+        Err("NATIVE_BROWSER_DOWNLOAD_UNAVAILABLE")
+    }
     #[cfg(target_os = "linux")]
     fn browser_resume(&mut self, _alias: &str, _turn: browser_resume::Turn) -> ActionResult {
         Err("NATIVE_BROWSER_RESUME_UNAVAILABLE")
@@ -410,6 +415,8 @@ struct HostChannel<'a, R, W> {
     #[cfg(target_os = "linux")]
     browser_resume: bool,
     browser_start: bool,
+    #[cfg(target_os = "linux")]
+    browser_download: bool,
     #[cfg(target_os = "linux")]
     browser_status: bool,
     #[cfg(target_os = "linux")]
@@ -842,6 +849,14 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("NATIVE_BROWSER_OPEN_TAB_UNAVAILABLE");
         }
         browser_open_tab::run(self.input, self.output, self.request_id, alias, destination, timeout)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn browser_download(&mut self, alias: &str, intent: &browser_download::Intent<'_>) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.browser_download) {
+            return Err("NATIVE_BROWSER_DOWNLOAD_UNAVAILABLE");
+        }
+        browser_download::run(self.input, self.output, self.request_id, alias, intent)
     }
     #[cfg(target_os = "linux")]
     fn browser_resume(&mut self, alias: &str, turn: browser_resume::Turn) -> ActionResult {
@@ -1565,6 +1580,10 @@ fn observed_read(
             tool: InstalledTool::Browser, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("resume") =>
             ("tools/call", "relai_browser:resume"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Browser, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("download") =>
+            ("tools/call", "relai_browser:download"),
         InstalledRequest::Call { tool: InstalledTool::Compose, .. } =>
             ("tools/call", "relai_compose:default"),
         InstalledRequest::Call {
@@ -1761,6 +1780,8 @@ mod browser_handoff;
 #[cfg(target_os = "linux")]
 mod browser_resume;
 mod browser_start;
+#[cfg(target_os = "linux")]
+mod browser_download;
 #[cfg(target_os = "linux")]
 mod browser_status;
 #[cfg(target_os = "linux")]
@@ -1961,6 +1982,10 @@ fn serve_frame(
     let browser_start = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Browser, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("start"));
+    #[cfg(target_os = "linux")]
+    let browser_download = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Browser, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("download"));
     #[cfg(target_os = "linux")]
     let browser_status = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Browser, arguments, ..
@@ -2167,6 +2192,8 @@ fn serve_frame(
         #[cfg(target_os = "linux")]
         browser_resume,
         browser_start,
+        #[cfg(target_os = "linux")]
+        browser_download,
         #[cfg(target_os = "linux")]
         browser_status,
         #[cfg(target_os = "linux")]

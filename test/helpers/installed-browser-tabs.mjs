@@ -1,7 +1,7 @@
 // Only these separate ordinary package peers receive an X11 connection.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -85,19 +85,27 @@ async function withPrivateXvfb(root, body) {
   }
 }
 
-async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, peer, transport, parent, home}) {
+async function checkBrowserTabs({workspace, wrongWorkspace, project, invoke, canonical, peer, transport, parent, home}) {
   const compact = transport === 'streamable-http';
   const navigateFrom = '/navigate-redirect?private=fixture', navigateTo = '/navigate-target?private=fixture';
   const route = { '/first': 'Installed tab one', '/second': 'Installed tab two',
     '/denied': 'Browser denied-route canary', '/stop-owned': 'Installed Stop destination',
     [navigateTo]: 'Installed Navigate destination' };
-  const visits = [];
+  const visits = [], generated = Buffer.from('Inert local browser download.\n');
+  const report = 'reports/browser-download.txt';
+  const digest = createHash('sha256').update(generated).digest('hex');
+  assert(!fs.existsSync(path.join(project,'reports')));
+
   const page = http.createServer((req,res) => {
-    if (req.method !== 'GET' || (!Object.hasOwn(route,req.url) && req.url !== navigateFrom && req.url !== '/go-second')
+    if (req.method !== 'GET' || (!Object.hasOwn(route,req.url) && req.url !== navigateFrom && req.url !== '/go-second' && req.url !== '/fixture.txt')
       || req.socket.remoteAddress !== '127.0.0.1' || req.headers.host !== '127.0.0.1:' + page.address().port) {
       return res.writeHead(404,{Connection:'close'}).end();
     }
     visits.push(req.url);
+    if (req.url === '/fixture.txt') {
+      return res.writeHead(200,{'Content-Type':'text/plain','Content-Disposition':'attachment; filename="fixture.txt"',
+        'Cache-Control':'no-store',Connection:'close'}).end(generated);
+    }
     if (req.url === '/go-second') {
       return res.writeHead(302,{Location:'/second','Cache-Control':'no-store',Connection:'close'}).end();
     }
@@ -106,10 +114,12 @@ async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, p
     }
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8',
       'Content-Security-Policy':"default-src 'none'; base-uri 'none'",'Cache-Control':'no-store',Connection:'close'});
+    const anchor = req.url === navigateTo
+      ? '<a id="fixture-download" href="/fixture.txt" download="fixture.txt">Download</a>' : '';
     const heading = req.url === '/first' ? 'Browser semantic fixture Ω 🚀' : 'Browser layout fixture';
     const rows = req.url === '/second' ? Array.from({length:390},(_,i) =>
       '<button id="layout-row-' + String(i) + '-' + 'x'.repeat(180) + '" aria-label="Layout marker 🚀">Inert</button>').join('') : '';
-    res.end('<!doctype html><title>' + route[req.url] + '</title><main><h1>' + heading + '</h1>' + rows + '</main>');
+    res.end('<!doctype html><title>' + route[req.url] + '</title><main><h1>' + heading + '</h1>' + rows + anchor + '</main>');
   });
   const seenProfiles = new Set();
   let sessionId, work, base;
@@ -377,9 +387,32 @@ async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, p
     reject(await call('handoff',{...handoff,work_id:foreign}),'BROWSER_SESSION_TASK_MISMATCH');
     assert.deepEqual(marks(),foreignHandoff,'Wrong-work Browser Handoff reached an owner.');
     await canObserve();
+    const download = (label,work_id = work) => call('download',{sessionId,work_id,tabId:protectedPage.tabId,
+      path:label,interaction:'click',target:{by:'css',value:'#fixture-download'}});
+    const [first,offset] = marks();
+    const body = clean(await download(report));
+    assert.deepEqual([body.action,body.workspace,body.sessionId,body.tabId,body.activeTabId,body.bytes,
+      body.sha256,body.suggestedFilename,body.changed],
+    ['download',workspace,sessionId,protectedPage.tabId,protectedPage.tabId,generated.length,digest,'fixture.txt',true]);
+    assert(compact ? !Object.hasOwn(body,'path') : body.path === report);
+    assert(!Object.hasOwn(body,'filenameSha256') && !Object.hasOwn(body,'rootDev'));
+    const downloadDispatches = await waitForInstalledStage2Dispatch(peer.stage2Frames,offset,{
+      transport,routedBinding:'relai_browser:download',label:'public Browser Download',correlations:peer.stage2Correlations
+    });
+    assert.deepEqual(peer.launches.slice(first),[true],'Browser Download did not launch one pinned native owner.');
+    const rejectDownload = (reply,code) => {
+      reject(reply,code,protectedPage.tabId);
+      assert((reply.content || []).every(part => part.type === 'text')
+        && !JSON.stringify(reply).includes(digest) && !JSON.stringify(reply).includes(generated.toString().trim())
+        && !['sha256','suggestedFilename','bytes','changed','filenameSha256'].some(key => Object.hasOwn(reply.structuredContent,key)),
+      'A refused Browser Download returned file data.');
+    };
+    const foreignDownload = marks();
+    rejectDownload(await download('reports/foreign.txt',foreign),'BROWSER_SESSION_TASK_MISMATCH');
+    assert.deepEqual(marks(),foreignDownload,'Foreign Work launched a Download owner or emitted a success frame.');
     // Keep the original same-tab Navigate/Handoff/resume witness live for
     // the terminal mask. Verify the sole successful Stop on a distinct
-    // ephemeral Work session which does not navigate the inert page.
+    // ephemeral Work session that navigates only to its dedicated fixture URL.
     const wrongStop = marks();
     reject(await call('stop',{workspace:wrongWorkspace,sessionId}), 'BROWSER_SESSION_WORKSPACE_MISMATCH');
     assert.deepEqual(marks(),wrongStop,'Wrong-workspace Browser Stop launched or reported success.');
@@ -419,6 +452,9 @@ async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, p
     fs.renameSync(canonical,withheld);
     try {
       reject(await call('tabs',{sessionId}), 'NATIVE_ACTION_UNAVAILABLE');
+      rejectDownload(await download('reports/withheld.txt'),'NATIVE_ACTION_UNAVAILABLE');
+      await canObserve(); // Same tab, stock Screenshot only while the Rust owner is withheld.
+      assert.deepEqual(marks(),before,'Withheld Browser Download reached an owner or emitted success.');
       reject(await call('close_tab',{sessionId,tabId:protectedPage.tabId}), 'NATIVE_ACTION_UNAVAILABLE',protectedPage.tabId);
       assert.deepEqual(marks(),before, 'Withheld Browser Tabs or Close Tab launched an owner or emitted success.');
       checkDeniedNavigate(await navigate(workspace,base + '/denied'),'NATIVE_ACTION_UNAVAILABLE');
@@ -441,9 +477,17 @@ async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, p
     assert(restored.dev === pin.dev && restored.ino === pin.ino,'The pinned Browser Tabs owner was not restored.');
 
     await canObserve();
-    assert.deepEqual(visits,['/first','/go-second','/second','/first',navigateFrom,navigateTo,'/stop-owned'],
-      'Only the permitted navigation may reach the local listener.');
+    assert.deepEqual(visits,['/first','/go-second','/second','/first',navigateFrom,navigateTo,'/fixture.txt','/stop-owned'],
+      'Only the permitted navigation and single download may reach the local listener.');
+    const actual = path.join(project,report), info = fs.lstatSync(actual);
+    assert(info.isFile() && info.nlink === 1 && (info.mode & 0o777) === 0o600);
+    assert.deepEqual(fs.readFileSync(actual),generated);
+    assert.deepEqual(fs.readdirSync(path.dirname(actual)),[path.basename(actual)]);
+    fs.unlinkSync(actual);
+    fs.rmdirSync(path.dirname(actual));
     return {dispatches,twoOwnedTabs:true,wrongWorkspaceDenied:true,canonicalWithheld:true,closed:true,
+      download:{dispatches:downloadDispatches,generatedFile:true,oneFetch:true,noStagingFiles:true,
+        workBound:true,foreignWorkDenied:true,canonicalWithheld:true,withheldSameTabObserved:true},
       openTab:{dispatches:openDispatches,ownedRedirect:true,protectedPageObserved:true,wrongWorkDenied:true,canonicalWithheld:true,noDeniedNavigation:true},
       closeTab:{dispatches:closeDispatches,setupDispatches,wrongWorkspaceDenied:true,canonicalWithheld:true,withheldTargetAlive:true,
         survivorConfirmed:true,finalCloseAndNoTabDenial:true,survivalWitness:'stock-public-screenshot'},
@@ -698,11 +742,11 @@ export async function checkInstalledBrowserTabs(options) {
   }]);
   return withPrivateXvfb(root,async display => {
     const fixture = {...options, browserDisplay:display};
-    const runStdio = (label, verify) => withInstalledReadFixture(fixture,label,async ({workspace,wrongWorkspace,home,config,open}) => {
+    const runStdio = (label, verify) => withInstalledReadFixture(fixture,label,async ({workspace,wrongWorkspace,project,home,config,open}) => {
       if (verify === checkInstalledComputerDisplays) enableFixtureDisplayReads(config,home);
       const peer = open();
       assert((await peer.call('server/discover')).result?.capabilities?.tools);
-      const options = {workspace,wrongWorkspace,canonical,peer,transport:'stdio',parent:peer.pid,home,environment:display,
+      const options = {workspace,wrongWorkspace,project,canonical,peer,transport:'stdio',parent:peer.pid,home,environment:display,
         invoke:async params => (await peer.call('tools/call',params)).result};
       const {verifyShutdown,watchdogChromePresent,...proof} = await verify(options);
       if (verifyShutdown) {
@@ -712,7 +756,7 @@ export async function checkInstalledBrowserTabs(options) {
       }
       return proof;
     });
-    const runHttp = (label, verify) => withInstalledReadFixture(fixture,label,async ({workspace,wrongWorkspace,home,config,state}) => {
+    const runHttp = (label, verify) => withInstalledReadFixture(fixture,label,async ({workspace,wrongWorkspace,project,home,config,state}) => {
       if (verify === checkInstalledComputerDisplays) enableFixtureDisplayReads(config,home);
       const token = randomBytes(32).toString('hex');
       const peer = {launches:[],stage2Frames:[],stage2Correlations:new Set()};
@@ -732,7 +776,7 @@ export async function checkInstalledBrowserTabs(options) {
       } catch { throw new Error('The private headed installed HTTP peer could not start.'); }
       const proof = await withHeadedHttpPeerDrain(server,async noteRequest => {
         const session = await createHttpMcpSession(server.base,{token});
-        const options = {workspace,wrongWorkspace,canonical,peer,transport:'streamable-http',parent:server.child.pid,home,environment:display,
+        const options = {workspace,wrongWorkspace,project,canonical,peer,transport:'streamable-http',parent:server.child.pid,home,environment:display,
           invoke:async params => {
             noteRequest(params);
             const result = await session.request('tools/call',params);

@@ -4,6 +4,8 @@ import { browserStatus } from './statusOwner.js';
 import { browserHandoff } from './handoffOwner.js';
 import { browserNavigate } from './navigateOwner.js';
 import { browserResume } from './resumeOwner.js';
+import { browserDownload } from './downloadOwner.js';
+import { browserDownloadLease } from './browserDownloadLease.ts';
 import { browserTabs } from './tabsOwner.js';
 import { browserOpenTab } from './openTabOwner.js';
 import { browserStop } from './stopOwner.js';
@@ -25,7 +27,6 @@ import {
 } from '../computer/automationAttribution.ts';
 import { timeoutFor } from '../computer/webPolicy.ts';
 import {
-  downloadBrowserFile,
   uploadAuthorizedBrowserFile,
   type BrowserLocalIoWorkspace
 } from './browserLocalIo.ts';
@@ -111,7 +112,7 @@ interface BrowserRuntime {
   interact(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
   screenshot(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
   upload(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
-  download(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
+  download(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   handoff(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
   resume(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
   clearProfile(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext): Promise<Record<string, unknown>>;
@@ -638,13 +639,45 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
     workspace: AutomationWorkspace,
     args: BrowserArgs = {},
     context: BrowserContext = {},
-    options: BrowserOperationOptions = {}
+    options: BrowserOperationOptions = {},
+    config?: unknown
   ): Promise<Record<string, unknown>> {
-    return withTab(workspace, args, context, 'download', options, async (record, tab) => sessionResult(
-      record,
-      'download',
-      { tabId: tab.tabId, ...(await downloadBrowserFile(requireLocalIoWorkspace(workspace), tab.page, args, timeoutFor(args.timeoutMs), options)) }
-    ));
+    throwIfAborted(options.signal, browserCancellationError);
+    const record = requireSession(workspace, args, context);
+    assertAiControl(record, 'download');
+    const tabInput = args.tabId;
+    const tab = requireTab(record, tabInput);
+    const {attribution, handoffGeneration} = record;
+    const local = requireLocalIoWorkspace(workspace);
+    let activated = false;
+    const verify = () => {
+      throwIfAborted(options.signal, browserCancellationError);
+      const current = requireSession(workspace, args, context);
+      if (current !== record || current.attribution !== attribution || current.tabs.get(tab.tabId) !== tab
+          || requireLocalIoWorkspace(workspace).path !== local.path) {
+        throw taskError('BROWSER_TAB_NOT_FOUND', 'The local browser tab changed during download.');
+      }
+      assertAiControl(current, 'download');
+      if (current.handoffGeneration !== handoffGeneration) {
+        throw taskError('BROWSER_DOWNLOAD_SCOPE_CHANGED', 'Browser user control changed during this download.', {retryable:false});
+      }
+      // Resolve an implicit selection again until the browser effect starts.
+      // After activation, a popup does not retarget the already-held stream.
+      if (!activated && requireTab(current, tabInput) !== tab) {
+        throw taskError('BROWSER_TAB_NOT_FOUND', 'The admitted local browser tab is no longer current.');
+      }
+    };
+    const lease = browserDownloadLease(local.path, tab.page, args, options.signal, verify, () => {
+      verify();
+      activated = true;
+      record.activeTabId = tab.tabId;
+    });
+    try {
+      const result = await browserDownload(workspace, config, args, context, lease);
+      return sessionResult(record, 'download', { tabId: tab.tabId, ...result });
+    } finally {
+      lease.dispose();
+    }
   }
 
   async function handoff(
@@ -919,7 +952,7 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
   ): Promise<T> {
     throwIfAborted(options.signal, browserCancellationError);
     const record = requireSession(workspace, args, context);
-    if (['interact', 'screenshot', 'upload', 'download'].includes(_action)) assertAiControl(record, _action);
+    if (['interact', 'screenshot', 'upload'].includes(_action)) assertAiControl(record, _action);
     const tab = requireTab(record, args.tabId);
     record.activeTabId = tab.tabId;
     return callback(record, tab);

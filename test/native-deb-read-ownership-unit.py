@@ -206,6 +206,25 @@ class BrowserTabsInstalledFixture(unittest.TestCase):
                 check(reply(errorCode="WRONG"), kind)
 
 
+    def test_download_denials_require_no_file_or_browser_metadata(self):
+        check = SMOKE["require_withheld_reply"]
+        for probe, kind, code in ((779, "browser-download", "NATIVE_ACTION_UNAVAILABLE"),
+                                  (778, "browser-download-task", "BROWSER_SESSION_TASK_MISMATCH")):
+            def reply(part="text", **extra):
+                return {"result": {"isError": True, "structuredContent": {
+                    "ok": False, "errorCode": code, **extra}, "content": [{"type": part}]}}
+            check(reply(), kind, probe_id=probe)
+            with self.assertRaisesRegex(RuntimeError, "wrong owner"):
+                check(reply(), kind, probe_id=778 if probe == 779 else 779)
+            for key in ("sha256", "bytes", "sessionId", "tabId", "activeTabId", "changed", "url", "path", "suggestedFilename"):
+                with self.assertRaisesRegex(RuntimeError, "disclosed file data"):
+                    check(reply(**{key: "not-public"}), kind, probe_id=probe)
+            with self.assertRaisesRegex(RuntimeError, "wrong owner"):
+                check(reply(errorCode="WRONG"), kind, probe_id=probe)
+            with self.assertRaisesRegex(RuntimeError, "non-text-content"):
+                check(reply(part="image"), kind, probe_id=probe)
+
+
 class BrowserCloseTabInstalledFixture(unittest.TestCase):
     def test_close_tab_denials_reject_wrong_codes_and_private_inventory(self):
         check = SMOKE["require_browser_close_tab_denial"]
@@ -1581,6 +1600,18 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def test_browser_download_replaces_only_its_public_registration(self):
+        relative, file, data = self.seed_automation_status("browser", "downloadOwner.js")
+        modules = PACKAGE["browser_download_release_modules"]()
+        self.assertEqual(set(modules), {relative})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_browser_download_payload"]
+        verify(self.stage)
+        self.assertEqual(file.read_bytes(), b"export { browserDownload } from '../mcp/installedBrowserDownload.js';\n")
+        file.write_bytes(data)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def test_browser_status_replaces_only_the_public_registration(self):
         relative, file, data = self.seed_automation_status("browser")
         modules = PACKAGE["browser_status_release_modules"]()
@@ -1986,6 +2017,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_automation_status("browser", "snapshotOwner.js")
         self.seed_automation_status("browser", "resumeOwner.js")
         self.seed_automation_status("browser", "startOwner.js")
+        self.seed_automation_status("browser", "downloadOwner.js")
         self.seed_automation_status("computer", "uiStopOwner.js")
         self.seed_automation_status("browser", "openTabOwner.js")
         self.seed_automation_status("browser", "closeTabOwner.js")
@@ -2489,6 +2521,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_automation_status("browser", "snapshotOwner.js")
         self.seed_automation_status("browser", "resumeOwner.js")
         self.seed_automation_status("browser", "startOwner.js")
+        self.seed_automation_status("browser", "downloadOwner.js")
         self.seed_automation_status("computer", "uiStopOwner.js")
         self.seed_automation_status("browser", "openTabOwner.js")
         self.seed_automation_status("browser", "closeTabOwner.js")
@@ -2536,6 +2569,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_browser_navigate_payload"](self.stage)
         PACKAGE["verify_released_browser_snapshot_payload"](self.stage)
         PACKAGE["verify_released_browser_resume_payload"](self.stage)
+        PACKAGE["verify_released_browser_download_payload"](self.stage)
         PACKAGE["verify_released_computer_status_payload"](self.stage)
         PACKAGE["verify_released_computer_displays_payload"](self.stage)
         PACKAGE["verify_released_inspect_readiness_payload"](self.stage)
@@ -2591,11 +2625,13 @@ class DebReadDispatch(unittest.TestCase):
     def setUp(self):
         # Keep the original Read-only controls independent of the additional
         # selected routes; exercise their exact merged sequence below.
-        self.start_actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.download_actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.start_actions = dict(self.download_actions)
+        self.assertEqual(self.start_actions.pop(770), "relai_browser:download")
+        self.assertTrue({709, 778, 779}.isdisjoint(self.download_actions))
         self.joined_resume_stop_actions = dict(self.start_actions)
         self.assertEqual([self.joined_resume_stop_actions.pop(i) for i in (700, 701, 644, 703)],
                          ["relai_browser:start"] * 3 + ["relai_browser:stop"])
-        self.assertNotIn(709, self.start_actions)
         self.resume_actions = dict(self.joined_resume_stop_actions)
         self.assertEqual(self.resume_actions.pop(646), "relai_browser:stop")
         self.stop_actions = dict(self.joined_resume_stop_actions)
@@ -4227,6 +4263,53 @@ class DebReadDispatch(unittest.TestCase):
                 ([*expected, (709, "tools/call", 144)], frames),
                 ([*expected[:index], *reversed(rows), *expected[index + 4:]], frames),
                 (expected, [*frames[:frame_index], *reversed(extra), *frames[frame_index + 4:]]),
+                (expected, [*frames[:frame_index], [144, *extra[0][1:]], *frames[frame_index + 1:]]),
+                (expected, [*frames[:frame_index], [*extra[0][:3], "relai_browser:tabs"], *frames[frame_index + 1:]]),
+            ):
+                with self.assertRaises(RuntimeError):
+                    verify(bad_rows, bad_frames, withheld=True, pending_start=pending)
+        for bad in (b"".join([*lines, lines[0]]), lines[0].replace(b"tools/call", b"resources/read")):
+            with self.assertRaisesRegex(RuntimeError, "dispatch frame was invalid"):
+                SMOKE["private_read_dispatches"](bad + self.end)
+        self.assert_browser_download_receipt(proof, verify, expected, pending)
+
+    def assert_browser_download_receipt(self, receipt, verify, observations, pending):
+        # Keep every installed V12 predecessor. Join the one
+        # Download dispatch to its own PID after Resume and before Stop. Refusals have none.
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        index = next(i for i, (n, _, _) in enumerate(observations) if n == 677) + 1
+        frame_index = next(i for i, row in enumerate(receipt["read_frames"]) if row[3] == "relai_browser:resume") + 1
+        rows = [(n, "tools/call", 2147483647 - n) for n in (770,)]
+        lines = [f"RELAI_DEB_BROWSER_DOWNLOAD_DISPATCH={pid} tools/call 00000000-0000-4000-8000-{n:012d}\n".encode()
+                 for n, _, pid in rows]
+        extra = SMOKE["private_read_dispatches"](b"".join(lines) + self.end)
+        self.assertEqual(extra, [[pid, "tools/call", f"00000000-0000-4000-8000-{n:012d}", "relai_browser:download"]
+                                 for n, _, pid in rows])
+        frames = [*receipt["read_frames"][:frame_index], *extra, *receipt["read_frames"][frame_index:]]
+        expected = [*observations[:index], *rows, *observations[index:]]
+        self.assertEqual([n for n, _, _ in expected[index - 2:index + 2]], [720, 677, 770, 646])
+        proof = {**receipt, "read_frames": frames}
+        line = encode(proof)
+        self.assertEqual((len(frames), len(line.encode("ascii"))), (184, 4057) if pending else (183, 4035))
+        self.assertTrue(json.loads(line)[4].startswith(f"v12:{len(frames):03d}:"))
+        self.assertLessEqual(len(line.encode("ascii")), 4096)
+        self.assertEqual(read(io.StringIO(line)), proof)
+        boundary = {**proof, "rust_bootstraps": proof["rust_bootstraps"] * 10 ** (4096 - len(line))}
+        exact = encode(boundary)
+        self.assertEqual(len(exact.encode("ascii")), 4096)
+        self.assertEqual(read(io.StringIO(exact)), boundary)
+        with self.assertRaises(RuntimeError):
+            read(io.StringIO(exact.rstrip("\n") + "x\n"))
+        with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=self.download_actions):
+            self.assertEqual(verify(expected, frames, withheld=True, pending_start=pending),
+                             [13, 27, 14, 15, 16, 23, 32])
+            for bad_rows, bad_frames in (
+                (observations, frames),
+                (expected, receipt["read_frames"]),
+                ([*expected, (778, "tools/call", 144)], frames),
+                ([*expected, (779, "tools/call", 144)], frames),
+                ([*expected[:index - 1], *rows, expected[index - 1], *expected[index + 1:]], frames),
+                (expected, [*frames[:frame_index - 1], *extra, frames[frame_index - 1], *frames[frame_index + 1:]]),
                 (expected, [*frames[:frame_index], [144, *extra[0][1:]], *frames[frame_index + 1:]]),
                 (expected, [*frames[:frame_index], [*extra[0][:3], "relai_browser:tabs"], *frames[frame_index + 1:]]),
             ):

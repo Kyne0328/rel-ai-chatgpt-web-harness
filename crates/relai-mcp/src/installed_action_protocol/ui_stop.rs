@@ -318,7 +318,7 @@ fn exchange(
     Ok(facts.kind)
 }
 
-fn round_trip<T: serde::de::DeserializeOwned>(
+pub(super) fn round_trip<T: serde::de::DeserializeOwned>(
     input: &mut impl BufRead,
     output: &mut impl Write,
     frame: &Value,
@@ -720,7 +720,7 @@ pub(super) fn navigate(
 // The target itself, user input and browser metadata stay on the page host.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
-enum Interaction {
+pub(super) enum Interaction {
     Click,
     Fill,
     Press,

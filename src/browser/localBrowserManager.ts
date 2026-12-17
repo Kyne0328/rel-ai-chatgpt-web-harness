@@ -33,7 +33,7 @@ async function runLocalBrowserAction(
     case 'interact': return browserRuntime.interact(workspace, args, context, options);
     case 'screenshot': return browserRuntime.screenshot(workspace, args, context, options);
     case 'upload': return browserRuntime.upload(workspace, args, context, options);
-    case 'download': return browserRuntime.download(workspace, args, context, options);
+    case 'download': return browserRuntime.download(workspace, args, context, options, config);
     case 'handoff': return browserRuntime.handoff(workspace, args, context, config);
     case 'resume': return browserRuntime.resume(workspace, args, context, config);
     case 'clear_profile': return browserRuntime.clearProfile(workspace, args, context);

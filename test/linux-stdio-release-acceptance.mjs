@@ -788,6 +788,8 @@ try {
       "export { browserSnapshot } from '../mcp/installedBrowserSnapshot.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/tabsOwner.js'),'utf8'),
       "export { browserTabs } from '../mcp/installedBrowserTabs.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/downloadOwner.js'),'utf8'),
+      "export { browserDownload } from '../mcp/installedBrowserDownload.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/closeTabOwner.js'),'utf8'),
       "export { browserCloseTab } from '../mcp/installedBrowserCloseTab.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/stopOwner.js'),'utf8'),
@@ -898,6 +900,18 @@ try {
       for (const key of ['wrongWorkspaceDenied','canonicalWithheld','withheldTargetAlive','survivorConfirmed','finalCloseAndNoTabDenial'])
         assert.equal(close[key],true,key);
       Object.assign(close,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
+      const download = owner.download;
+      assert.equal(download.dispatches.length,1);
+      assert.equal(download.dispatches[0].routedBinding,'relai_browser:download');
+      assert.equal(download.dispatches[0].transport,role === 'stdio' ? 'stdio' : 'streamable-http');
+      assert.equal(download.dispatches[0].entrypoint,'installed-production-default');
+      assert.equal(download.dispatches[0].method,'tools/call');
+      assert.equal(download.dispatches[0].handler,'rust');
+      assert.equal(download.dispatches[0].implementationCrate,'relai-mcp');
+      assert.equal(download.dispatches[0].usedLegacyFallback,false);
+      for (const key of ['generatedFile','oneFetch','noStagingFiles','workBound','foreignWorkDenied','canonicalWithheld','withheldSameTabObserved'])
+        assert.equal(download[key],true,key);
+      Object.assign(download,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
       assert.equal(proof.dispatches.length,2);
       for (const key of ['direct','batch','unapprovedAppDenied','wrongWorkScopeDenied','canonicalWithheld','localDisplayOnly'])
         assert.equal(proof[key],true,key);
