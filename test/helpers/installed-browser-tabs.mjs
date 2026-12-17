@@ -92,6 +92,12 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
     '/denied': 'Browser denied-route canary', '/stop-owned': 'Installed Stop destination',
     [navigateTo]: 'Installed Navigate destination' };
   const visits = [], generated = Buffer.from('Inert local browser download.\n');
+  // Full-page capture is the scrollable document, not the headed viewport.
+  // Both axes deliberately overflow; the exact hashed style is only on /first.
+  const captureViewport = {width:800,height:600}, captureDocument = {width:1536,height:1536};
+  const captureStyle = 'html,body,h1{margin:0;padding:0}main{width:' + captureDocument.width
+    + 'px;height:' + captureDocument.height + 'px;overflow:hidden}';
+  const captureCsp = "; style-src 'sha256-" + createHash('sha256').update(captureStyle).digest('base64') + "'";
   const report = 'reports/browser-download.txt';
   const digest = createHash('sha256').update(generated).digest('hex');
   assert(!fs.existsSync(path.join(project,'reports')));
@@ -118,19 +124,21 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
     if (req.url === navigateFrom) {
       return res.writeHead(302,{Location:navigateTo,'Cache-Control':'no-store',Connection:'close'}).end();
     }
-    const uploadPage = req.url === navigateTo;
+    const capturePage = req.url === '/first', uploadPage = req.url === navigateTo;
+    const captureMarkup = capturePage ? '<style>' + captureStyle + '</style>' : '';
     const controls = uploadPage ? '<input type="file" id="fixture-upload"><button id="fixture-late">Read inert file</button><script>'
       + uploadScript + '</script>' : '';
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8',
-      'Content-Security-Policy':"default-src 'none'; base-uri 'none'; form-action 'none'" + (uploadPage ? uploadCsp : ''),'Cache-Control':'no-store',Connection:'close'});
+      'Content-Security-Policy':"default-src 'none'; base-uri 'none'; form-action 'none'"
+        + (capturePage ? captureCsp : '') + (uploadPage ? uploadCsp : ''),'Cache-Control':'no-store',Connection:'close'});
     const anchor = req.url === navigateTo
       ? '<a id="fixture-download" href="/fixture.txt" download="fixture.txt">Download</a>' : '';
     const heading = req.url === '/first' ? 'Browser semantic fixture Ω 🚀'
       : req.url === navigateTo ? 'Inert redirected fixture' : 'Browser layout fixture';
-    const tall = req.url === '/first' ? '<svg aria-hidden="true" width="1" height="1500"></svg>' : '';
     const rows = req.url === '/second' ? Array.from({length:390},(_,i) =>
       '<button id="layout-row-' + String(i) + '-' + 'x'.repeat(180) + '" aria-label="Layout marker 🚀">Inert</button>').join('') : '';
-    res.end('<!doctype html><title>' + route[req.url] + '</title><main><h1>' + heading + '</h1>' + tall + rows + anchor + controls + '</main>');
+    res.end('<!doctype html><title>' + route[req.url] + '</title>' + captureMarkup
+      + '<main><h1>' + heading + '</h1>' + rows + anchor + controls + '</main>');
   });
   const seenProfiles = new Set();
   let sessionId, work, base;
@@ -172,7 +180,7 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
     assert(work !== foreign,'Browser Open Tab requires a distinct foreign Work.');
     const firstChildren = directUiChildren(parent);
     const [setupLaunch,setupFrame] = marks();
-    const left = clean(await call('start',{profile:'ephemeral',url:base + '/first',width:800,height:600}));
+    const left = clean(await call('start',{profile:'ephemeral',url:base + '/first',...captureViewport}));
     const setupDispatches = await waitForInstalledStage2Dispatch(peer.stage2Frames,setupFrame,{
       transport,routedBinding:'relai_browser:start',label:'Close Tab ephemeral Browser Start',
       correlations:peer.stage2Correlations});
@@ -241,17 +249,22 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
       const body = clean(reply), parts = (reply.content || []).filter(part => part.type === 'image');
       assert.deepEqual([body.action,body.workspace,body.sessionId,body.tabId,body.activeTabId,body.url,body.title],
         ['screenshot',workspace,sessionId,pageId,pageId,base + pathName,route[pathName]]);
-      assert.deepEqual(body.viewport,{width:800,height:600});
+      assert.deepEqual(body.viewport,captureViewport);
       assert(body.image?.mimeType === 'image/png' && body.image.fullPage === fullPage && !Object.hasOwn(body.image,'data')
         && parts.length === 1 && parts[0].mimeType === 'image/png'
         && typeof parts[0].data === 'string' && parts[0].data.length < 128 * 1024);
       const png = Buffer.from(parts[0].data,'base64');
-      assert(png.length >= 24 && png.length === body.image.bytes && png.toString('base64') === parts[0].data
-        && png.subarray(0,16).equals(Buffer.from('89504e470d0a1a0a0000000d49484452','hex'))
-        && png.readUInt32BE(16) === body.image.width && body.image.width === 800
-        && png.readUInt32BE(20) === body.image.height
-        && (fullPage ? body.image.height >= 1500 : body.image.height === 600),
-      'Browser Screenshot did not publish the actual bounded viewport/full-page PNG.');
+      const expectedImage = fullPage ? captureDocument : captureViewport;
+      const [width,height] = png.length >= 24 ? [png.readUInt32BE(16),png.readUInt32BE(20)] : [0,0];
+      const bytes = png.length >= 24 && png.length === body.image.bytes;
+      const base64 = png.toString('base64') === parts[0].data;
+      const header = png.subarray(0,16).equals(Buffer.from('89504e470d0a1a0a0000000d49484452','hex'));
+      const metadata = width === body.image.width && height === body.image.height;
+      const geometry = width === expectedImage.width && height === expectedImage.height;
+      const stage = fullPage ? 'full-page' : 'viewport';
+      assert(bytes && base64 && header && metadata && geometry,
+        `Browser Screenshot PNG proof failed (stage=${stage}, bytes=${bytes}, base64=${base64}, header=${header}, `
+        + `metadata=${metadata}, geometry=${geometry}, actual=${width}x${height}, expected=${expectedImage.width}x${expectedImage.height}).`);
       screenshotDispatches.push(...await waitForInstalledStage2Dispatch(peer.stage2Frames,offset,{
         transport,routedBinding:'relai_browser:screenshot',label:'public Browser Screenshot',correlations:peer.stage2Correlations
       }));

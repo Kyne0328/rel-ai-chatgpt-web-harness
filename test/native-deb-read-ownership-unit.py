@@ -21,6 +21,7 @@ import tempfile
 import textwrap
 import unittest
 import uuid
+import zlib
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -322,6 +323,46 @@ class BrowserTabsInstalledFixture(unittest.TestCase):
                 check(reply(errorCode="WRONG"), kind, probe_id=probe)
             with self.assertRaisesRegex(RuntimeError, "non-text-content"):
                 check(reply(part="image"), kind, probe_id=probe)
+
+    def test_screenshot_proof_requires_exact_viewport_and_document_pixels(self):
+        require_png = SMOKE["require_browser_fixture_png"]
+
+        def png(width, height):
+            def chunk(kind, payload):
+                return (len(payload).to_bytes(4, "big") + kind + payload
+                        + zlib.crc32(kind + payload).to_bytes(4, "big"))
+            return (b"\x89PNG\r\n\x1a\n"
+                    + chunk(b"IHDR", width.to_bytes(4, "big") + height.to_bytes(4, "big") + b"\x08\x00\x00\x00\x00")
+                    + chunk(b"IDAT", zlib.compress((b"\x00" * (width + 1)) * height))
+                    + chunk(b"IEND", b""))
+
+        def evidence(width, height):
+            payload = png(width, height)
+            return base64.b64encode(payload).decode("ascii"), {"width": width, "height": height, "bytes": len(payload)}
+
+        viewport, document = (1440, 900), (1536, 1536)
+        viewport_data = evidence(*viewport)
+        doc_data, metadata = evidence(*document)
+        require_png(*viewport_data, full_page=False, expected=viewport)
+        require_png(doc_data, metadata, full_page=True, expected=document)
+
+        for data, image, field in (
+            (*evidence(1425, 1536), "geometry"),  # model a document narrowed by a headed scrollbar
+            (*evidence(1536, 1500), "geometry"),
+            (*viewport_data, "geometry"),
+            (doc_data, {**metadata, "width": 1440}, "metadata"),
+            (doc_data, {**metadata, "bytes": metadata["bytes"] - 1}, "bytes"),
+            ("private-fixture-sentinel\n" + doc_data, metadata, "base64"),
+            (base64.b64encode(b"x" + png(*document)[1:]).decode("ascii"), metadata, "header"),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, field + "=false") as caught:
+                require_png(data, image, full_page=True, expected=document)
+            self.assertRegex(str(caught.exception),
+                             r"stage=full-page, bytes=(true|false), base64=(true|false), header=(true|false), "
+                             r"metadata=(true|false), geometry=(true|false), "
+                             r"actual=[0-9]+x[0-9]+, expected=1536x1536")
+            self.assertNotIn(doc_data, str(caught.exception))
+            self.assertNotIn("private-fixture-sentinel", str(caught.exception))
 
     def test_screenshot_denials_require_text_only_without_browser_pixels_or_metadata(self):
         check = SMOKE["require_withheld_reply"]

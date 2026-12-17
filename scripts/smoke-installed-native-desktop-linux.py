@@ -4000,11 +4000,37 @@ def prove_selected_deb_browser_start(call, node_pid, owner, work, other):
         print("RELAI_INSTALLED_DEB_BROWSER_START_OWNER_LOSS=same-app authenticated denied restored closed", flush=True)
 
 
+def require_browser_fixture_png(encoded, image, *, full_page, expected):
+    try:
+        png = base64.b64decode(encoded, validate=True)
+    except (TypeError, ValueError):
+        png = b""
+    width, height = (int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")) if len(png) >= 24 else (0, 0)
+    checks = {
+        "bytes": len(png) >= 24 and len(png) == image.get("bytes"),
+        "base64": base64.b64encode(png).decode("ascii") == encoded,
+        "header": png[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR",
+        "metadata": (width, height) == (image.get("width"), image.get("height")),
+        "geometry": (width, height) == expected,
+    }
+    outcome = ", ".join(f"{key}={str(passed).lower()}" for key, passed in checks.items())
+    stage = "full-page" if full_page else "viewport"
+    require(all(checks.values()), f"Browser Screenshot PNG proof failed (stage={stage}, {outcome}, "
+            f"actual={width}x{height}, expected={expected[0]}x{expected[1]}).")
+
+
 def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project, profile_state):
     """Bounded installed browser proofs including the Resume, Download, Upload, and Stop sequence."""
     navigate_from, navigate_to = "/navigate-redirect?private=fixture", "/navigate-target?private=fixture"
     titles = {"/first": "Installed tab one", "/second": "Installed tab two", "/denied": "Browser denied-route canary",
               navigate_to: "Installed Navigate destination"}
+    # Full-page pixels cover this exact document, not the headed viewport.
+    # Only /first can load the fixture's exact stylesheet.
+    capture_viewport, capture_document = (1440, 900), (1536, 1536)
+    capture_style = ("html,body,h1{margin:0;padding:0}main{"
+                     f"width:{capture_document[0]}px;height:{capture_document[1]}px;overflow:hidden"
+                     "}")
+    capture_hash = base64.b64encode(hashlib.sha256(capture_style.encode()).digest()).decode("ascii")
     upload_name, upload_bytes = "upload-note.txt", b"inert staged upload\n"
     upload_path = project / upload_name
     script = "const f=document.querySelector('#fixture-upload'),b=document.querySelector('#fixture-late');let held,assignments=0;f.addEventListener('change',()=>{held=f.files[0];document.title=++assignments===1&&held?.name==='upload-note.txt'&&held.size===20?'Assigned inert file':'Unexpected upload assignment';});b.addEventListener('click',async()=>{if(assignments===1&&await held?.text()===\"inert staged upload\\n\"){document.title='Installed Navigate destination';b.id='verified-staged-input';}});"
@@ -4043,10 +4069,12 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project,
                 self.wfile.write(generated)
                 return
             self.send_header("Content-Type", "text/html; charset=utf-8")
-            upload_page = self.path == navigate_to
+            capture_page, upload_page = self.path == "/first", self.path == navigate_to
+            capture_markup = f"<style>{capture_style}</style>" if capture_page else ""
             controls = ('<input type="file" id="fixture-upload"><button id="fixture-late">Read inert file</button>'
                         + '<script>' + script + '</script>') if upload_page else ''
             self.send_header("Content-Security-Policy", "default-src 'none'; base-uri 'none'; form-action 'none'"
+                             + (f"; style-src 'sha256-{capture_hash}'" if capture_page else "")
                              + (f"; script-src 'sha256-{csp_hash}'" if upload_page else ""))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "close")
@@ -4055,11 +4083,10 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project,
                       if self.path == navigate_to else "")
             heading = ("Browser semantic fixture Ω 🚀" if self.path == "/first" else
                        "Inert redirected fixture" if self.path == navigate_to else "Browser layout fixture")
-            tall = '<svg aria-hidden="true" width="1" height="1500"></svg>' if self.path == "/first" else ""
             rows = ("".join(f'<button id="layout-row-{i}-{"x" * 180}" aria-label="Layout marker 🚀">Inert</button>'
                             for i in range(390)) if self.path == "/second" else "")
-            self.wfile.write((f"<!doctype html><title>{titles[self.path]}</title><main><h1>{heading}</h1>"
-                              f"{tall}{rows}{anchor}{controls}</main>").encode())
+            self.wfile.write((f"<!doctype html><title>{titles[self.path]}</title>{capture_markup}<main><h1>{heading}</h1>"
+                              f"{rows}{anchor}{controls}</main>").encode())
 
         def log_message(self, *_):
             pass
@@ -4159,21 +4186,14 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project,
                         and shot.get("action") == "screenshot" and shot.get("sessionId") == session
                         and shot.get("tabId") == shot.get("activeTabId") == live.get("tabId")
                         and shot.get("url") == base + path and shot.get("title") == titles[path]
-                        and viewport == {"width": 1440, "height": 900} and isinstance(image, dict)
+                        and viewport == {"width": capture_viewport[0], "height": capture_viewport[1]}
+                        and isinstance(image, dict)
                         and image.get("mimeType") == "image/png" and image.get("fullPage") is full_page
                         and "data" not in image and len(parts) == 1 and parts[0].get("mimeType") == "image/png"
                         and isinstance(parts[0].get("data"), str) and len(parts[0]["data"]) < 128 * 1024,
                         "Installed Browser Screenshot did not return one attributed PNG.")
-                try:
-                    png = base64.b64decode(parts[0]["data"], validate=True)
-                except ValueError:
-                    raise RuntimeError("Browser Screenshot did not encode one valid PNG.") from None
-                require(len(png) >= 24 and len(png) == image.get("bytes")
-                        and png[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
-                        and int.from_bytes(png[16:20], "big") == image.get("width") == viewport["width"]
-                        and int.from_bytes(png[20:24], "big") == image.get("height")
-                        and (image["height"] >= 1500 if full_page else image["height"] == viewport["height"]),
-                        "Browser Screenshot viewport/full-page PNG dimensions differ from its public metadata.")
+                require_browser_fixture_png(parts[0]["data"], image, full_page=full_page,
+                                            expected=capture_document if full_page else capture_viewport)
             foreign_shot = call(698, "tools/call", request("screenshot", sessionId=session, work_id=other),
                                 refusal="browser-screenshot-task")
 
