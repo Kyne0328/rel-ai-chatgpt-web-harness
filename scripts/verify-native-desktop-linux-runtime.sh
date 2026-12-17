@@ -258,8 +258,9 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
             partial="/var/cache/apt/archives/partial/$name.relai-$attempt"; \
             log="$partial.log"; \
             [[ ! -e "$partial" && ! -L "$partial" && ! -e "$log" && ! -L "$log" ]] || return 1; \
+            : "Allow ordinary HTTPS cache reuse only for signed, digest-pinned pool payloads"; \
             if timeout --foreground --kill-after=5s 75s /usr/lib/apt/apt-helper -o Acquire::Retries=0 \
-                -o Acquire::https::Timeout=75 -o Acquire::https::No-Cache=true \
+                -o Acquire::https::Timeout=75 -o Acquire::https::No-Cache=false \
                 -o Acquire::https::CaInfo=/tmp/archive-ca.pem download-file "$uri" "$partial" "$sha" >"$log" 2>&1; then \
                 [[ -f "$partial" && ! -L "$partial" && "$(stat -c %s "$partial")" == "$size" ]] || return 1; \
                 printf '%s  %s\n' "${sha#SHA256:}" "$partial" | sha256sum --check --strict --status || return 1; \

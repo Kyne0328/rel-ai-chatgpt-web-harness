@@ -737,12 +737,15 @@ build_with_metadata_retry Dockerfile log 'fixture-archive' docker build --no-cac
 
     def test_clean_snapshot_declared_fetch_retries_only_transport_and_verifies_cache_bytes(self):
         runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
+        self.assertEqual(runtime.count("Acquire::https::No-Cache=false"), 1)
         start = runtime.index("    fetch_declared_snapshot_file()")
         end = runtime.index("    download_declared_snapshot()", start)
         definitions = runtime[start:end].replace(" \\\n", " ").replace("/var/cache/apt/archives", "$PWD")
         stub = r"""
 timeout() {
     local path=${@: -2:1}
+    [[ " $* " == *" -o Acquire::https::No-Cache=false "* &&
+        " $* " != *" -o Acquire::https::No-Cache=true "* ]] || return 97
     [[ ! -e "$path" && ! -L "$path" ]] || return 98
     printf '%s\n' "${path##*/}" >>attempts
     case "$CASE:$path" in
@@ -753,7 +756,8 @@ timeout() {
             printf '  503  Service Unavailable\nHash Sum mismatch\nprivate apt transcript\n'; return 100 ;;
         terminal-other:*.relai-3) echo '  503  Service Unavailable private apt transcript'; return 100 ;;
         log-limit:*.relai-1) printf '%16384s\n' 'private apt transcript'; echo '  503  Service Unavailable'; return 100 ;;
-        apparent:*) printf corrupt >"$path"; return 0 ;;
+        apparent:*) printf corrupt! >"$path"; return 0 ;;
+        short:*) printf verifie >"$path"; return 0 ;;
         size:*) printf 'verified+' >"$path"; return 0 ;;
         *) printf verified >"$path"; return 0 ;;
     esac
@@ -767,7 +771,8 @@ fetch_declared_snapshot_file https://snapshot.ubuntu.com/fixture fixture.deb 8 "
         integrity = (100, "integrity", "absent")
         for case, success, attempts, events in (
             ("direct", True, 1, ()), ("timeout", True, 2, (deadline,)), ("temporary", True, 2, (unavailable,)),
-            ("corruption", False, 1, (integrity,)), ("apparent", False, 1, ()), ("size", False, 1, ()),
+            ("corruption", False, 1, (integrity,)), ("apparent", False, 1, ()),
+            ("short", False, 1, ()), ("size", False, 1, ()),
             ("terminal-503", False, 3, (deadline, unavailable, unavailable)),
             ("terminal-hash", False, 3, (deadline, unavailable, integrity)),
             ("terminal-other", False, 3, (deadline, unavailable, (100, "other", "absent"))),
