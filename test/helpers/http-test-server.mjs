@@ -398,30 +398,35 @@ function assertInstalledStage2Dispatch(evidence, { transport, bindings, exactCou
 // returning that response. Wait for pipe delivery, not an arbitrary quiet time.
 // Correlations are opaque native request IDs; this is not an MCP-ID mapping.
 export async function waitForInstalledStage2Dispatch(evidence, start, {
-  transport, method = 'tools/call', label, correlations, routedBinding = 'relai_read:default', composeFrames
+  transport, method = 'tools/call', label, correlations, routedBinding = 'relai_read:default', composeFrames, batchFrames
 }) {
   const deadline = Date.now() + 5_000;
-  const count = composeFrames ? 2 : 1;
+  assert(!(composeFrames && batchFrames),'Only one outer coordinator is admitted.');
+  if (batchFrames) assert.equal(routedBinding,'relai_computer:displays');
+  const outerFrames = composeFrames || batchFrames;
+  const coordinator = batchFrames ? 'relai_computer:batch' : 'relai_compose:default';
+  const count = outerFrames ? 2 : 1;
   while (evidence.length < start + count && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 5));
   }
   const slice = evidence.slice(start);
   const selected = assertInstalledStage2Dispatch(slice, {
-    transport, exactCount:count, bindings:[{routedBinding, method}, ...(composeFrames ? ['relai_compose:default'] : [])]
+    transport, exactCount:count, bindings:[{routedBinding, method}, ...(outerFrames ? [coordinator] : [])]
   });
-  if (composeFrames) {
+  if (outerFrames) {
     // Observe the exact pair, not a guessed order or two matching child frames.
     // Only the desktop supervisor gets PID join keys. The npm callers
     // independently require two pinned executable-descriptor launches.
     assert.equal(new Set(selected.map(row => row.correlation)).size,2);
-    const index = selected.findIndex(row => row.routedBinding === 'relai_compose:default');
+    const index = selected.findIndex(row => row.routedBinding === coordinator);
     assert.notEqual(index,-1);
+    if (batchFrames) assert.equal(index,1,'Displays must finish before its Batch coordinator.');
     const [outer] = selected.splice(index,1);
     if (correlations) {
-      assert(!correlations.has(outer.correlation),'Compose reused an earlier private correlation');
+      assert(!correlations.has(outer.correlation),'Coordinator reused an earlier private correlation');
       correlations.add(outer.correlation);
     }
-    composeFrames.push(outer);
+    outerFrames.push(outer);
   }
   assert.equal(selected.length, 1, `${label} must match exactly one canonical ${routedBinding} dispatch`);
   if (correlations) {

@@ -2496,28 +2496,35 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             verify(self.stage)
 
     def seed_computer_displays(self):
-        relative = "src/computer/displaysOwner.js"
-        data = (ROOT / relative).read_bytes()
-        file = self.stage / relative
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(data)
-        self.receipt["files"].append({"path": relative, "bytes": len(data),
-            "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        paths = {}
+        for relative in ("src/computer/displaysOwner.js", "src/computer/batchOwner.js"):
+            data = (ROOT / relative).read_bytes()
+            file = self.stage / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+            self.receipt["files"].append({"path": relative, "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+            paths[relative] = (file, data)
         self.write_runtime()
-        return relative, file, data
+        return paths
 
-    def test_computer_displays_replaces_only_the_public_registration(self):
-        relative, file, data = self.seed_computer_displays()
+    def test_computer_displays_and_batch_replace_only_the_public_registrations(self):
+        paths = self.seed_computer_displays()
         modules = PACKAGE["computer_displays_release_modules"]()
-        self.assertEqual(set(modules), {relative})
+        self.assertEqual(set(modules), set(paths))
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_computer_displays_payload"]
         verify(self.stage)
-        self.assertEqual(file.read_bytes(), b"export { computerDisplays } from '../mcp/installedComputerDisplays.js';\n")
-        self.assertNotIn(b"adapter.listDisplays", file.read_bytes())
-        file.write_bytes(data)
-        with self.assertRaises(SystemExit):
-            verify(self.stage)
+        for action in ("Displays", "Batch"):
+            file, data = paths[f"src/computer/{action.lower()}Owner.js"]
+            selected = f"export {{ computer{action} }} from '../mcp/installedComputer{action}.js';\n".encode()
+            self.assertEqual(file.read_bytes(), selected)
+            self.assertNotIn(b"adapter.listDisplays", file.read_bytes())
+            self.assertNotIn(b"batch does not support nested", file.read_bytes())
+            file.write_bytes(data)
+            with self.assertRaises(SystemExit):
+                verify(self.stage)
+            file.write_bytes(selected)
 
     def test_pipeline_keeps_verifier_after_explicit_declaration(self):
         self.seed_history()
@@ -2644,7 +2651,9 @@ class DebReadDispatch(unittest.TestCase):
     def setUp(self):
         # Keep the original Read-only controls independent of the additional
         # selected routes; exercise their exact merged sequence below.
-        self.download_actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.batch_actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.download_actions = dict(self.batch_actions)
+        self.assertEqual(self.download_actions.pop(780), "relai_computer:batch")
         self.start_actions = dict(self.download_actions)
         self.assertEqual(self.start_actions.pop(770), "relai_browser:download")
         self.assertTrue({709, 778, 779}.isdisjoint(self.download_actions))
@@ -3800,7 +3809,9 @@ class DebReadDispatch(unittest.TestCase):
             ):
                 with self.assertRaises(RuntimeError):
                     verify(bad_rows, bad_frames, withheld=True, pending_start=pending)
-        self.assert_grouped_displays_receipt(proof, verify, expected, pending)
+        # The embedded historical schedules predate the Batch coordinator.
+        with mock.patch.dict(verify.__globals__, COORDINATED_PROBES={14: "relai_compose:default", 52: "relai_compose:default"}):
+            self.assert_grouped_displays_receipt(proof, verify, expected, pending)
         for bad in (row + row, row.replace(b"tools/call", b"resources/read")):
             with self.assertRaisesRegex(RuntimeError, "dispatch frame was invalid"):
                 SMOKE["private_read_dispatches"](bad + self.end)
@@ -4340,6 +4351,54 @@ class DebReadDispatch(unittest.TestCase):
                 SMOKE["private_read_dispatches"](bad + self.end)
 
         self.assert_download_batch_wire_boundary(proof, pending)
+        self.assert_batch_receipt(proof, verify, expected, pending)
+
+    def assert_batch_receipt(self, receipt, verify, observations, pending):
+        index = next(i for i, row in enumerate(observations) if row[0] == 660)
+        frame_index = next(i for i, row in enumerate(receipt["read_frames"]) if row[3] == "relai_computer:displays")
+        # Distinct actual child set per request, not a promotion based only
+        # on the old inner Display receipt or a global count of processes.
+        self.assertEqual(SMOKE["COORDINATED_PROBES"][661], "relai_computer:batch")
+        self.assertEqual(SMOKE["SUPERVISOR_V12_ROUTES"][7], ("tools/call", "relai_computer:batch"))
+        lines = [f"RELAI_DEB_COMPUTER_BATCH_DISPATCH={2147483647-n} tools/call 00000000-0000-4000-8000-{n:012d}\n".encode()
+                 for n in (779, 780)]
+        extra = SMOKE["private_read_dispatches"](b"".join(lines) + self.end)
+        with self.assertRaises(RuntimeError):
+            SMOKE["private_read_dispatches"](b"".join([*lines, lines[0]]) + self.end)
+        joined = list(observations)
+        joined[index + 1] = (661, "tools/call", (extra[0][0], observations[index + 1][2]))
+        joined.insert(index + 2, (780, "tools/call", extra[1][0]))
+        self.assertEqual([n for n, _, _ in joined[index-1:index+4]], [530, 660, 661, 780, 536])
+        frames = list(receipt["read_frames"])
+        frames[frame_index+2:frame_index+2] = extra
+        proof = {**receipt, "read_frames": frames}
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        line = encode(proof)
+        self.assertEqual(len(frames), 186 if pending else 185)
+        self.assertLessEqual(len(line.encode("ascii")), 4096)
+        self.assertEqual(read(io.StringIO(line)), proof)
+        exact = {**proof, "rust_bootstraps": proof["rust_bootstraps"] * 10 ** (4096 - len(line))}
+        boundary = encode(exact)
+        self.assertEqual(len(boundary.encode("ascii")), 4096)
+        self.assertEqual(read(io.StringIO(boundary)), exact)
+        with self.assertRaises(RuntimeError):
+            read(io.StringIO(boundary.rstrip("\n") + "x\n"))
+        with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=self.batch_actions,
+                             COORDINATED_PROBES=SMOKE["COORDINATED_PROBES"]):
+            self.assertEqual(verify(joined, frames, withheld=True, pending_start=pending), [13, 27, 14, 15, 16, 23, 32])
+            with self.assertRaises(RuntimeError):
+                verify(observations, receipt["read_frames"], withheld=True, pending_start=pending)
+            for column, bad in enumerate((frames[frame_index+1][0], "resources/read",
+                                          frames[frame_index+1][2], "relai_computer:displays")):
+                wrong = copy.deepcopy(frames)
+                wrong[frame_index+2][column] = bad
+                with self.assertRaises(RuntimeError):
+                    verify(joined, wrong, withheld=True, pending_start=pending)
+            for j in (frame_index+1, frame_index+2):
+                wrong = frames.copy()
+                wrong[j], wrong[j+1] = wrong[j+1], wrong[j]
+                with self.assertRaises(RuntimeError):
+                    verify(joined, wrong, withheld=True, pending_start=pending)
 
     def assert_download_batch_wire_boundary(self, download_proof, pending):
         # This reproduces the measured next integration limit without making
@@ -4576,8 +4635,9 @@ class DebReadDispatch(unittest.TestCase):
         names = ("snapshot", "screenshot", "resume", "open_tab", "interact", "upload", "download")
         routes = (*SMOKE["SUPERVISOR_ROUTES"], ("tools/call", "relai_browser:tabs"),
                   *SMOKE["SUPERVISOR_V10_ROUTES"], *SMOKE["SUPERVISOR_V11_ROUTES"],
-                  *(("tools/call", "relai_browser:" + name) for name in names))
-        self.assertEqual(len(set(routes)), 80)
+                  *(("tools/call", "relai_browser:" + name) for name in names),
+                  ("tools/call", "relai_computer:batch"))
+        self.assertEqual(len(set(routes)), 81)
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
 
         def rows(pids):
@@ -4726,7 +4786,7 @@ class DebReadDispatch(unittest.TestCase):
         decoded = codec({"read_frames": valid}, decoding=True)["read_frames"]
         self.assertEqual([row[0] for row in decoded], [1, 4])
         self.assertEqual([row[3] for row in decoded], ["relai_browser:snapshot"] * 2)
-        for bad in (wire(pid=0), wire(stride=1), wire(ordinal=80), wire(ordinal=72),
+        for bad in (wire(pid=0), wire(stride=1), wire(ordinal=81), wire(ordinal=72),
                     wire(pid=2147483647, stride=1, residual="0000000", count=2),
                     wire(stride=1, residual="0000010", count=2),
                     wire(stride=0, residual="0000000", count=2),
@@ -6423,6 +6483,7 @@ class WithheldObserverTests(unittest.TestCase):
         check = SMOKE["require_withheld_reply"]
         for kind, probe, code in (
             ("computer-displays", 664, "NATIVE_ACTION_UNAVAILABLE"),
+            ("computer-batch", 665, "NATIVE_ACTION_UNAVAILABLE"),
             ("computer-displays-unapproved", 663, "COMPUTER_APP_APPROVAL_REQUIRED"),
         ):
             body = {"ok": False, "errorCode": code, "error": SMOKE["NATIVE_UNAVAILABLE"]}

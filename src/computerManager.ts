@@ -37,6 +37,7 @@ import {
 import { appCaptureUnavailable, appInputTargetUnverified, validateAppImage, validateAppPixelProvenance } from './computer/appCapture.ts';
 import { isResolvedAppApproved, type ResolvedAppTarget } from './computer/appTarget.ts';
 import { computerApp, computerStatus, computerStop, renderComputerStatus } from './computer/statusOwner.js';
+import { computerBatch } from './computer/batchOwner.js';
 import { computerDisplays } from './computer/displaysOwner.js';
 import { principalFingerprint } from './mcp/principal.ts';
 
@@ -337,7 +338,7 @@ async function runComputerAction(
   active.calls++;
   const control = { signal: context.signal ? AbortSignal.any([context.signal, active.stop.signal]) : active.stop.signal, nativeSignal: context.signal };
   try {
-    return await dispatchComputerOperation(adapter, semanticAdapter, workspace, config, action, args, sessionId, control,
+    return await dispatchComputerOperation(adapter, semanticAdapter, workspace, config, action, args, sessionId, control, context,
       (displayArgs, signal, recheckBatch) => computerDisplays(workspace,config,{...displayArgs,action:'displays'},
         {...context,signal},adapter,recheckBatch));
   } finally {
@@ -348,7 +349,7 @@ async function runComputerAction(
 async function dispatchComputerOperation(
   adapter: ComputerAdapter, semanticAdapter: ComputerSemanticAdapter, workspace: ComputerWorkspace,
   config: ComputerControlConfig | null | undefined, action: ComputerAction, args: ComputerArgs,
-  sessionId: string, control: ComputerRunControl, displays: OwnedDisplays
+  sessionId: string, control: ComputerRunControl, context: ComputerContext, displays: OwnedDisplays
 ): Promise<ComputerControlResultDto> {
   if (action === 'observe') {
     return executeObserve(adapter, semanticAdapter, workspace, config, args, sessionId, control);
@@ -381,7 +382,7 @@ async function dispatchComputerOperation(
   if (action === 'batch') {
     const steps = normalizeBatchSteps(args.actions);
     return queueInput(
-      () => executeBatchAction(adapter, semanticAdapter, workspace, config, steps, args, sessionId, control, displays),
+      () => executeBatchAction(adapter, semanticAdapter, workspace, config, steps, args, sessionId, control, context, displays),
       control.signal, sessionId
     );
   }
@@ -617,95 +618,64 @@ async function executeBatchAction(
   parentArgs: ComputerArgs,
   sessionId: string,
   control: ComputerRunControl,
+  context: ComputerContext,
   displays: OwnedDisplays
 ): Promise<ComputerControlResultDto> {
   const { signal } = control;
   const parentApp = requiredComputerApp((parentArgs as Record<string, unknown>).app);
   const parentTarget = await authorizeResolvedApp(semanticAdapter, parentApp, config, parentArgs, sessionId, 'batch', control);
   signal.throwIfAborted();
-  acquireComputerLock(sessionId, parentApp);
-  const results: ComputerControlResultDto[] = [];
-  let failed = false;
-  let mutationUnknown = false;
-  for (const step of steps) {
-    if (failed) {
-      results.push({ ...baseResult(workspace, String(step.action || 'unknown'), { executed: false, skipped: true }), ok: false });
-      continue;
-    }
+  // The queue and the session hold only the approved parent and the
+  // existing single-action capabilities. The selected coordinator owns
+  // order, inheritance, membership, stop-on-failure and public Batch shape.
+  const recheckReceipt = () => {
+    assertComputerControlEnabled(config);
+    assertComputerAppApproved(parentApp,config,sessionId);
+    assertComputerTierAllowed(parentApp,'batch');
+    if (currentComputerLock()?.holder !== sessionId) throw new Error('Computer batch no longer owns its session lock.');
+  };
+  const recheck = () => {
     signal.throwIfAborted();
-    try {
-      const stepArgs = {
-        ...step,
-        ...(parentApp && !step.app ? { app: parentApp } : {}),
-        ...(parentArgs.windowTitle && !step.windowTitle ? { windowTitle: parentArgs.windowTitle } : {}),
-        ...(parentArgs.windowId && !step.windowId ? { windowId: parentArgs.windowId } : {}),
-        ...(parentArgs.observationId && !step.observationId ? { observationId: parentArgs.observationId } : {}),
-        ...(parentArgs.profile && !step.profile ? { profile: parentArgs.profile } : {}),
-        ...(parentArgs.semanticObservationId && !step.semanticObservationId ? { semanticObservationId: parentArgs.semanticObservationId } : {}),
-        ...(parentArgs.perception && !step.perception ? { perception: parentArgs.perception } : {})
-      } as ComputerArgs;
-      const stepAction = normalizeAction(stepArgs.action);
-      if (stepAction === 'batch' || stepAction === 'stop' || stepAction === 'status' || stepAction === 'approve_app' || stepAction === 'revoke_app') {
-        throw new Error(`batch does not support nested '${stepAction}' actions.`);
-      }
+    recheckReceipt();
+  };
+  const touch = () => touchComputerLock(sessionId, signal);
+  return computerBatch(workspace, config, parentArgs, context, {
+    app: parentApp, tier: resolvedAppTier(parentApp, parentTarget), steps,
+    signal, begin: () => acquireComputerLock(sessionId, parentApp), touch, recheck, recheckReceipt,
+    normalize: normalizeAction,
+    async run(stepAction: ComputerAction, stepArgs: ComputerArgs) {
+      // A child cannot substitute a different raw request or recursively
+      // acquire the input queue. Each selected step uses its normal owner.
+      if (stepAction !== normalizeAction(stepArgs.action)) throw new Error('Computer batch step changed.');
+      let result;
       if (stepAction === 'observe') {
-        results.push(await executeObserve(adapter, semanticAdapter, workspace, config, stepArgs, sessionId, control));
-        touchComputerLock(sessionId, signal);
-        continue;
-      }
-      if (stepAction === 'screenshot' || stepAction === 'displays' || stepAction === 'wait_for_change' || stepAction === 'wait_for_stable') {
+        result = await executeObserve(adapter, semanticAdapter, workspace, config, stepArgs, sessionId, control);
+      } else if (stepAction === 'screenshot' || stepAction === 'displays' || stepAction === 'wait_for_change' || stepAction === 'wait_for_stable') {
         const displayId = optionalDisplayId(stepArgs.displayId);
         if (stepAction === 'displays') {
-          results.push(await displays(stepArgs,signal,() => {
-            signal.throwIfAborted();
-            assertComputerControlEnabled(config);
-            assertComputerAppApproved(parentApp,config,sessionId);
-            assertComputerTierAllowed(parentApp,'batch');
-            if (currentComputerLock()?.holder !== sessionId) throw new Error('Computer batch no longer owns its session lock.');
-          }));
+          result = await displays(stepArgs,signal,recheck);
         } else if (stepAction === 'wait_for_change') {
-          results.push(await executeWaitForChange(adapter, semanticAdapter, workspace, config, stepArgs, sessionId, control));
+          result = await executeWaitForChange(adapter, semanticAdapter, workspace, config, stepArgs, sessionId, control);
         } else if (stepAction === 'wait_for_stable') {
-          results.push(await executeWaitForStable(adapter, semanticAdapter, workspace, config, stepArgs, sessionId, control));
+          result = await executeWaitForStable(adapter, semanticAdapter, workspace, config, stepArgs, sessionId, control);
         } else {
-          const stepApp = requiredComputerApp((stepArgs as Record<string, unknown>).app);
+          const stepApp = requiredComputerApp(stepArgs.app);
           const stepTarget = await authorizeResolvedApp(semanticAdapter, stepApp, config, stepArgs, sessionId, stepAction, control);
           const observation = await captureComputerObservation(adapter, sessionId, stepApp, displayId, stepArgs, stepTarget, control);
-          results.push(baseResult(workspace, stepAction, {
+          result = baseResult(workspace, stepAction, {
             ...(displayId ? { displayId } : {}),
             app: stepApp,
             tier: resolvedAppTier(stepApp, stepTarget),
             ...observation,
             engine: String(observation.captureEngine || adapter.engine || '@midscene/computer')
-          }));
+          });
         }
-        touchComputerLock(sessionId, signal);
-        continue;
+      } else {
+        return executeInputAction(adapter, semanticAdapter, workspace, config, stepAction, stepArgs, sessionId, control);
       }
-      results.push(await executeInputAction(adapter, semanticAdapter, workspace, config, stepAction, stepArgs, sessionId, control));
-    } catch (error) {
-      failed = true;
-      const nativeFailure = error as { outcomeUnknown?: boolean; terminationConfirmed?: boolean } | null;
-      mutationUnknown = nativeFailure?.outcomeUnknown === true;
-      results.push({
-        ...baseResult(workspace, String((step as Record<string, unknown>).action || 'unknown'), {
-          ...(mutationUnknown ? { mutationUnknown: true,
-            ...(typeof nativeFailure?.terminationConfirmed === 'boolean' ? { terminationConfirmed: nativeFailure.terminationConfirmed } : {}) } : { executed: false }),
-          error: error instanceof Error ? error.message : String(error || 'batch step failed')
-        }),
-        ok: false
-      });
+      touch();
+      return result;
     }
-  }
-  touchComputerLock(sessionId, signal);
-  return baseResult(workspace, 'batch', {
-    ...(mutationUnknown ? { ok: false, mutationUnknown: true,
-      error: 'Native input may already have taken effect. Inspect the app before retrying. Any remaining batch steps were skipped.' } : { executed: !failed }),
-    count: results.length,
-    failed,
-    results,
-    app: parentApp,
-    tier: resolvedAppTier(parentApp, parentTarget)
   });
 }
 

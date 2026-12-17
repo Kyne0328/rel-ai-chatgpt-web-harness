@@ -252,7 +252,7 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         profile.prepare_installed_compose(arguments, fingerprint, aliases),
                     InstalledRequest::Call {
                         tool: InstalledTool::Computer, arguments, ..
-                    } if matches!(arguments.get("action").and_then(serde_json::Value::as_str), Some("status" | "displays" | "stop" | "approve_app" | "revoke_app")) =>
+                    } if matches!(arguments.get("action").and_then(serde_json::Value::as_str), Some("status" | "batch" | "displays" | "stop" | "approve_app" | "revoke_app")) =>
                         profile.prepare_installed_computer_status(arguments, fingerprint, aliases),
                     InstalledRequest::Call {
                         tool: InstalledTool::Inspect, arguments, ..

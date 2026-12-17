@@ -1,6 +1,6 @@
 //! Only the authenticated service can observe its adapter, approval set and
 //! session lock. No device handles, commands or user arguments cross this
-//! turn. Rust owns status, Stop and the exact single-session app decision.
+//! turn. Rust owns status, Stop, Displays, Batch and the app decision.
 use super::{
     ActionResult, InstalledAction, InstalledPreparedAction, InstalledPreparedScope, VERSION,
     WorkPhase,
@@ -39,7 +39,7 @@ impl LiveReadProfile {
             serde_json::from_value(Value::Object(args)).map_err(|_| "INVALID_TOOL_ARGUMENTS")?;
         if !(scope.action == "status"
             || scope.enabled
-                && matches!(scope.action.as_str(), "displays" | "stop" | "approve_app" | "revoke_app"))
+                && matches!(scope.action.as_str(), "batch" | "displays" | "stop" | "approve_app" | "revoke_app"))
             || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
             || scope.work.is_some() != scope.clear_revision.is_some()
         {
@@ -74,6 +74,7 @@ impl LiveReadProfile {
                         "approve_app" => channel.computer_app(&scope.workspace, true),
                         "revoke_app" => channel.computer_app(&scope.workspace, false),
                         "status" => channel.computer_status(&scope.workspace, scope.enabled),
+                        "batch" => channel.computer_batch(&scope.workspace),
                         "displays" => channel.computer_displays(&scope.workspace),
                         _ => Err(DENIED),
                     }

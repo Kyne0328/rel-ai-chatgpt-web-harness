@@ -259,6 +259,10 @@ pub trait EffectChannel {
         Err("NATIVE_COMPUTER_STATUS_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn computer_batch(&mut self, _alias: &str) -> ActionResult {
+        Err("NATIVE_COMPUTER_BATCH_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn computer_displays(&mut self, _alias: &str) -> ActionResult {
         Err("NATIVE_COMPUTER_DISPLAYS_UNAVAILABLE")
     }
@@ -433,6 +437,8 @@ struct HostChannel<'a, R, W> {
     compose: bool,
     #[cfg(target_os = "linux")]
     computer_status: bool,
+    #[cfg(target_os = "linux")]
+    computer_batch: bool,
     #[cfg(target_os = "linux")]
     computer_displays: bool,
     #[cfg(target_os = "linux")]
@@ -920,6 +926,13 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("NATIVE_COMPUTER_STATUS_UNAVAILABLE");
         }
         computer_status::run(self.input, self.output, self.request_id, alias, enabled)
+    }
+    #[cfg(target_os = "linux")]
+    fn computer_batch(&mut self, alias: &str) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.computer_batch) {
+            return Err("NATIVE_COMPUTER_BATCH_UNAVAILABLE");
+        }
+        computer_batch::run(self.input, self.output, self.request_id, alias)
     }
     #[cfg(target_os = "linux")]
     fn computer_displays(&mut self, alias: &str) -> ActionResult {
@@ -1592,6 +1605,10 @@ fn observed_read(
             ("tools/call", "relai_computer:status"),
         InstalledRequest::Call {
             tool: InstalledTool::Computer, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("batch") =>
+            ("tools/call", "relai_computer:batch"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Computer, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("displays") =>
             ("tools/call", "relai_computer:displays"),
         InstalledRequest::Call {
@@ -1796,6 +1813,8 @@ mod browser_snapshot;
 mod ui_stop;
 #[cfg(target_os = "linux")]
 mod compose;
+#[cfg(target_os = "linux")]
+mod computer_batch;
 #[cfg(target_os = "linux")]
 mod computer_status;
 #[cfg(target_os = "linux")]
@@ -2013,6 +2032,10 @@ fn serve_frame(
         tool: InstalledTool::Computer, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("status"));
     #[cfg(target_os = "linux")]
+    let computer_batch = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Computer, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("batch"));
+    #[cfg(target_os = "linux")]
     let computer_displays = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Computer, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("displays"));
@@ -2210,6 +2233,8 @@ fn serve_frame(
         compose,
         #[cfg(target_os = "linux")]
         computer_status,
+        #[cfg(target_os = "linux")]
+        computer_batch,
         #[cfg(target_os = "linux")]
         computer_displays,
         #[cfg(target_os = "linux")]

@@ -87,7 +87,10 @@ export async function checkInstalledComputerDisplays({workspace,wrongWorkspace,c
     assert.deepEqual(launches.slice(launch),[true]);
   };
   await approveApp();
-  const dispatches = [];
+  before = marks();
+  reject(await call({...batch,workspace:wrongWorkspace}));
+  assert.deepEqual(marks(),before,'A mismatched Work reached the Batch coordinator.');
+  const dispatches = [], batchFrames = [];
   for (const args of [direct,batch]) {
     const [launch,frame] = marks();
     const body = clean(await call(args));
@@ -97,11 +100,25 @@ export async function checkInstalledComputerDisplays({workspace,wrongWorkspace,c
       check(body.results[0]);
     }
     dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,frame,{transport,
+      ...(args === batch && {batchFrames}),
       routedBinding:'relai_computer:displays',label:'public ' + args.action + ' display disclosure',correlations:stage2Correlations}));
-    assert.deepEqual(launches.slice(launch),[true,false],
-      'Each Displays request must launch one pinned Rust owner and one nonowner metadata subprocess.');
+    assert.deepEqual(launches.slice(launch),args === batch ? [true,true,false] : [true,false],
+      'Direct and nested Displays must each launch only their own pinned owners and one metadata process.');
   }
 
+  // This is a successful public coordinator result with a failed step.
+  // The prohibited control never runs; the later display must stay skipped.
+  const [launch,frame] = marks();
+  const stopped = clean(await call({...batch,actions:[{action:'stop'},{action:'displays'}]}));
+  assert.deepEqual([stopped.action,stopped.executed,stopped.failed,stopped.count],['batch',false,true,2]);
+  const [denied,skipped] = stopped.results;
+  assert.deepEqual([denied.ok,denied.action,denied.executed,denied.error],
+    [false,'stop',false,"batch does not support nested 'stop' actions."]);
+  assert.deepEqual([skipped.ok,skipped.action,skipped.executed,skipped.skipped],[false,'displays',false,true]);
+  assert(!Object.hasOwn(skipped,'displays') && !Object.hasOwn(denied,'released'));
+  batchFrames.push(...await waitForInstalledStage2Dispatch(stage2Frames,frame,{transport,
+    routedBinding:'relai_computer:batch',label:'Batch skipped remaining actions',correlations:stage2Correlations}));
+  assert.deepEqual(launches.slice(launch),[true],'Batch attempted a blocked control or a skipped child.');
   before = marks();
   const pin = fs.lstatSync(canonical,{bigint:true});
   const withheld = canonical + '.computer-displays-withheld';
@@ -109,13 +126,9 @@ export async function checkInstalledComputerDisplays({workspace,wrongWorkspace,c
   fs.renameSync(canonical,withheld);
   try {
     reject(await call(direct),'NATIVE_ACTION_UNAVAILABLE');
-    const deniedBatch = clean(await call(batch));
-    assert.deepEqual([deniedBatch.executed,deniedBatch.failed,deniedBatch.count],[false,true,1]);
-    const nested = deniedBatch.results[0];
-    assert.equal(nested?.ok,false);
-    assert.equal(nested.executed,false);
-    assert.equal(nested.action,'displays');
-    assert(!Object.hasOwn(nested,'displays'));
+    const deniedBatch = await call(batch);
+    reject(deniedBatch,'NATIVE_ACTION_UNAVAILABLE');
+    assert(!Object.hasOwn(deniedBatch.structuredContent,'results'));
     assert.deepEqual(marks(),before,'Withheld Rust owner must not fall back to Xrandr or disclose metadata.');
   } finally { fs.renameSync(withheld,canonical); }
   const restored = fs.lstatSync(canonical,{bigint:true});
@@ -123,6 +136,6 @@ export async function checkInstalledComputerDisplays({workspace,wrongWorkspace,c
   // The original startup pin is intentionally stale after the mask. The
   // surrounding fixture drains this peer and removes its private profile;
   // no app approval is shared with another peer or the user's profile.
-  return {dispatches,direct:true,batch:true,unapprovedAppDenied:true,wrongWorkScopeDenied:true,canonicalWithheld:true,
+  return {dispatches,batchFrames,stopOnError:true,direct:true,batch:true,unapprovedAppDenied:true,wrongWorkScopeDenied:true,canonicalWithheld:true,
     localDisplayOnly:true};
 }

@@ -53,6 +53,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'Computer status must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedComputerDisplaysOwnership?.selected === true,
       'Computer Displays must be native in the Linux x64 archive');
+    if (installedReadOwner === 'rust') requireFact(packed.installedComputerBatchOwnership?.selected === true,
+      'Computer Batch must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedUiStopOwnership?.selected === true,
       'UI Stop must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserTabsOwnership?.selected === true,
@@ -203,6 +205,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       installedExecOwnership: packed.installedExecOwnership,
       ...(packed.installedComputerStatusOwnership ? {installedComputerStatusOwnership:packed.installedComputerStatusOwnership} : {}),
       ...(packed.installedComputerDisplaysOwnership ? {installedComputerDisplaysOwnership:packed.installedComputerDisplaysOwnership} : {}),
+      ...(packed.installedComputerBatchOwnership ? {installedComputerBatchOwnership:packed.installedComputerBatchOwnership} : {}),
       ...(packed.installedUiStopOwnership ? {installedUiStopOwnership:packed.installedUiStopOwnership} : {}),
       ...(packed.installedBrowserStartOwnership ? {installedBrowserStartOwnership:packed.installedBrowserStartOwnership} : {}),
       ...(packed.installedBrowserDownloadOwnership ? {installedBrowserDownloadOwnership:packed.installedBrowserDownloadOwnership} : {}),

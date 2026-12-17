@@ -605,6 +605,13 @@ function stagePackagedComputerDisplaysOwnership(options) {
   return stagePackagedRegistration(options,COMPUTER_DISPLAYS,SELECTED_COMPUTER_DISPLAYS,'Computer Displays');
 }
 
+const COMPUTER_BATCH = 'src/computer/batchOwner.js';
+const SELECTED_COMPUTER_BATCH = "export { computerBatch } from '../mcp/installedComputerBatch.js';\n";
+
+function stagePackagedComputerBatchOwnership(options) {
+  return stagePackagedRegistration(options,COMPUTER_BATCH,SELECTED_COMPUTER_BATCH,'Computer Batch');
+}
+
 const DRAFT_PR = 'src/repo/publicDraftPr.js';
 const SELECTED_DRAFT_PR = "export { draftPr } from '../mcp/installedDraftPr.js';\n";
 
@@ -1209,6 +1216,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     receipts.installedEditOwnership = stagePackagedEditOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedComputerStatusOwnership = stagePackagedComputerStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedComputerDisplaysOwnership = stagePackagedComputerDisplaysOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+    receipts.installedComputerBatchOwnership = stagePackagedComputerBatchOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedUiStopOwnership = stagePackagedUiStopOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserStartOwnership = stagePackagedBrowserStartOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserDownloadOwnership = stagePackagedBrowserDownloadOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
@@ -1282,6 +1290,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_COMPUTER_DISPLAYS);
     required.set('package/' + COMPUTER_DISPLAYS,{mode:0,sha256:sha256(bytes),
       size:bytes.length,cap:256,label:'selected Computer Displays'});
+  }
+  if (expected?.installedComputerBatchOwnership) {
+    const declaration = expected.installedComputerBatchOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === COMPUTER_BATCH && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Computer Batch ownership receipt');
+    const bytes = Buffer.from(SELECTED_COMPUTER_BATCH);
+    required.set('package/' + COMPUTER_BATCH,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Computer Batch'});
   }
   if (expected?.installedComputerStatusOwnership) {
     const declaration = expected.installedComputerStatusOwnership;
@@ -1997,6 +2014,7 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedEditOwnership,
   stagePackagedComputerStatusOwnership,
   stagePackagedComputerDisplaysOwnership,
+  stagePackagedComputerBatchOwnership,
   stagePackagedUiStopOwnership,
   stagePackagedBrowserStartOwnership,
   stagePackagedBrowserDownloadOwnership,

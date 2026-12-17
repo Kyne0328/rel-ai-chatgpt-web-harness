@@ -854,14 +854,17 @@ def verify_released_browser_close_tab_payload(resources):
 
 
 def computer_displays_release_modules():
-    return {"src/computer/displaysOwner.js": b"export { computerDisplays } from '../mcp/installedComputerDisplays.js';\n"}
+    return {
+        "src/computer/displaysOwner.js": b"export { computerDisplays } from '../mcp/installedComputerDisplays.js';\n",
+        "src/computer/batchOwner.js": b"export { computerBatch } from '../mcp/installedComputerBatch.js';\n",
+    }
 
 
 def verify_released_computer_displays_payload(resources):
     for relative, data in computer_displays_release_modules().items():
         target = resources / relative
         require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
-                "The installed Computer Displays owner must be the canonical action.")
+                "The installed Computer Displays or Batch owner must be the canonical action.")
 
 
 def computer_status_release_modules():

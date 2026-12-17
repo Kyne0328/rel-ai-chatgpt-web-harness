@@ -293,7 +293,7 @@ BROWSER_RESUME_DENIALS = {
 
 
 def require_withheld_reply(reply, kind, *, probe_id=None, expected_work_id=None):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "push", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-displays", "computer-displays-unapproved", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "browser-tabs", "browser-tabs-task", "browser-download", "browser-download-task", "browser-stop", "browser-stop-task", "browser-snapshot", "browser-snapshot-task", "browser-open-tab", "browser-open-tab-task", "browser-handoff", "browser-handoff-task", "browser-handoff-user", "browser-resume", "browser-resume-task", "browser-resume-handoff", "browser-start", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "ui-network", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "push", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-displays", "computer-batch", "computer-displays-unapproved", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "browser-tabs", "browser-tabs-task", "browser-download", "browser-download-task", "browser-stop", "browser-stop-task", "browser-snapshot", "browser-snapshot-task", "browser-open-tab", "browser-open-tab-task", "browser-handoff", "browser-handoff-task", "browser-handoff-user", "browser-resume", "browser-resume-task", "browser-resume-handoff", "browser-start", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "ui-network", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     # Only the hard-coded harness probe ID, allowlisted refusal kind, and
     # fixed shape label reach CI. Do not include values or keys from the reply.
     probe = probe_id if type(probe_id) is int and 1 <= probe_id <= 9999 else "unknown"
@@ -477,7 +477,7 @@ def require_withheld_reply(reply, kind, *, probe_id=None, expected_work_id=None)
                                                **({"taskId": expected_work_id} if expected_work_id else {})}},
                 envelope_failure("Withheld Computer action returned a session effect or private metadata.",
                                  "computer-scope-mismatch"))
-    if kind in ("computer-displays", "computer-displays-unapproved"):
+    if kind in ("computer-displays", "computer-batch", "computer-displays-unapproved"):
         require(not any(key in value for key in ("displays", "results", "image", "count", "engine")),
                 "A refused display disclosure returned metadata.")
         expected = "COMPUTER_APP_APPROVAL_REQUIRED" if kind == "computer-displays-unapproved" else "NATIVE_ACTION_UNAVAILABLE"
@@ -784,6 +784,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_BROWSER_START_DISPATCH=": ("relai_browser:start", 3),
     b"RELAI_DEB_BROWSER_DOWNLOAD_DISPATCH=": ("relai_browser:download", 1),
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
+    b"RELAI_DEB_COMPUTER_BATCH_DISPATCH=": ("relai_computer:batch", 2),
     b"RELAI_DEB_COMPUTER_DISPLAYS_DISPATCH=": ("relai_computer:displays", 2),
     b"RELAI_DEB_COMPUTER_STOP_DISPATCH=": ("relai_computer:stop", 1),
     b"RELAI_DEB_COMPUTER_APPROVE_APP_DISPATCH=": ("relai_computer:approve_app", 1),
@@ -825,6 +826,8 @@ TRACE_BINDINGS = {
 # Each of these two serialized public requests has one outer coordinator
 # and exactly one nested action. Neither PID nor dispatch order is inferred.
 COMPOSE_PROBES = (14, 52)
+# A nested child cannot satisfy its caller's dispatch, even for the same PID pin.
+COORDINATED_PROBES = {**dict.fromkeys(COMPOSE_PROBES, "relai_compose:default"), 661: "relai_computer:batch"}
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
 STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261, 271, 275, 291, 311, 371, 381, 391, 411, 421, 431)
@@ -972,6 +975,7 @@ ADDITIONAL_ACTION_PROBES = {
     710: "relai_browser:snapshot", 711: "relai_browser:snapshot",
     660: "relai_computer:displays",
     661: "relai_computer:displays",
+    780: "relai_computer:batch",
     536: "relai_computer:revoke_app",
     570: "relai_ui:snapshot",
     580: "relai_ui:reload",
@@ -1077,6 +1081,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (200, 201) and binding == "relai_computer:status")
                 or (number == 510 and binding == "relai_computer:stop")
                 or (number == 530 and binding == "relai_computer:approve_app")
+                or (number == 780 and binding == "relai_computer:batch")
                 or (number in (660, 661) and binding == "relai_computer:displays")
                 or (number == 536 and binding == "relai_computer:revoke_app")
                 or (number == 180 and binding == "relai_inspect:diagnostics")
@@ -1118,21 +1123,21 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     probe_order = {104: (74, -1), 114: (110, -2), 192: (190, -1), 194: (191, -1), 322: (320, -1),
                   241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
                   300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 521: (520, -11), 550: (520, -10), 620: (520, -9), 570: (520, -8), 580: (520, -7), 590: (520, -6), 600: (520, -5), 632: (520, -4), 633: (520, -3), 630: (520, -2), 631: (520, -1),
-                  700: (520, 0.25), 701: (520, 0.5), 703: (520, 0.5625), 644: (520, 0.625), 645: (520, 0.75), 640: (520, 1), 710: (520, 1, 1), 711: (520, 1, 2), 668: (520, 3), 654: (520, 3.25), 680: (520, 3.5), 720: (520, 4), 677: (520, 5), 770: (520, 5.5), 646: (520, 6), 660: (530, 1), 661: (530, 2)}
+                  700: (520, 0.25), 701: (520, 0.5), 703: (520, 0.5625), 644: (520, 0.625), 645: (520, 0.75), 640: (520, 1), 710: (520, 1, 1), 711: (520, 1, 2), 668: (520, 3), 654: (520, 3.25), 680: (520, 3.5), 720: (520, 4), 677: (520, 5), 770: (520, 5.5), 646: (520, 6), 660: (530, 1), 661: (530, 2), 780: (530, 3)}
     # The two live writes and their readback must precede the stopped tail.
     remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else probe_order.get(n, (n, 0)))
     scheduled = [n for n in first if n in probes or n in actions] + remaining
     require([row[0] for row in observations] == scheduled
-            and isinstance(frames, list) and len(frames) == len(scheduled) + sum(n in COMPOSE_PROBES for n in scheduled)
+            and isinstance(frames, list) and len(frames) == len(scheduled) + sum(n in COORDINATED_PROBES for n in scheduled)
             and all(isinstance(frame, list) and len(frame) == 4 for frame in frames),
             "The installed action proof is missing a required request or private dispatch.")
     pids, correlations = set(), set()
     cursor = 0
     for probe, method, observed in observations:
-        grouped = probe in COMPOSE_PROBES
+        grouped = probe in COORDINATED_PROBES
         expected = {actions.get(probe, "relai_read:default")}
         if grouped:
-            expected.add("relai_compose:default")
+            expected.add(COORDINATED_PROBES[probe])
         count = 2 if grouped else 1
         witnessed = observed if grouped else (observed,)
         joined = frames[cursor:cursor + count]
@@ -1142,6 +1147,9 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 and len(set(witnessed)) == count and set(witnessed) == {frame[0] for frame in joined}
                 and len(expected) == count and expected == {frame[3] for frame in joined},
                 f"Action probe {probe} did not have the expected pinned owner set.")
+        if grouped and probe == 661:
+            require([row[3] for row in joined] == ["relai_computer:displays", "relai_computer:batch"],
+                    "The nested Displays must finish before its Batch coordinator.")
         for child, emitted_method, correlation, _binding in joined:
             require(child not in pids and correlation not in correlations
                     and emitted_method == method == ("resources/read" if probe == 16 else "tools/call"),
@@ -1171,9 +1179,8 @@ def report_installed_read(proof, receipt, owner, archive, lifecycle):
         "lifecycle": lifecycle, "verifiedProbes": probes, "productionDispatch": dispatch,
     }, separators=(",", ":")), flush=True)
     for prefix, (binding, _) in TRACE_BINDINGS.items():
-        verified = sorted(key for key, _, _ in observations if ADDITIONAL_ACTION_PROBES.get(key) == binding)
-        if binding == "relai_compose:default":
-            verified = sorted(key for key, _, _ in observations if key in COMPOSE_PROBES)
+        verified = sorted(key for key, _, _ in observations
+                          if ADDITIONAL_ACTION_PROBES.get(key) == binding or COORDINATED_PROBES.get(key) == binding)
         if verified:
             marker = prefix.decode("ascii").replace("RELAI_DEB_", "RELAI_INSTALLED_DEB_")
             print(marker + json.dumps({
@@ -1242,7 +1249,7 @@ SUPERVISOR_V12_ROUTES = (
     ("tools/call", "relai_browser:snapshot"), ("tools/call", "relai_browser:screenshot"),
     ("tools/call", "relai_browser:resume"), ("tools/call", "relai_browser:open_tab"),
     ("tools/call", "relai_browser:interact"), ("tools/call", "relai_browser:upload"),
-    ("tools/call", "relai_browser:download"),
+    ("tools/call", "relai_browser:download"), ("tools/call", "relai_computer:batch"),
 )
 SUPERVISOR_V12_MAX_ROWS = SUPERVISOR_V11_MAX_ROWS + 12
 # Only dense V12 receipts need this strictly bounded private representation.
@@ -1414,7 +1421,7 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
         row_bits = SUPERVISOR_ROW_BITS + 1 - group_bits
         if delta_pids:
             route_table += SUPERVISOR_V12_ROUTES
-            require(len(set(route_table)) == len(route_table) == 80, "The installed action receipt was ambiguous.")
+            require(len(set(route_table)) == len(route_table) == 81, "The installed action receipt was ambiguous.")
             max_rows, row_bits = SUPERVISOR_V12_MAX_ROWS, 122 + route_bits
             if v13_wire:
                 min_rows, max_rows = SUPERVISOR_V13_MIN_ROWS, SUPERVISOR_V13_MAX_ROWS
@@ -3471,11 +3478,12 @@ def prove_selected_deb_computer_stop(call, tool, project, state, node_pid, owner
 def prove_selected_deb_computer_displays(call, tool, state, node_pid, owner, work, app, *, request_ids):
     """Called after the shipped DEB's existing private Xvfb/cookie setup.
 
-    Register only the two positives in the strict shared V10 schedule and
+    Join direct Displays, nested Displays with its Batch owner, and the
+    Batch-only stop-on-failure proof against separate exact child PIDs. All
     invoke between the existing same-Work approval and revocation (no
     additional Computer approval row and no authority from config data).
     """
-    positive_direct, positive_batch, bad_bearer, no_app, withheld_direct, withheld_batch = request_ids
+    positive_direct, positive_batch, bad_bearer, no_app, withheld_direct, withheld_batch, blocked_batch = request_ids
     require_disposable_ci()
     # The Tabs fixture stages this single Xvfb cookie at the disposable HOME
     # because the installed app supervisor inherits DISPLAY, not XAUTHORITY.
@@ -3519,15 +3527,20 @@ def prove_selected_deb_computer_displays(call, tool, state, node_pid, owner, wor
             and body.get("count") == 1 and isinstance(body.get("results"), list) and len(body["results"]) == 1,
             "Computer Batch did not retain its single approved Displays step.")
     validate(body["results"][0])
+    blocked = tool("relai_computer", {**batch["arguments"], "actions": [{"action": "stop"}, {"action": "displays"}]})
+    body = call(blocked_batch, "tools/call", blocked, canonical=True)["structuredContent"]
+    rows = body.get("results")
+    require(body.get("action") == "batch" and body.get("executed") is False and body.get("failed") is True
+            and body.get("count") == 2 and isinstance(rows, list) and len(rows) == 2
+            and rows[0].get("action") == "stop" and rows[0].get("ok") is False and rows[0].get("executed") is False
+            and rows[0].get("error") == "batch does not support nested 'stop' actions." and "released" not in rows[0]
+            and rows[1].get("action") == "displays" and rows[1].get("ok") is False and rows[1].get("executed") is False
+            and rows[1].get("skipped") is True and "displays" not in rows[1],
+            "Batch ran a prohibited control or disclosed a skipped display.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         with withheld_deb_owner(node_pid, owner):
             call(withheld_direct, "tools/call", direct, refusal="computer-displays")
-            denied = call(withheld_batch, "tools/call", batch)["structuredContent"]
-        require(denied.get("action") == "batch" and denied.get("executed") is False and denied.get("failed") is True
-                and denied.get("count") == 1 and isinstance(denied.get("results"), list) and len(denied["results"]) == 1
-                and denied["results"][0].get("ok") is False and denied["results"][0].get("executed") is False
-                and denied["results"][0].get("action") == "displays" and "displays" not in denied["results"][0],
-                "Withheld Computer Displays fell back within Batch.")
+            call(withheld_batch, "tools/call", batch, refusal="computer-batch")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_DISPLAYS_OWNER_LOSS=same-app direct-and-batch denied no-metadata", flush=True)
 
@@ -3552,7 +3565,7 @@ def prove_selected_deb_computer_approve(call, tool, project, state, node_pid, ow
                 "Installed approval did not return the one inert session member.")
         if displays_work:
             prove_selected_deb_computer_displays(call, tool, state, node_pid, owner, displays_work, normalized,
-                                                 request_ids=(660, 661, 662, 663, 664, 665))
+                                                 request_ids=(660, 661, 662, 663, 664, 665, 780))
         # Deny these exact inputs while the same session member is live.
         # Restoring custody allows the existing cleanup request, once.
         cleanup = tool("relai_computer", {"action": "revoke_app", "app": label, **work_scope})
@@ -4700,7 +4713,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 or request_id in BROWSER_SNAPSHOT_DENIALS or request_id in BROWSER_RESUME_DENIALS
                 or request_id in (497, 534, 535, 558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611,
                                   628, 629, 636, 637, 638, 639, 647, 648, 663, 664, 665, 688, 689, 709, 723, 726, 727, 778, 779)):
-            expected_owners = (2 if request_id in COMPOSE_PROBES else 1) if canonical else 0
+            expected_owners = (2 if request_id in COORDINATED_PROBES else 1) if canonical else 0
             # A denied call still admits no witness. The finite Exec / Stop
             # pair retains its stricter rule: only the exact already-pinned
             # producer may overlap, never an arbitrary pre-existing child.
@@ -4814,7 +4827,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                         "Only the unfinished Stop fixture may defer its producer receipt.")
                 finite_owner.update(observed)
             else:
-                owners = tuple(pid for pid, _ in observed) if request_id in COMPOSE_PROBES else key[0]
+                owners = tuple(pid for pid, _ in observed) if request_id in COORDINATED_PROBES else key[0]
                 observations.append((request_id, method, owners))
         return result
 

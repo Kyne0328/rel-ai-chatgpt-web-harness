@@ -851,8 +851,15 @@ try {
     }
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/computer/displaysOwner.js'),'utf8'),
       "export { computerDisplays } from '../mcp/installedComputerDisplays.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/computer/batchOwner.js'),'utf8'),
+      "export { computerBatch } from '../mcp/installedComputerBatch.js';\n");
     for (const role of ['stdio','authenticatedHttp']) {
       const owner = receipt.browserTabs[role], proof = owner.computerDisplays, start = headedBrowser.start[role];
+      assert.equal(proof.stopOnError,true);
+      assert.deepEqual(proof.batchFrames.map(row => row.routedBinding),Array(2).fill('relai_computer:batch'));
+      owner.computerBatch = {dispatches:proof.batchFrames,stopOnError:true,nestedDisplays:true,
+        canonicalWithheld:proof.canonicalWithheld,unapprovedAppDenied:proof.unapprovedAppDenied,
+        wrongWorkScopeDenied:proof.wrongWorkScopeDenied,serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha};
       assert.equal(start.dispatches.length,2);
       assert.equal(new Set(start.dispatches.map(frame => frame.correlation)).size,2);
       for (const frame of start.dispatches) {

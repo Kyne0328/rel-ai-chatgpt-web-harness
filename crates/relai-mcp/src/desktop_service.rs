@@ -550,6 +550,7 @@ const OBSERVED_BROWSER_CLOSE_TAB: &str = "RELAI_DEB_BROWSER_CLOSE_TAB_DISPATCH="
 const OBSERVED_BROWSER_NAVIGATE: &str = "RELAI_DEB_BROWSER_NAVIGATE_DISPATCH=";
 const OBSERVED_BROWSER_RESUME: &str = "RELAI_DEB_BROWSER_RESUME_DISPATCH=";
 const OBSERVED_COMPUTER_STATUS: &str = "RELAI_DEB_COMPUTER_STATUS_DISPATCH=";
+const OBSERVED_COMPUTER_BATCH: &str = "RELAI_DEB_COMPUTER_BATCH_DISPATCH=";
 const OBSERVED_COMPUTER_DISPLAYS: &str = "RELAI_DEB_COMPUTER_DISPLAYS_DISPATCH=";
 const OBSERVED_COMPUTER_STOP: &str = "RELAI_DEB_COMPUTER_STOP_DISPATCH=";
 const OBSERVED_COMPUTER_APPROVE: &str = "RELAI_DEB_COMPUTER_APPROVE_APP_DISPATCH=";
@@ -667,6 +668,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_browser:snapshot", "tools/call") => OBSERVED_BROWSER_SNAPSHOT,
         ("relai_browser:resume", "tools/call") => OBSERVED_BROWSER_RESUME,
         ("relai_computer:status", "tools/call") => OBSERVED_COMPUTER_STATUS,
+        ("relai_computer:batch", "tools/call") => OBSERVED_COMPUTER_BATCH,
         ("relai_computer:displays", "tools/call") => OBSERVED_COMPUTER_DISPLAYS,
         ("relai_computer:stop", "tools/call") => OBSERVED_COMPUTER_STOP,
         ("relai_computer:approve_app", "tools/call") => OBSERVED_COMPUTER_APPROVE,
@@ -1208,6 +1210,7 @@ mod tests {
             ("relai_browser:snapshot", OBSERVED_BROWSER_SNAPSHOT),
             ("relai_browser:resume", OBSERVED_BROWSER_RESUME),
             ("relai_computer:status", OBSERVED_COMPUTER_STATUS),
+            ("relai_computer:batch", OBSERVED_COMPUTER_BATCH),
             ("relai_computer:displays", OBSERVED_COMPUTER_DISPLAYS),
             ("relai_computer:stop", OBSERVED_COMPUTER_STOP),
             ("relai_computer:approve_app", OBSERVED_COMPUTER_APPROVE),

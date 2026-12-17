@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkBegin, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStartOwnership, stagePackagedBrowserDownloadOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedBrowserOpenTabOwnership, stagePackagedBrowserStopOwnership, stagePackagedBrowserCloseTabOwnership, stagePackagedBrowserHandoffOwnership, stagePackagedBrowserResumeOwnership, stagePackagedBrowserNavigateOwnership, stagePackagedBrowserSnapshotOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStartOwnership, stagePackagedBrowserDownloadOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedBrowserOpenTabOwnership, stagePackagedBrowserStopOwnership, stagePackagedBrowserCloseTabOwnership, stagePackagedBrowserHandoffOwnership, stagePackagedBrowserResumeOwnership, stagePackagedBrowserNavigateOwnership, stagePackagedBrowserSnapshotOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedComputerBatchOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkBeginOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -876,6 +876,84 @@ async function checkInstalledDrains() {
     if (['done','disabled','failed'].includes(phase)) {
       assert.deepEqual(result,{...status,approvedApps:['app a','app b','label\ud800']});
     } else assert(result instanceof Error,'bad scope, cancelled, or lost owner cannot return metadata');
+  }
+
+  // The real staged registration and its Ready/Go channel, with inert
+  // host slots. No native input is issued. A lost channel cannot authorize
+  // another step, erase an unknown result or revive stale private data.
+  const {computerBatch} = await import(staged('computer/batchOwner.js'));
+  for (const phase of ['cancel','stale','forged']) {
+    const caller = new AbortController(), latch = Promise.withResolvers(), release = Promise.withResolvers();
+    const owner = once(calls,'owner');
+    const steps = [{action:'displays'},{action:'activate'},{action:'activate'}];
+    const sent = [];
+    let closed = false;
+    const pending = computerBatch(project,{...config,computerControl:{enabled:true}},
+      {action:'batch',app:'fixture'}, {...context,signal:caller.signal}, {
+        app:'fixture',tier:'full',steps,signal:caller.signal,normalize:action => action,
+        begin() {},recheck() {},touch() { assert.fail('lost owner cannot renew the session'); },
+        recheckReceipt() { if (phase === 'stale') throw Error('stale'); },
+        async run(action,args) {
+          assert.equal(args.app,'fixture');
+          sent.push(action);
+          if (action === 'displays') return {ok:true,action,private:'first'};
+          latch.resolve();
+          await release.promise;
+          throw Object.assign(new Error('fixture uncertain input'),{outcomeUnknown:true,terminationConfirmed:true});
+        }
+      }).catch(error => error).finally(() => { closed = true; });
+    const [{child}] = await owner;
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.deepEqual(request,{method:'tools/call',tool:'relai_computer',arguments:{
+      workspace:project.alias,work_id:null,clearRevision:null,action:'batch',enabled:true}});
+    const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    const next = async () => {
+      if (!child.stdin.readableLength) await once(child.stdin,'readable');
+      return JSON.parse(child.stdin.read().toString());
+    };
+    emit({ready:{workspaceAlias:project.alias,workPhase:'host',workId:null,clearRevision:null}});
+    assert.equal((await next()).runAdmitted,true);
+    emit({running:true});
+    emit({computerBatchRequest:{phase:'plan'}});
+    assert.deepEqual((await next()).computerBatch,{parent:1,steps:steps.map(step => ({...step,fields:0}))});
+    emit({computerBatchRequest:{phase:'step',ordinal:0,action:'displays',inherit:1}});
+    assert.deepEqual((await next()).computerBatch,{kind:'completed',ordinal:0});
+    const onUnknown = {ok:false,action:'batch',platform:'linux',failed:true,mutationUnknown:true,count:3,
+      error:'Native input may already have taken effect. Inspect the app before retrying. Any remaining batch steps were skipped.',
+      results:[0,'unknown',phase === 'forged' ? 1 : 'skipped']};
+    emit({computerBatchRequest:{phase:'step',ordinal:1,action:'activate',inherit:1,onUnknown}});
+    if (phase !== 'forged') {
+      await latch.promise;
+      caller.abort();
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    child.emit('close',1);
+    if (phase !== 'forged') {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(closed,false,'an uncertain native call must drain before the queue is released');
+    }
+    release.resolve();
+    const result = await pending;
+    if (phase === 'forged') {
+      assert(result instanceof Error);
+      assert.deepEqual(sent,['displays'],'a forged receipt cannot authorize input');
+      continue;
+    }
+    assert.deepEqual(sent,['displays','activate'],'uncertain input must not run twice');
+    assert.equal(result.ok,false);
+    assert.equal(result.mutationUnknown,true);
+    assert.equal(result.executed,undefined);
+    if (phase === 'stale') {
+      assert.equal(result.results,undefined);
+      assert.equal(result.app,undefined);
+      continue;
+    }
+    assert.deepEqual(result.results,[
+      {ok:true,action:'displays',private:'first'},
+      {ok:false,workspace:project.alias,platform:'linux',action:'activate',mutationUnknown:true,
+        error:'fixture uncertain input',terminationConfirmed:true},
+      {ok:false,workspace:project.alias,platform:'linux',action:'activate',executed:false,skipped:true}
+    ]);
   }
 
   // Stop has no adapter: a single-use private session slot is compared and
@@ -3773,13 +3851,37 @@ try {
     "await assert.rejects(reg.computerDisplays({alias:'app'}, {}, {action:'displays'}, {},{listDisplays:()=>assert.fail('fallback')}), "+
     "{code:'NATIVE_COMPUTER_DISPLAYS_UNAVAILABLE',retryable:false});");
 
+  const batchFile = 'src/computer/batchOwner.js';
+  const oldBatch = fs.readFileSync(path.join(stage,batchFile));
+  assert.match(oldBatch.toString(),/batch does not support nested/);
+  assert.throws(() => stagePackagedComputerBatchOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,batchFile)),oldBatch);
+  const installedComputerBatchOwnership = stagePackagedComputerBatchOwnership({
+    stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withBatch = {...withDisplays,installedComputerBatchOwnership};
+  const registeredBatch = fs.readFileSync(path.join(stage,batchFile));
+  assert.equal(registeredBatch.toString(),"export { computerBatch } from '../mcp/installedComputerBatch.js';\n");
+  archivedFiles.push(batchFile);
+  verifyPackedReadSidecar(archive('computer-batch'),withBatch);
+  fs.writeFileSync(path.join(stage,batchFile),oldBatch);
+  assert.throws(() => verifyPackedReadSidecar(archive('computer-batch-restored'),withBatch),/Computer Batch|oversized/);
+  fs.writeFileSync(path.join(stage,batchFile),registeredBatch);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/computer/batchOwner.js');"+
+    "const owner = await import('./src/mcp/installedComputerBatch.js');"+
+    "assert.equal(reg.computerBatch,owner.computerBatch);"+
+    "assert.deepEqual(Object.keys(reg),['computerBatch']);"+
+    "await assert.rejects(reg.computerBatch({alias:'app'}, {}, {action:'batch'}, {},{begin:()=>assert.fail('fallback')}), "+
+    "{code:'NATIVE_COMPUTER_BATCH_UNAVAILABLE',retryable:false});");
+
   const browserFile = 'src/browser/statusOwner.js';
   const oldBrowser = fs.readFileSync(path.join(stage,browserFile));
   assert.throws(() => stagePackagedBrowserStatusOwnership({stagingRoot:stage,
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage,browserFile)),oldBrowser);
   const installedBrowserStatusOwnership = stagePackagedBrowserStatusOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withBrowser = {...withDisplays,installedBrowserStatusOwnership};
+  const withBrowser = {...withBatch,installedBrowserStatusOwnership};
   const registeredBrowser = fs.readFileSync(path.join(stage,browserFile));
   assert.equal(registeredBrowser.toString(),"export { browserStatus } from '../mcp/installedBrowserStatus.js';\n");
   archivedFiles.push(browserFile);

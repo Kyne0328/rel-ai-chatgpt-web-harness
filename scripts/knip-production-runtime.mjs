@@ -35,6 +35,7 @@ import { browserStart } from '../src/mcp/installedBrowserStart.js';
 import { browserDownload } from '../src/mcp/installedBrowserDownload.js';
 import { computerStatus, computerStop, computerApp } from '../src/mcp/installedComputerStatus.js';
 import { computerDisplays } from '../src/mcp/installedComputerDisplays.js';
+import { computerBatch } from '../src/mcp/installedComputerBatch.js';
 import { composeTools } from '../src/mcp/installedCompose.js';
 // The same installers replace the public Inspect registrations.
 import { inspectRelated } from '../src/mcp/installedInspectRelated.js';
@@ -82,6 +83,7 @@ void browserStart;
 void browserDownload;
 void computerStatus;
 void computerDisplays;
+void computerBatch;
 void computerStop;
 void computerApp;
 void composeTools;
