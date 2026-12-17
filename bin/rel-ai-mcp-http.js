@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { Command, InvalidArgumentError } from 'commander';
-import { startHttpServer } from '../src/httpServer.ts';
+import { startStandaloneHttpServer } from '../src/httpServer.ts';
 import {
   classifyHttpShutdownOwnerSteps, closeHttpServer, registerHttpCliShutdownSignals, recordHttpCliShutdownProgress
 } from '../src/http/close-server.js';
@@ -89,7 +89,7 @@ async function stop(signal) {
 }
 
 try {
-  server = startHttpServer({
+  server = startStandaloneHttpServer({
     ...(parsed.host ? { host: parsed.host } : {}),
     ...(parsed.port != null ? { port: parsed.port } : {}),
     ...(parsed.token ? { token: parsed.token } : {}),

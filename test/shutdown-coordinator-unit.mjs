@@ -134,9 +134,12 @@ function deferred() {
   const modules = {
     './connectionProfile.js': 'export const readLaunchEnv = () => ({}); export const readConnectionProfile = () => ({}); export const buildConnectionSummary = () => ({});',
     './config.js': 'export const ensureConfig = () => {}; export const getConfigPath = () => "unused";',
-    './core/runtime.ts': `export const createRelaiCoreRuntime = () => ({
-      start:() => ({config:f().config}), shutdown:async () => {f().events.push('runtime-flush');return {clean:true,errors:[]};}
-    });`,
+    './core/runtime.ts': `export const createRelaiCoreRuntime = options => {
+      f().ownsProcessBrowserSessions = options.ownsProcessBrowserSessions;
+      return {
+        start:() => ({config:f().config}), shutdown:async () => {f().events.push('runtime-flush');return {clean:true,errors:[]};}
+      };
+    };`,
     './http/routes.ts': `export const createHttpApp = () => ({fetch:async () => {
       const fixture = f(); fixture.entered.resolve(); await fixture.settle.promise;
       fixture.events.push('handler-settled'); return new Response(null, {status:204});
@@ -160,6 +163,7 @@ function deferred() {
   try {
     const { startHttpServer } = await import(moduleUrl);
     server = startHttpServer({ port:0, host:'127.0.0.1', token:'synthetic-fixture-token', exitOnError:false });
+    assert.equal(fixture.ownsProcessBrowserSessions,false,'embedded HTTP must not acquire process-wide Browser shutdown');
     await once(server, 'listening');
     let drained = false;
     const stopping = server.waitForShutdown();
@@ -224,6 +228,93 @@ function deferred() {
     if (savedKey === undefined) delete process.env.REL_AI_REQUEST_STATE_KEY;
     else process.env.REL_AI_REQUEST_STATE_KEY = savedKey;
     fs.rmSync(stateDir, { recursive:true, force:true });
+  }
+}
+
+// The real standalone launcher accepts owned Browser work even on an isolated
+// ephemeral port. Only the lower browser driver is synthetic: it owns one
+// real child that keeps its stdin referenced until the existing close path.
+if (process.platform !== 'win32') {
+  const { randomBytes } = await import('node:crypto');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { fileURLToPath, pathToFileURL } = await import('node:url');
+  const { createHttpMcpSession } = await import('./helpers/http-mcp.mjs');
+  const { startHttpTestServer, withHeadedHttpPeerDrain } = await import('./helpers/http-test-server.mjs');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(),'relai-cli-browser-drain-'));
+  try {
+    const home = path.join(directory,'home'), state = path.join(directory,'state'), project = path.join(directory,'project');
+    const configPath = path.join(directory,'config.json'), preload = path.join(directory,'owned-browser.mjs');
+    for (const member of [home,state,project]) fs.mkdirSync(member,{mode:0o700});
+    fs.writeFileSync(configPath,JSON.stringify({version:7,stateDir:state,
+      telemetry:{usageReportingEnabled:false,diagnosticsEnabled:false,endpoint:''},
+      workspaces:{fixture:{path:project,commands:{},testCommands:{}}}}),{mode:0o600});
+    const driver = `
+      import assert from 'node:assert/strict';
+      import { spawn } from 'node:child_process';
+      import { once } from 'node:events';
+      export async function launchLocalBrowserDriver() {
+        const owner = spawn(process.execPath, ['-e', 'process.stdin.resume()'], {
+          env:{},stdio:['pipe','ignore','ignore']
+        });
+        const closed = once(owner,'close');
+        await once(owner,'spawn');
+        process.stderr.write('RELAI_TEST_BROWSER_OWNER_STARTED\\n');
+        return {
+          browserProduct:'Inert owned browser driver',
+          createPage:async () => ({
+            navigate:async url => ({url,title:'Owned inert page',statusCode:200}),
+            onClosed(){},onCrashed(){}
+          }),
+          onDisconnected(){},
+          async close() {
+            owner.stdin.end();
+            assert.deepEqual(await closed,[0,null]);
+            process.stderr.write('RELAI_TEST_BROWSER_OWNER_DRAINED\\n');
+          }
+        };
+      }
+    `;
+    const browserDriverUrl = new URL('../src/browser/browserDriver.ts',import.meta.url).href;
+    fs.writeFileSync(preload,`
+      import { registerHooks } from 'node:module';
+      registerHooks({resolve(specifier,context,next) {
+        if (context.parentURL === ${JSON.stringify(browserDriverUrl)} && specifier === './playwrightBrowserDriver.ts') {
+          return {url:${JSON.stringify('data:text/javascript,' + encodeURIComponent(driver))},shortCircuit:true};
+        }
+        return next(specifier,context);
+      }});
+    `,{mode:0o600});
+    const token = randomBytes(32).toString('hex');
+    const server = await startHttpTestServer({
+      root:fileURLToPath(new URL('../',import.meta.url)),configPath,stateDir:state,token,
+      env:{HOME:home,TMPDIR:directory,NODE_OPTIONS:'--import=' + pathToFileURL(preload).href,
+        REL_AI_MCP_ISOLATED:'0',REL_AI_MCP_PARENT_CONTROL:'0',REL_AI_REDUCED_BACKGROUND_WORK:'1',
+        REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',REL_AI_REQUEST_STATE_KEY:'',REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH:'1'}
+    });
+    await withHeadedHttpPeerDrain(server,async note => {
+      const client = await createHttpMcpSession(server.base,{token});
+      const call = async (name,args) => {
+        const params = {name,arguments:args};
+        note(params);
+        const {response,body} = await client.request('tools/call',params);
+        assert.equal(response.status,200);
+        assert.equal(body.result?.isError,false);
+        return body.result.structuredContent;
+      };
+      const work = await call('relai_work',{workspace:'fixture',action:'begin',mode:'normal',bootstrap:'none',
+        title:'Observe owned inert browser shutdown',steps:[{id:'observe',title:'Keep one owned child live',status:'in_progress'}]});
+      assert.match(work.work_id,/^[a-f0-9-]{36}$/);
+      const browser = await call('relai_browser',{workspace:'fixture',work_id:work.work_id,action:'start',
+        profile:'ephemeral',url:server.base + '/inert-browser'});
+      assert.equal(browser.title,'Owned inert page');
+      assert.equal(server.getStderr().split('RELAI_TEST_BROWSER_OWNER_STARTED\n').length,2);
+      assert(!server.getStderr().includes('RELAI_TEST_BROWSER_OWNER_DRAINED'));
+    });
+    assert.equal(server.getStderr().split('RELAI_TEST_BROWSER_OWNER_DRAINED\n').length,2);
+  } finally {
+    fs.rmSync(directory,{recursive:true,force:true});
   }
 }
 

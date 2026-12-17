@@ -24,7 +24,7 @@ function resolveHttpRequestTimeoutMs(maxBodyBytes: unknown): number {
   return Math.min(MAX_NODE_TIMEOUT_MS, Math.max(DEFAULT_HTTP_REQUEST_TIMEOUT_MS, scaledTimeoutMs));
 }
 
-function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
+function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions: boolean): RelaiHttpServer {
   const startupStarted = performance.now();
   const isolated = options.isolated === true
     || Number(options.port) === 0
@@ -65,7 +65,8 @@ function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
   ensureConfig();
   const coreRuntime = createRelaiCoreRuntime({
     isolated,
-    stopManagedProcessesOnShutdown: options.stopManagedProcessesOnClose !== false
+    stopManagedProcessesOnShutdown: options.stopManagedProcessesOnClose !== false,
+    ownsProcessBrowserSessions
   });
   const configurationMs = performance.now() - configurationStarted;
   const coreRuntimeStarted = performance.now();
@@ -258,6 +259,15 @@ function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
   return server;
 }
 
+function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
+  return createHttpServer(options,false);
+}
+
+// Only the one-server CLI owns the process-wide local browser registries.
+function startStandaloneHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
+  return createHttpServer(options,true);
+}
+
 function numericTimingRecord(value: unknown): Record<string, number> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value as Record<string, unknown>)
@@ -273,4 +283,4 @@ function shutdownErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error || 'Unknown error');
 }
 
-export { resolveHttpRequestTimeoutMs, startHttpServer };
+export { resolveHttpRequestTimeoutMs, startHttpServer, startStandaloneHttpServer };

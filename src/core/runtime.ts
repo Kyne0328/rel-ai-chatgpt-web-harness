@@ -17,6 +17,7 @@ export interface RelaiCoreRuntimeOptions {
   config?: Record<string, unknown>;
   isolated?: boolean;
   stopManagedProcessesOnShutdown?: boolean;
+  ownsProcessBrowserSessions?: boolean;
 }
 
 export interface CoreShutdownResult {
@@ -38,6 +39,7 @@ export interface RelaiCoreRuntime {
 export function createRelaiCoreRuntime(options: RelaiCoreRuntimeOptions = {}): RelaiCoreRuntime {
   const config = options.config || readConfig();
   const isolated = options.isolated === true;
+  const ownsProcessBrowserSessions = options.ownsProcessBrowserSessions === true;
   const stopManagedProcessesOnShutdown = options.stopManagedProcessesOnShutdown !== false;
   let startup: Record<string, unknown> | null = null;
   let shutdownPromise: Promise<CoreShutdownResult> | null = null;
@@ -108,7 +110,12 @@ export function createRelaiCoreRuntime(options: RelaiCoreRuntimeOptions = {}): R
   function shutdown(): Promise<CoreShutdownResult> {
     if (shutdownPromise) return shutdownPromise;
     if (!startup || isolated) {
-      shutdownPromise = Promise.resolve(emptyShutdownResult(isolated ? 'isolated' : 'not_started'));
+      // Isolation skips shared profile/daemon maintenance, not the browser
+      // children this standalone process explicitly owns. Embedded isolated
+      // servers can share the registries and must leave them alone.
+      shutdownPromise = startup && isolated && ownsProcessBrowserSessions
+        ? shutdownIsolatedBrowserSessions()
+        : Promise.resolve(emptyShutdownResult(isolated ? 'isolated' : 'not_started'));
       return shutdownPromise;
     }
     // Attach rejection handlers immediately, and join actual publishers before
@@ -122,6 +129,18 @@ export function createRelaiCoreRuntime(options: RelaiCoreRuntimeOptions = {}): R
   }
 
   return Object.freeze({ config, isolated, start, shutdown });
+}
+
+async function shutdownIsolatedBrowserSessions(): Promise<CoreShutdownResult> {
+  const steps = ['browserSessions', 'uiSessions'];
+  const results = await Promise.allSettled([
+    import('../browser/browserRuntime.ts').then(owner => owner.stopAllBrowserSessions()),
+    import('../webAutomationManager.js').then(owner => owner.stopAllUiSessions())
+  ]);
+  const errors = results.flatMap((result, index) => result.status === 'rejected'
+    ? [{ step: steps[index]!, error: errorMessage(result.reason) }]
+    : []);
+  return { ...emptyShutdownResult('isolated'), clean: errors.length === 0, errors };
 }
 
 async function shutdownCoreRuntime(
