@@ -1,0 +1,54 @@
+{
+  "binding": "relai_work:plan",
+  "candidateCommit": "207f0f20beab556c7fcd97cbf4b97357c506eef2",
+  "canonicalClosureSha256": "fe2c8f40777a1017b6b8d0c29fc5394fbf54a70fe3beb446390c6ad2df40b1c7",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-work-plan",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50072933699/job/154372948829",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      170,
+      171
+    ],
+    "upgrade": [
+      170,
+      171
+    ]
+  },
+  "linkedVerificationSha256": "3dc8f4724e0de3499965a85f0a5e8c2d265cee8c90f2db27aa82a40d77e4c94d",
+  "linuxServiceSha256": "165e410be3b05d9099a4ca0eed9274079f72a8477218fbde878500c29da3a690",
+  "observedPlanRevision": 2,
+  "passed": true,
+  "preservedSharedOwner": "The host retains the authenticated Work queue, task-progress writer and completion capability. Rust computes the replacement and recognizes an unchanged retry.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "8001e1e05edb90f9d39eb1b8b66981057096c392c288f909bb4101a327008791",
+    "routedBinding": "relai_work:plan",
+    "serviceSha256": "165e410be3b05d9099a4ca0eed9274079f72a8477218fbde878500c29da3a690",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacementProbe": 170,
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/tools/legacyWorkPlan.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "workBefore": 17,
+    "workPlan": 179,
+    "workUnchanged": 140
+  },
+  "selectedAdapter": "src/mcp/installedWorkPlanOwnership.js",
+  "selectedAdapterSha256": "cad9ce785fbb0d050dc26dcb1c301633f33722815863c8e511348b3b5dab8bef",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 178,
+  "unchangedRetryProbe": 171
+}

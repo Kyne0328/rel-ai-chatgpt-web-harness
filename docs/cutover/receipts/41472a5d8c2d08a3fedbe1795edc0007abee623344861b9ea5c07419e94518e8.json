@@ -1,0 +1,54 @@
+{
+  "binding": "relai_edit:default",
+  "candidateCommit": "207f0f20beab556c7fcd97cbf4b97357c506eef2",
+  "canonicalClosureSha256": "fe2c8f40777a1017b6b8d0c29fc5394fbf54a70fe3beb446390c6ad2df40b1c7",
+  "evidenceVersion": 1,
+  "exactWorkEditProbes": [
+    162,
+    485
+  ],
+  "gate": "installed-deb-production-edit",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50072933699/job/154372948829",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      162,
+      485
+    ],
+    "upgrade": [
+      162,
+      485
+    ]
+  },
+  "linkedVerificationSha256": "3dc8f4724e0de3499965a85f0a5e8c2d265cee8c90f2db27aa82a40d77e4c94d",
+  "linuxServiceSha256": "165e410be3b05d9099a4ca0eed9274079f72a8477218fbde878500c29da3a690",
+  "passed": true,
+  "preservedSharedOwner": "Node retains authorization, Work admission and post-edit orchestration. The normal installed effect and committed write use the Rust Edit owner.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "8001e1e05edb90f9d39eb1b8b66981057096c392c288f909bb4101a327008791",
+    "routedBinding": "relai_edit:default",
+    "serviceSha256": "165e410be3b05d9099a4ca0eed9274079f72a8477218fbde878500c29da3a690",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/bridge/editOwner.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "edit": 509
+  },
+  "selectedAdapter": "src/mcp/installedEdit.js",
+  "selectedBridgeSha256": "7497f4505e419792d0bf00eb26244bdd05f7b152b4473bac970fcb19090e2bab",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 508,
+  "unchangedOnDenied": true
+}
