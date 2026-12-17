@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { Command, InvalidArgumentError } from 'commander';
 import { startHttpServer } from '../src/httpServer.ts';
-import { classifyHttpShutdownOwnerSteps, closeHttpServer, registerHttpCliShutdownSignals } from '../src/http/close-server.js';
+import {
+  classifyHttpShutdownOwnerSteps, closeHttpServer, registerHttpCliShutdownSignals, recordHttpCliShutdownProgress
+} from '../src/http/close-server.js';
 import { initializeLocalSetup } from '../src/localSetup.js';
 
 function parsePort(value) {
@@ -59,7 +61,9 @@ async function stop(signal) {
   if (stopping) return stopping;
   stopping = (async () => {
     try {
+      recordHttpCliShutdownProgress('entered');
       const result = await closeHttpServer(server);
+      if (!result.closed) recordHttpCliShutdownProgress('listener-failed');
       const cleanup = await server?.waitForShutdown?.();
       if (!result.closed || cleanup?.clean === false) {
         console.error('[rel-ai-mcp-http] Shutdown cleanup could not be confirmed.');
@@ -75,6 +79,7 @@ async function stop(signal) {
       } else {
         process.exitCode = 0;
       }
+      recordHttpCliShutdownProgress('exit-ready');
     } catch (error) {
       console.error(`[rel-ai-mcp-http] ${signal} shutdown failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exitCode = 1;

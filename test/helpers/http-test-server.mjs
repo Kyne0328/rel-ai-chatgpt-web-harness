@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import http from 'node:http';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { HTTP_SHUTDOWN_OWNER_STEPS } from '../../src/http/close-server.js';
+import { HTTP_SHUTDOWN_OWNER_STEPS, HTTP_SHUTDOWN_PROGRESS } from '../../src/http/close-server.js';
 
 const DEFAULT_HOST = '127.0.0.1';
 const LISTEN_TIMEOUT_MS = 30_000;
@@ -153,6 +153,28 @@ function requestBody(value) {
   return Buffer.from(String(value), 'utf8');
 }
 
+// A bounded, ordered prefix of the CLI's actual shutdown stages, not a
+// success receipt. A forced listener close can finish after its timeout.
+export function readInstalledHttpShutdownProgress(stderr) {
+  if (typeof stderr !== 'string') return null;
+  const tail = stderr.slice(-16_384);
+  const firstBreak = tail.indexOf('\n');
+  const lines = stderr.length <= tail.length ? tail : firstBreak < 0 ? '' : tail.slice(firstBreak + 1);
+  const events = [...lines.matchAll(/^RELAI_HTTP_SHUTDOWN_PROGRESS=([a-z-]{1,24})\n/gm)].map(([,stage]) => stage);
+  if (!events.length || events.length !== lines.split('RELAI_HTTP_SHUTDOWN_PROGRESS=').length - 1) return null;
+  let next = 0, listenerFailed = false;
+  for (const event of events) {
+    if (event === 'listener-failed') {
+      if (!next || next === HTTP_SHUTDOWN_PROGRESS.length || listenerFailed) return null;
+      listenerFailed = true;
+    } else if (HTTP_SHUTDOWN_PROGRESS[next++] !== event) return null;
+  }
+  return {stage:HTTP_SHUTDOWN_PROGRESS[next - 1],listenerFailed};
+}
+
+const childCloseState = (code, signal) => signal ? 'signal'
+  : code === 0 ? 'zero' : Number.isInteger(code) ? 'nonzero' : 'pending';
+
 // Use only the synthetic peer's normal signal, and keep exercise failures
 // separate from drain failures. Neither exception contains safe log text.
 export async function withHeadedHttpPeerDrain({child,getStderr}, exercise) {
@@ -172,13 +194,20 @@ export async function withHeadedHttpPeerDrain({child,getStderr}, exercise) {
     outcome = error instanceof assert.AssertionError ? 'assertion' : 'error';
   }
 
-  let drain = 'early-exit';
+  let drain = 'early-exit', watchdogExit = 'none', watchdogClose = 'none';
   if (child.exitCode === null && child.signalCode === null) {
     const cancel = new AbortController();
-    const closed = once(child, 'close', {signal:cancel.signal}).catch(() => null);
+    let closeState = 'pending';
+    const closed = once(child, 'close', {signal:cancel.signal}).then(status => {
+      closeState = childCloseState(...status);
+      return status;
+    }).catch(() => null);
     let watchdog = false;
     const timer = setTimeout(() => {
       watchdog = true;
+      // Snapshot Node's process status separately from its aggregate stdio close.
+      watchdogExit = childCloseState(child.exitCode,child.signalCode);
+      watchdogClose = closeState;
       child.kill('SIGKILL');
     }, 10_000);
     try {
@@ -194,9 +223,13 @@ export async function withHeadedHttpPeerDrain({child,getStderr}, exercise) {
     }
   }
   if (outcome !== 'pass' || drain !== 'normal') {
-    const detail = readInstalledHttpShutdownFailure(getStderr());
+    const stderr = getStderr();
+    const detail = readInstalledHttpShutdownFailure(stderr);
+    const progress = readInstalledHttpShutdownProgress(stderr);
     throw new Error('Headed HTTP peer proof failed: exercise=' + outcome + ' stage=' + fixture
-      + ' lastRequest=' + request + ' drain=' + drain + (detail ? ' http=' + detail.http
+      + ' lastRequest=' + request + ' drain=' + drain + ' watchdogExit=' + watchdogExit + ' watchdogClose=' + watchdogClose
+      + (progress ? ' shutdownStage=' + progress.stage + ' listenerFailed=' + progress.listenerFailed : '')
+      + (detail ? ' http=' + detail.http
         + ' owner=' + detail.owner + ' steps=' + (detail.ownerSteps.join('|') || 'none') : ''));
   }
   return proof;

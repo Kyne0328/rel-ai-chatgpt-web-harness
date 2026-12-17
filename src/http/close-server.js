@@ -87,5 +87,19 @@ function httpCliPlaywrightShutdownOptions() {
   return playwrightSignals;
 }
 
-export { closeHttpServer, classifyHttpShutdownOwnerSteps, HTTP_SHUTDOWN_OWNER_STEPS,
-  registerHttpCliShutdownSignals, httpCliPlaywrightShutdownOptions };
+const HTTP_SHUTDOWN_PROGRESS = Object.freeze([
+  'entered', 'listener-closed', 'requests-settled', 'transport-settled', 'core-settled', 'exit-ready'
+]);
+let observeShutdown = false;
+function recordHttpCliShutdownProgress(stage) {
+  if (stage === 'entered') {
+    observeShutdown = playwrightSignals === httpCliPlaywrightSignals
+      && process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1';
+  }
+  if (observeShutdown && (HTTP_SHUTDOWN_PROGRESS.includes(stage) || stage === 'listener-failed')) {
+    try { console.error('RELAI_HTTP_SHUTDOWN_PROGRESS=' + stage); } catch {}
+  }
+}
+
+export { closeHttpServer, classifyHttpShutdownOwnerSteps, HTTP_SHUTDOWN_OWNER_STEPS, HTTP_SHUTDOWN_PROGRESS,
+  registerHttpCliShutdownSignals, httpCliPlaywrightShutdownOptions, recordHttpCliShutdownProgress };

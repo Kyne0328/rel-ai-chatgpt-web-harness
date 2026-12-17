@@ -4,6 +4,7 @@ import { getRequestListener } from '@hono/node-server';
 import * as connection from "./connectionProfile.js";
 import { DEFAULT_MAX_BODY_BYTES, normalizeMaxBodyBytes } from './http/io.ts';
 import { isLoopbackHost } from './http/serverPolicy.ts';
+import { recordHttpCliShutdownProgress } from './http/close-server.js';
 import { createHttpApp, prewarmHttpRoutes, shutdownHttpRoutes } from './http/routes.ts';
 import type { HttpServerOptions, RelaiHttpServer, ResolvedHttpServerOptions } from './http/types.ts';
 import { createRelaiCoreRuntime } from './core/runtime.ts';
@@ -149,15 +150,19 @@ function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
   };
   server.on('close', () => {
     acceptingRequests = false;
+    recordHttpCliShutdownProgress('listener-closed');
     void (async () => {
       // A closed, not-yet-listening server can still hold a key publication descriptor.
       if (generations instanceof Promise) await generations.catch(() => {});
       const requests = await Promise.allSettled([...admittedRequests, processPruning]);
+      recordHttpCliShutdownProgress('requests-settled');
       const transportCleanup = await Promise.allSettled([
         shutdownHttpRoutes(),
         mcpConnectionManager.shutdown('http_server_closed')
       ]);
+      recordHttpCliShutdownProgress('transport-settled');
       const runtimeCleanup = await coreRuntime.shutdown();
+      recordHttpCliShutdownProgress('core-settled');
       const errors = [...runtimeCleanup.errors];
       for (const request of requests) {
         if (request.status === 'rejected') errors.push({ step: 'httpRequest', error: shutdownErrorMessage(request.reason) });

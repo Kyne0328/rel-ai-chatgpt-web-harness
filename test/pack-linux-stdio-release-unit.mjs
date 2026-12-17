@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { mock } from 'node:test';
 import { installedStdioRpc } from './helpers/http-mcp.mjs';
-import { withHeadedHttpPeerDrain } from './helpers/http-test-server.mjs';
+import { readInstalledHttpShutdownProgress, withHeadedHttpPeerDrain } from './helpers/http-test-server.mjs';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,6 +12,21 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packLinuxStdioRelease } from '../scripts/pack-linux-stdio-release.mjs';
 import { verifyPackedReadSidecar } from '../scripts/packaged-read-sidecar.mjs';
+
+// Only complete, ordered, fixed acceptance lines identify a shutdown stage.
+const shutdownLine = stage => 'RELAI_HTTP_SHUTDOWN_PROGRESS=' + stage + '\n';
+const entered = shutdownLine('entered'), listener = shutdownLine('listener-closed');
+const failed = shutdownLine('listener-failed'), joined = shutdownLine('requests-settled');
+assert.deepEqual(readInstalledHttpShutdownProgress('private output\n' + entered + listener + joined),
+  {stage:'requests-settled',listenerFailed:false});
+assert.deepEqual(readInstalledHttpShutdownProgress(entered + failed + listener),
+  {stage:'listener-closed',listenerFailed:true});
+for (const invalid of [
+  '', entered + entered, entered + joined, listener + entered, failed + entered,
+  entered + failed + failed, entered + shutdownLine('other-secret'),
+  entered + listener.trimEnd(), entered + 'quoted ' + listener,
+  entered + shutdownLine('exit-ready'), entered + 'x'.repeat(16_384) + listener
+]) assert.equal(readInstalledHttpShutdownProgress(invalid),null);
 
 // No real waiting, profile, or child. A healthy sequence longer than 40 s
 // must survive, but an unrelated frame must never prolong a stuck request.
@@ -95,6 +110,7 @@ try {
       kill(signal) {
         signals.push(signal);
         if (signal === 'SIGKILL') {
+          if (this.exitCode === 0) { this.emit('close',0,null); return false; }
           this.signalCode = signal;
           this.emit('close',null,signal);
         } else if (normalExit) {
@@ -112,7 +128,7 @@ try {
   assert.deepEqual(ordinary.signals,['SIGTERM']);
   const earlyAssertion = headedPeer(true);
   await assert.rejects(withHeadedHttpPeerDrain(earlyAssertion,() => assert.fail('private discovery')),
-    /exercise=assertion stage=discover lastRequest=none drain=normal$/);
+    /exercise=assertion stage=discover lastRequest=none drain=normal watchdogExit=none watchdogClose=none$/);
   const hanging = headedPeer(false);
   const forced = withHeadedHttpPeerDrain(hanging,note => {
     note({name:'relai_browser',arguments:{action:'stop',url:'private route'}});
@@ -123,8 +139,15 @@ try {
   mock.timers.tick(9999);
   assert.deepEqual(hanging.signals,['SIGTERM']);
   mock.timers.tick(1);
-  await assert.rejects(forced,/exercise=pass stage=actions lastRequest=browser:stop drain=watchdog$/);
+  await assert.rejects(forced,/exercise=pass stage=actions lastRequest=browser:stop drain=watchdog watchdogExit=pending watchdogClose=pending$/);
   assert.deepEqual(hanging.signals,['SIGTERM','SIGKILL']);
+  const pendingClose = headedPeer(false,entered + listener + joined);
+  const waitingForPipes = withHeadedHttpPeerDrain(pendingClose,() => proof);
+  await Promise.resolve();
+  pendingClose.child.exitCode = 0;
+  pendingClose.child.emit('exit',0,null);
+  mock.timers.tick(10_000);
+  await assert.rejects(waitingForPipes,/drain=watchdog watchdogExit=zero watchdogClose=pending shutdownStage=requests-settled listenerFailed=false$/);
   const badThenHanging = headedPeer(false,
     'RELAI_HTTP_SHUTDOWN_FAILURE=http:closed,owner:unconfirmed,ownerSteps:browserSessions\n');
   const both = withHeadedHttpPeerDrain(badThenHanging,note => {
@@ -133,7 +156,7 @@ try {
   });
   mock.timers.tick(10_000);
   await assert.rejects(both,error => {
-    assert.match(error.message,/exercise=assertion stage=actions lastRequest=other drain=watchdog http=closed owner=unconfirmed steps=browserSessions$/);
+    assert.match(error.message,/exercise=assertion stage=actions lastRequest=other drain=watchdog watchdogExit=pending watchdogClose=pending http=closed owner=unconfirmed steps=browserSessions$/);
     assert.doesNotMatch(error.message,/private/);
     return true;
   });
