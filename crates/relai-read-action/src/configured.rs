@@ -82,6 +82,10 @@ pub fn profile_is_exclusive_to_service(config: &Value, profile: &File) -> bool {
 }
 
 fn selection(request: &str) -> Result<(usize, String, String), &'static str> {
+    scoped_selection(request, true)
+}
+
+fn scoped_selection(request: &str, ordinary: bool) -> Result<(usize, String, String), &'static str> {
     let normalized = handler::range_key(request);
     let (index, relative) = match normalized.strip_prefix("source:") {
         Some(suffix) => {
@@ -115,13 +119,13 @@ fn selection(request: &str) -> Result<(usize, String, String), &'static str> {
     }
     // Use the same protected-name classification as the stock collection
     // policy, but do not open content to grant a sensitive-path exception.
-    if relative.split('/').any(|p| {
+    if ordinary && (relative.split('/').any(|p| {
         directory_walk::protected(p)
             || matches!(
                 p.to_ascii_lowercase().as_str(),
                 ".relai" | ".rel-ai-mcp" | ".rel-ai-mcp-state"
             )
-    }) || directory_walk::protected(relative)
+    }) || directory_walk::protected(relative))
     {
         return Err("Path touches a blocked sensitive path.");
     }
@@ -253,6 +257,59 @@ impl ConfiguredReadRoot {
         let result = linux::tidy_candidate(&self.primary.dir, label);
         self.verify(profile)?;
         result
+    }
+
+    /// Pin exactly one configured upload source for the duration of the
+    /// attributed browser assignment. No file contents, handles or host paths
+    /// cross the private action channel. Alias and file stamps are checked
+    /// again after the driver acknowledges the one-shot assignment.
+    pub fn with_browser_upload(
+        &self,
+        name: &str,
+        configured: &Value,
+        profile: &File,
+        private_paths: &[PathBuf],
+        assign: impl FnOnce(&fs::Metadata) -> Result<(), &'static str>,
+    ) -> Result<u64, &'static str> {
+        self.verify(profile)?;
+        let sources = roots(configured)?;
+        let (index, relative, label) = scoped_selection(name, false)?;
+        if sources.first() != Some(&self.raw) || name != label {
+            return Err(OUTSIDE);
+        }
+        let raw = sources.get(index).ok_or(OUTSIDE)?;
+        let secondary;
+        let source = if index == 0 {
+            &self.primary
+        } else {
+            secondary = HeldSource::open(raw, None, &self.profile)?;
+            &secondary
+        };
+        let protected = direct::protected_paths(&self.profile, private_paths)?;
+        if direct::upload_private(&source.physical.join(&relative), &protected)
+            || direct::upload_private(&raw.join(&relative), &protected)
+        {
+            return Err(OUTSIDE);
+        }
+        let bytes = linux::observe_configured_entry(
+            &source.dir,
+            &relative,
+            EntryAccess::BrowserUpload(source.configured_aliases(
+                raw, &self.profile, Some(private_paths),
+            )),
+            |_, info, _| {
+                if !info.is_file() || info.len() > 9_007_199_254_740_991 || !source.still_names(raw) {
+                    return Err(OUTSIDE);
+                }
+                assign(info)?;
+                Ok(info.len())
+            },
+        )?;
+        if !source.still_names(raw) {
+            return Err(OUTSIDE);
+        }
+        self.verify(profile)?;
+        Ok(bytes)
     }
 
     /// Borrow the existing configured root, and pin secondary roots only
@@ -512,7 +569,7 @@ pub use snapshot_paths::SnapshotPaths;
 #[path = "direct_filesystem.rs"]
 mod direct;
 pub use direct::{DIRECT_ALIAS, DirectReadScope};
-pub(super) use direct::{blocked, protected_paths};
+pub(super) use direct::{blocked, protected_paths, upload_private};
 
 pub const MAX_CONFIGURED_ARTIFACT_BYTES: u64 = 100 * 1024 * 1024;
 

@@ -541,6 +541,7 @@ const OBSERVED_UI_VIEWPORT: &str = "RELAI_DEB_UI_VIEWPORT_DISPATCH=";
 const OBSERVED_BROWSER_HANDOFF: &str = "RELAI_DEB_BROWSER_HANDOFF_DISPATCH=";
 const OBSERVED_BROWSER_START: &str = "RELAI_DEB_BROWSER_START_DISPATCH=";
 const OBSERVED_BROWSER_DOWNLOAD: &str = "RELAI_DEB_BROWSER_DOWNLOAD_DISPATCH=";
+const OBSERVED_BROWSER_UPLOAD: &str = "RELAI_DEB_BROWSER_UPLOAD_DISPATCH=";
 const OBSERVED_BROWSER_STATUS: &str = "RELAI_DEB_BROWSER_STATUS_DISPATCH=";
 const OBSERVED_BROWSER_SNAPSHOT: &str = "RELAI_DEB_BROWSER_SNAPSHOT_DISPATCH=";
 const OBSERVED_BROWSER_TABS: &str = "RELAI_DEB_BROWSER_TABS_DISPATCH=";
@@ -667,6 +668,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_browser:navigate", "tools/call") => OBSERVED_BROWSER_NAVIGATE,
         ("relai_browser:snapshot", "tools/call") => OBSERVED_BROWSER_SNAPSHOT,
         ("relai_browser:resume", "tools/call") => OBSERVED_BROWSER_RESUME,
+        ("relai_browser:upload", "tools/call") => OBSERVED_BROWSER_UPLOAD,
         ("relai_computer:status", "tools/call") => OBSERVED_COMPUTER_STATUS,
         ("relai_computer:batch", "tools/call") => OBSERVED_COMPUTER_BATCH,
         ("relai_computer:displays", "tools/call") => OBSERVED_COMPUTER_DISPLAYS,
@@ -1209,6 +1211,7 @@ mod tests {
             ("relai_browser:navigate", OBSERVED_BROWSER_NAVIGATE),
             ("relai_browser:snapshot", OBSERVED_BROWSER_SNAPSHOT),
             ("relai_browser:resume", OBSERVED_BROWSER_RESUME),
+            ("relai_browser:upload", OBSERVED_BROWSER_UPLOAD),
             ("relai_computer:status", OBSERVED_COMPUTER_STATUS),
             ("relai_computer:batch", OBSERVED_COMPUTER_BATCH),
             ("relai_computer:displays", OBSERVED_COMPUTER_DISPLAYS),

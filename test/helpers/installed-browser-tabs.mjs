@@ -85,7 +85,7 @@ async function withPrivateXvfb(root, body) {
   }
 }
 
-async function checkBrowserTabs({workspace, wrongWorkspace, project, invoke, canonical, peer, transport, parent, home}) {
+async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invoke, canonical, peer, transport, parent, home}) {
   const compact = transport === 'streamable-http';
   const navigateFrom = '/navigate-redirect?private=fixture', navigateTo = '/navigate-target?private=fixture';
   const route = { '/first': 'Installed tab one', '/second': 'Installed tab two',
@@ -96,6 +96,12 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, invoke, can
   const digest = createHash('sha256').update(generated).digest('hex');
   assert(!fs.existsSync(path.join(project,'reports')));
 
+  const uploadName = 'upload-note.txt', uploadBytes = Buffer.from('inert staged upload\n');
+  const source = path.join(project,uploadName);
+  const uploadScript = String.raw`const f=document.querySelector('#fixture-upload'),b=document.querySelector('#fixture-late');let held,assignments=0;f.addEventListener('change',()=>{held=f.files[0];document.title=++assignments===1&&held?.name==='upload-note.txt'&&held.size===20?'Assigned inert file':'Unexpected upload assignment';});b.addEventListener('click',async()=>{if(assignments===1&&await held?.text()==='inert staged upload\n'){document.title='Installed Navigate destination';b.id='verified-staged-input';}});`;
+  const uploadCsp = "; script-src 'sha256-" + createHash('sha256').update(uploadScript).digest('base64') + "'";
+  const uploads = () => fs.readdirSync(state).filter(name=>name.startsWith('browser-upload-'));
+  assert.deepEqual(uploads(),[]);
   const page = http.createServer((req,res) => {
     if (req.method !== 'GET' || (!Object.hasOwn(route,req.url) && req.url !== navigateFrom && req.url !== '/go-second' && req.url !== '/fixture.txt')
       || req.socket.remoteAddress !== '127.0.0.1' || req.headers.host !== '127.0.0.1:' + page.address().port) {
@@ -112,14 +118,17 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, invoke, can
     if (req.url === navigateFrom) {
       return res.writeHead(302,{Location:navigateTo,'Cache-Control':'no-store',Connection:'close'}).end();
     }
+    const uploadPage = req.url === navigateTo;
+    const controls = uploadPage ? '<input type="file" id="fixture-upload"><button id="fixture-late">Read inert file</button><script>'
+      + uploadScript + '</script>' : '';
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8',
-      'Content-Security-Policy':"default-src 'none'; base-uri 'none'",'Cache-Control':'no-store',Connection:'close'});
+      'Content-Security-Policy':"default-src 'none'; base-uri 'none'; form-action 'none'" + (uploadPage ? uploadCsp : ''),'Cache-Control':'no-store',Connection:'close'});
     const anchor = req.url === navigateTo
       ? '<a id="fixture-download" href="/fixture.txt" download="fixture.txt">Download</a>' : '';
     const heading = req.url === '/first' ? 'Browser semantic fixture Ω 🚀' : 'Browser layout fixture';
     const rows = req.url === '/second' ? Array.from({length:390},(_,i) =>
       '<button id="layout-row-' + String(i) + '-' + 'x'.repeat(180) + '" aria-label="Layout marker 🚀">Inert</button>').join('') : '';
-    res.end('<!doctype html><title>' + route[req.url] + '</title><main><h1>' + heading + '</h1>' + rows + anchor + '</main>');
+    res.end('<!doctype html><title>' + route[req.url] + '</title><main><h1>' + heading + '</h1>' + rows + anchor + controls + '</main>');
   });
   const seenProfiles = new Set();
   let sessionId, work, base;
@@ -410,6 +419,55 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, invoke, can
     const foreignDownload = marks();
     rejectDownload(await download('reports/foreign.txt',foreign),'BROWSER_SESSION_TASK_MISMATCH');
     assert.deepEqual(marks(),foreignDownload,'Foreign Work launched a Download owner or emitted a success frame.');
+    fs.writeFileSync(source,uploadBytes,{flag:'wx',mode:0o600});
+    const upload = (work_id = work) => call('upload',{sessionId,work_id,tabId:protectedPage.tabId,path:uploadName,
+      target:{by:'css',value:'#fixture-upload'},timeoutMs:5000});
+    const [uploadLaunch,uploadFrame] = marks();
+    const assigned = clean(await upload());
+    assert.deepEqual([assigned.action,assigned.workspace,assigned.sessionId,assigned.tabId,assigned.activeTabId,
+      assigned.title,assigned.interaction,assigned.bytes],
+      ['upload',workspace,sessionId,protectedPage.tabId,protectedPage.tabId,'Assigned inert file','upload',uploadBytes.length]);
+    assert(compact ? !Object.hasOwn(assigned,'path') : assigned.path === uploadName);
+    const uploadDispatches = await waitForInstalledStage2Dispatch(peer.stage2Frames,uploadFrame,{
+      transport,routedBinding:'relai_browser:upload',label:'public Browser Upload',correlations:peer.stage2Correlations});
+    assert.deepEqual(peer.launches.slice(uploadLaunch),[true]);
+    const retained = uploads();
+    assert.equal(retained.length,1);
+    const staged = path.join(state,retained[0],uploadName);
+    const stageDir = fs.lstatSync(path.dirname(staged),{bigint:true});
+    const stageFile = fs.lstatSync(staged,{bigint:true});
+    const sourceFile = fs.lstatSync(source,{bigint:true});
+    assert(stageDir.isDirectory() && (stageDir.mode & 0o777n) === 0o700n);
+    assert(stageFile.isFile() && stageFile.nlink === 1n && (stageFile.mode & 0o777n) === 0o400n);
+    assert.deepEqual([stageDir.uid,stageFile.uid],[sourceFile.uid,sourceFile.uid]);
+    assert(stageFile.dev !== sourceFile.dev || stageFile.ino !== sourceFile.ino);
+    assert.deepEqual(fs.readFileSync(staged),uploadBytes);
+    assert.deepEqual(fs.readFileSync(source),uploadBytes);
+    const rejectUpload = (reply,code) => {
+      reject(reply,code,protectedPage.tabId);
+      assert((reply.content || []).every(part=>part.type === 'text')
+        && ![staged,source,uploadName,uploadBytes.toString().trim()].some(secret=>JSON.stringify(reply).includes(secret))
+        && !['path','interaction','bytes','dev','ino','target','frames'].some(key=>Object.hasOwn(reply.structuredContent,key)),
+      'A refused Browser Upload returned assignment or source data.');
+    };
+    const refusal = marks();
+    rejectUpload(await upload(foreign),'BROWSER_SESSION_TASK_MISMATCH');
+    assert.deepEqual(marks(),refusal);
+    assert.deepEqual(uploads(),retained);
+
+    // Chromium must read the original inert bytes after the workspace name
+    // changes. This input fixture never sends the File to any server.
+    const beforeLateRead = marks();
+    const replacement = path.join(project,'replacement-upload-note.txt');
+    fs.writeFileSync(replacement,'replaced workspace source',{flag:'wx',mode:0o600});
+    fs.renameSync(replacement,source);
+    assert.notEqual(fs.lstatSync(source,{bigint:true}).ino,sourceFile.ino);
+    const act = (interaction,value) => call('interact',{sessionId,work_id:work,tabId:protectedPage.tabId,
+      interaction,target:{by:'css',value},timeoutMs:5000});
+    clean(await act('click','#fixture-late'));
+    assert.equal(clean(await act('wait','#verified-staged-input')).title,route[navigateTo]);
+    assert.deepEqual(marks(),beforeLateRead);
+    assert.deepEqual(fs.readFileSync(staged),uploadBytes);
     // Keep the original same-tab Navigate/Handoff/resume witness live for
     // the terminal mask. Verify the sole successful Stop on a distinct
     // ephemeral Work session that navigates only to its dedicated fixture URL.
@@ -455,6 +513,9 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, invoke, can
       rejectDownload(await download('reports/withheld.txt'),'NATIVE_ACTION_UNAVAILABLE');
       await canObserve(); // Same tab, stock Screenshot only while the Rust owner is withheld.
       assert.deepEqual(marks(),before,'Withheld Browser Download reached an owner or emitted success.');
+      rejectUpload(await upload(),'NATIVE_ACTION_UNAVAILABLE');
+      assert.deepEqual(uploads(),retained);
+      assert.deepEqual(marks(),before,'Withheld Browser Upload reached an owner.');
       reject(await call('close_tab',{sessionId,tabId:protectedPage.tabId}), 'NATIVE_ACTION_UNAVAILABLE',protectedPage.tabId);
       assert.deepEqual(marks(),before, 'Withheld Browser Tabs or Close Tab launched an owner or emitted success.');
       checkDeniedNavigate(await navigate(workspace,base + '/denied'),'NATIVE_ACTION_UNAVAILABLE');
@@ -485,6 +546,7 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, invoke, can
     assert.deepEqual(fs.readdirSync(path.dirname(actual)),[path.basename(actual)]);
     fs.unlinkSync(actual);
     fs.rmdirSync(path.dirname(actual));
+    const uploadProof = {dispatches:uploadDispatches,workBound:true,lateReadStable:true,foreignWorkDenied:true,canonicalWithheld:true};
     return {dispatches,twoOwnedTabs:true,wrongWorkspaceDenied:true,canonicalWithheld:true,closed:true,
       download:{dispatches:downloadDispatches,generatedFile:true,oneFetch:true,noStagingFiles:true,
         workBound:true,foreignWorkDenied:true,canonicalWithheld:true,withheldSameTabObserved:true},
@@ -500,7 +562,13 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, invoke, can
         wrongWorkspaceDenied:true,canonicalWithheld:true,noDeniedNavigation:true},
       resume:{dispatches:resumeDispatches,sameTabStillOwned:true,explicitHandoffReleased:true,wrongWorkDenied:true},
       stop:{dispatches:stopDispatches,wrongWorkspaceDenied:true,foreignWorkDenied:true,canonicalWithheld:true,ownedProcessReaped:true},
-      verifyShutdown:firstBrowser.drained,watchdogChromePresent:firstBrowser.present};
+      upload:uploadProof,
+      verifyShutdown:async () => {
+        await firstBrowser.drained();
+        assert.deepEqual(uploads(),[],'The closed context must release its staged upload.');
+        uploadProof.stagingReleasedAfterContext = true;
+        fs.unlinkSync(source);
+      },watchdogChromePresent:firstBrowser.present};
   } finally {
     if (page.listening) {
       const drain = once(page,'close');
@@ -742,11 +810,11 @@ export async function checkInstalledBrowserTabs(options) {
   }]);
   return withPrivateXvfb(root,async display => {
     const fixture = {...options, browserDisplay:display};
-    const runStdio = (label, verify) => withInstalledReadFixture(fixture,label,async ({workspace,wrongWorkspace,project,home,config,open}) => {
+    const runStdio = (label, verify) => withInstalledReadFixture(fixture,label,async ({workspace,wrongWorkspace,project,state,home,config,open}) => {
       if (verify === checkInstalledComputerDisplays) enableFixtureDisplayReads(config,home);
       const peer = open();
       assert((await peer.call('server/discover')).result?.capabilities?.tools);
-      const options = {workspace,wrongWorkspace,project,canonical,peer,transport:'stdio',parent:peer.pid,home,environment:display,
+      const options = {workspace,wrongWorkspace,project,state,canonical,peer,transport:'stdio',parent:peer.pid,home,environment:display,
         invoke:async params => (await peer.call('tools/call',params)).result};
       const {verifyShutdown,watchdogChromePresent,...proof} = await verify(options);
       if (verifyShutdown) {
@@ -776,7 +844,7 @@ export async function checkInstalledBrowserTabs(options) {
       } catch { throw new Error('The private headed installed HTTP peer could not start.'); }
       const proof = await withHeadedHttpPeerDrain(server,async noteRequest => {
         const session = await createHttpMcpSession(server.base,{token});
-        const options = {workspace,wrongWorkspace,project,canonical,peer,transport:'streamable-http',parent:server.child.pid,home,environment:display,
+        const options = {workspace,wrongWorkspace,project,state,canonical,peer,transport:'streamable-http',parent:server.child.pid,home,environment:display,
           invoke:async params => {
             noteRequest(params);
             const result = await session.request('tools/call',params);

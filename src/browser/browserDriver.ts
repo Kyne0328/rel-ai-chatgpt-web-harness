@@ -7,6 +7,7 @@ import {
   type BrowserDownloadHandle,
   type BrowserPageDriver,
   type BrowserPageResult,
+  type StagedBrowserUpload,
   type LaunchBrowserDriverOptions,
   type LocalBrowserDriver
 } from './playwrightBrowserDriver.ts';
@@ -191,4 +192,4 @@ function objectValue(value: Record<string, unknown> | void): Record<string, unkn
 export {
   clearBrowserProfileSession, configureBrowserNativeBridge, dispatchBrowserNativeEvent, launchBrowserDriver
 };
-export type { BrowserPageDriver, BrowserPageResult, LocalBrowserDriver };
+export type { BrowserPageDriver, BrowserPageResult, LocalBrowserDriver, StagedBrowserUpload };

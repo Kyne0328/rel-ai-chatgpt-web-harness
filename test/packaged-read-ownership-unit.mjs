@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkBegin, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStartOwnership, stagePackagedBrowserDownloadOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedBrowserOpenTabOwnership, stagePackagedBrowserStopOwnership, stagePackagedBrowserCloseTabOwnership, stagePackagedBrowserHandoffOwnership, stagePackagedBrowserResumeOwnership, stagePackagedBrowserNavigateOwnership, stagePackagedBrowserSnapshotOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedComputerBatchOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStartOwnership, stagePackagedBrowserDownloadOwnership, stagePackagedBrowserUploadOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedBrowserOpenTabOwnership, stagePackagedBrowserStopOwnership, stagePackagedBrowserCloseTabOwnership, stagePackagedBrowserHandoffOwnership, stagePackagedBrowserResumeOwnership, stagePackagedBrowserNavigateOwnership, stagePackagedBrowserSnapshotOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedComputerBatchOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkBeginOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1416,6 +1416,105 @@ async function checkInstalledDrains() {
       } else if (phase === 'interloper') assert.equal(fs.readFileSync(dest,'utf8'),'winner');
       else assert.equal(fs.existsSync(dest),false);
       assert(!fs.readdirSync(path.join(dir,'reports')).some(name => name.endsWith('.relai-download')));
+    }
+  }
+
+  // Exercise the real selected owner and staged driver path over an inert
+  // coordinator pipe. This proof does not count as an installed dispatch.
+  {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const {EventEmitter} = await import('node:events');
+    const {browserUpload} = await import(staged('browser/uploadOwner.js'));
+    const {createPlaywrightBrowserDriver} = await import(staged('browser/playwrightBrowserDriver.runtime.js'));
+    const stateDir = fs.mkdtempSync(path.join(project.path,'upload-state-'));
+    const uploadConfig = {...config,stateDir};
+    const url = 'http://127.0.0.1:8710/inert', original = Buffer.from('Held upload.');
+    const tick = () => new Promise(resolve=>setImmediate(resolve));
+    const clean = () => assert.deepEqual(fs.readdirSync(stateDir),[]);
+    for (const phase of ['matched','wrong-stamp','no-go','content-denied','stale','lost-ack']) {
+      const owner = once(calls,'owner');
+      const file = phase==='content-denied' ? '.npmrc' : phase+'.txt';
+      const label = path.join(project.path,file);
+      fs.writeFileSync(label,phase==='content-denied' ? '_authToken=INERT' : original,{flag:'wx',mode:0o600});
+      const stat = fs.statSync(label,{bigint:true});
+      let assigned = 0, retained, checked = false;
+      const slot = {sessionId:'browser_private',tabId:'tab_private',activeTabId:'tab_private',profile:'ephemeral',handoff:null};
+      const page = Object.assign(new EventEmitter(),{
+        frames:()=>[], isClosed:()=>false, url:()=>url, title:async ()=>'Inert selected upload',
+        locator(selector) {
+          assert.equal(selector,'#fixture-upload');
+          return {async setInputFiles(value,{timeout}) {
+            assigned++;
+            retained = value;
+            assert.equal(timeout,850);
+            assert.notEqual(value,label);
+            assert.deepEqual(fs.readFileSync(value),original);
+          }};
+        }
+      });
+      const driverContext = Object.assign(new EventEmitter(),{
+        async newPage() { return page; },
+        async close() { this.emit('close'); }
+      });
+      const driver = createPlaywrightBrowserDriver(driverContext,undefined,{persistent:true,browserProduct:'inert'});
+      const input = await driver.createPage();
+      const request = {action:'upload',sessionId:slot.sessionId,tabId:slot.tabId,path:file,timeoutMs:850.5,
+        target:{by:'css',value:'#fixture-upload'}};
+      let stale = false;
+      const pending = browserUpload(project,uploadConfig,request,context,()=>({
+        workspace:project,timeoutMs:850,identity:()=>slot,
+        check() { checked=true; if (stale) throw new Error('stale owned tab'); },
+        assignRetained: (staged,timeout,signal,admit)=>input.uploadRetained(request,staged,timeout,signal,admit)
+      })).catch(error=>error);
+      const [{child}] = await Promise.race([owner,pending.then(value=>{throw value;})]);
+      const refusal = Promise.withResolvers();
+      child.kill = () => { refusal.resolve(); return false; };
+      const {version,requestId,request:wire} = JSON.parse(child.stdin.read().toString());
+      assert.deepEqual(wire,{method:'tools/call',tool:'relai_browser',arguments:{
+        action:'upload',workspace:project.alias,work_id:null,clearRevision:null,path:file,timeoutMs:850.5}});
+      const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+      const next = async () => {
+        if (!child.stdin.readableLength) await once(child.stdin,'readable');
+        return JSON.parse(child.stdin.read().toString());
+      };
+      if (phase==='stale') stale = true;
+      if (phase!=='no-go') {
+        emit({ready:{workspaceAlias:project.alias,workPhase:'host',workId:null,clearRevision:null}});
+        if (!stale) {
+          assert.deepEqual(await next(),{version,requestId,runAdmitted:true});
+          emit({running:true});
+        }
+      }
+      if (!stale) emit({browserUploadRequest:{ordinal:0,timeoutMs:850,bytes:Number(stat.size),
+        dev:String(stat.dev),ino:phase==='wrong-stamp' ? '0' : String(stat.ino),
+        mtimeNs:String(stat.mtimeNs),ctimeNs:String(stat.ctimeNs)}});
+      const reached = phase==='matched' || phase==='lost-ack';
+      if (reached) {
+        assert.deepEqual(await next(),{version,requestId,browserUpload:{ordinal:0,assigned:true}});
+        if (phase==='matched') emit({ok:true,value:{ok:true,workspace:project.alias,action:'upload',
+          interaction:'upload',path:file,bytes:original.length}});
+      }
+      if (reached) await tick();
+      else await refusal.promise;
+      child.emit('close',phase==='matched' ? 0 : 1);
+      const result = await pending;
+      assert(checked);
+      assert.equal(assigned,Number(reached));
+      if (phase==='matched') assert.deepEqual(result,{ok:true,workspace:project.alias,action:'upload',
+        interaction:'upload',path:file,bytes:original.length,...slot,url,title:'Inert selected upload'});
+      else {
+        assert(result instanceof Error,phase);
+        if (phase==='lost-ack') assert.deepEqual([result.code,result.retryable],['BROWSER_UPLOAD_OUTCOME_UNKNOWN',false]);
+        if (phase==='content-denied') assert.equal(result.code,'SENSITIVE_PATH_RESTRICTED');
+      }
+      if (reached) {
+        fs.writeFileSync(label,'retargeted synthetic data');
+        assert.deepEqual(fs.readFileSync(retained),original,'a later File read still targets the staged object');
+      }
+      await driver.close();
+      clean();
+      fs.unlinkSync(label);
     }
   }
 
@@ -4048,6 +4147,20 @@ try {
   assert.throws(() => verifyPackedReadSidecar(archive('browser-download-restored'),withBrowserDownload),/Browser download|oversized/);
   fs.writeFileSync(path.join(stage,browserDownloadFile),selectedBrowserDownload);
 
+  const uploadFile = 'src/browser/uploadOwner.js';
+  const legacyUpload = fs.readFileSync(path.join(stage,uploadFile));
+  assert.throws(() => stagePackagedBrowserUploadOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  const installedBrowserUploadOwnership = stagePackagedBrowserUploadOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const selectedUpload = fs.readFileSync(path.join(stage,uploadFile));
+  assert.equal(selectedUpload.toString(),"export { browserUpload } from '../mcp/installedBrowserUpload.js';\n");
+  const withBrowserUpload = {...withBrowserDownload,installedBrowserUploadOwnership};
+  archivedFiles.push(uploadFile);
+  verifyPackedReadSidecar(archive('browser-upload'),withBrowserUpload);
+  fs.writeFileSync(path.join(stage,uploadFile),legacyUpload);
+  assert.throws(() => verifyPackedReadSidecar(archive('browser-upload-restored'),withBrowserUpload),/Browser Upload|oversized/);
+  fs.writeFileSync(path.join(stage,uploadFile),selectedUpload);
+
   const uiStopFile = 'src/computer/uiStopOwner.js';
   const oldUiStop = fs.readFileSync(path.join(stage,uiStopFile));
   assert.throws(() => stagePackagedUiStopOwnership({stagingRoot:stage,
@@ -4066,7 +4179,7 @@ try {
   const selectedBrowserStop = fs.readFileSync(path.join(stage,browserStopFile));
   assert.equal(selectedBrowserStop.toString(),"export { browserStop } from '../mcp/installedBrowserStop.js';\n");
   archivedFiles.push(browserStopFile);
-  const withBrowserStop = {...withBrowserDownload,installedBrowserStopOwnership:stopOwner};
+  const withBrowserStop = {...withBrowserUpload,installedBrowserStopOwnership:stopOwner};
   verifyPackedReadSidecar(archive('browser-stop'),withBrowserStop);
   fs.writeFileSync(path.join(stage,browserStopFile),oldBrowserStop);
   assert.throws(() => verifyPackedReadSidecar(archive('browser-stop-restored'),withBrowserStop),/Browser Stop|oversized/);

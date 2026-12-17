@@ -200,6 +200,23 @@ impl LiveReadProfile {
         Ok(())
     }
 
+    pub(crate) fn with_browser_upload(
+        &self,
+        alias: &str,
+        label: &str,
+        assign: impl FnOnce(&std::fs::Metadata) -> Result<(), &'static str>,
+    ) -> Result<u64, &'static str> {
+        self.with_verified_state(|profile, _, config| {
+            let workspace = crate::workspace::resolve(config, alias).map_err(|_| NOT_READY)?;
+            if workspace.alias != alias {
+                return Err(NOT_READY);
+            }
+            let configured = &config["workspaces"][alias];
+            let root = relai_read_action::ConfiguredReadRoot::admit(configured, &workspace.root, profile)?;
+            root.with_browser_upload(label, configured, profile, &self.private_paths, assign)
+        })
+    }
+
     /// Internal owner-only entry: named config and state custody must still
     /// be current before and after the native action, not supplied by a frame.
     pub(crate) fn with_verified_state<T>(

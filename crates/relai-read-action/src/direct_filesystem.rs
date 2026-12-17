@@ -338,6 +338,18 @@ pub(crate) fn protected_paths(
     Ok(protected)
 }
 
+/// Upload preserves the content-aware stock decision in its one-shot
+/// effect host. These are independent private-owner fences at pin time.
+pub(crate) fn upload_private(absolute: &Path, protected: &BTreeSet<PathBuf>) -> bool {
+    let Some(path) = absolute.to_str() else { return true; };
+    path.chars().any(handler::unsafe_label) || path.contains('\\')
+        || protected.iter().any(|root| absolute.starts_with(root))
+        || path.split('/').any(|part| matches!(
+            part.to_ascii_lowercase().as_str(),
+            ".git" | ".relai" | ".rel-ai-mcp" | ".rel-ai-mcp-state"
+        ))
+}
+
 pub(crate) fn blocked(absolute: &Path, protected: &BTreeSet<PathBuf>) -> bool {
     let Some(path) = absolute.to_str() else {
         return true;

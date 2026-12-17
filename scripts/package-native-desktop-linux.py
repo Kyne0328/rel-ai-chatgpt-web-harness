@@ -834,6 +834,16 @@ def verify_released_browser_open_tab_payload(resources):
         require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
                 "The installed Browser Open Tab owner must be the canonical action.")
 
+def browser_upload_release_modules():
+    return {"src/browser/uploadOwner.js": b"export { browserUpload } from '../mcp/installedBrowserUpload.js';\n"}
+
+
+def verify_released_browser_upload_payload(resources):
+    for relative, data in browser_upload_release_modules().items():
+        target = resources / relative
+        require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
+                "The installed Browser Upload owner must be the canonical action.")
+
 
 def verify_released_browser_status_payload(resources):
     for relative, data in browser_status_release_modules().items():
@@ -1114,6 +1124,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                       **browser_snapshot_release_modules(),
                                       **browser_resume_release_modules(),
                                       **browser_download_release_modules(),
+                                      **browser_upload_release_modules(),
                                       **computer_status_release_modules(), **computer_displays_release_modules(),
                                       **draft_pr_release_modules(), **commit_release_modules(),
                                       **push_release_modules(),
@@ -1411,6 +1422,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_browser_navigate_payload(extracted / contract["resource_root"])
             verify_released_browser_snapshot_payload(extracted / contract["resource_root"])
             verify_released_browser_resume_payload(extracted / contract["resource_root"])
+            verify_released_browser_upload_payload(extracted / contract["resource_root"])
             verify_released_computer_status_payload(extracted / contract["resource_root"])
             verify_released_computer_displays_payload(extracted / contract["resource_root"])
             verify_released_compose_payload(extracted / contract["resource_root"])

@@ -260,6 +260,7 @@ pub(super) struct ConfiguredAliases<'a> {
 pub(super) enum EntryAccess<'a> {
     Workspace(Option<ConfiguredAliases<'a>>),
     WorkspaceArtifact(Option<ConfiguredAliases<'a>>),
+    BrowserUpload(Option<ConfiguredAliases<'a>>),
     DirectLocal,
 }
 
@@ -305,12 +306,13 @@ pub(super) fn observe_configured_entry<T>(
             observe_held_entry(held, false, pin, |file, info| consume(file, info, None))
         }
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
-            let (scope, allow_directory) = match access {
-                EntryAccess::Workspace(Some(scope)) => (scope, true),
-                EntryAccess::WorkspaceArtifact(Some(scope)) => (scope, false),
+            let (scope, allow_directory, upload) = match access {
+                EntryAccess::Workspace(Some(scope)) => (scope, true, false),
+                EntryAccess::WorkspaceArtifact(Some(scope)) => (scope, false, false),
+                EntryAccess::BrowserUpload(Some(scope)) => (scope, false, true),
                 _ => return Err(ENTRY_UNAVAILABLE),
             };
-            let alias = || pin_configured_alias(root, path, scope, allow_directory);
+            let alias = || pin_configured_alias(root, path, scope, allow_directory, upload);
             let ResolvedAlias {
                 held,
                 relative,
@@ -454,8 +456,9 @@ fn pin_configured_alias(
     logical: &str,
     scope: ConfiguredAliases<'_>,
     allow_directory: bool,
+    upload: bool,
 ) -> io::Result<ResolvedAlias> {
-    use crate::configured::{blocked, protected_paths};
+    use crate::configured::{blocked, protected_paths, upload_private};
     const MAX_STEPS: usize = 512;
     const MAX_LINKS: usize = 40;
     // Recompute the actual private name/target set on each observation.
@@ -463,8 +466,9 @@ fn pin_configured_alias(
     let protected =
         protected_paths(scope.profile, scope.private_paths).map_err(io::Error::other)?;
     let allowed = |relative: &Path| {
-        !blocked(&scope.raw_source.join(relative), &protected)
-            && !blocked(&scope.physical_source.join(relative), &protected)
+        let blocks = if upload { upload_private } else { blocked };
+        !blocks(&scope.raw_source.join(relative), &protected)
+            && !blocks(&scope.physical_source.join(relative), &protected)
     };
     if !allowed(Path::new(logical)) {
         return Err(unstable());

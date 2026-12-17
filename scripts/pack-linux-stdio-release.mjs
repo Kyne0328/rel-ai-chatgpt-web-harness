@@ -79,6 +79,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'Browser Close Tab must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserSnapshotOwnership?.selected === true,
       'Browser Snapshot must be native in the Linux x64 archive');
+    if (installedReadOwner === 'rust') requireFact(packed.installedBrowserUploadOwnership?.selected === true,
+      'Browser Upload must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectSymbolOwnership?.selected === true,
       'Inspect symbol must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectTraceOwnership?.selected === true,
@@ -218,6 +220,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       ...(packed.installedBrowserNavigateOwnership ? {installedBrowserNavigateOwnership:packed.installedBrowserNavigateOwnership} : {}),
       ...(packed.installedBrowserSnapshotOwnership ? {installedBrowserSnapshotOwnership:packed.installedBrowserSnapshotOwnership} : {}),
       ...(packed.installedBrowserResumeOwnership ? {installedBrowserResumeOwnership:packed.installedBrowserResumeOwnership} : {}),
+      ...(packed.installedBrowserUploadOwnership ? {installedBrowserUploadOwnership:packed.installedBrowserUploadOwnership} : {}),
       ...(packed.installedInspectSymbolOwnership ? {installedInspectSymbolOwnership:packed.installedInspectSymbolOwnership} : {}),
       ...(packed.installedInspectTraceOwnership ? {installedInspectTraceOwnership:packed.installedInspectTraceOwnership} : {}),
       ...(packed.installedInspectHoverOwnership ? {installedInspectHoverOwnership:packed.installedInspectHoverOwnership} : {}),

@@ -32,6 +32,13 @@ interface BrowserDownloadHandle {
   delete(): Promise<void>;
 }
 
+type StagedBrowserUpload = Readonly<{
+  file: string;
+  verify(): void;
+  verifySource(): void;
+  dispose(): void;
+}>;
+
 interface BrowserPageDriver {
   describe(signal?: AbortSignal): Promise<BrowserPageResult>;
   navigate(url: string, timeoutMs: number, signal?: AbortSignal): Promise<BrowserPageResult>;
@@ -39,6 +46,8 @@ interface BrowserPageDriver {
   interact(args: StructuredInteractionArgs, timeoutMs: number, signal?: AbortSignal): Promise<BrowserPageResult>;
   screenshot(fullPage: boolean, signal?: AbortSignal): Promise<BrowserPageResult>;
   upload(args: StructuredInteractionArgs, filePath: string, timeoutMs: number, signal?: AbortSignal): Promise<BrowserPageResult>;
+  uploadRetained?(args: StructuredInteractionArgs, staged: StagedBrowserUpload, timeoutMs: number,
+    signal: AbortSignal, admit: () => void): Promise<BrowserPageResult>;
   beginDownload(args: StructuredInteractionArgs, timeoutMs: number, signal?: AbortSignal): Promise<BrowserDownloadHandle>;
   close(): Promise<void>;
   onClosed(listener: () => void): void;
@@ -110,10 +119,18 @@ function createPlaywrightBrowserDriver(
   let pageCreated: ((page: BrowserPageDriver, active: boolean) => void) | undefined;
   let disconnected: (() => void) | undefined;
   let disposed = false;
+  // Chromium can reopen an assigned File after navigation or page close.
+  // The actual local driver/context release, not Work end, ends custody.
+  const uploads = new Set<StagedBrowserUpload>();
+  const retainUpload = (file: StagedBrowserUpload) => {
+    if (disposed || uploads.has(file)) throw taskError('BROWSER_UPLOAD_SCOPE_CHANGED', 'The browser upload context is no longer held.');
+    uploads.add(file);
+    return () => { uploads.delete(file); };
+  };
   const pageDriver = (page: Page): BrowserPageDriver => {
     let driver = pages.get(page);
     if (!driver) {
-      driver = wrapPage(page);
+      driver = wrapPage(page,retainUpload);
       pages.set(page, driver);
     }
     return driver;
@@ -132,6 +149,10 @@ function createPlaywrightBrowserDriver(
     context.off('close', onDisconnected);
     browser?.off('disconnected', onDisconnected);
     pendingPages.clear();
+    for (const file of uploads) {
+      try { file.dispose(); } catch { /* an unverified name is never removed */ }
+    }
+    uploads.clear();
     pageCreated = undefined;
     disconnected = undefined;
   };
@@ -168,7 +189,7 @@ function createPlaywrightBrowserDriver(
   });
 }
 
-function wrapPage(page: Page): BrowserPageDriver {
+function wrapPage(page: Page, retainUpload: (file: StagedBrowserUpload) => (() => void)): BrowserPageDriver {
   return Object.freeze({
     describe: async (_signal?: AbortSignal) => {
       assertSupportedPageUrl(page, true);
@@ -211,6 +232,23 @@ function wrapPage(page: Page): BrowserPageDriver {
       await targetLocator(page, args.target).setInputFiles(filePath, { timeout: timeoutMs });
       assertSupportedPageUrl(page);
       return pageResult(page, { interaction: 'upload', title: await safeTitle(page) });
+    },
+    uploadRetained: async (args: StructuredInteractionArgs, file: StagedBrowserUpload, timeoutMs: number,
+      signal: AbortSignal, admit: () => void) => {
+      signal.throwIfAborted();
+      assertSupportedPageUrl(page);
+      file.verify();
+      file.verifySource();
+      const locator = targetLocator(page,args.target);
+      const revoke = retainUpload(file);
+      try { admit(); } catch (error) { revoke(); throw error; }
+      // Drain the actual assignment; a cancellation or lost ACK cannot
+      // remove the context's retained File or reissue the operation.
+      await locator.setInputFiles(file.file,{timeout:timeoutMs});
+      signal.throwIfAborted();
+      assertSupportedPageUrl(page);
+      file.verify();
+      return pageResult(page,{interaction:'upload',title:await safeTitle(page)});
     },
     beginDownload: async (args: StructuredInteractionArgs, timeoutMs: number, _signal?: AbortSignal) => {
       assertSupportedPageUrl(page);
@@ -284,5 +322,6 @@ export type {
   BrowserPageDriver,
   BrowserPageResult,
   LaunchBrowserDriverOptions,
-  LocalBrowserDriver
+  LocalBrowserDriver,
+  StagedBrowserUpload
 };

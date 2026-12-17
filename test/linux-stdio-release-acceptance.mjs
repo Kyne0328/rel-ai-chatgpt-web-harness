@@ -792,6 +792,8 @@ try {
       "export { browserDownload } from '../mcp/installedBrowserDownload.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/closeTabOwner.js'),'utf8'),
       "export { browserCloseTab } from '../mcp/installedBrowserCloseTab.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/uploadOwner.js'),'utf8'),
+      "export { browserUpload } from '../mcp/installedBrowserUpload.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/stopOwner.js'),'utf8'),
       "export { browserStop } from '../mcp/installedBrowserStop.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/navigateOwner.js'),'utf8'),
@@ -919,6 +921,14 @@ try {
       for (const key of ['generatedFile','oneFetch','noStagingFiles','workBound','foreignWorkDenied','canonicalWithheld','withheldSameTabObserved'])
         assert.equal(download[key],true,key);
       Object.assign(download,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
+      const upload = owner.upload;
+      assert.equal(upload.dispatches.length,1);
+      const {entrypoint,method,transport:observed,routedBinding,handler,implementationCrate,usedLegacyFallback} = upload.dispatches[0];
+      assert.deepEqual([entrypoint,method,observed,routedBinding,handler,implementationCrate,usedLegacyFallback],
+        ['installed-production-default','tools/call',role === 'stdio' ? 'stdio' : 'streamable-http','relai_browser:upload','rust','relai-mcp',false]);
+      for (const key of ['workBound','lateReadStable','foreignWorkDenied','canonicalWithheld','stagingReleasedAfterContext'])
+        assert.equal(upload[key],true,key);
+      Object.assign(upload,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
       assert.equal(proof.dispatches.length,2);
       for (const key of ['direct','batch','unapprovedAppDenied','wrongWorkScopeDenied','canonicalWithheld','localDisplayOnly'])
         assert.equal(proof[key],true,key);

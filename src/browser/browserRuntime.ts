@@ -6,6 +6,7 @@ import { browserNavigate } from './navigateOwner.js';
 import { browserResume } from './resumeOwner.js';
 import { browserDownload } from './downloadOwner.js';
 import { browserDownloadLease } from './browserDownloadLease.ts';
+import { browserUpload } from './uploadOwner.js';
 import { browserTabs } from './tabsOwner.js';
 import { browserOpenTab } from './openTabOwner.js';
 import { browserStop } from './stopOwner.js';
@@ -26,14 +27,16 @@ import {
   type AutomationWorkspace
 } from '../computer/automationAttribution.ts';
 import { timeoutFor } from '../computer/webPolicy.ts';
-import {
-  uploadAuthorizedBrowserFile,
-  type BrowserLocalIoWorkspace
-} from './browserLocalIo.ts';
-import { clearBrowserProfileSession, launchBrowserDriver, type BrowserPageDriver, type BrowserPageResult, type LocalBrowserDriver } from './browserDriver.ts';
+import { clearBrowserProfileSession, launchBrowserDriver, type BrowserPageDriver, type BrowserPageResult, type LocalBrowserDriver, type StagedBrowserUpload } from './browserDriver.ts';
 import { assertPersistentBrowserProfileSafe, clearPersistentBrowserProfile, preparePersistentBrowserProfile, recordPersistentBrowserSite, type BrowserProfileMode } from './browserProfile.ts';
 import type { StructuredInteractionArgs } from './playwrightPrimitives.ts';
 import { BROWSER_HANDOFF_TTL_MS, browserHandoffExpired } from './browserHandoffPolicy.ts';
+
+type BrowserLocalIoWorkspace = Readonly<{
+  alias: string;
+  path: string;
+  sourcePaths?: readonly string[];
+}>;
 
 const MAX_ACTIVE_BROWSER_SESSIONS = 8;
 const MAX_ACTIVE_BROWSER_TABS_PER_SESSION = 8;
@@ -111,7 +114,7 @@ interface BrowserRuntime {
   snapshot(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   interact(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
   screenshot(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
-  upload(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
+  upload(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   download(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   handoff(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
   resume(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
@@ -626,13 +629,68 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
     workspace: AutomationWorkspace,
     args: BrowserArgs = {},
     context: BrowserContext = {},
-    options: BrowserOperationOptions = {}
+    options: BrowserOperationOptions = {},
+    config?: unknown
   ): Promise<Record<string, unknown>> {
-    return withTab(workspace, args, context, 'upload', options, async (record, tab) => sessionResult(
-      record,
-      'upload',
-      { tabId: tab.tabId, ...(await uploadAuthorizedBrowserFile(requireLocalIoWorkspace(workspace), tab.page, args, timeoutFor(args.timeoutMs), options)) }
-    ));
+    return browserUpload(workspace, config, args, context, () => {
+      throwIfAborted(options.signal, browserCancellationError);
+      const record = requireSession(workspace, args, context);
+      assertAiControl(record, 'upload');
+      const tabInput = args.tabId;
+      const tab = requireTab(record,tabInput);
+      const {attribution,handoffGeneration} = record;
+      let assigned = false;
+      const check = () => {
+        throwIfAborted(options.signal, browserCancellationError);
+        if (requireSession(workspace, args, context) !== record || record.attribution !== attribution) {
+          throw taskError('BROWSER_SESSION_NOT_FOUND', 'The owned browser session changed.');
+        }
+        assertAiControl(record, 'upload');
+        if (record.handoffGeneration !== handoffGeneration) {
+          throw taskError('BROWSER_UPLOAD_SCOPE_CHANGED','Browser user control changed during this upload.');
+        }
+        if (record.tabs.get(tab.tabId) !== tab || (!assigned && requireTab(record,tabInput) !== tab)) {
+          throw taskError('BROWSER_TAB_NOT_FOUND', 'The owned browser tab changed.');
+        }
+      };
+      return Object.freeze({
+        check,
+        workspace: requireLocalIoWorkspace(workspace),
+        timeoutMs: timeoutFor(args.timeoutMs),
+        async assign(file: string, timeoutMs: number) {
+          check();
+          if (assigned) throw taskError('BROWSER_UPLOAD_OUTCOME_UNKNOWN','The upload cannot be replayed.');
+          assigned = true;
+          record.activeTabId = tab.tabId;
+          const result = await withAbort(tab.page.upload(args,file,timeoutMs,options.signal),options.signal,browserCancellationError);
+          check();
+          return result;
+        },
+        async assignRetained(file: StagedBrowserUpload, timeoutMs: number, ownerSignal: AbortSignal, admit: () => void) {
+          const signal = options.signal ? AbortSignal.any([ownerSignal,options.signal]) : ownerSignal;
+          signal.throwIfAborted();
+          check();
+          if (assigned || !tab.page.uploadRetained) {
+            throw taskError('NATIVE_BROWSER_UPLOAD_UNAVAILABLE','The current browser driver cannot hold an admitted upload.');
+          }
+          const result = await tab.page.uploadRetained(args,file,timeoutMs,signal,() => {
+            signal.throwIfAborted();
+            check();
+            admit();
+            assigned = true;
+            record.activeTabId = tab.tabId;
+          });
+          signal.throwIfAborted();
+          check();
+          return result;
+        },
+        identity() {
+          check();
+          return {sessionId:record.sessionId,tabId:tab.tabId,activeTabId:record.activeTabId,
+            profile:record.profileMode,handoff:record.handoff};
+        }
+      });
+    });
   }
 
   async function download(
@@ -952,7 +1010,7 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
   ): Promise<T> {
     throwIfAborted(options.signal, browserCancellationError);
     const record = requireSession(workspace, args, context);
-    if (['interact', 'screenshot', 'upload'].includes(_action)) assertAiControl(record, _action);
+    if (['interact', 'screenshot'].includes(_action)) assertAiControl(record, _action);
     const tab = requireTab(record, args.tabId);
     record.activeTabId = tab.tabId;
     return callback(record, tab);

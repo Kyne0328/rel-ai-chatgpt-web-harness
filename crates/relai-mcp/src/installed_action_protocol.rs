@@ -251,6 +251,10 @@ pub trait EffectChannel {
         Err("NATIVE_BROWSER_SNAPSHOT_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn browser_upload(&mut self, _file: &std::fs::Metadata, _timeout: u64) -> Result<(), &'static str> {
+        Err("NATIVE_BROWSER_UPLOAD_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn compose(&mut self, _timeout: u64, _has_owner: bool) -> ActionResult {
         Err("NATIVE_COMPOSE_UNAVAILABLE")
     }
@@ -433,6 +437,8 @@ struct HostChannel<'a, R, W> {
     browser_navigate: bool,
     #[cfg(target_os = "linux")]
     browser_snapshot: bool,
+    #[cfg(target_os = "linux")]
+    browser_upload: bool,
     #[cfg(target_os = "linux")]
     compose: bool,
     #[cfg(target_os = "linux")]
@@ -912,6 +918,13 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("NATIVE_BROWSER_SNAPSHOT_UNAVAILABLE");
         }
         browser_snapshot::run(self.input, self.output, self.request_id, alias, detail, timeout)
+    }
+    #[cfg(target_os = "linux")]
+    fn browser_upload(&mut self, file: &std::fs::Metadata, timeout: u64) -> Result<(), &'static str> {
+        if !self.started || !std::mem::take(&mut self.browser_upload) {
+            return Err("NATIVE_BROWSER_UPLOAD_UNAVAILABLE");
+        }
+        browser_upload::run(self.input, self.output, self.request_id, file, timeout)
     }
     #[cfg(target_os = "linux")]
     fn compose(&mut self, timeout: u64, has_owner: bool) -> ActionResult {
@@ -1597,6 +1610,10 @@ fn observed_read(
             tool: InstalledTool::Browser, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("download") =>
             ("tools/call", "relai_browser:download"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Browser, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("upload") =>
+            ("tools/call", "relai_browser:upload"),
         InstalledRequest::Call { tool: InstalledTool::Compose, .. } =>
             ("tools/call", "relai_compose:default"),
         InstalledRequest::Call {
@@ -1809,6 +1826,8 @@ mod browser_close_tab;
 mod browser_navigate;
 #[cfg(target_os = "linux")]
 mod browser_snapshot;
+#[cfg(target_os = "linux")]
+mod browser_upload;
 #[cfg(target_os = "linux")]
 mod ui_stop;
 #[cfg(target_os = "linux")]
@@ -2026,6 +2045,10 @@ fn serve_frame(
         tool: InstalledTool::Browser, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("snapshot"));
     #[cfg(target_os = "linux")]
+    let browser_upload = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Browser, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("upload"));
+    #[cfg(target_os = "linux")]
     let compose = matches!(&frame.request, InstalledRequest::Call { tool: InstalledTool::Compose, .. });
     #[cfg(target_os = "linux")]
     let computer_status = matches!(&frame.request, InstalledRequest::Call {
@@ -2229,6 +2252,8 @@ fn serve_frame(
         browser_navigate,
         #[cfg(target_os = "linux")]
         browser_snapshot,
+        #[cfg(target_os = "linux")]
+        browser_upload,
         #[cfg(target_os = "linux")]
         compose,
         #[cfg(target_os = "linux")]

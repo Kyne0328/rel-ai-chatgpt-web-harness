@@ -243,3 +243,109 @@ function createPlaywrightFixture(eventOrder) {
 }
 
 console.log('Embedded and Playwright browser driver lifecycle events passed.');
+
+// Ordinary installed Upload uses the Playwright context's retained path,
+// not the original workspace path or a size-limited FilePayload. No browser
+// is launched here; these events are supplied by an inert bound driver.
+if (process.platform === 'linux') {
+  const {default:fs} = await import('node:fs');
+  const {default:os} = await import('node:os');
+  const {default:path} = await import('node:path');
+  const {browserUploadSelector,stageBrowserUpload} = await import('../src/browser/browserUploadSource.js');
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(),'relai-browser-owned-upload-'));
+  const stateDir = path.join(parent,'owner');
+  const project = path.join(parent,'project');
+  const secondary = path.join(parent,'secondary');
+  for (const dir of [stateDir,project,secondary]) fs.mkdirSync(dir,{mode:0o700});
+  const workspace = {alias:'fixture',path:project,sourcePaths:[project,secondary]};
+  const signal = new AbortController().signal;
+  let leaseChecks = 0, assigned = 0, installedPath, deliberatelyLoseAck = false;
+  const driverPage = Object.assign(new EventEmitter(),{
+    isClosed() { return false; },
+    url() { return 'http://127.0.0.1:9123/inert'; },
+    async title() { return 'Inert Upload'; },
+    frames() { return []; },
+    async close() { this.emit('close'); },
+    locator(selector) {
+      assert.equal(selector,'#fixture-upload');
+      return {async setInputFiles(file,{timeout}) {
+        assert.equal(timeout,850);
+        assigned++;
+        installedPath = file;
+        if (deliberatelyLoseAck) throw new Error('inert lost acknowledgment');
+      }};
+    }
+  });
+  const executionContext = Object.assign(new EventEmitter(),{
+    async newPage() { this.emit('page',driverPage); return driverPage; },
+    async close() { this.emit('close'); }
+  });
+  const driver = createPlaywrightBrowserDriver(executionContext,undefined,{persistent:true,browserProduct:'inert'});
+  const page = await driver.createPage();
+  const stamp = file => {
+    const info = fs.statSync(file,{bigint:true});
+    return {bytes:Number(info.size),dev:String(info.dev),ino:String(info.ino),mtimeNs:String(info.mtimeNs),ctimeNs:String(info.ctimeNs)};
+  };
+  const stage = (label,file,info=stamp(file)) => stageBrowserUpload({stateDir},browserUploadSelector(workspace,label),info,signal,() => {leaseChecks++;});
+  const nothing = () => assert.deepEqual(fs.readdirSync(stateDir),[]);
+  try {
+    const source = path.join(secondary,'large.bin');
+    const size = 50 * 1024 * 1024 + 1;
+    fs.writeFileSync(source,Buffer.from([71]),{mode:0o600});
+    fs.truncateSync(source,size);
+    const time = new Date('2025-01-01T00:00:45.123Z');
+    fs.utimesSync(source,time,time);
+    const alias = path.join(secondary,'selected.bin');
+    fs.symlinkSync('large.bin',alias);
+    await assert.rejects(stage('source:2/selected.bin',source,{...stamp(source),ino:'0'}),
+      {code:'NATIVE_BROWSER_UPLOAD_UNAVAILABLE'});
+    nothing();
+    const held = await stage('source:2/selected.bin',source);
+    assert.equal(path.basename(held.file),'selected.bin');
+    assert.notEqual(held.file,alias);
+    assert.deepEqual([fs.statSync(held.file).size,Math.trunc(fs.statSync(held.file).mtimeMs),fs.statSync(held.file).mode & 0o777],
+      [size,Number(fs.statSync(source,{bigint:true}).mtimeNs / 1_000_000n),0o400]);
+    deliberatelyLoseAck = true;
+    await assert.rejects(page.uploadRetained({target:{by:'css',value:'#fixture-upload'}},held,850,signal,()=>{}),/inert lost acknowledgment/);
+    assert.equal(installedPath,held.file);
+    assert(leaseChecks > 0);
+    // The context-owned File is unaffected by pathname replacement or a page event.
+    fs.renameSync(source,path.join(secondary,'old.bin'));
+    fs.writeFileSync(source,Buffer.from([72]),{mode:0o600});
+    await page.close();
+    const fd = fs.openSync(installedPath,'r');
+    try {
+      const byte = Buffer.alloc(1);
+      assert.equal(fs.readSync(fd,byte,0,1,0),1);
+      assert.equal(byte[0],71);
+    } finally { fs.closeSync(fd); }
+    assert.equal(fs.statSync(installedPath).size,size);
+    await driver.close();
+    assert(!fs.existsSync(installedPath));
+    nothing();
+
+    // The exact stock content predicate sees the checked descriptor, not
+    // just its spelling. Hidden contents never reach the input adapter.
+    const config = path.join(project,'.npmrc');
+    const certificate = path.join(project,'public.pem');
+    for (const [name,file,text] of [
+      ['.npmrc',config,'color=false\n'],
+      ['public.pem',certificate,'-----BEGIN CERTIFICATE-----\nINERT\n-----END CERTIFICATE-----\n']
+    ]) {
+      fs.writeFileSync(file,text,{mode:0o600});
+      const snapshot = await stage(name,file);
+      assert.equal(fs.readFileSync(snapshot.file,'utf8'),text);
+      snapshot.dispose();
+      nothing();
+    }
+    fs.writeFileSync(config,'_authToken=INERT-REFUSAL\n',{mode:0o600});
+    await assert.rejects(stage('.npmrc',config),{code:'SENSITIVE_PATH_RESTRICTED'});
+    fs.symlinkSync('.npmrc',path.join(project,'ordinary.txt'));
+    await assert.rejects(stage('ordinary.txt',config),{code:'SENSITIVE_PATH_RESTRICTED'});
+    assert.equal(assigned,1);
+    nothing();
+  } finally {
+    await driver.close().catch(()=>{});
+    fs.rmSync(parent,{recursive:true,force:true});
+  }
+}

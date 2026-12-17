@@ -292,8 +292,14 @@ BROWSER_RESUME_DENIALS = {
 }
 
 
+BROWSER_UPLOAD_DENIALS = {
+    768: ("browser-upload-task", "BROWSER_SESSION_TASK_MISMATCH"),
+    769: ("browser-upload", "NATIVE_ACTION_UNAVAILABLE"),
+}
+
+
 def require_withheld_reply(reply, kind, *, probe_id=None, expected_work_id=None):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "push", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-displays", "computer-batch", "computer-displays-unapproved", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "browser-tabs", "browser-tabs-task", "browser-download", "browser-download-task", "browser-stop", "browser-stop-task", "browser-snapshot", "browser-snapshot-task", "browser-open-tab", "browser-open-tab-task", "browser-handoff", "browser-handoff-task", "browser-handoff-user", "browser-resume", "browser-resume-task", "browser-resume-handoff", "browser-start", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "ui-network", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "push", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-displays", "computer-batch", "computer-displays-unapproved", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "browser-tabs", "browser-tabs-task", "browser-download", "browser-download-task", "browser-upload", "browser-upload-task", "browser-stop", "browser-stop-task", "browser-snapshot", "browser-snapshot-task", "browser-open-tab", "browser-open-tab-task", "browser-handoff", "browser-handoff-task", "browser-handoff-user", "browser-resume", "browser-resume-task", "browser-resume-handoff", "browser-start", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "ui-network", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     # Only the hard-coded harness probe ID, allowlisted refusal kind, and
     # fixed shape label reach CI. Do not include values or keys from the reply.
     probe = probe_id if type(probe_id) is int and 1 <= probe_id <= 9999 else "unknown"
@@ -447,6 +453,12 @@ def require_withheld_reply(reply, kind, *, probe_id=None, expected_work_id=None)
             key in value for key in ("sessionId", "tabId", "activeTabId", "sha256", "bytes", "suggestedFilename",
                                       "target", "url", "path", "filenameSha256", "changed")),
             "Refused Browser Download used the wrong owner or disclosed file data.")
+        return
+    if kind in ("browser-upload", "browser-upload-task"):
+        require(probe in BROWSER_UPLOAD_DENIALS and BROWSER_UPLOAD_DENIALS[probe] == (kind, value.get("errorCode"))
+                and not any(key in value for key in ("sessionId", "tabId", "activeTabId", "title", "url", "path",
+                                                    "frames", "interaction", "bytes", "target", "dev", "ino")),
+                "Refused Browser Upload returned assignment or source metadata.")
         return
     if kind == "browser-status":
         require(not any(key in value for key in ("activeSessionCount", "sessions", "sessionId", "activeTabId",
@@ -783,6 +795,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_BROWSER_RESUME_DISPATCH=": ("relai_browser:resume", 1),
     b"RELAI_DEB_BROWSER_START_DISPATCH=": ("relai_browser:start", 3),
     b"RELAI_DEB_BROWSER_DOWNLOAD_DISPATCH=": ("relai_browser:download", 1),
+    b"RELAI_DEB_BROWSER_UPLOAD_DISPATCH=": ("relai_browser:upload", 1),
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
     b"RELAI_DEB_COMPUTER_BATCH_DISPATCH=": ("relai_computer:batch", 2),
     b"RELAI_DEB_COMPUTER_DISPLAYS_DISPATCH=": ("relai_computer:displays", 2),
@@ -971,6 +984,7 @@ ADDITIONAL_ACTION_PROBES = {
     680: "relai_browser:navigate",
     677: "relai_browser:resume",
     770: "relai_browser:download",
+    760: "relai_browser:upload",
     530: "relai_computer:approve_app",
     710: "relai_browser:snapshot", 711: "relai_browser:snapshot",
     660: "relai_computer:displays",
@@ -1074,6 +1088,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (710, 711) and binding == "relai_browser:snapshot")
                 or (number == 677 and binding == "relai_browser:resume")
                 or (number == 770 and binding == "relai_browser:download")
+                or (number == 760 and binding == "relai_browser:upload")
                 or (number == 570 and binding == "relai_ui:snapshot")
                 or (number == 580 and binding == "relai_ui:reload")
                 or (number == 590 and binding == "relai_ui:screenshot")
@@ -1123,7 +1138,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     probe_order = {104: (74, -1), 114: (110, -2), 192: (190, -1), 194: (191, -1), 322: (320, -1),
                   241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
                   300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 521: (520, -11), 550: (520, -10), 620: (520, -9), 570: (520, -8), 580: (520, -7), 590: (520, -6), 600: (520, -5), 632: (520, -4), 633: (520, -3), 630: (520, -2), 631: (520, -1),
-                  700: (520, 0.25), 701: (520, 0.5), 703: (520, 0.5625), 644: (520, 0.625), 645: (520, 0.75), 640: (520, 1), 710: (520, 1, 1), 711: (520, 1, 2), 668: (520, 3), 654: (520, 3.25), 680: (520, 3.5), 720: (520, 4), 677: (520, 5), 770: (520, 5.5), 646: (520, 6), 660: (530, 1), 661: (530, 2), 780: (530, 3)}
+                  700: (520, 0.25), 701: (520, 0.5), 703: (520, 0.5625), 644: (520, 0.625), 645: (520, 0.75), 640: (520, 1), 710: (520, 1, 1), 711: (520, 1, 2), 668: (520, 3), 654: (520, 3.25), 680: (520, 3.5), 720: (520, 4), 677: (520, 5), 770: (520, 5.5), 760: (520, 5.75), 646: (520, 6), 660: (530, 1), 661: (530, 2), 780: (530, 3)}
     # The two live writes and their readback must precede the stopped tail.
     remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else probe_order.get(n, (n, 0)))
     scheduled = [n for n in first if n in probes or n in actions] + remaining
@@ -3960,11 +3975,18 @@ def prove_selected_deb_browser_start(call, node_pid, owner, work, other):
         print("RELAI_INSTALLED_DEB_BROWSER_START_OWNER_LOSS=same-app authenticated denied restored closed", flush=True)
 
 
-def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project):
-    """Bounded installed browser proofs including the Resume, Download, and Stop sequence."""
+def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project, profile_state):
+    """Bounded installed browser proofs including the Resume, Download, Upload, and Stop sequence."""
     navigate_from, navigate_to = "/navigate-redirect?private=fixture", "/navigate-target?private=fixture"
     titles = {"/first": "Installed tab one", "/second": "Installed tab two", "/denied": "Browser denied-route canary",
               navigate_to: "Installed Navigate destination"}
+    upload_name, upload_bytes = "upload-note.txt", b"inert staged upload\n"
+    upload_path = project / upload_name
+    script = "const f=document.querySelector('#fixture-upload'),b=document.querySelector('#fixture-late');let held,assignments=0;f.addEventListener('change',()=>{held=f.files[0];document.title=++assignments===1&&held?.name==='upload-note.txt'&&held.size===20?'Assigned inert file':'Unexpected upload assignment';});b.addEventListener('click',async()=>{if(assignments===1&&await held?.text()===\"inert staged upload\\n\"){document.title='Installed Navigate destination';b.id='verified-staged-input';}});"
+    csp_hash = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode("ascii")
+    def retained_uploads():
+        return list(profile_state.glob("browser-upload-*"))
+    require(not retained_uploads(), "The disposable profile contains a prior staged Browser Upload.")
 
     generated = b"Inert local browser download.\n"
     report = "browser-report/browser-download.txt"
@@ -3996,7 +4018,11 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project)
                 self.wfile.write(generated)
                 return
             self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Security-Policy", "default-src 'none'; base-uri 'none'")
+            upload_page = self.path == navigate_to
+            controls = ('<input type="file" id="fixture-upload"><button id="fixture-late">Read inert file</button>'
+                        + '<script>' + script + '</script>') if upload_page else ''
+            self.send_header("Content-Security-Policy", "default-src 'none'; base-uri 'none'; form-action 'none'"
+                             + (f"; script-src 'sha256-{csp_hash}'" if upload_page else ""))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "close")
             self.end_headers()
@@ -4006,7 +4032,7 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project)
             rows = ("".join(f'<button id="layout-row-{i}-{"x" * 180}" aria-label="Layout marker 🚀">Inert</button>'
                             for i in range(390)) if self.path == "/second" else "")
             self.wfile.write((f"<!doctype html><title>{titles[self.path]}</title><main><h1>{heading}</h1>"
-                              f"{rows}{anchor}</main>").encode())
+                              f"{rows}{anchor}{controls}</main>").encode())
 
         def log_message(self, *_):
             pass
@@ -4227,6 +4253,45 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project)
                     "Installed Browser Download did not preserve the compact generated-file receipt.")
             foreign = call(778, "tools/call", download("browser-report/foreign.txt", other),
                            refusal="browser-download-task")
+            with upload_path.open("xb") as stream:
+                stream.write(upload_bytes)
+            assignment = {"sessionId": session, "tabId": protected["tabId"], "path": upload_name,
+                          "target": {"by": "css", "value": "#fixture-upload"}, "timeoutMs": 5000}
+            assigned = call(760, "tools/call", request("upload", **assignment), canonical=True)["structuredContent"]
+            require(assigned.get("ok") is True and assigned.get("action") == "upload"
+                    and assigned.get("interaction") == "upload" and assigned.get("workspace") == PROJECT_ALIAS
+                    and assigned.get("sessionId") == session and assigned.get("tabId") == protected["tabId"]
+                    and assigned.get("activeTabId") == protected["tabId"]
+                    and assigned.get("title") == "Assigned inert file" and assigned.get("bytes") == len(upload_bytes)
+                    and not any(key in assigned for key in ("path", "ino", "dev")),
+                    "Installed Browser Upload did not assign the exact file in the owned tab.")
+            retained = retained_uploads()
+            require(len(retained) == 1, "Upload did not retain exactly one private snapshot.")
+            stage_info = retained[0].lstat()
+            staged_file = retained[0] / upload_name
+            staged_info, source_info = staged_file.lstat(), upload_path.lstat()
+            require(stat.S_ISDIR(stage_info.st_mode) and stat.S_IMODE(stage_info.st_mode) == 0o700
+                    and stat.S_ISREG(staged_info.st_mode) and stat.S_IMODE(staged_info.st_mode) == 0o400
+                    and staged_info.st_nlink == 1 and staged_info.st_uid == stage_info.st_uid == source_info.st_uid
+                    and not os.path.samestat(staged_info, source_info),
+                    "Upload snapshot was not a separate owner-private regular file.")
+            require(staged_file.read_bytes() == upload_bytes and upload_path.read_bytes() == upload_bytes,
+                    "Upload did not retain a private unchanged snapshot.")
+            foreign_upload = call(768, "tools/call", request("upload", work_id=other, **assignment),
+                                  refusal="browser-upload-task")
+            require(retained_uploads() == retained, "A refused foreign Work created or removed Upload staging.")
+            replacement = project / "replacement-upload-note.txt"
+            with replacement.open("xb") as stream:
+                stream.write(b"replaced workspace source")
+            replacement.replace(upload_path)
+            require(not os.path.samestat(upload_path.lstat(), source_info),
+                    "The late-read test did not replace the original Workspace file.")
+            for number, interaction, selector in ((766, "click", "#fixture-late"), (767, "wait", "#verified-staged-input")):
+                result = call(number, "tools/call", request("interact", sessionId=session, tabId=protected["tabId"],
+                    interaction=interaction, target={"by": "css", "value": selector}, timeoutMs=5000))["structuredContent"]
+                require(result.get("ok") is True and (number != 767 or result.get("title") == titles[navigate_to]),
+                        "The actual browser could not read original assigned bytes after source change.")
+            require(retained_uploads() == retained, "The Browser Upload was released before context closure.")
             stop = request("stop", sessionId=session)
             foreign_stop = call(647, "tools/call", request("stop", sessionId=session, work_id=other),
                                 refusal="browser-stop-task")
@@ -4247,10 +4312,17 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project)
                     # work before restoring any selected owner.
                     denied = call(779, "tools/call", download("browser-report/withheld.txt"),
                                   refusal="browser-download")
+                    denied_upload = call(769, "tools/call", request("upload", **assignment), refusal="browser-upload")
+                    require(retained_uploads() == retained, "Withheld Browser Upload created or removed staging.")
                     observe_ai(727)
                     withheld_snapshot = call(719, "tools/call", request("snapshot", **tab, detail="layout"), refusal="browser-snapshot")
             else:
-                withheld = withheld_open = withheld_handoff = withheld_navigate = withheld_snapshot = withheld_stop = denied = {}
+                withheld = withheld_open = withheld_handoff = withheld_navigate = withheld_snapshot = withheld_stop = denied = denied_upload = {}
+            for failure in (foreign_upload, denied_upload):
+                serial = json.dumps(failure)
+                require(not any(secret in serial for secret in (session, base, protected["tabId"], upload_name,
+                            upload_bytes.decode().strip(), str(staged_file))),
+                        "Refused Browser Upload disclosed fixture data.")
             for failure in (wrong, withheld, wrong_open, withheld_open, wrong_handoff, withheld_handoff, wrong_snapshot, withheld_snapshot,
                             foreign_stop, withheld_stop, foreign, denied):
                 serial = json.dumps(failure)
@@ -4284,6 +4356,8 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project)
                 time.sleep(0.01)
             require(not owned_proc.exists() and not tmp_profile.exists(),
                     "The installed Browser Stop did not reap the process and profile.")
+            require(not retained_uploads(), "The closed browser context did not release the staged Upload.")
+            upload_path.unlink()
         finally:
             # Normal desktop shutdown remains responsible if a proof failed.
             # Never retry a Stop of uncertain effect.
@@ -4301,6 +4375,7 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project)
               flush=True)
         print("RELAI_INSTALLED_DEB_BROWSER_RESUME_OWNER_LOSS=same-app authenticated denied handoff-retained restored",
               flush=True)
+        print("RELAI_INSTALLED_DEB_BROWSER_UPLOAD_OWNER_LOSS=denied retained-late-read context-released", flush=True)
         print("RELAI_INSTALLED_DEB_BROWSER_STOP_OWNER_LOSS=same-app authenticated denied restored reaped", flush=True)
 
 
@@ -4703,6 +4778,12 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     and method == "tools/call" and params.get("name") == "relai_browser"
                     and params.get("arguments", {}).get("action") == "snapshot",
                     "Invalid denied Browser Snapshot probe.")
+        if request_id in BROWSER_UPLOAD_DENIALS or request_id in (766, 767):
+            upload_denial = BROWSER_UPLOAD_DENIALS.get(request_id)
+            require(admitted and not canonical and refusal == (upload_denial[0] if upload_denial else None)
+                    and method == "tools/call" and params.get("name") == "relai_browser"
+                    and params.get("arguments", {}).get("action") == ("upload" if upload_denial else "interact"),
+                    "Invalid Browser Upload custody probe.")
         if request_id in (723, 726, 727):
             require(admitted and not canonical and refusal is None and method == "tools/call"
                     and params.get("name") == "relai_browser" and params.get("arguments", {}).get("action") == "screenshot",
@@ -4711,6 +4792,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         # launch any selected owner, including #727 while it is masked.
         if (canonical or not admitted or refusal in ("browser-close-tab", "browser-open-tab", "browser-open-tab-task") or request_id in BROWSER_HANDOFF_DENIALS
                 or request_id in BROWSER_SNAPSHOT_DENIALS or request_id in BROWSER_RESUME_DENIALS
+                or request_id in BROWSER_UPLOAD_DENIALS or request_id in (766, 767)
                 or request_id in (497, 534, 535, 558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611,
                                   628, 629, 636, 637, 638, 639, 647, 648, 663, 664, 665, 688, 689, 709, 723, 726, 727, 778, 779)):
             expected_owners = (2 if request_id in COORDINATED_PROBES else 1) if canonical else 0
@@ -5542,7 +5624,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     prove_selected_deb_computer_stop(call, tool, project, state, node_pid, owner)
     prove_selected_deb_ui_stop(call, node_pid, owner, fresh, work)
     prove_selected_deb_browser_start(call, node_pid, owner, fresh, work)
-    prove_selected_deb_browser_tabs(call, node_pid, owner, fresh, work, project)
+    prove_selected_deb_browser_tabs(call, node_pid, owner, fresh, work, project, state)
     prove_selected_deb_computer_approve(call, tool, project, state, node_pid, owner, displays_work=fresh)
     return observations, pending_start, pending_exec
 
