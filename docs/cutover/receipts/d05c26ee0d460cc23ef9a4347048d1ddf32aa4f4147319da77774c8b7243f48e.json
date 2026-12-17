@@ -1,0 +1,53 @@
+{
+  "binding": "relai_publish:draft_pr",
+  "candidateCommit": "e858e9c0c930a65f923f29136de2e4fbfbbfa337",
+  "canonicalClosureSha256": "c764f2029d3be6b752848447c500de6d7c5d24252569c5d39438b719488656e0",
+  "evidenceVersion": 1,
+  "explicitProbe": 330,
+  "gate": "installed-deb-production-draft-pr",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "inferredProbe": 331,
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50055403542/job/154312224804",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      330,
+      331
+    ],
+    "upgrade": [
+      330,
+      331
+    ]
+  },
+  "linkedVerificationSha256": "00fd74d788ecd82a64c1d1c7c8dbe83296b5bda0428b38e7cc577b8d0c19c760",
+  "linuxServiceSha256": "c9e2f0cd8b2fb1630e5ffa61ea1a36f3f899e9eafcfc4d4cb50fb2061ad1f0a6",
+  "localOnly": true,
+  "passed": true,
+  "preservedSharedOwner": "The host supplies read-only Git observations. Rust selects the review scope and builds the local pull-request draft; no remote publication is performed.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "5dc5ac242aa03c7804b871e2441bff5200bc4b4af2fe23049e056157d6687856",
+    "routedBinding": "relai_publish:draft_pr",
+    "serviceSha256": "c9e2f0cd8b2fb1630e5ffa61ea1a36f3f899e9eafcfc4d4cb50fb2061ad1f0a6",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/repo/publicDraftPr.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "draftPr": 339,
+    "localOnly": true
+  },
+  "selectedAdapter": "src/mcp/installedDraftPr.js",
+  "selectedBridgeSha256": "1f13f857d23e8cb33d8b2e15fa6158ae9df5a7388e4283a31064004c30fe6bcb",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 338
+}

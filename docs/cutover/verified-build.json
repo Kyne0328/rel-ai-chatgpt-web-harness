@@ -76,6 +76,10 @@
       "installed-deb-fresh-computer-approve-app-530",
       "installed-deb-upgrade-computer-approve-app-530"
     ],
+    "relai_computer:batch": [
+      "installed-deb-fresh-computer-batch-661",
+      "installed-deb-upgrade-computer-batch-661"
+    ],
     "relai_computer:displays": [
       "installed-deb-fresh-computer-displays-660",
       "installed-deb-upgrade-computer-displays-660"
@@ -306,13 +310,13 @@
     ]
   },
   "boundedPriorOnlyWitnesses": [],
-  "candidateCommit": "b38544142743a71d568f2ea27ad01d32a66cab76",
+  "candidateCommit": "e858e9c0c930a65f923f29136de2e4fbfbbfa337",
   "evidenceVersion": 1,
-  "linuxServiceSha256": "719b3ba936f7610137b89422ae9765215c0e38b3fa8c60d71d3740ddbfd2f90b",
+  "linuxServiceSha256": "c9e2f0cd8b2fb1630e5ffa61ea1a36f3f899e9eafcfc4d4cb50fb2061ad1f0a6",
   "sourceArtifactsSha256": {
-    "boundedLedger": "f6b916ae5f95e79e7383471a64a98dfc383771e0eb01d0b1032d9802c78f4fcf",
-    "linkedVerification": "6a6b580faf4c9b302d6f6ab5b00e1540c026c842068af93165b9e399cd5bec5b"
+    "boundedLedger": "54edac7627f77b90ccd2c2ee8f03d3e254d5d437be5a644d9c7d9e117e9b8798",
+    "linkedVerification": "00fd74d788ecd82a64c1d1c7c8dbe83296b5bda0428b38e7cc577b8d0c19c760"
   },
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
-  "verifiedGateCount": 152
+  "verifiedGateCount": 154
 }

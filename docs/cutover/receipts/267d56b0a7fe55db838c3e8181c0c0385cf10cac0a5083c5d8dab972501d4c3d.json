@@ -1,0 +1,54 @@
+{
+  "binding": "relai_changes:replay",
+  "candidateCommit": "e858e9c0c930a65f923f29136de2e4fbfbbfa337",
+  "canonicalClosureSha256": "c764f2029d3be6b752848447c500de6d7c5d24252569c5d39438b719488656e0",
+  "checkpointIssued": 64,
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-changes-replay",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50055403542/job/154312224804",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      60,
+      61
+    ],
+    "upgrade": [
+      60,
+      61
+    ]
+  },
+  "linkedVerificationSha256": "00fd74d788ecd82a64c1d1c7c8dbe83296b5bda0428b38e7cc577b8d0c19c760",
+  "linuxServiceSha256": "c9e2f0cd8b2fb1630e5ffa61ea1a36f3f899e9eafcfc4d4cb50fb2061ad1f0a6",
+  "passed": true,
+  "preservedSeparateOwner": "The existing Changes checkpoint issuer remains separate from the Rust Replay verifier.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "5dc5ac242aa03c7804b871e2441bff5200bc4b4af2fe23049e056157d6687856",
+    "routedBinding": "relai_changes:replay",
+    "serviceSha256": "c9e2f0cd8b2fb1630e5ffa61ea1a36f3f899e9eafcfc4d4cb50fb2061ad1f0a6",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithImportFreeTripwires": [
+    "src/legacyReviewReplay.js",
+    "src/bridge/legacyNativeReplay.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/bridge/reviewReplayChecksum.js",
+    "bin/relai-native/review-replay/project.wasm"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "changesReplay": 62,
+    "workUnchanged": 65
+  },
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 63
+}
