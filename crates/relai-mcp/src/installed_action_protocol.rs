@@ -223,6 +223,7 @@ pub trait EffectChannel {
         Err("NATIVE_BROWSER_DOWNLOAD_UNAVAILABLE")
     }
 
+    #[cfg(target_os = "linux")]
     fn browser_screenshot(&mut self, _alias: &str, _full_page: bool) -> ActionResult {
         Err("NATIVE_BROWSER_SCREENSHOT_UNAVAILABLE")
     }
@@ -432,6 +433,7 @@ struct HostChannel<'a, R, W> {
     browser_start: bool,
     #[cfg(target_os = "linux")]
     browser_download: bool,
+    #[cfg(target_os = "linux")]
     browser_screenshot: bool,
     #[cfg(target_os = "linux")]
     browser_status: bool,
@@ -879,6 +881,7 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         browser_download::run(self.input, self.output, self.request_id, alias, intent)
     }
 
+    #[cfg(target_os = "linux")]
     fn browser_screenshot(&mut self, alias: &str, full_page: bool) -> ActionResult {
         if !self.started || !std::mem::take(&mut self.browser_screenshot) {
             return Err("NATIVE_BROWSER_SCREENSHOT_UNAVAILABLE");
@@ -1838,6 +1841,7 @@ mod browser_resume;
 mod browser_start;
 #[cfg(target_os = "linux")]
 mod browser_download;
+#[cfg(target_os = "linux")]
 mod browser_screenshot;
 #[cfg(target_os = "linux")]
 mod browser_status;
@@ -2048,6 +2052,7 @@ fn serve_frame(
     let browser_download = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Browser, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("download"));
+    #[cfg(target_os = "linux")]
     let browser_screenshot = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Browser, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("screenshot"));
@@ -2268,6 +2273,7 @@ fn serve_frame(
         browser_start,
         #[cfg(target_os = "linux")]
         browser_download,
+        #[cfg(target_os = "linux")]
         browser_screenshot,
         #[cfg(target_os = "linux")]
         browser_status,
