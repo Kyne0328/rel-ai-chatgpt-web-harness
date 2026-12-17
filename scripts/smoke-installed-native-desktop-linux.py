@@ -1245,6 +1245,15 @@ SUPERVISOR_V12_ROUTES = (
     ("tools/call", "relai_browser:download"),
 )
 SUPERVISOR_V12_MAX_ROWS = SUPERVISOR_V11_MAX_ROWS + 12
+# Only dense V12 receipts need this strictly bounded private representation.
+# A versioned row allowance is not an action/probe allowance: the installed
+# observer still joins every row to its exact independent request and process.
+SUPERVISOR_V13_MIN_ROWS = SUPERVISOR_V12_MAX_ROWS - 2
+SUPERVISOR_V13_MAX_ROWS = SUPERVISOR_V12_MAX_ROWS + 4
+# All printable ASCII digits that JSON emits without escapes. The leading
+# sentinel bit retains zero bytes and makes the packed byte length unambiguous.
+SUPERVISOR_BASE93 = "".join(chr(i) for i in range(32, 127) if chr(i) not in ('"', "\\"))
+SUPERVISOR_BASE93_DIGITS = {character: digit for digit, character in enumerate(SUPERVISOR_BASE93)}
 # The Read marker alone allows resources/read. Each ordinal carries both
 # fields; the consumer never reconstructs either from a probe or position.
 SUPERVISOR_ROUTES = tuple(("tools/call", binding) for binding, _ in TRACE_BINDINGS.values()
@@ -1270,16 +1279,49 @@ def supervisor_pid_stride(pids):
     return steps[(len(steps) - 1) // 2] if steps else 0
 
 
-def supervisor_pid_deltas(rows):
+def supervisor_base93_encode(raw):
+    value = (1 << (8 * len(raw))) | int.from_bytes(raw, "big")
+    encoded = []
+    while value:
+        value, digit = divmod(value, 93)
+        encoded.append(SUPERVISOR_BASE93[digit])
+    return "".join(reversed(encoded))
+
+
+def supervisor_base93_decode(payload):
+    require(payload and payload[0] != SUPERVISOR_BASE93[0], "Noncanonical supervisor Base93 digits.")
+    value = 0
+    # The caller has already bounded the whole ASCII line before JSON decode.
+    for character in payload:
+        digit = SUPERVISOR_BASE93_DIGITS.get(character)
+        require(digit is not None, "Invalid supervisor Base93 digit.")
+        value = value * 93 + digit
+    bits = value.bit_length() - 1
+    require(bits >= 0 and bits % 8 == 0, "Malformed supervisor Base93 sentinel.")
+    return (value ^ (1 << bits)).to_bytes(bits // 8, "big")
+
+
+def supervisor_pid_deltas(rows, *, v13_wire=False):
     # Signed 32-bit stride and full 31-bit origin, then ZigZag residuals in
     # canonical little-endian six-bit groups with a continuation flag.
     pids = [int(row[:8], 16) for row in rows]
     stride = supervisor_pid_stride(pids)
     prefix = ((stride & 0xffffffff) << 31) | pids[0]
     width = 63
-    for previous, pid in zip(pids, pids[1:]):
-        delta = pid - previous - stride
+    deltas = [pid - previous - stride for previous, pid in zip(pids, pids[1:])]
+    # One flag per residual, saving the whole seven-bit group for each zero.
+    # A tie always keeps the original varints; neither mode changes the PID.
+    sparse = v13_wire and 7 * deltas.count(0) > len(deltas)
+    if v13_wire:
+        prefix |= int(sparse) << width
+        width += 1
+    for delta in deltas:
         value = delta * 2 if delta >= 0 else -delta * 2 - 1
+        if sparse:
+            prefix = (prefix << 1) | int(value != 0)
+            width += 1
+            if not value:
+                continue
         while True:
             value, chunk = divmod(value, 64)
             prefix = (prefix << 7) | (64 if value else 0) | chunk
@@ -1289,38 +1331,50 @@ def supervisor_pid_deltas(rows):
     return prefix, width
 
 
-def read_supervisor_pid_deltas(packed, raw_bits, count, row_bits):
-    left = raw_bits - 63
+def read_supervisor_pid_deltas(packed, raw_bits, count, row_bits, *, v13_wire=False):
+    left = raw_bits - 63 - int(v13_wire)
     require(left >= count * row_bits, "Malformed supervisor PID sequence.")
     header = packed >> left
+    sparse = v13_wire and bool(header >> 63)
+    header &= (1 << 63) - 1
     stride = (header >> 31) - ((header >> 62) << 32)
     pids = [header & 0x7fffffff]
     require(pids[0], "Malformed dispatch PID.")
+    zeros = 0
     for _ in range(1, count):
         value = 0
-        for shift in range(0, 33, 6):
-            left -= 7
+        nonzero = True
+        if sparse:
+            left -= 1
             require(left >= count * row_bits, "Malformed supervisor PID sequence.")
-            chunk = (packed >> left) & 127
-            value |= (chunk & 63) << shift
-            if chunk < 64:
-                require(not shift or chunk, "Noncanonical supervisor PID sequence.")
-                break
-        else:
-            raise RuntimeError("Malformed supervisor PID sequence.")
+            nonzero = bool((packed >> left) & 1)
+        if nonzero:
+            for shift in range(0, 33, 6):
+                left -= 7
+                require(left >= count * row_bits, "Malformed supervisor PID sequence.")
+                chunk = (packed >> left) & 127
+                value |= (chunk & 63) << shift
+                if chunk < 64:
+                    require(not shift or chunk, "Noncanonical supervisor PID sequence.")
+                    break
+            else:
+                raise RuntimeError("Malformed supervisor PID sequence.")
+            require(not sparse or value, "Noncanonical supervisor PID zero.")
+        zeros += not value
         pid = pids[-1] + stride + ((value >> 1) ^ -(value & 1))
         require(1 <= pid <= 2147483647, "Malformed dispatch PID.")
         pids.append(pid)
     require(supervisor_pid_stride(pids) == stride, "Noncanonical supervisor PID stride.")
+    require(not v13_wire or sparse == (7 * zeros > count - 1), "Noncanonical supervisor PID zero mode.")
     return pids, raw_bits - left
 
 
 def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire=False, v10_wire=False,
-                             v11_wire=False, v12_wire=False):
+                             v11_wire=False, v12_wire=False, v13_wire=False):
     require(isinstance(receipt, dict), "The final supervisor receipt was not an object.")
     require(len(set(SUPERVISOR_ROUTES)) == len(SUPERVISOR_ROUTES) <= 64,
             "The installed action receipt was ambiguous.")
-    modes = (compact_pids, tabs_wire, v10_wire, v11_wire, v12_wire)
+    modes = (compact_pids, tabs_wire, v10_wire, v11_wire, v12_wire, v13_wire)
     require(all(type(mode) is bool for mode in modes) and sum(modes) <= (0 if decoding else 1),
             "The supervisor wire mode was ambiguous.")
     frames = receipt.get("read_frames")
@@ -1334,32 +1388,36 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
     if decoding:
         require(isinstance(frames, str) and len(frames) <= SUPERVISOR_RECEIPT_LIMIT and frames.isascii(),
                 "Malformed supervisor frame sequence.")
-        header = re.match(r"v(7|8|9|10|11|12):([0-9]{3}):", frames)
+        header = re.match(r"v(7|8|9|10|11|12|13):([0-9]{3}):", frames)
         require(header is not None, "Malformed supervisor frame sequence.")
         compact_pids = header[1] == "8"
         tabs_wire = header[1] == "9"
         v10_wire = header[1] == "10"
         v11_wire = header[1] == "11"
         v12_wire = header[1] == "12"
-    if tabs_wire or v10_wire or v11_wire or v12_wire:
+        v13_wire = header[1] == "13"
+    delta_pids = v12_wire or v13_wire
+    if tabs_wire or v10_wire or v11_wire or delta_pids:
         require(len(SUPERVISOR_ROUTES) == 64 and SUPERVISOR_TABS not in SUPERVISOR_ROUTES,
                 "The installed action receipt was ambiguous.")
         route_table = SUPERVISOR_ROUTES + (SUPERVISOR_TABS,)
         group_bits, max_rows = SUPERVISOR_TABS_PID_PREFIX_BITS, SUPERVISOR_TABS_MAX_ROWS
-        if v10_wire or v11_wire or v12_wire:
+        if v10_wire or v11_wire or delta_pids:
             route_table += SUPERVISOR_V10_ROUTES
             require(len(set(route_table)) == len(route_table) == 67, "The installed action receipt was ambiguous.")
             group_bits, max_rows = SUPERVISOR_V10_PID_PREFIX_BITS, SUPERVISOR_V10_MAX_ROWS
-        if v11_wire or v12_wire:
+        if v11_wire or delta_pids:
             route_table += SUPERVISOR_V11_ROUTES
             require(len(set(route_table)) == len(route_table) == 73, "The installed action receipt was ambiguous.")
             group_bits, max_rows = 0, SUPERVISOR_V11_MAX_ROWS
         route_bits, min_rows = 7, 1
         row_bits = SUPERVISOR_ROW_BITS + 1 - group_bits
-        if v12_wire:
+        if delta_pids:
             route_table += SUPERVISOR_V12_ROUTES
             require(len(set(route_table)) == len(route_table) == 80, "The installed action receipt was ambiguous.")
             max_rows, row_bits = SUPERVISOR_V12_MAX_ROWS, 122 + route_bits
+            if v13_wire:
+                min_rows, max_rows = SUPERVISOR_V13_MIN_ROWS, SUPERVISOR_V13_MAX_ROWS
     else:
         route_table = SUPERVISOR_ROUTES
         route_bits, group_bits = 6, SUPERVISOR_PID_PREFIX_BITS if compact_pids else 0
@@ -1377,16 +1435,19 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
     if decoding:
         count = int(header[2])
         require(min_rows <= count <= max_rows, "Malformed supervisor frame sequence.")
-        if not v11_wire and not v12_wire:
+        if not v11_wire and not delta_pids:
             bits = prefix_bits + count * row_bits
             size = (bits + 7) // 8
             require(len(frames) == header.end() + (size * 5 + 3) // 4,
                     "Malformed supervisor frame sequence.")
-        payload = frames[header.end():].encode("ascii")
-        try:
-            raw = base64.b85decode(payload)
-        except ValueError as error:
-            raise RuntimeError("Invalid supervisor frame encoding.") from error
+        payload = frames[header.end():]
+        if v13_wire:
+            raw = supervisor_base93_decode(payload)
+        else:
+            try:
+                raw = base64.b85decode(payload.encode("ascii"))
+            except ValueError as error:
+                raise RuntimeError("Invalid supervisor frame encoding.") from error
         packed = int.from_bytes(raw, "big")
         if v11_wire:
             require(len(raw) * 8 >= SUPERVISOR_V11_HEADER_BITS, "Malformed supervisor frame sequence.")
@@ -1398,13 +1459,13 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
             bits = SUPERVISOR_V11_HEADER_BITS + count * row_bits
             size = (bits + 7) // 8
             require(len(frames) == header.end() + (size * 5 + 3) // 4, "Malformed supervisor frame sequence.")
-        if v12_wire:
-            decoded_pids, width = read_supervisor_pid_deltas(packed, len(raw) * 8, count, row_bits)
+        if delta_pids:
+            decoded_pids, width = read_supervisor_pid_deltas(packed, len(raw) * 8, count, row_bits, v13_wire=v13_wire)
             bits = width + count * row_bits
             size = (bits + 7) // 8
         # A partial terminal group can admit more than one spelling.
-        require(len(raw) == size and base64.b85encode(raw) == payload,
-                "Noncanonical supervisor frame sequence.")
+        canonical = supervisor_base93_encode(raw) if v13_wire else base64.b85encode(raw).decode("ascii")
+        require(len(raw) == size and canonical == payload, "Noncanonical supervisor frame sequence.")
         padding = size * 8 - bits
         require((packed & ((1 << padding) - 1)) == 0, "Noncanonical supervisor frame padding.")
         packed >>= padding
@@ -1420,7 +1481,7 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
                 full_pid = delta_bases[int(route == compose_route)] + delta_pid
                 require(1 <= full_pid <= pid_mask, "Malformed dispatch PID.")
                 identity = (full_pid << 122) | uuid_prefix
-            if v12_wire:
+            if delta_pids:
                 identity |= decoded_pids[len(frames)] << 122
             high = (identity >> tail) << 2 | 0b10
             identity = (high << tail) | (identity & tail_mask)
@@ -1461,7 +1522,7 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
         saw_v10 |= (method, key) in SUPERVISOR_V10_ROUTES
         saw_v11 |= (method, key) in SUPERVISOR_V11_ROUTES
         saw_v12 |= (method, key) in SUPERVISOR_V12_ROUTES
-    require(not v12_wire or saw_v12, "Noncanonical supervisor frame sequence without a V12 method/binding pair.")
+    require(not delta_pids or saw_v12, "Noncanonical supervisor frame sequence without a V12 method/binding pair.")
     require(not v11_wire or saw_v11, "Noncanonical supervisor frame sequence without a V11 method/binding pair.")
     require(not tabs_wire or saw_tabs, "Noncanonical supervisor frame sequence without Browser Tabs.")
     require(not v10_wire or saw_v10, "Noncanonical supervisor frame sequence without a V10 method/binding pair.")
@@ -1478,8 +1539,8 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
         row_bits = 122 + route_bits + delta_width
         mask = (1 << row_bits) - 1
         prefix_bits = SUPERVISOR_V11_HEADER_BITS
-    if v12_wire:
-        packed, prefix_bits = supervisor_pid_deltas(mapped)
+    if delta_pids:
+        packed, prefix_bits = supervisor_pid_deltas(mapped, v13_wire=v13_wire)
     for row in mapped:
         identity = int(row[:39], 16)
         reduced = ((identity >> (tail + 2)) << tail) | (identity & tail_mask)
@@ -1487,7 +1548,7 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
         group = int(route == compose_route)
         if v11_wire:
             reduced -= delta_bases[group] << 122
-        if v12_wire:
+        if delta_pids:
             reduced &= (1 << 122) - 1
         row_value = (reduced << route_bits) | route
         prefix = row_value >> row_bits
@@ -1503,8 +1564,8 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
     bits = prefix_bits + len(mapped) * row_bits
     size = (bits + 7) // 8
     raw = (packed << (size * 8 - bits)).to_bytes(size, "big")
-    encoded = base64.b85encode(raw).decode("ascii")
-    version = 12 if v12_wire else 11 if v11_wire else 10 if v10_wire else 9 if tabs_wire else 8 if compact_pids else 7
+    encoded = supervisor_base93_encode(raw) if v13_wire else base64.b85encode(raw).decode("ascii")
+    version = 13 if v13_wire else 12 if v12_wire else 11 if v11_wire else 10 if v10_wire else 9 if tabs_wire else 8 if compact_pids else 7
     return {**receipt, "read_frames": f"v{version}:{len(mapped):03d}:" + encoded}
 
 
@@ -1540,9 +1601,22 @@ def encode_supervisor_receipt(receipt):
         and (row[1], row[3]) in SUPERVISOR_V10_ROUTES for row in frames)
     tabs_wire = not v12_wire and not v11_wire and not v10_wire and isinstance(frames, list) and any(isinstance(row, list) and len(row) == 4
         and (row[1], row[3]) == SUPERVISOR_TABS for row in frames)
-    if tabs_wire or v10_wire or v11_wire or v12_wire:
+    if v12_wire:
+        # Keep byte-identical historical V12 unless its actual representation
+        # does not fit; the outer canonical re-encode rejects a V13 alias.
+        require(count <= SUPERVISOR_V13_MAX_ROWS, "The installed action receipt was ambiguous.")
+        for dense in (False, True):
+            if (not dense and count > SUPERVISOR_V12_MAX_ROWS) or (dense and count < SUPERVISOR_V13_MIN_ROWS):
+                continue
+            encoded[4] = supervisor_binding_codec(
+                receipt, decoding=False, v12_wire=not dense, v13_wire=dense)["read_frames"]
+            line = json.dumps(encoded, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n"
+            if len(line) <= SUPERVISOR_RECEIPT_LIMIT:
+                return line
+        raise RuntimeError("The final supervisor receipt exceeded its proof bound.")
+    if tabs_wire or v10_wire or v11_wire:
         encoded[4] = supervisor_binding_codec(receipt, decoding=False, tabs_wire=tabs_wire,
-                                              v10_wire=v10_wire, v11_wire=v11_wire, v12_wire=v12_wire)["read_frames"]
+                                              v10_wire=v10_wire, v11_wire=v11_wire)["read_frames"]
         line = json.dumps(encoded, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n"
         require(len(line) <= SUPERVISOR_RECEIPT_LIMIT, "The final supervisor receipt exceeded its proof bound.")
         return line
@@ -1557,9 +1631,14 @@ def encode_supervisor_receipt(receipt):
 
 
 def read_supervisor_receipt(stream):
+    # The installed supervisor pipe is binary. Universal-newline translation
+    # would turn a malformed CRLF (possibly byte 4097) into an accepted LF.
     line = stream.read(SUPERVISOR_RECEIPT_LIMIT + 1)
-    require(len(line) <= SUPERVISOR_RECEIPT_LIMIT and line.isascii()
-            and line.endswith("\n") and line.count("\n") == 1,
+    require(len(line) <= SUPERVISOR_RECEIPT_LIMIT and line.isascii(),
+            "Expected one complete bounded supervisor receipt at EOF.")
+    if isinstance(line, bytes):
+        line = line.decode("ascii")
+    require(line.endswith("\n") and line.count("\n") == 1 and "\r" not in line,
             "Expected one complete bounded supervisor receipt at EOF.")
     wire = json.loads(line)
     if type(wire) is list and len(wire) == 5 and type(wire[2]) is str and wire[2].isascii():
@@ -5854,7 +5933,7 @@ def prove_pristine_setup(home, env):
     require_service_port_closed()
     command = supervisor_command()
     with subprocess.Popen(command, env=env, cwd=home, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, text=True) as supervisor:
+                          stdout=subprocess.PIPE) as supervisor:
         pidfd = None
         try:
             require(select.select([supervisor.stdout], [], [], 5)[0],
@@ -6002,7 +6081,7 @@ def main():
                     supervisor_command(),
                     env={**env, "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH": "1"} if args.release_input else env,
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=None,
-                    text=True, cwd=home,
+                    cwd=home,
                 ) as supervisor:
                     pidfd = None
                     try:

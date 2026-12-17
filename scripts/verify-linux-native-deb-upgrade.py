@@ -548,7 +548,6 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=None,
-            text=True,
         )
         require(
             select.select([supervisor.stdout], [], [], 5)[0],

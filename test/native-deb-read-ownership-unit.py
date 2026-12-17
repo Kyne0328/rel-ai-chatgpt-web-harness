@@ -4269,6 +4269,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertTrue(json.loads(line)[4].startswith(f"v12:{len(frames):03d}:"))
         self.assertLessEqual(len(line.encode("ascii")), 4096)
         self.assertEqual(read(io.StringIO(line)), proof)
+        self.assert_next_dense_receipt(proof, pending)
         boundary = {**proof, "rust_bootstraps": proof["rust_bootstraps"] * 10 ** (4096 - len(line))}
         exact = encode(boundary)
         self.assertEqual(len(exact.encode("ascii")), 4096)
@@ -4337,6 +4338,123 @@ class DebReadDispatch(unittest.TestCase):
         for bad in (b"".join([*lines, lines[0]]), lines[0].replace(b"tools/call", b"resources/read")):
             with self.assertRaisesRegex(RuntimeError, "dispatch frame was invalid"):
                 SMOKE["private_read_dispatches"](bad + self.end)
+
+        self.assert_download_batch_wire_boundary(proof, pending)
+
+    def assert_download_batch_wire_boundary(self, download_proof, pending):
+        # This reproduces the measured next integration limit without making
+        # Batch an installed owner in this patch. Give the projection the
+        # same seven-bit route cost using the currently unused Upload slot.
+        encode, read, codec = (SMOKE[key] for key in (
+            "encode_supervisor_receipt", "read_supervisor_receipt", "supervisor_binding_codec"))
+        batch = ("tools/call", "relai_computer:batch")
+        slots = SMOKE["SUPERVISOR_V12_ROUTES"]
+        if batch not in slots:
+            slots = tuple(batch if pair == ("tools/call", "relai_browser:upload") else pair for pair in slots)
+        frames = list(download_proof["read_frames"])
+        after_displays = max(i for i, row in enumerate(frames) if row[3] == "relai_computer:displays") + 1
+        frames[after_displays:after_displays] = [
+            [2147483647 - n, "tools/call", f"00000000-0000-4000-8000-{n:012d}", batch[1]]
+            for n in (779, 780)
+        ]
+        proof = {**download_proof, "read_frames": frames}
+        self.assertEqual(len(frames), 186 if pending else 185)
+        with mock.patch.dict(codec.__globals__, SUPERVISOR_V12_ROUTES=slots):
+            old = json.loads(encode(download_proof))
+            old[4] = codec(proof, decoding=False, v12_wire=True)["read_frames"]
+            old_line = json.dumps(old, separators=(",", ":")) + "\n"
+            self.assertEqual(len(old_line), 4100 if pending else 4079)
+            line = encode(proof)
+            self.assertEqual(read(io.BytesIO(line.encode("ascii"))), proof)
+            if pending:
+                self.assertTrue(json.loads(line)[4].startswith("v13:186:"))
+                self.assertEqual(len(line), 3960)
+                with self.assertRaisesRegex(RuntimeError, "at EOF"):
+                    read(io.BytesIO(old_line.encode("ascii")))
+            else:
+                self.assertEqual(line, old_line)
+
+    def assert_next_dense_receipt(self, proof, pending_start):
+        # Virtual wire budget only: use actual Start test rows and the planned
+        # fixture order, without installing or adding any of those owners here.
+        # The still-unassigned Batch ordinal is represented by an existing
+        # reserved route: a V12 ordinal costs exactly seven bits either way.
+        encode, read, codec = (SMOKE[key] for key in (
+            "encode_supervisor_receipt", "read_supervisor_receipt", "supervisor_binding_codec"))
+        def probe(row):
+            return int(row[2].rsplit("-", 1)[1])
+
+        def fixture(withheld, pending_exec):
+            frames = [row for row in proof["read_frames"] if withheld or probe(row) not in (17, 23, 140)]
+            for anchor, additions in (
+                (640, [(690, "screenshot"), (691, "screenshot")]),
+                (680, [(671, "interact")]), (677, [(770, "download")]),
+                (661, [(779, "upload"), (780, "upload")]),
+            ):
+                index = next(i for i, row in enumerate(frames) if probe(row) == anchor) + 1
+                frames[index:index] = [
+                    [2147483647 - n, "tools/call", f"00000000-0000-4000-8000-{n:012d}", "relai_browser:" + action]
+                    for n, action in additions
+                ]
+            if pending_exec:
+                result = frames.pop(next(i for i, row in enumerate(frames) if probe(row) == 101))
+                frames.insert(next(i for i, row in enumerate(frames) if probe(row) == 27), result)
+            return {**proof, "read_frames": frames}
+
+        for withheld in (False, True):
+            for pending_exec in (False, True):
+                with self.subTest(withheld=withheld, pending_start=pending_start, pending_exec=pending_exec):
+                    candidate = fixture(withheld, pending_exec)
+                    frames = candidate["read_frames"]
+                    count = (188 if withheld else 185) + int(pending_start)
+                    self.assertEqual(len(frames), count)
+                    line = encode(candidate)
+                    v13 = withheld or pending_start
+                    self.assertTrue(json.loads(line)[4].startswith(f"v{13 if v13 else 12}:{count:03d}:"))
+                    self.assertEqual(read(io.StringIO(line)), candidate)
+                    self.assertIn("resources/read", {row[1] for row in frames})
+                    if count <= SMOKE["SUPERVISOR_V12_MAX_ROWS"]:
+                        token = codec(candidate, decoding=False, v12_wire=True)["read_frames"]
+                        old = json.loads(encode(proof))
+                        old[4] = token
+                        old_line = json.dumps(old, separators=(",", ":")) + "\n"
+                        self.assertEqual(len(old_line) > 4096, v13)
+                        if v13:
+                            with self.assertRaisesRegex(RuntimeError, "at EOF"):
+                                read(io.StringIO(old_line))
+                    if v13:
+                        self.assertLessEqual(len(line), 4030)
+                        exact = {**candidate, "rust_bootstraps": proof["rust_bootstraps"] * 10 ** (4096 - len(line))}
+                        seam = encode(exact)
+                        self.assertEqual(len(seam), 4096)
+                        raw = seam.encode("ascii")
+                        self.assertEqual(read(io.BytesIO(raw)), exact)
+                        with mock.patch.dict(read.__globals__, supervisor_base93_decode=mock.Mock(
+                                side_effect=AssertionError("decoded an oversized or incomplete line"))):
+                            for bad in (raw[:-1], raw + b"x", raw + line.encode("ascii"),
+                                        raw[:-1] + b"\r\n", raw[:-2] + b"\r\n"):
+                                with self.assertRaisesRegex(RuntimeError, "at EOF"):
+                                    read(io.BytesIO(bad))
+                        with self.assertRaisesRegex(RuntimeError, "proof bound"):
+                            encode({**exact, "rust_bootstraps": exact["rust_bootstraps"] * 10})
+
+        if pending_start:
+            # Three more exact synthetic rows in the same wide-PID mixed
+            # schedule characterize capacity, not additional action coverage.
+            candidate = fixture(True, True)
+            frames = candidate["read_frames"] + [
+                [2147483647 - n, "tools/call", f"00000000-0000-4000-8000-{n:012d}", "relai_browser:download"]
+                for n in (901, 902, 903)
+            ]
+            extended = {**candidate, "read_frames": frames}
+            line = encode(extended)
+            self.assertEqual(len(frames), SMOKE["SUPERVISOR_V13_MAX_ROWS"])
+            self.assertLessEqual(len(line), 4096)
+            self.assertEqual(read(io.StringIO(line)), extended)
+            with self.assertRaisesRegex(RuntimeError, "receipt was ambiguous"):
+                encode({**extended, "read_frames": frames + [
+                    [13, "tools/call", "00000000-0000-4000-8000-000000000904", "relai_browser:download"]
+                ]})
 
     def assert_projected_v10_receipt(self, receipt, verify, observations, pending):
         # Reserve no public probe numbers: this isolates the projected full
@@ -4509,19 +4627,91 @@ class DebReadDispatch(unittest.TestCase):
             if len(frames) == 188:
                 over = frames + [[9494, "tools/call", "00000000-0000-4000-8000-000000000189", "relai_browser:upload"]]
                 with self.assertRaisesRegex(RuntimeError, "receipt was ambiguous"):
-                    encode({**proof, "read_frames": over})
+                    SMOKE["supervisor_binding_codec"]({**proof, "read_frames": over}, decoding=False, v12_wire=True)
                 exact = {**proof, "rust_bootstraps": proof["rust_bootstraps"] * 10 ** (4096 - len(line))}
                 boundary = encode(exact)
                 self.assertEqual(len(boundary), 4096)
                 self.assertEqual(read(io.StringIO(boundary)), exact)
-                with self.assertRaisesRegex(RuntimeError, "proof bound"):
-                    encode({**exact, "rust_bootstraps": 10 * exact["rust_bootstraps"]})
+                old = json.loads(boundary)
+                old[0] *= 10
+                oversized_v12 = json.dumps(old, separators=(",", ":")) + "\n"
+                self.assertEqual(len(oversized_v12), 4097)
+                with self.assertRaisesRegex(RuntimeError, "at EOF"):
+                    read(io.StringIO(oversized_v12))
+                dense = {**exact, "rust_bootstraps": old[0]}
+                compact = encode(dense)
+                self.assertTrue(json.loads(compact)[4].startswith("v13:188:"))
+                self.assertEqual(read(io.StringIO(compact)), dense)
                 for corrupted in (boundary[:-1], boundary + "x", boundary + line):
                     with self.assertRaisesRegex(RuntimeError, "at EOF"):
                         read(io.StringIO(corrupted))
         spread = [n if n % 2 else 2147483647 - n for n in range(1, 189)]
         with self.assertRaisesRegex(RuntimeError, "proof bound"):
             encode(self.envelope(rows(spread)))
+
+    def test_v13_rejects_aliases_and_preserves_full_unsigned_values(self):
+        digits = SMOKE["SUPERVISOR_BASE93"]
+        alpha_encode, alpha_decode = SMOKE["supervisor_base93_encode"], SMOKE["supervisor_base93_decode"]
+        codec, encode, read = (SMOKE[key] for key in (
+            "supervisor_binding_codec", "encode_supervisor_receipt", "read_supervisor_receipt"))
+        self.assertEqual(len(set(digits)), 93)
+        for raw in (b"", b"\0", b"\0\0\xff", bytes(range(256))):
+            value = alpha_encode(raw)
+            self.assertEqual(alpha_decode(value), raw)
+            for invalid in ("", " " + value, '\"' + value, "\\" + value, "#", "\x7f" + value):
+                with self.assertRaises(RuntimeError):
+                    alpha_decode(invalid)
+
+        count = SMOKE["SUPERVISOR_V13_MIN_ROWS"]
+        pids = [2147483647 - 3 * i for i in range(count)]
+        frames = [
+            [pid, "resources/read" if i == 6 else "tools/call",
+             str(uuid.UUID(int=((1 << 128) - (i + 1) * 0x123456789abcdeff123456), version=4)),
+             "relai_read:default" if i == 6 else "relai_browser:snapshot"]
+            for i, pid in enumerate(pids)
+        ]
+        proof = self.envelope(frames)
+        token = codec(proof, decoding=False, v13_wire=True)["read_frames"]
+        raw = alpha_decode(token[8:])
+        self.assertEqual(raw[0] >> 7, 1)  # all centered residuals are zero
+        self.assertEqual(codec({"read_frames": token}, decoding=True), {"read_frames": frames})
+        self.assertTrue(json.loads(encode(proof))[4].startswith("v12:"))
+        alternate = json.loads(encode(proof))
+        alternate[4] = token
+        with self.assertRaisesRegex(RuntimeError, "not a canonical envelope"):
+            read(io.StringIO(json.dumps(alternate, separators=(",", ":")) + "\n"))
+
+        pad = -(64 + count - 1 + count * 129) % 8
+        self.assertGreater(pad, 0)
+        wrong_bits = (int.from_bytes(raw, "big") & ~((127 << pad))) | (127 << pad)
+        for bad in ("v13:000:" + token[8:], token[:8] + " " + token[8:],
+                    token[:8] + alpha_encode(bytes([raw[0] ^ 128]) + raw[1:]),
+                    token[:8] + alpha_encode(raw[:-1] + bytes([raw[-1] | 1])),
+                    token[:8] + alpha_encode(wrong_bits.to_bytes(len(raw), "big"))):
+            with self.assertRaises(RuntimeError):
+                codec({"read_frames": bad}, decoding=True)
+
+        # Dense mode may instead preserve the regular varints when most
+        # offsets are nonzero. This also leaves room for non-monotone PIDs.
+        p = 50000
+        other = []
+        for i, row in enumerate(frames):
+            p += 1 + i % 9 if i % 2 else 13 + (i % 7) * 17
+            other.append([p, *row[1:]])
+        other[7][0], other[8][0] = other[8][0], other[7][0]
+        token = codec(self.envelope(other), decoding=False, v13_wire=True)["read_frames"]
+        self.assertEqual(alpha_decode(token[8:])[0] >> 7, 0)
+        self.assertEqual(codec({"read_frames": token}, decoding=True), {"read_frames": other})
+        for row in ([other[0][0], *other[-1][1:]], [*other[-1][:2], *other[0][2:]]):
+            with self.assertRaisesRegex(RuntimeError, "Duplicate"):
+                codec(self.envelope([*other[:-1], row]), decoding=False, v13_wire=True)
+
+        pid_decode = SMOKE["read_supervisor_pid_deltas"]
+        for flag, residual, error in (("0", "0000000", "PID zero mode"),
+                                      ("1", "10000000", "PID zero")):
+            bits = flag + f"{3:032b}{1:031b}" + residual + "0" * 258
+            with self.assertRaisesRegex(RuntimeError, error):
+                pid_decode(int(bits, 2), len(bits), 2, 129, v13_wire=True)
 
     def test_v12_rejects_ambiguous_pid_and_route_encodings(self):
         codec = SMOKE["supervisor_binding_codec"]
