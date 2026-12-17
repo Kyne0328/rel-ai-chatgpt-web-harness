@@ -9,6 +9,7 @@ import io
 import inspect
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
 import runpy
@@ -81,7 +82,7 @@ finally:
                 observed[child.pid] = True
 
             result = SMOKE["request_with_action_observation"](send, observe, observed,
-                expected_owners=1, artifact=(path, payload))
+                expected_owners=1, fixture_lease=(16, path, payload))
             self.assertEqual(result, (200, b"{}"))
             self.assertEqual(observed, {child.pid: True})
             self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, set()), old_mask)
@@ -94,16 +95,114 @@ finally:
             alias.hardlink_to(path)
             with self.assertRaisesRegex(RuntimeError, "exact owned fixture file"):
                 SMOKE["request_with_action_observation"](send, observe, {},
-                    expected_owners=1, artifact=(path, payload))
+                    expected_owners=1, fixture_lease=(16, path, payload))
             alias.unlink()
             with self.assertRaisesRegex(RuntimeError, "exact owned fixture file"):
                 SMOKE["request_with_action_observation"](send, observe, {},
-                    expected_owners=1, artifact=(path, b"wrong bytes"))
+                    expected_owners=1, fixture_lease=(16, path, b"wrong bytes"))
             with self.assertRaisesRegex(RuntimeError, "blocked pinned child"):
                 SMOKE["request_with_action_observation"](lambda: (200, b"{}"), lambda: None, {},
-                    expected_owners=1, artifact=(path, payload))
+                    expected_owners=1, fixture_lease=(16, path, payload))
             self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, set()), old_mask)
             self.assertEqual(path.read_bytes(), payload)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux file lease fixture")
+    def test_retained_exec_lease_pins_live_controller_after_early_running_reply(self):
+        payload = b"inert retained stdout"
+        controller_code = (
+            "import subprocess, sys\n"
+            "assert sys.stdin.buffer.read(1) == b'G'\n"
+            "subprocess.run(['/usr/bin/cat', sys.argv[1]], check=True)\n"
+        )
+        running = (200, b'{"id":26,"result":{"isError":false,"structuredContent":{"ok":true,"status":"running"}}}')
+        request = SMOKE["request_with_action_observation"]
+        expected = Path(sys.executable).resolve(strict=True)
+        pin = expected.stat()
+        expected_hash = hashlib.sha256(expected.read_bytes()).hexdigest()
+        initial_mask = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+        real_wait = signal.sigtimedwait
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "read-proof.bin"
+            path.write_bytes(payload)
+            for early in (False, True):
+                with self.subTest(early=early):
+                    controller = None
+                    admitted = []
+                    futures = []
+                    observed = {}
+                    argv = [str(expected), "-I", "-c", controller_code, str(path)]
+
+                    class RecordedExecutor(ThreadPoolExecutor):
+                        def submit(self, *args, **kwargs):
+                            future = super().submit(*args, **kwargs)
+                            futures.append(future)
+                            return future
+
+                    def admit_cat():
+                        controller.stdin.write(b"G")
+                        controller.stdin.flush()
+                        admitted.append(True)
+
+                    def send():
+                        nonlocal controller
+                        controller = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                        if early:
+                            return running
+                        admit_cat()
+                        output, _ = controller.communicate(timeout=4)
+                        self.assertEqual((output, controller.returncode), (payload, 0))
+                        return 200, b"{}"
+
+                    def wait(mask, timeout):
+                        if early and timeout > 0 and not admitted:
+                            # Cat cannot enter the kernel until the public
+                            # running Future is already complete. No sleep.
+                            self.assertEqual(futures[0].result(timeout=1), running)
+                            admit_cat()
+                        return real_wait(mask, timeout)
+
+                    def observe():
+                        if observed:
+                            return
+                        key = SMOKE["process_identity"](controller.pid)
+                        self.assertEqual(key[0], os.getpid())
+                        proc = Path("/proc") / str(controller.pid)
+                        self.assertEqual((proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0"),
+                                         [os.fsencode(arg) for arg in argv])
+                        with (proc / "exe").open("rb") as executable:
+                            current = os.fstat(executable.fileno())
+                            self.assertEqual((current.st_dev, current.st_ino), (pin.st_dev, pin.st_ino))
+                            self.assertEqual(hashlib.file_digest(executable, "sha256").hexdigest(), expected_hash)
+                        self.assertEqual(SMOKE["process_identity"](controller.pid), key)
+                        observed[(controller.pid, key[1])] = True
+
+                    try:
+                        with mock.patch.dict(request.__globals__, ThreadPoolExecutor=RecordedExecutor), \
+                             mock.patch.object(signal, "sigtimedwait", side_effect=wait):
+                            reply = request(send, observe, observed, expected_owners=1,
+                                            fixture_lease=(26, path, payload))
+                        self.assertEqual(reply, running if early else (200, b"{}"))
+                        self.assertEqual(list(observed.values()), [True])
+                        if early:
+                            output, _ = controller.communicate(timeout=4)
+                            self.assertEqual((output, controller.returncode), (payload, 0))
+                    finally:
+                        if controller is not None and controller.poll() is None:
+                            controller.kill()
+                            controller.communicate(timeout=4)
+            other = path.with_name("other.bin")
+            other.write_bytes(payload)
+
+            def wrong_target():
+                self.assertEqual(other.read_bytes(), payload)
+                return running
+
+            with self.assertRaisesRegex(RuntimeError, r"Fixture #26 could not confirm its blocked pinned child"):
+                request(wrong_target, lambda: self.fail("Wrong file broke the fixture lease"), {},
+                        expected_owners=1, fixture_lease=(26, path, payload))
+            self.assertEqual(path.read_bytes(), payload)
+            self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, set()), initial_mask)
+            self.assertNotIn(signal.SIGIO, signal.sigpending())
 
     def test_resource_diagnostic_is_distinct_from_tools_and_json_rpc_errors(self):
         shape = SMOKE["action_child_reply_shape"]

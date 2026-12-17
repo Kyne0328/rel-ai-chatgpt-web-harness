@@ -2005,7 +2005,7 @@ def preexisting_action_children(node_pid):
 
 
 @contextmanager
-def hold_artifact_probe_lease(path, expected):
+def hold_fixture_probe_lease(path, expected):
     # Linux x64 f_owner_ex: send SIGIO only to this observer thread.
     # No process-global signal handler, privilege, pause signal, or app hook.
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
@@ -2018,15 +2018,15 @@ def hold_artifact_probe_lease(path, expected):
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid()
                 and (info.st_dev, info.st_ino) == (current.st_dev, current.st_ino)
                 and info.st_size == len(expected) and os.read(fd, len(expected) + 1) == expected,
-                "The artifact observation lease requires the exact owned fixture file.")
+                "The observation lease requires the exact owned fixture file.")
         require(not (io & (previous | signal.sigpending())),
-                "The artifact observer could not exclusively receive its Linux lease notification.")
+                "The observer could not exclusively receive its Linux lease notification.")
         try:
             fcntl.fcntl(fd, 15, struct.pack("=ii", 0, get_native_id()))  # F_SETOWN_EX, F_OWNER_TID
             fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
             leased = True
         except OSError:
-            raise RuntimeError("Could not acquire the bounded synthetic artifact observation lease.") from None
+            raise RuntimeError("Could not acquire the bounded synthetic fixture observation lease.") from None
         yield fd
     finally:
         try:
@@ -2041,7 +2041,7 @@ def hold_artifact_probe_lease(path, expected):
                 signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
-def request_with_action_observation(send, observe, observed, *, expected_owners, diagnostic_units=None, artifact=None):
+def request_with_action_observation(send, observe, observed, *, expected_owners, diagnostic_units=None, fixture_lease=None):
     armed = Event()
 
     def request():
@@ -2049,14 +2049,19 @@ def request_with_action_observation(send, observe, observed, *, expected_owners,
         return send()
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        if artifact is not None:
-            require(expected_owners == 1 and diagnostic_units is None, "Invalid artifact witness assignment.")
-            with hold_artifact_probe_lease(*artifact) as fd:
+        if fixture_lease is not None:
+            probe, path, expected = fixture_lease
+            require(probe in (16, 26) and expected_owners == 1 and diagnostic_units is None,
+                    "Invalid fixture lease witness assignment.")
+            with hold_fixture_probe_lease(path, expected) as fd:
                 pending = pool.submit(request)
                 armed.set()
                 deadline = time.monotonic() + 2
                 broken = False
-                while not pending.done() and time.monotonic() < deadline:
+                # #26's real queued Exec can acknowledge running before
+                # cat opens the file. Keep waiting for the kernel break and
+                # the independent live owner, never infer either from HTTP.
+                while (probe == 26 or not pending.done()) and time.monotonic() < deadline:
                     if not broken:
                         event = signal.sigtimedwait({signal.SIGIO}, max(0, min(0.02, deadline - time.monotonic())))
                         broken = (event is not None and fcntl.fcntl(fd, fcntl.F_GETLEASE) == fcntl.F_RDLCK)
@@ -2069,8 +2074,8 @@ def request_with_action_observation(send, observe, observed, *, expected_owners,
             # No acquisition retry. The installed response and the private
             # receipt still must independently match this exact exec and PID.
             if not joined:
-                shape = action_child_reply_shape(*pending.result(), 16)
-                raise RuntimeError(f"Artifact #16 could not confirm its blocked pinned child (response={shape}).")
+                shape = action_child_reply_shape(*pending.result(), probe)
+                raise RuntimeError(f"Fixture #{probe} could not confirm its blocked pinned child (response={shape}).")
         else:
             pending = pool.submit(request)
         # Any short installed action (including retained Result) can finish
@@ -4812,15 +4817,23 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     budget_seen = observed_search_ceiling(node_pid, observed)
 
             lease = None
-            if request_id == 16:
+            if request_id in (16, 26):
                 require_disposable_ci()
-                require(canonical and admitted and refusal is None and method == "resources/read",
-                        "Only the single authenticated artifact redemption may hold a fixture file lease.")
-                lease = (artifact_path, artifact)
+                exact_probe = (method == "resources/read" if request_id == 16 else
+                               method == "tools/call" and params == tool("relai_exec", {
+                                   "work_id": work, "executable": "/usr/bin/cat",
+                                   "argv": [artifact_path.name], "maxOutputBytes": 1000,
+                               }) and finite_owner is None and pending_exec is None)
+                require(canonical and admitted and refusal is None and exact_probe,
+                        "Only the exact fixture redemption and retained Exec may hold a file lease.")
+                # For #26 cat's real open keeps its Rust controller live.
+                # The file, command, response and later private PID/UUID join
+                # are the same as in the ordinary retained-output proof.
+                lease = (request_id, artifact_path, artifact)
             status, response = request_with_action_observation(
                 lambda: local_service_request("POST", "/mcp", token=credential, payload=payload, **observation),
                 observe, observed, expected_owners=expected_owners, diagnostic_units=diagnostic_units,
-                artifact=lease)
+                fixture_lease=lease)
             require(not needs_ceiling or budget_seen,
                     f"Missing the installed Search child address-space ceiling for request {request_id}.")
             require_action_child_witnesses(observed, expected_owners, request_id,
