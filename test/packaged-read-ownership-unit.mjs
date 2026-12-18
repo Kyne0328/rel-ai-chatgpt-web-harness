@@ -3319,11 +3319,11 @@ try {
   const statusLegacyBytes = fs.readFileSync(workStatusLegacyFile);
   const originalWorkSummaryBytes = fs.readFileSync(workSummaryFile);
   const legacySummaryNames = ['nativeWorkSummaryAvailable','projectNativeWorkSummary'];
-  const legacyProjectSkill = 'readAdmittedNativeProjectSkill';
+  const legacyReadAdapters = ['readAdmittedNativeProjectSkill','readAdmittedNativeArtifact'];
   const stockStatusDeclaration = fs.readFileSync(path.join(stage,workStatusMarker));
   const unselectedExports = probe(`console.log(JSON.stringify(Object.keys(await import('./${workSummaryAdapter}'))));`);
   assert(legacySummaryNames.every(name => JSON.parse(unselectedExports.stdout).includes(name)));
-  assert(JSON.parse(unselectedExports.stdout).includes(legacyProjectSkill));
+  assert(legacyReadAdapters.every(name => JSON.parse(unselectedExports.stdout).includes(name)));
   const workStatusInputs = {stagingRoot:stage,nativeAction:receipts.nativeAction};
   assert.throws(() => stagePackagedWorkStatusOwnership({...workStatusInputs,installedReadOwnership:{selected:true}}),
     /requires the selected Read registration/);
@@ -3734,14 +3734,19 @@ try {
   assert.doesNotMatch(selectedSkillBytes.toString(),/\b(?:projectSkill|projectSkillResult|readAdmittedNativeProjectSkill)\b/);
   const selectedSkillExports = probe(`console.log(JSON.stringify(Object.keys(await import('./${workSummaryAdapter}'))));`);
   assert.deepEqual(JSON.parse(selectedSkillExports.stdout),JSON.parse(selectedExports.stdout)
-    .filter(name => name !== legacyProjectSkill));
+    .filter(name => !legacyReadAdapters.includes(name)));
+  assert.doesNotMatch(selectedSkillBytes.toString(),/\b(?:MAX_ARTIFACT|withPinnedOrdinarySource|canonicalBlob|readAdmittedNativeArtifact|artifact)\b/);
+  const artifactBody = originalWorkSummaryBytes.toString().match(/^async function readAdmittedNativeArtifact\([\s\S]+?^\}/m)?.[0];
+  assert(artifactBody,'the stock artifact effect must be present in the original helper');
+  const restoredArtifactBytes = Buffer.concat([selectedSkillBytes,Buffer.from('\n' + artifactBody + '\n')]);
   archivedFiles.push(workStatusMarker,workSummaryAdapter);
   try {
-    verifyPackedReadSidecar(archive('selected-project-skill'),selectedSkills);
-    for (const [label,bytes] of [['stock',originalWorkSummaryBytes],['partial',selectedWorkSummaryBytes]]) {
+    verifyPackedReadSidecar(archive('selected-read-adapters'),selectedSkills);
+    for (const [label,bytes] of [['stock',originalWorkSummaryBytes],['partial',selectedWorkSummaryBytes],
+      ['artifact-only',restoredArtifactBytes]]) {
       fs.writeFileSync(workSummaryFile,bytes);
-      assert.throws(() => verifyPackedReadSidecar(archive('selected-project-skill-' + label),selectedSkills),
-        /installed shared helper without legacy Work Summary or project skill.*mismatch/);
+      assert.throws(() => verifyPackedReadSidecar(archive('selected-read-adapters-' + label),selectedSkills),
+        /installed shared helper without legacy Work Summary or project skill or Read artifact.*mismatch/);
     }
   } finally {
     archivedFiles.splice(-2);

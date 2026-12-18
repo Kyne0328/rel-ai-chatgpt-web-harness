@@ -1048,9 +1048,10 @@ function stagePackagedResultOwnership(options) {
 const WORK_STATUS_ADAPTER = 'src/nativeOrdinaryRead.js';
 
 // The old Status adapter was the only caller of the finite Work Summary
-// operation. Omit that operation, not the shared native admission/launcher.
-function workStatusAdapterPayloads({compiled = true, retireProjectSkill = false} = {}) {
-  requireFact(compiled || !retireProjectSkill, 'named project-skill retirement requires selected npm Read');
+// operation. Selected npm Read also trips the old named-skill and artifact
+// entrypoints; only those adapters, never the shared launcher, disappear.
+function workStatusAdapterPayloads({compiled = true, retireReadAdapters = false} = {}) {
+  requireFact(compiled || !retireReadAdapters, 'Read adapter retirement requires selected npm Read');
   const input = fs.readFileSync(new URL('../' + WORK_STATUS_ADAPTER, import.meta.url), 'utf8');
   const body = parse(input, {ecmaVersion:'latest',sourceType:'module'}).body;
   // Only npm rewrites the checked-in TypeScript import specifiers.
@@ -1063,10 +1064,11 @@ function workStatusAdapterPayloads({compiled = true, retireProjectSkill = false}
   const functions = new Set(['nativeWorkSummaryAvailable','projectNativeWorkSummary']);
   const exported = new Set(functions);
   const limits = [];
-  if (retireProjectSkill) {
-    constants.add('MAX_PROJECT_SKILL').add('SKILL_BOUNDARY');
-    functions.add('projectSkillResult').add('readAdmittedNativeProjectSkill');
-    exported.add('readAdmittedNativeProjectSkill');
+  if (retireReadAdapters) {
+    constants.add('MAX_PROJECT_SKILL').add('SKILL_BOUNDARY').add('MAX_ARTIFACT');
+    functions.add('projectSkillResult').add('readAdmittedNativeProjectSkill')
+      .add('withPinnedOrdinarySource').add('canonicalBlob').add('readAdmittedNativeArtifact');
+    exported.add('readAdmittedNativeProjectSkill').add('readAdmittedNativeArtifact');
     const runHelper = body.find(node => node.type === 'FunctionDeclaration' && node.id.name === 'runHelper');
     const limit = runHelper?.body.body[0]?.argument?.arguments?.[0]?.body?.body
       ?.find(node => node.type === 'VariableDeclaration' && node.declarations[0]?.id.name === 'limit')
@@ -1074,7 +1076,13 @@ function workStatusAdapterPayloads({compiled = true, retireProjectSkill = false}
     requireFact(limit?.type === 'ConditionalExpression'
       && input.slice(limit.test.start,limit.test.end) === "request.mode === 'projectSkill'",
     'unexpected legacy project-skill frame limit');
-    limits.push([limit.start,limit.end,input.slice(limit.alternate.start,limit.alternate.end)]);
+    const artifactLimit = limit.alternate?.alternate?.alternate;
+    requireFact(artifactLimit?.type === 'ConditionalExpression'
+      && input.slice(artifactLimit.test.start,artifactLimit.test.end) === "request.mode === 'artifact' && request.action === 'read'"
+      && artifactLimit.alternate.type === 'Identifier' && artifactLimit.alternate.name === 'MAX_OUTPUT',
+    'unexpected legacy artifact frame limit');
+    limits.push([limit.start,limit.alternate.start,''],
+      [artifactLimit.start,artifactLimit.end,input.slice(artifactLimit.alternate.start,artifactLimit.alternate.end)]);
   }
   const declarations = body.filter(node => (node.type === 'VariableDeclaration'
     && node.declarations.length === 1 && constants.has(node.declarations[0].id.name))
@@ -1089,8 +1097,12 @@ function workStatusAdapterPayloads({compiled = true, retireProjectSkill = false}
     [bindings.start,bindings.end,`export { ${remaining} };`]]);
   requireFact(!/\b(?:nativeWorkSummaryAvailable|projectNativeWorkSummary|MAX_WORK_SUMMARY_BYTES|WORK_SUMMARY_KEYS|workSummary)\b/.test(selected),
     'legacy Work Summary effect survived');
-  if (retireProjectSkill) requireFact(!/\b(?:MAX_PROJECT_SKILL|SKILL_BOUNDARY|projectSkillResult|readAdmittedNativeProjectSkill|projectSkill)\b/.test(selected),
-    'legacy named project-skill effect survived');
+  if (retireReadAdapters) {
+    requireFact(!/\b(?:MAX_PROJECT_SKILL|SKILL_BOUNDARY|projectSkillResult|readAdmittedNativeProjectSkill|projectSkill)\b/.test(selected),
+      'legacy named project-skill effect survived');
+    requireFact(!/\b(?:MAX_ARTIFACT|withPinnedOrdinarySource|canonicalBlob|readAdmittedNativeArtifact|artifact)\b/.test(selected),
+      'legacy artifact effect survived');
+  }
   parse(selected, {ecmaVersion:'latest',sourceType:'module'});
   return {original,selected};
 }
@@ -1099,10 +1111,10 @@ function stagePackagedWorkStatusOwnership(options) {
   const root = fs.realpathSync(options.stagingRoot);
   const file = path.join(root, WORK_STATUS_ADAPTER);
   const status = fs.lstatSync(file,{throwIfNoEntry:false});
-  const retireProjectSkill = options.installedReadOwnership?.selected === true;
-  if (retireProjectSkill) requireFact(fs.readFileSync(path.join(root,READ_OWNER_MODULE),'utf8') === SELECTED_READ_OWNER,
-    'named project-skill retirement requires the selected Read registration');
-  const {original,selected} = workStatusAdapterPayloads({retireProjectSkill});
+  const retireReadAdapters = options.installedReadOwnership?.selected === true;
+  if (retireReadAdapters) requireFact(fs.readFileSync(path.join(root,READ_OWNER_MODULE),'utf8') === SELECTED_READ_OWNER,
+    'Read adapter retirement requires the selected Read registration');
+  const {original,selected} = workStatusAdapterPayloads({retireReadAdapters});
   requireFact(status?.isFile() && status.nlink === 1 && !(status.mode & 0o111) && fs.realpathSync(file) === file
     && fs.readFileSync(file,'utf8') === original, 'unexpected staged Work Summary adapter');
   const receipt = stagePackagedObservationOwnership(options, { name:'Work Status', modulePath:WORK_STATUS_MODULE,
@@ -1815,10 +1827,10 @@ function verifyPackedReadSidecar(artifact, expected) {
       workStatus.size === bytes.length && workStatus.sha256 === sha256(bytes), 'invalid Work Status declaration receipt');
     required.set(workStatusPath, {mode:0,size:bytes.length,sha256:sha256(bytes),cap:4096,
       label:'installed Work Status ownership declaration'});
-    const retireProjectSkill = declaration?.selected === true;
-    const adapter = Buffer.from(workStatusAdapterPayloads({retireProjectSkill}).selected);
+    const retireReadAdapters = declaration?.selected === true;
+    const adapter = Buffer.from(workStatusAdapterPayloads({retireReadAdapters}).selected);
     required.set('package/' + WORK_STATUS_ADAPTER,{mode:0,size:adapter.length,sha256:sha256(adapter),cap:128 * 1024,
-      label:'installed shared helper without legacy Work Summary' + (retireProjectSkill ? ' or project skill' : '')});
+      label:'installed shared helper without legacy Work Summary' + (retireReadAdapters ? ' or project skill or Read artifact' : '')});
     removedPayloads.push('package/' + WORK_STATUS_RETIRED);
   }
   const workBeginPath = 'package/' + WORK_BEGIN_MODULE;
