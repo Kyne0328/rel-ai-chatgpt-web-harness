@@ -82,7 +82,7 @@ jobs:
   packaged-windows:
     needs: test
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: ${{ github.ref == 'refs/heads/rust-port' && 55 || 35 }}
     name: packaged Windows application
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -156,11 +156,21 @@ jobs:
       - name: Build unpacked Windows application
         if: github.ref != 'refs/heads/rust-port'
         run: npm run electron:build:windows
+      - name: Test the pinned installed Windows launcher
+        if: github.ref == 'refs/heads/rust-port'
+        shell: pwsh
+        run: |
+          node test/windows-bootstrap-packaging-unit.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.95.0 fetch --locked --manifest-path crates/relai-windows-launcher/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.95.0 test --locked --offline --manifest-path crates/relai-windows-launcher/Cargo.toml --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build the ordinary Windows installer and verify the Rust updater feed
         if: github.ref == 'refs/heads/rust-port'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: npm run electron:dist:windows -- --verify-windows-archive-owner
+        run: npm run electron:dist:windows -- --verify-windows-archive-owner --windows-installed-bootstrap
       - name: Check the promoted NSIS updater artifacts
         if: github.ref == 'refs/heads/rust-port'
         run: node scripts/verify-updater-artifacts.mjs --platform win32 --dir dist
@@ -191,6 +201,16 @@ jobs:
       - name: Verify packaged MCP connector flow
         shell: pwsh
         run: npm run test:connector-acceptance -- --dir '${{ steps.unpacked.outputs.path }}'
+      - name: Exercise the verified Windows launcher through the installed NSIS package
+        if: github.ref == 'refs/heads/rust-port'
+        timeout-minutes: 18
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REL_AI_RELEASE_INSTALL_TEST: '1'
+          REL_AI_INSTALLER_TEST_ISOLATED: '1'
+          REL_AI_ALLOW_PRODUCTION_INSTALLER_TEST: '1'
+          RELAI_WINDOWS_BOOTSTRAP_ACCEPTANCE_UNPACKED: ${{ github.workspace }}\dist\win-unpacked
+        run: node scripts/validate-installed-release.mjs
 
   packaged-linux:
     needs: test

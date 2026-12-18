@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { assertSafeControllerOperation } from './active-controller-guard.mjs';
@@ -11,6 +12,7 @@ import { stageLinuxUpdaterConfig, stageWindowsUpdaterConfig } from './electron-u
 import { verifyLinuxFeedConsumer, verifyWindowsFeedConsumer } from './verify-updater-artifacts.mjs';
 import { buildRuntimeWasm } from './build-runtime-wasm.mjs';
 import { buildDesktopBackend, verifyDesktopBackend } from './build-desktop-backend.mjs';
+import { stageWindowsBootstrap, verifyWindowsBootstrapArchive } from './windows-bootstrap-package.mjs';
 import {
   buildSystemGitProbe, SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH, verifySystemGitProbe
 } from './build-system-git-probe.mjs';
@@ -33,6 +35,11 @@ if (!['unpacked', 'release'].includes(mode)) {
 const platform = normalizeElectronPlatform(options.platform || 'win32');
 if (options.verifyWindowsArchives && (mode !== 'release' || platform !== 'win32' || options.builderArgs.length)) {
   throw new Error('--verify-windows-archive-owner requires the ordinary Windows release with no builder overrides.');
+}
+if (options.windowsInstalledBootstrap && (!options.verifyWindowsArchives
+    || process.env.GITHUB_REPOSITORY !== 'Kyne0328/rel-ai-chatgpt-web-harness'
+    || process.env.GITHUB_REF !== 'refs/heads/rust-port')) {
+  throw new Error('--windows-installed-bootstrap requires the guarded rust-port Windows installer build.');
 }
 if (options.appImageOnly && (mode !== 'release' || platform !== 'linux' || options.builderArgs.length)) {
   throw new Error('--appimage-only requires Linux release mode with no builder overrides.');
@@ -197,11 +204,27 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
     const artifactEnvironment = {
       ...process.env,
       REL_AI_TARGET_PLATFORM: spec.platform,
+      REL_AI_WINDOWS_INSTALLED_BOOTSTRAP: options.windowsInstalledBootstrap ? '1' : '0',
       ELECTRON_BUILDER_COMPRESSION_LEVEL: RELEASE_ARCHIVE_COMPRESSION_LEVEL
     };
     // The pinned owner drains both builders, checks the final setup/map,
     // creates the feed and collects the four private outputs before returning.
     const version = readVersion();
+    const bootstrapTarget = path.join(targetRoot, 'bootstrap-target');
+    // The completed --dir pass has applied fuses, PE edits, and any signing.
+    // The portable clone is already independent. Only the NSIS input changes.
+    const bootstrap = options.windowsInstalledBootstrap ? stageWindowsBootstrap({
+      directory: prepackaged, version,
+      peLibrary: createRequire(path.join(electronRoot, 'package.json'))('pe-library'),
+      build(pins) {
+        runExecutable('Rust Windows installed bootstrap', 'cargo', [
+          '+1.95.0', 'build', '--release', '--locked', '--offline',
+          '--manifest-path', path.join(root, 'crates', 'relai-windows-launcher', 'Cargo.toml'),
+          '--target', 'x86_64-pc-windows-msvc', '--target-dir', bootstrapTarget
+        ], { env: { ...artifactEnvironment, ...pins } });
+        return path.join(bootstrapTarget, 'x86_64-pc-windows-msvc', 'release', 'relai-windows-launcher.exe');
+      }
+    }) : null;
     runExecutable('Rust Windows archive builds', archiveOwner, [
       '--windows-archives', version, stagingRoot, process.execPath, electronBuilder, ...builderArgs
     ], { cwd: electronRoot, env: artifactEnvironment });
@@ -210,6 +233,19 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
     if (readVersion() !== version) throw new Error('Release version changed during Windows archive assembly.');
     const canonical = releaseArtifactNames(version);
     const requiredArtifacts = [canonical.installer, canonical.portable, canonical.blockmap, canonical.metadata];
+    if (bootstrap) {
+      if (!path.isAbsolute(process.env.ProgramFiles || '')) throw new Error('Windows ProgramFiles is unavailable.');
+      verifyWindowsBootstrapArchive({
+        zip: path.join(process.env.ProgramFiles, '7-Zip', '7z.exe'),
+        installer: path.join(stagingRoot, canonical.installer),
+        directory: targetRoot,
+        bootstrap
+      });
+      // Installed and standalone-unpacked roles have intentionally different
+      // entry points. The existing direct unpacked checks must test Electron.
+      bootstrap.restoreUnpacked();
+      console.log('RELAI_WINDOWS_INSTALLED_BOOTSTRAP=rust exact archive inventory portable unchanged');
+    }
     // Verify the exact collected bytes, before cleanup or any dist promotion.
     await verifyWindowsFeedConsumer({
       directory: stagingRoot, resources: path.join(prepackaged, 'resources'), version, manifest: electronManifest
@@ -631,6 +667,7 @@ function parseArgs(argv) {
   let platform = '';
   let appImageOnly = false;
   let verifyWindowsArchives = false;
+  let windowsInstalledBootstrap = false;
   const builderArgs = [];
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index];
@@ -638,10 +675,11 @@ function parseArgs(argv) {
     else if (value === '--platform') platform = String(argv[++index] || '');
     else if (value === '--appimage-only') appImageOnly = true;
     else if (value === '--verify-windows-archive-owner') verifyWindowsArchives = true;
+    else if (value === '--windows-installed-bootstrap') windowsInstalledBootstrap = true;
     else if (value === '--') builderArgs.push(...argv.slice(index + 1));
     else builderArgs.push(value);
   }
-  return { mode, platform, appImageOnly, verifyWindowsArchives, builderArgs };
+  return { mode, platform, appImageOnly, verifyWindowsArchives, windowsInstalledBootstrap, builderArgs };
 }
 
 function assertSafeBuilderArgs(args) {

@@ -54,7 +54,19 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
   const runId = installerRunId(process.env);
   const testRoot = path.join(path.resolve(process.env.RUNNER_TEMP), `relai-release-install-${runId}`);
   const context = createInstallerTestContext(process.env, { runId, testRoot });
+  const bootstrapInput = String(process.env.RELAI_WINDOWS_BOOTSTRAP_ACCEPTANCE_UNPACKED || '').trim();
   try {
+    let bootstrapInstallerSha = '';
+    if (bootstrapInput) {
+      assert.equal(process.env.GITHUB_REF, 'refs/heads/rust-port',
+        'Installed Windows bootstrap acceptance is restricted to rust-port.');
+      assert.equal(process.env.REL_AI_ALLOW_PRODUCTION_INSTALLER_TEST, '1');
+      assert.equal(path.resolve(bootstrapInput), path.join(root, 'dist', 'win-unpacked'),
+        'Use the exact NSIS input from the same Windows package build.');
+      const installerHash = crypto.createHash('sha256');
+      for await (const bytes of fs.createReadStream(currentArtifact)) installerHash.update(bytes);
+      bootstrapInstallerSha = installerHash.digest('hex');
+    }
     let previousRoot = null;
     if (previous) {
       const previousInstaller = path.join(context.testRoot, previous.asset.name);
@@ -76,6 +88,21 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
     }
     verifyInstalledPackage(installedRoot, currentVersion);
     verifyInstalledConnector(installedRoot);
+    if (bootstrapInput) {
+      const pwsh = path.join(process.env.ProgramFiles, 'PowerShell', '7', 'pwsh.exe');
+      const result = runChecked(pwsh, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File',
+        path.join(root, 'scripts', 'verify-installed-windows-bootstrap.ps1'),
+        '-Install', installedRoot, '-Unpacked', bootstrapInput,
+        '-Artifact', currentArtifact, '-ArtifactSha', bootstrapInstallerSha,
+        '-TestRoot', context.testRoot, '-RunId', context.runId],
+      { timeoutMs: 240_000 });
+      const matches = result.stdout.split(/\r?\n/).filter(line =>
+        /^RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=[0-9a-f]{64} launcher=[0-9a-f]{64} electron=[0-9a-f]{64} shortcuts foreground background reopen drained refused=4$/.test(line));
+      assert.equal(matches.length, 1, 'Expected one complete installed Windows bootstrap proof.');
+      assert.ok(matches[0].startsWith(`RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=${bootstrapInstallerSha} `),
+        'Installed Windows bootstrap proof names a different installer.');
+      console.log(matches[0]);
+    }
   } finally {
     if (fs.existsSync(context.testRoot)) removeOwnedTestRoot(context.testRoot, context.runId);
   }

@@ -1,0 +1,172 @@
+// Only the normal installed Windows archive uses this split. The Rust
+// bootstrap's compiled pins are authority; the JSON is packaging evidence.
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+
+const STABLE = 'Rel.AI MCP.exe';
+const ELECTRON = 'Rel.AI MCP Electron.exe';
+const SEAL = 'resources/relai-windows-bootstrap.json';
+const MAX_EXE_BYTES = 512 * 1024 * 1024;
+const VERSION = /^(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})$/;
+const ICONS = new Set([3, 14]); // RT_ICON / RT_GROUP_ICON
+
+function absent(file) {
+  if (fs.lstatSync(file, { throwIfNoEntry: false })) {
+    throw new Error('Windows bootstrap requires an unoccupied staging path.');
+  }
+}
+
+function readRegular(file, cap) {
+  const initial = fs.lstatSync(file, { bigint: true });
+  if (!initial.isFile() || initial.size === 0n || initial.size > BigInt(cap)
+      || fs.realpathSync(file) !== path.resolve(file)) {
+    throw new Error('Windows bootstrap expected a bounded regular file.');
+  }
+  const fd = fs.openSync(file, 'r');
+  const same = stat => stat.isFile() && ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs']
+    .every(key => stat[key] === initial[key]);
+  try {
+    if (!same(fs.fstatSync(fd, { bigint: true }))) throw new Error('Windows bootstrap file changed before read.');
+    const bytes = Buffer.alloc(Number(initial.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const read = fs.readSync(fd, bytes, offset, bytes.length - offset);
+      if (read === 0) throw new Error('Windows bootstrap file was truncated during read.');
+      offset += read;
+    }
+    if (!same(fs.fstatSync(fd, { bigint: true })) || !same(fs.lstatSync(file, { bigint: true }))) {
+      throw new Error('Windows bootstrap file changed during read.');
+    }
+    return bytes;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function record(bytes) {
+  return { sha256: crypto.createHash('sha256').update(bytes).digest('hex'), size: bytes.length };
+}
+
+function assertUnsignedX64(bytes) {
+  const invalid = () => new Error('Windows bootstrap expected a native x64 PE executable.');
+  if (bytes.length < 0x40 || bytes.toString('ascii', 0, 2) !== 'MZ') throw invalid();
+  const pe = bytes.readUInt32LE(0x3c);
+  const opt = pe + 24;
+  if (pe < 0x40 || opt + 152 > bytes.length || bytes.readUInt32LE(pe) !== 0x4550
+      || bytes.readUInt16LE(pe + 4) !== 0x8664 || bytes.readUInt16LE(pe + 20) < 152
+      || bytes.readUInt16LE(opt) !== 0x20b || bytes.readUInt32LE(opt + 108) < 5) throw invalid();
+  // The prepackaged archive pass does not sign payload executables.
+  // Never replace a signed product executable with an unsigned bootstrap.
+  if (bytes.readUInt32LE(opt + 144) !== 0 || bytes.readUInt32LE(opt + 148) !== 0) {
+    throw new Error('Cannot substitute an unsigned Windows bootstrap in a signed package.');
+  }
+}
+
+function addShortcutIcon(electron, launcher, { NtExecutable, NtExecutableResource }) {
+  const source = NtExecutableResource.from(NtExecutable.from(electron));
+  const icons = source.entries.filter(entry => ICONS.has(entry.type));
+  if (!icons.some(entry => entry.type === 3) || !icons.some(entry => entry.type === 14)) {
+    throw new Error('The product executable has no complete Windows shortcut icon.');
+  }
+  const target = NtExecutable.from(launcher);
+  const resources = NtExecutableResource.from(target);
+  const keep = resources.entries.filter(entry => !ICONS.has(entry.type));
+  resources.entries.splice(0, resources.entries.length, ...keep, ...icons);
+  resources.outputResource(target);
+  const output = Buffer.from(target.generate());
+  assertUnsignedX64(output);
+  const signature = entries => entries.filter(entry => ICONS.has(entry.type))
+    .map(({ type, id, lang, codepage, bin }) => JSON.stringify({ type, id, lang, codepage, ...record(Buffer.from(bin)) })).sort();
+  if (!isDeepStrictEqual(signature(NtExecutableResource.from(NtExecutable.from(output)).entries), signature(icons))) {
+    throw new Error('Windows bootstrap shortcut icon changed.');
+  }
+  return output;
+}
+
+function verifySplit(directory, expected) {
+  const actual = JSON.parse(readRegular(path.join(directory, SEAL), 1024).toString('utf8'));
+  if (!isDeepStrictEqual(actual, expected)
+      || !isDeepStrictEqual(record(readRegular(path.join(directory, ELECTRON), MAX_EXE_BYTES)), expected.electron)
+      || !isDeepStrictEqual(record(readRegular(path.join(directory, STABLE), MAX_EXE_BYTES)), expected.launcher)) {
+    throw new Error('The Windows NSIS bootstrap files do not match the measured package inventory.');
+  }
+}
+
+export function stageWindowsBootstrap({ directory, version, build, peLibrary }) {
+  if (!VERSION.test(version)) throw new Error('Unsupported Windows bootstrap package version.');
+  const stable = path.join(directory, STABLE), child = path.join(directory, ELECTRON), seal = path.join(directory, SEAL);
+  absent(child);
+  absent(seal);
+  const source = readRegular(stable, MAX_EXE_BYTES);
+  assertUnsignedX64(source);
+  const electron = record(source);
+  const launcher = readRegular(build({
+    RELAI_WINDOWS_BOOTSTRAP_ELECTRON_SHA256: electron.sha256,
+    RELAI_WINDOWS_BOOTSTRAP_ELECTRON_BYTES: String(electron.size),
+    RELAI_WINDOWS_BOOTSTRAP_PACKAGE_VERSION: version
+  }), MAX_EXE_BYTES);
+  assertUnsignedX64(launcher);
+  const decorated = addShortcutIcon(source, launcher, peLibrary);
+  const expected = { schemaVersion: 1, role: 'windows-nsis-bootstrap', version, electron, launcher: record(decorated) };
+  // Compilation may take time. Only the already measured input may move.
+  if (!isDeepStrictEqual(record(readRegular(stable, MAX_EXE_BYTES)), electron)) {
+    throw new Error('Sealed Electron executable changed during bootstrap compilation.');
+  }
+  absent(child);
+  fs.renameSync(stable, child);
+  fs.writeFileSync(stable, decorated, { flag: 'wx' });
+  fs.writeFileSync(seal, JSON.stringify(expected) + '\n', { flag: 'wx' });
+  verifySplit(directory, expected);
+
+  return Object.freeze({
+    verifyExtracted(installedPayload) { verifySplit(installedPayload, expected); },
+    restoreUnpacked() {
+      verifySplit(directory, expected);
+      // This private stage is not promoted unless every restore check passes.
+      fs.unlinkSync(stable);
+      fs.renameSync(child, stable);
+      fs.unlinkSync(seal);
+      absent(child);
+      absent(seal);
+      if (!isDeepStrictEqual(record(readRegular(stable, MAX_EXE_BYTES)), electron)) {
+        throw new Error('The promoted unpacked Electron executable changed.');
+      }
+    }
+  });
+}
+
+function extractExactMembers({ zip, type, archive, directory, members }) {
+  const args = ['-sccUTF-8', '--', archive, ...members];
+  const result = spawnSync(zip, ['l', '-slt', ...args], {
+    encoding: 'utf8', maxBuffer: 1024 * 1024, windowsHide: true
+  });
+  const lines = result.stdout?.split(/\r?\n/) || [];
+  const names = lines.filter(line => line.startsWith('Path = ')).slice(1)
+    .map(line => line.slice(7).replaceAll('\\', '/'));
+  if (result.status !== 0 || !lines.includes('Type = ' + type)
+      || members.some(member => {
+        const found = names.filter(name => name.toLowerCase() === member.toLowerCase());
+        return found.length !== 1 || found[0] !== member;
+      })) throw new Error('The Windows installer did not contain each expected bootstrap member exactly once.');
+  fs.mkdirSync(directory);
+  const extract = spawnSync(zip, ['x', '-y', '-o' + directory, ...args], {
+    stdio: 'ignore', windowsHide: true
+  });
+  if (extract.status !== 0) throw new Error('Could not extract the exact Windows bootstrap members.');
+}
+
+export function verifyWindowsBootstrapArchive({ zip, installer, directory, bootstrap }) {
+  // The pinned NSIS x64 template stores the application in this single
+  // nested member. Inspect the completed Setup.exe without running it.
+  const member = '$PLUGINSDIR/app-64.7z';
+  const outer = path.join(directory, 'bootstrap-outer');
+  const inner = path.join(directory, 'bootstrap-installed');
+  extractExactMembers({ zip, type: 'Nsis', archive: installer, directory: outer, members: [member] });
+  extractExactMembers({
+    zip, type: '7z', archive: path.join(outer, member), directory: inner, members: [STABLE, ELECTRON, SEAL]
+  });
+  bootstrap.verifyExtracted(inner);
+}

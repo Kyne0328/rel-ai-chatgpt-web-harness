@@ -40,6 +40,28 @@
   install_mode_done:
 !macroend
 
+; Preserve electron-builder's normal close path. Its tasklist fallback knows
+; only the stable shortcut executable. A crashed launcher may leave a sibling
+; Electron process alive: when this install has that sibling, fail safely
+; rather than delete files in use or terminate a process only by basename.
+!if "$%REL_AI_WINDOWS_INSTALLED_BOOTSTRAP%" == "1"
+!include "getProcessInfo.nsh"
+Var pid
+!macro customCheckAppRunning
+  !insertmacro IS_POWERSHELL_AVAILABLE
+  !insertmacro _CHECK_APP_RUNNING
+  ${If} ${FileExists} "$INSTDIR\Rel.AI MCP Electron.exe"
+    ${nsProcess::FindProcess} "Rel.AI MCP Electron.exe" $R0
+    ; 603 means the exact basename was not found. Treat probe errors as busy.
+    ${If} $R0 != 603
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDOK
+      SetErrorLevel 11
+      Quit
+    ${EndIf}
+  ${EndIf}
+!macroend
+!endif
+
 ; In-app updates keep update-installing.json through file replacement so the
 ; detached status window can distinguish "files installed" from "updated app
 ; started successfully". The replacement app clears it only after startup.

@@ -1,0 +1,141 @@
+//! Hold and reconcile one exact package member. The no-delete/read-only
+//! file pin and NTFS ancestor check are the existing migration invariants;
+//! the retained process image check is the installed Observe custody primitive.
+use super::{refused, registry::same_ordinal};
+use crate::ExpectedImage;
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::OsStr,
+    fs::{File, OpenOptions},
+    io::{self, Read},
+    mem::{size_of, zeroed},
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::{AsRawHandle, OwnedHandle},
+    },
+    path::{Path, PathBuf},
+};
+use windows_sys::Win32::{
+    Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_SHARE_READ,
+        FILE_STANDARD_INFO, FileIdInfo, FileStandardInfo, GetFileInformationByHandleEx,
+        GetFinalPathNameByHandleW, VOLUME_NAME_NT,
+    },
+    System::Threading::{PROCESS_NAME_NATIVE, QueryFullProcessImageNameW},
+};
+
+const PATH_LIMIT: usize = 32_768;
+
+fn file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+#[derive(PartialEq, Eq)]
+struct FileKey(u64, [u8; 16]);
+fn file_key(file: &File) -> io::Result<FileKey> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(refused());
+    }
+    // SAFETY: the output structures match the requested Windows information class.
+    unsafe {
+        let mut id: FILE_ID_INFO = zeroed();
+        let mut facts: FILE_STANDARD_INFO = zeroed();
+        if GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut id).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        ) == 0
+            || GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileStandardInfo,
+                (&raw mut facts).cast(),
+                size_of::<FILE_STANDARD_INFO>() as u32,
+            ) == 0
+            || facts.NumberOfLinks != 1
+            || id.FileId.Identifier.iter().all(|n| *n == 0)
+        {
+            return Err(refused());
+        }
+        Ok(FileKey(id.VolumeSerialNumber, id.FileId.Identifier))
+    }
+}
+
+pub(super) struct PinnedImage {
+    pub(super) path: PathBuf,
+    file: File,
+    key: FileKey,
+    native: String,
+}
+impl PinnedImage {
+    pub(super) fn open(path: &Path, expected: &ExpectedImage) -> io::Result<Self> {
+        let mut file = file(path)?;
+        let key = file_key(&file)?;
+        let length = file.metadata()?.len();
+        if length != expected.bytes {
+            return Err(refused());
+        }
+        let mut digest = Sha256::new();
+        let count = io::copy(&mut (&mut file).take(length + 1), &mut digest)?;
+        if count != length || format!("{:x}", digest.finalize()) != expected.sha256 {
+            return Err(refused());
+        }
+        let mut native = vec![0; PATH_LIMIT];
+        // SAFETY: a held file and a writable output buffer of the specified size.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                native.as_mut_ptr(),
+                native.len() as u32,
+                VOLUME_NAME_NT,
+            )
+        } as usize;
+        if length == 0 || length >= native.len() {
+            return Err(refused());
+        }
+        let native = String::from_utf16(&native[..length]).map_err(|_| refused())?;
+        if !native.starts_with(r"\Device\HarddiskVolume") {
+            return Err(refused());
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            file,
+            key,
+            native,
+        })
+    }
+
+    // Hold the package ancestry and this no-write/no-delete image through
+    // process creation, and reconcile the still-held kernel process object.
+    pub(super) fn reconcile(&self, process: &OwnedHandle) -> io::Result<()> {
+        if file_key(&self.file)? != self.key || file_key(&file(&self.path)?)? != self.key {
+            return Err(refused());
+        }
+        let mut name = vec![0; PATH_LIMIT];
+        let mut length = name.len() as u32;
+        // SAFETY: live kernel process handle and bounded output storage.
+        if unsafe {
+            QueryFullProcessImageNameW(
+                process.as_raw_handle(),
+                PROCESS_NAME_NATIVE,
+                name.as_mut_ptr(),
+                &mut length,
+            )
+        } == 0
+            || length == 0
+            || length as usize >= name.len()
+        {
+            return Err(refused());
+        }
+        let actual = String::from_utf16(&name[..length as usize]).map_err(|_| refused())?;
+        if !same_ordinal(OsStr::new(&actual), OsStr::new(&self.native)) {
+            return Err(refused());
+        }
+        Ok(())
+    }
+}
