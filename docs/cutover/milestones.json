@@ -4,558 +4,565 @@
       "binding": "relai_read:default",
       "gate": "installed-deb-production-read",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "af73665cbd396d885605bed6f9d36e83d37e249b2fe012a9ceaf4b87a9aec980",
+      "receiptSha256": "e8ce0aeaef53cfedf889288ce979ec26cdef9ad27c88e02445eaf27d7608e06b",
       "stage": 2
     },
     {
       "binding": "relai_snapshot:default",
       "gate": "installed-deb-production-snapshot",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "977c98cc3d81ba3f86fc61217ae54e8430a733c05fb74e4c74fc23076a324085",
+      "receiptSha256": "a61f0e954f0beeed059ab7afad5248f03b1980be0702a8e59a89bb4778bcf7e1",
       "stage": 2
     },
     {
       "binding": "relai_search:text",
       "gate": "installed-deb-production-text-search",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "004c0a7bce5b92fbc7f7e7859e0ec1af689ea569cbd850b9a3e05ebcd7ae4b81",
+      "receiptSha256": "358c4be89f4b9caa9c4725629a2e34ab0ec502032b8e360cb2b60405548037e6",
       "stage": 2
     },
     {
       "binding": "relai_exec:default",
       "gate": "installed-deb-production-exec",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "29fe2dae0fdf0e7cfdcbb1eefae4e05fd63ac44e4a7fe11d72d2e779865b011d",
+      "receiptSha256": "27f7a3fc2e7a3677f3251b267b1e670d4c5770a14f5330a705c9dc97de76b5e4",
       "stage": 2
     },
     {
       "binding": "relai_process:list",
       "gate": "installed-deb-production-process-list",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "f6bc1c50b951871253740ea26a222cf5826d69665bbcb6120c899db9077913a0",
+      "receiptSha256": "86967fb0b9f5ad748aafbede3c8d2b2c569224cbc2847ffa7c2f6dd54ebd6d5c",
       "stage": 2
     },
     {
       "binding": "relai_changes:replay",
       "gate": "installed-deb-production-changes-replay",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "68be7cc335c16d20966d01989fe0395faa6fff84662c91faef9c7db804b0ab55",
+      "receiptSha256": "8d9099631135f4706111d1fa296cb37723e2db1dac33d0884f3871e8403b92ab",
       "stage": 2
     },
     {
       "binding": "relai_work:history",
       "gate": "installed-deb-production-work-history",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "1e57f764a3f583f84b7b79c221ceb7eca83b32ecb312219c7d711bbccad9b36f",
+      "receiptSha256": "c1e8f4b0471aae73e088a62ae5001ef1bddf0ef78633fea40deb5975b2a0959a",
       "stage": 2
     },
     {
       "binding": "relai_process:read",
       "gate": "installed-deb-production-process-read",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "6a9bc53ed01a9f6b56e282c980a85882633e6ba2d8e5826e491b1f40d8a23569",
+      "receiptSha256": "03c143a042a6a52af8ca57bf716f8af3771bd1753db1480b6375c2a3c386fccb",
       "stage": 2
     },
     {
       "binding": "relai_work:goal_status",
       "gate": "installed-deb-production-work-goal-status",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "784ae1f96a2a4d86b72f2386a9c34ba1fd966547c573147149970b60f1ae7e79",
+      "receiptSha256": "9ddbc598a14a3c88e52386a55bfe4a50488baf97372458cb3f4e5ad72f770206",
       "stage": 2
     },
     {
       "binding": "relai_validate:diagnostics",
       "gate": "installed-deb-production-validate-diagnostics",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "51dccada00f942afeab4ff21e18b4855c46432b6e32accca15e53a72a9b68ee6",
+      "receiptSha256": "dacac3a63e48356ccf531076554e0adf1412d3ab0fe0da9b870e38da963df4bf",
       "stage": 2
     },
     {
       "binding": "relai_work:result",
       "gate": "installed-deb-production-work-result",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "21ab8ce6a983aefee4a560ffef9110a1088dfab0f259649892709a4b9af87654",
+      "receiptSha256": "a99dd3d215114374786b2cb9a89423dd56964c01b517673e4c0b1051c98217c1",
       "stage": 2
     },
     {
       "binding": "relai_changes:checkpoint",
       "gate": "installed-deb-production-changes-checkpoint",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "4454a34bb7a46d7693bce01cf747c9c1d563128cf13b9d1204ddf8cbc0cb0ce1",
+      "receiptSha256": "3aa39ce69a044c28e11a6aa8fee3cacf93a7d1ac7733af70a8f937b6e3845cef",
       "stage": 2
     },
     {
       "binding": "relai_validate:checks",
       "gate": "installed-deb-production-validate-checks",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "5571ef63baadbe7ccbdce83e1466cde32f701156b8cdae5ea6ad4d62779b89fb",
+      "receiptSha256": "25863b28a3e8c7bb0ffc55e7fa6bfd30fbe60749f770247d0ffad737c4ad743c",
       "stage": 2
     },
     {
       "binding": "relai_changes:diff",
       "gate": "installed-deb-production-changes-diff",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "149ac1196d3f1ffa9f175935c77d3741c0a9141e60c24a9bac88b4e077a06b1a",
+      "receiptSha256": "db6d6efea603693c58564ea2082605c42f75d34123520fa1cfb252bcb9b29ac4",
       "stage": 2
     },
     {
       "binding": "relai_work:status",
       "gate": "installed-deb-production-work-status",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "f0112a7667dc33eebc81fdfd7b7e8221e9ea4fbc6092fe86e90009d7c5db353e",
+      "receiptSha256": "2e3d270e6ac3469b738539c1eec7d0a608367a881c2b30b680302f141b327801",
       "stage": 2
     },
     {
       "binding": "relai_validate:http",
       "gate": "installed-deb-production-validate-http",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "a0e7ba88e91336cb637a3c2ef26820476b2a7da8c24934855a8acee3ccfaf1dd",
+      "receiptSha256": "89f095cf102d630b24c47c90b95f813f5b5d2a7fabbb5360b1ab7d037c69484b",
       "stage": 2
     },
     {
       "binding": "relai_changes:tidy_plan",
       "gate": "installed-deb-production-changes-tidy-plan",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "3797abe32267af329a924a0a6ea28a7f3ede97c42f02850fa99c688210318bd4",
+      "receiptSha256": "fd9a03a705525e646b04dfae1b3b1cc70d3a1df8c30b187d1404bcd61c44f06e",
       "stage": 2
     },
     {
       "binding": "relai_work:plan",
       "gate": "installed-deb-production-work-plan",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "56dd5cc168fadf097dc72b234cb8d0c81d5828e553d558b0d13d8ed6fb9b1288",
+      "receiptSha256": "bde32024faabba337cc0d57c3271601716d07dcef489e1a0da7c0c92ebd91947",
       "stage": 2
     },
     {
       "binding": "relai_inspect:diagnostics",
       "gate": "installed-deb-production-inspect-diagnostics",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "9e53622ffdd414b9defa4ed833e7eb24ff7298587c0d87ed7767d5c8d037ccce",
+      "receiptSha256": "578cbe1e69bd8b5994b80473b30c3a34ff0684970328c4bd9d4fa330d1a6bd8c",
       "stage": 2
     },
     {
       "binding": "relai_work:goal_pause",
       "gate": "installed-deb-production-goal-pause",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "cf56e1fc711fd2e3385def44bf558e723cdc442343fb6b8056b4b02192be4c01",
+      "receiptSha256": "d16c0b80e8295d1d613df8f4da61ae6cd6653a2118586e37ee2d80a9457ba55a",
       "stage": 2
     },
     {
       "binding": "relai_computer:status",
       "gate": "installed-deb-production-computer-status",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "2a0675cb7de12785d4d94b4c9e40af8273850a591be972a56c20fc47dc6e9a7a",
+      "receiptSha256": "bd9f04565b40f38a7116ec148680d9699f090efb769472f0e2bcb96548303855",
       "stage": 2
     },
     {
       "binding": "relai_work:context",
       "gate": "installed-deb-production-work-context",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "937a269b27df405a2c245edaeefdcb0d7860203863500c1a9a09083b4a58e8ee",
+      "receiptSha256": "969dbbce293765db5aa355d667da8a0b0f9054336b524a525e5ca2b4d0095b68",
       "stage": 2
     },
     {
       "binding": "relai_inspect:symbol",
       "gate": "installed-deb-production-inspect-symbol",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "0bd5a88973c99afceb9783d97e92c92c993fa9224a2c7134e69e64d2d9fb382b",
+      "receiptSha256": "5ad1894622221e9a6180ca4dd406e864fb5f93a19e3e709962cb84b211a69446",
       "stage": 2
     },
     {
       "binding": "relai_process:write",
       "gate": "installed-deb-production-process-write",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "5b224d2ad1dfc8cd7f3bc9c625a6c1ff45728e7c630114d4ada0edfe2269cd35",
+      "receiptSha256": "264800c5c602fe3d189210b7e266e2713c2066e1bc72d22557877ab4925c7814",
       "stage": 2
     },
     {
       "binding": "relai_work:goal_stop",
       "gate": "installed-deb-production-goal-stop",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "28fd4b340fe27ea57f1a0480464b688f373843212599417a97f0e5287d72145d",
+      "receiptSha256": "bc13e115cc0face781899cf597d442d914d8b9af77a78d5b8ebac2ca58beeb67",
       "stage": 2
     },
     {
       "binding": "relai_work:stop",
       "gate": "installed-deb-production-work-stop",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "73fff6f6bc9c66825faea032d312a58950e9c062e3f1037d6a92f88adbf05ae8",
+      "receiptSha256": "d87a4db8e4a5c2498200ea64b00583bf8db0a0d4a3425619feb0e9ca1d912bb0",
       "stage": 2
     },
     {
       "binding": "relai_inspect:hover",
       "gate": "installed-deb-production-inspect-hover",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "95dfcbdc3c7e6d45d615ecdafe9292a29ab568338badf61bb55c0514402a2d76",
+      "receiptSha256": "3651763c74a42c5532298da12c7da9c68252742f675fa25c9f527d7c333eb689",
       "stage": 2
     },
     {
       "binding": "relai_inspect:references",
       "gate": "installed-deb-production-inspect-references",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "ae208c3826dc1f1ce9c3c633a7773e2083f6976b0dbb380d785a04dd4e730c98",
+      "receiptSha256": "e2ce750d212015aada76add42e658d2517f74ee1c2247b955017a5e4bf184700",
       "stage": 2
     },
     {
       "binding": "relai_work:goal_resume",
       "gate": "installed-deb-production-goal-resume",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "8cde01779aa706a0524a714eab7c84ff071ef93a12029949c7ca2777fe4971aa",
+      "receiptSha256": "582047462c882727a011234692716477c5edef6b61d19183ce0ac23de6b05206",
       "stage": 2
     },
     {
       "binding": "relai_inspect:definition",
       "gate": "installed-deb-production-inspect-definition",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "14ee7571afcae75716de2acfcf9096001809e12689db087ffb4df553c1b4e035",
+      "receiptSha256": "22d241dd418f38041b34dff8d2d4981079df17b3b594ca5196c4949fca6ced7e",
       "stage": 2
     },
     {
       "binding": "relai_work:goal_update",
       "gate": "installed-deb-production-goal-update",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "8d923321f2a2e12753508889594f3e782053c908d187adbfb3ba06811ca7d480",
+      "receiptSha256": "4820a9e4b4135dc5f3f76d6f3d1141238435ebdae065d94ba1e4cda623e23e71",
       "stage": 2
     },
     {
       "binding": "relai_inspect:implementation",
       "gate": "installed-deb-production-inspect-implementation",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "b9256e12bf9e42bc6ac6d9df44d9660e235430fe78f3716546924816a95e3962",
+      "receiptSha256": "3a35ff21c4e9fa18640b5a228aa67e0ec33142d00d6c6271f5f00104fe6bb60c",
       "stage": 2
     },
     {
       "binding": "relai_work:cancel",
       "gate": "installed-deb-production-work-cancel",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "d3fbf76918a182cfadd1397d64f972f6de6be707e209a22dd2d62ce165659002",
+      "receiptSha256": "b725d8241aeaf54d57f658785d4911d1014e6fc3da5e912cdba87c81c100bacd",
       "stage": 2
     },
     {
       "binding": "relai_publish:draft_pr",
       "gate": "installed-deb-production-draft-pr",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "19457c43cd523fae5e4080c2316390dd8ac128c27ee742d8629c8c24aea5da7d",
+      "receiptSha256": "fddfb12b0838d5e12c6f2187fd20dc28634afa76980129a397390b8061de20ea",
       "stage": 2
     },
     {
       "binding": "relai_browser:status",
       "gate": "installed-deb-production-browser-status",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "fe439bb2ab99f7995f7862efaf1d9e2d514cad9eaaa4c7d06c56e0262820aa80",
+      "receiptSha256": "7241ea7dbcc34109b4f25f52faffe2910cb53278e65c343de5df1f9620a4c74e",
       "stage": 2
     },
     {
       "binding": "relai_process:stop",
       "gate": "installed-deb-production-process-stop",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "dbe355b5cb2a9d0d536fd1472d357d544a18efc79e0cf41d521eca42853184cf",
+      "receiptSha256": "5fcd12669798aa2845606684fd75b7fe898effbbe8286ee4e17b5c30bd2b1449",
       "stage": 2
     },
     {
       "binding": "relai_inspect:impact",
       "gate": "installed-deb-production-inspect-impact",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "c31b536a0e9f886549d4d2d8baa09d8c412e779d92597949e0a99b8a5d5197a1",
+      "receiptSha256": "158f0dd8a50c1abd07fcf434ac83b8dd24a1959be1150d6ac3cb43f471639b9e",
       "stage": 2
     },
     {
       "binding": "relai_inspect:related",
       "gate": "installed-deb-production-inspect-related",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "9271c96234455e67195d36a65e4e971411109f5c078ca5ba66df46332eceb134",
+      "receiptSha256": "2da31eb18a37a29a4ad583a7ce957e9de9961f1da2b8299c7946c46e4dc16588",
       "stage": 2
     },
     {
       "binding": "relai_inspect:trace",
       "gate": "installed-deb-production-inspect-trace",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "c08cfb74b379c14fadca6218ed8045e4886e1ad56b5a1be6e69fdb393308e91d",
+      "receiptSha256": "377651cbb502b4ac61d98be31e12740f06b15b3c593e1529a49a7054ce8fa217",
       "stage": 2
     },
     {
       "binding": "relai_inspect:audit",
       "gate": "installed-deb-production-inspect-audit",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "2289db5fbc3e7e11207096ad2692e505995140b06de5f2ef39e3c363d131e11e",
+      "receiptSha256": "f3f36d017104758346ded2d11a63da482d2bd752a7f2e885084387aa95202d5d",
       "stage": 2
     },
     {
       "binding": "relai_inspect:architecture",
       "gate": "installed-deb-production-inspect-architecture",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "bd356308e367a94d366cc5da76ad04ee8ecd1d989677f899d1eeb1a9934bc59b",
+      "receiptSha256": "12ed2a9d976bce4dcca05a4cc0bf6357218fbc0b77a3301c7d6ef72bf38c67e0",
       "stage": 2
     },
     {
       "binding": "relai_search:semantic",
       "gate": "installed-deb-production-search-semantic",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "2ff74f5cba2b907ce363ce1561bb9a30cde7339d8d87eebd160a0239ba9c4b71",
+      "receiptSha256": "fa3ba13945579913b751f0f5e9bd0bf1ec32cbac5f25041df5b4619cde9c62ad",
       "stage": 2
     },
     {
       "binding": "relai_work:finish",
       "gate": "installed-deb-production-work-finish",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "821e45f40dffc47d99ac4ebc379fa657cdfbc88af9915bc657b637ef1bab1185",
+      "receiptSha256": "8f3dd4099d46cf710a01afff8315f65713aa470ad728dbbc1e40c2331f83a8a6",
       "stage": 2
     },
     {
       "binding": "relai_work:complete",
       "gate": "installed-deb-production-work-complete",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "04bc36dd7a6ac0c7acf6a005aa7c15b98ce640099d35f7e4b9c2b5c4b0bac175",
+      "receiptSha256": "cc02fb774478fc4f86d058bf5604a2b14c46ffbee71715e2d13a75b30616d50b",
       "stage": 2
     },
     {
       "binding": "relai_work:begin",
       "gate": "installed-deb-production-work-begin",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "e8fe7a133c30dcee327aae20962b6a26130711b032c781d88def2526083c7120",
+      "receiptSha256": "ac6f58a3bed0b0abd9f9c34f0bb20b11454ec49fdfcfedbcecc011ee970c6170",
       "stage": 2
     },
     {
       "binding": "relai_changes:tidy_run",
       "gate": "installed-deb-production-changes-tidy-run",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "0457e48283761b5c04908f942f936b406a97824cb3d4513269a577603acc109b",
+      "receiptSha256": "10f1c2a9a64e5d67a2fa79b9fa04c10ad5fe6afd0f91c9987bef97eeb798671d",
       "stage": 2
     },
     {
       "binding": "relai_changes:restore",
       "gate": "installed-deb-production-changes-restore",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "9ac943c245d971a7f575e421bdcba1ecf9b31dae2c3fdb084aad71bfa160b19e",
+      "receiptSha256": "3c84ee599b79dfacfeb6a993aaa0d4edd3f28683f5f23b56ffc7ec044022796c",
       "stage": 2
     },
     {
       "binding": "relai_process:start",
       "gate": "installed-deb-production-process-start",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "27583d6e2ab8f7c3840673399e6270595381c6d8362689db54e7e249e09aa7ca",
+      "receiptSha256": "5fb0084fc00ffc132112f87251c39eefec63a49925394118602dbae4077ec8c7",
       "stage": 2
     },
     {
       "binding": "relai_compose:default",
       "gate": "installed-deb-production-compose-default",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "059e3e1273883dd2dc42e20654a2fc51dc6a9d2176dcba32ead451841d3757ae",
+      "receiptSha256": "1ac47c6209678679f277931558ae215773a510d25756b8027e6324c445e7f925",
       "stage": 2
     },
     {
       "binding": "relai_publish:commit",
       "gate": "installed-deb-production-publish-commit",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "4c8db1920a99c4f30af3dd6710e099971509bde1633c3401681cffa29b436c71",
+      "receiptSha256": "0ddd50c7f1b652a3c440a7ffe12758b3b266151bebc28a8dba83a98d931c5084",
       "stage": 2
     },
     {
       "binding": "relai_edit:default",
       "gate": "installed-deb-production-edit",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "0849a26c4bebecfbfc1592b5981b6db60eb12bb1fd7dd1813b247a994e1d6d43",
+      "receiptSha256": "889cf7fb7fbc63585b807d069fa12c92d7de7ada348d1d6dfbafccaceae91a16",
       "stage": 2
     },
     {
       "binding": "relai_computer:stop",
       "gate": "installed-deb-production-computer-stop",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "fb7256c320918829357fa63de1abccd7bc8564975c162e221beb181d9509d4a9",
+      "receiptSha256": "127ac50e4de95b4931ddf0e1e61e4d0fcb828aa128c2655d70d8bc4118c4af25",
       "stage": 2
     },
     {
       "binding": "relai_ui:stop",
       "gate": "installed-deb-production-ui-stop",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "05685d0af6d44685152c48ae354916f1e5e2d453f98332429c0f746bbb097c5a",
+      "receiptSha256": "4167ef3e76448cf063a2b5bb3ad4235551f33b7318b7887ff3ea454b986cb3d8",
       "stage": 2
     },
     {
       "binding": "relai_ui:viewport",
       "gate": "installed-deb-production-ui-viewport",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "b6aea661e917d45497b3b686bbc5c4ba9af8ad4bc25bec48c51e52d4efad7c85",
+      "receiptSha256": "143111faa090418de9a0e72a972afb5890d0b3bd620403ffc3f191e1c0c2e9e9",
       "stage": 2
     },
     {
       "binding": "relai_computer:approve_app",
       "gate": "installed-deb-production-computer-approve-app",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "83611fb69f6d0d8e2a34c56fe405f84c6244819322c192e239a52594a3de02f2",
+      "receiptSha256": "367e800f409586ea9736f364e7a747c541391790764ced47afa93b445432930c",
       "stage": 2
     },
     {
       "binding": "relai_computer:revoke_app",
       "gate": "installed-deb-production-computer-revoke-app",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "596fe72810aaf8d7a0776abfa37c1665fcd2d7920ed099347456eca1380e5da7",
+      "receiptSha256": "7fce0f2553fa8f3a21a8f2f7f4ace28511f6befe9034e57048576f33fbcefed0",
       "stage": 2
     },
     {
       "binding": "relai_ui:snapshot",
       "gate": "installed-deb-production-ui-snapshot",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "b0da16ef6fe0600abcd90e7621c2174f552602217c950973e8f7a5147f2a41f8",
+      "receiptSha256": "fcb3e10cbb2ecf61a494aea1edbee20c8082782b2326dc15f83a75b7f970e431",
       "stage": 2
     },
     {
       "binding": "relai_ui:reload",
       "gate": "installed-deb-production-ui-reload",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "bbf11e9ac91cea4bdae37420478a3d85a6f0fceb1c1d536e55d7d94b74b13b39",
+      "receiptSha256": "2fa35de900b1fbd3c4f32e3a6935e298cfea2f117a9aabdabe7c8f6cbe96fae0",
       "stage": 2
     },
     {
       "binding": "relai_ui:screenshot",
       "gate": "installed-deb-production-ui-screenshot",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "440fe4c9d4b2c572afcb30d74a2034ce48370484d4ea16533a0f4c4020cd162c",
+      "receiptSha256": "ee16c4466ef98de15d23b348411b09ec46248d87ae2e8703d73c7ce1ed5c8a29",
       "stage": 2
     },
     {
       "binding": "relai_ui:navigate",
       "gate": "installed-deb-production-ui-navigate",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "34a65d1e0fa8901b3268cb8a801a7ff82b59cfbbf8f65eee3a0477029093cd84",
+      "receiptSha256": "5d25df3e4e99ba4a75a65196f45d2c9db2f77652b527b429ecdd42d46bedf902",
       "stage": 2
     },
     {
       "binding": "relai_ui:start",
       "gate": "installed-deb-production-ui-start",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "199da9bb2dbe26169d04106c2ad199a31a910ee9a497f02a6a692c84a6f28464",
+      "receiptSha256": "157940e9fedb24b135f02be054bc63858ee34281ab0fb1e906f68ebd63d9d455",
       "stage": 2
     },
     {
       "binding": "relai_ui:interact",
       "gate": "installed-deb-production-ui-interact",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "7627c8db5c4ea30969d459d5d149df82a18913bb81c3a9a4a5409f15a4f6554e",
+      "receiptSha256": "daf13e6f022e1e9aa393b7e09771122b53a0b051fe888cd2dcb139a0993de48a",
       "stage": 2
     },
     {
       "binding": "relai_ui:console",
       "gate": "installed-deb-production-ui-console",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "4e6bd31ba2977baff346f6d9b1ba719f665c18c12e1f3a7e064c74d9e0071979",
+      "receiptSha256": "05d44d117abc0784e9a28c48b4a342c617aab8421bf5c48dc28858ae7b655271",
       "stage": 2
     },
     {
       "binding": "relai_browser:tabs",
       "gate": "installed-deb-production-browser-tabs",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "fe1486b986933bf2d2ff1bafbf3400562059a4a44440eeaab92173cb7bb87bdc",
+      "receiptSha256": "f19641cb7a543790ff71196d7821486ba387eb894130943e891e798c74888509",
       "stage": 2
     },
     {
       "binding": "relai_publish:push",
       "gate": "installed-deb-production-publish-push",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "e62cd0643a95eaed14328984a1938fca26f978e5b3b227a80b68be1598e3623d",
+      "receiptSha256": "0e16b017fc485157cc1803fbc5547aa4a5e10b83591c2c7671997f64774ca67a",
       "stage": 2
     },
     {
       "binding": "relai_computer:displays",
       "gate": "installed-deb-production-computer-displays",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "b23fcae2eadf9c3181a8eae643e215ce74cf5c0dd37711dfe21dfcb6e0953687",
+      "receiptSha256": "94413dd46e1095d8bde371eec82e98b1e2e8187ca1d82be971ce9b51290eea25",
       "stage": 2
     },
     {
       "binding": "relai_ui:network",
       "gate": "installed-deb-production-ui-network",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "80ce59966273d6c159d647e1164b0a88c75e88b3c966f63615c955c756341dc0",
+      "receiptSha256": "be39248c082f235ad81c3e4ca46b9693f4194c1372836531134b8fff7e66144b",
       "stage": 2
     },
     {
       "binding": "relai_browser:close_tab",
       "gate": "installed-deb-production-browser-close-tab",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "b778c06138fdde75c022d38e3672e6256d8d45fdd4826ccad2d93328c1f78118",
+      "receiptSha256": "9028a2bb2304d0066f08e41decd200c435ab41550f8ce3180770193f38c55f49",
       "stage": 2
     },
     {
       "binding": "relai_browser:navigate",
       "gate": "installed-deb-production-browser-navigate",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "5c4237b19648e1b29dca52f9b3a6ee9cb3b310c5b73707596836aea76a257bac",
+      "receiptSha256": "3538d164bde3563f6c5eb5067e8c4280c08b8e816c1e25fb780dd57c59b03ea7",
       "stage": 2
     },
     {
       "binding": "relai_browser:handoff",
       "gate": "installed-deb-production-browser-handoff",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "55441facc296f712767070b451d62d5685f9211aa2cee6884655c6aeed09c5f2",
+      "receiptSha256": "5d21e87c862bdd6a7dd2f1b237df23e27ac630cd0c000ace6490b1b300ac0ade",
       "stage": 2
     },
     {
       "binding": "relai_browser:open_tab",
       "gate": "installed-deb-production-browser-open-tab",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "9270cd0a000ca6dafcc7a867b2b6c47c0038115a68ff131182979d09a6cff455",
+      "receiptSha256": "c5e7b8eadc0456f28124ab0edfb3b5257b99dff72bc7236f10dc5f8cbdc074a7",
       "stage": 2
     },
     {
       "binding": "relai_browser:snapshot",
       "gate": "installed-deb-production-browser-snapshot",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "73607f215bc3b1b2f72bd13d75af5f90959e6330664ed640005911729076ffec",
+      "receiptSha256": "6a35bc1b194cae8af0fa4eb7e9de91e12b7f284d2020bcbfd054d1fd86a91764",
       "stage": 2
     },
     {
       "binding": "relai_browser:resume",
       "gate": "installed-deb-production-browser-resume",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "745a4cbc264b03f28174adf36e9359bdd39048d990d1d1dd352c040f0b8d6f19",
+      "receiptSha256": "0771dee0d0dee810dde3e284cbf6e0bfd1cf91e4dbd75fe3c66f345e5c36cbd2",
       "stage": 2
     },
     {
       "binding": "relai_browser:stop",
       "gate": "installed-deb-production-browser-stop",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "2c74da50d891726e094e120dc6ff7d29603d2583f1993018a5b72bf7ca885216",
+      "receiptSha256": "aad1d60d149076130952a97c304afa9583de7801dd76a1f30250cb7092112fc6",
       "stage": 2
     },
     {
       "binding": "relai_browser:start",
       "gate": "installed-deb-production-browser-start",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "af1b0d8002534b7a7bee991221077ae383595219d68ca1b7bbd35d329e9f72d3",
+      "receiptSha256": "7912ee86434233ed670de7ca3454dd450c1b96a31ddec0cb90dfd39a162db49e",
       "stage": 2
     },
     {
       "binding": "relai_browser:download",
       "gate": "installed-deb-production-browser-download",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "3dee6b5f3f1f2a28dd8ae12ec7ea3db534c7598c38d53d85ee6918c981c6a5b3",
+      "receiptSha256": "7e751611c24cc76b164f4b5d8d71832e05e199cac8abecbccf9abba747a2fe75",
       "stage": 2
     },
     {
       "binding": "relai_computer:batch",
       "gate": "installed-deb-production-computer-batch",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "791a4d7d742f160128855d4d6a417357864fda90b5d3e2f0afb86379eaa9ab8e",
+      "receiptSha256": "e28be7070f41a62c3a6b75a63c12d0f13931e1580b6d50e9851251397272cee0",
       "stage": 2
     },
     {
       "binding": "relai_browser:upload",
       "gate": "installed-deb-production-browser-upload",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "2a8f6b7e09f80d2eeaf21d1aee91c14f72c059e404e2a2e0ac7f681c93eec826",
+      "receiptSha256": "50d2cf3c255c3d0cd8d75b72fdb7b0259076424b32bca54ccf64be4d2bca1435",
       "stage": 2
     },
     {
       "binding": "relai_browser:screenshot",
       "gate": "installed-deb-production-browser-screenshot",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "3f02c90aff846d9bc0cab782e5de2d61463ec0f6edb09f742faee8d2790b0dde",
+      "receiptSha256": "09cda9021703d5de2c0ac9d9a36e64c9667e205ab9ef378eb9beb91df684ffd4",
+      "stage": 2
+    },
+    {
+      "binding": "relai_browser:interact",
+      "gate": "installed-deb-production-browser-interact",
+      "kind": "canonical-production-rust-route",
+      "receiptSha256": "059a9f0d0097e39348c29b7a67e84f5cc2d9c62eaa5bbd75e1ce4b0036942ffa",
       "stage": 2
     }
   ],
-  "candidateCommit": "a06a3fbc02c71285b00acbda9ca5c83741564e4b",
+  "candidateCommit": "390c98f5b750c3e7cf03c80a80a8d50713e06b30",
   "evidenceVersion": 1,
-  "linuxServiceSha256": "efbcc2761e14d4b3798140151709ed4ec78596c896828595026e036bb226971b",
+  "linuxServiceSha256": "3384d25b70c371bc3d7a3cfdb4f995995946cfcd1a101c89d5d2262ba681890a",
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376"
 }

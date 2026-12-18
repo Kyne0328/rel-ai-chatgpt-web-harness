@@ -1,0 +1,51 @@
+{
+  "absentAfterStopProbe": 524,
+  "binding": "relai_ui:stop",
+  "browserAndTemporaryProfileReaped": true,
+  "candidateCommit": "390c98f5b750c3e7cf03c80a80a8d50713e06b30",
+  "canonicalClosureSha256": "087f1ee39f4fd48c2728f31dcde3ca51b2464203feee891732c2647f082a4e76",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-ui-stop",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50222423050/job/154892887536",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      520
+    ],
+    "upgrade": [
+      520
+    ]
+  },
+  "linkedVerificationSha256": "a7a8ebefc6827a6f0f19438d6af2ebca595c60e75e38ccf28e10569215eae9e5",
+  "linuxServiceSha256": "3384d25b70c371bc3d7a3cfdb4f995995946cfcd1a101c89d5d2262ba681890a",
+  "ownedUiIssuer": 521,
+  "passed": true,
+  "preservedSharedOwner": "Node retains the opaque Chromium session, page handles and low-level close effects. Rust decides Stop for the admitted workspace and Work.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "830d3e61460b078dd631e524fa25155e2638c36d30e90b02fca9bbee6a1bcc1e",
+    "routedBinding": "relai_ui:stop",
+    "serviceSha256": "3384d25b70c371bc3d7a3cfdb4f995995946cfcd1a101c89d5d2262ba681890a",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/computer/uiStopOwner.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "uiStop": 529
+  },
+  "selectedAdapter": "src/mcp/installedUiStop.js",
+  "selectedBridgeSha256": "549eab15dc1651c48cf421b390d1a90894bd2bc6e5ac84244ab4edbf58fddf95",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 528,
+  "wrongWorkDenied": 523
+}

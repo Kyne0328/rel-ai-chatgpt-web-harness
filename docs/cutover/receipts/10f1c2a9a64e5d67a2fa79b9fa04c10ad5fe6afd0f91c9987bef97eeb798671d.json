@@ -1,0 +1,58 @@
+{
+  "ambientPreserved": true,
+  "binding": "relai_changes:tidy_run",
+  "candidateCommit": "390c98f5b750c3e7cf03c80a80a8d50713e06b30",
+  "canonicalClosureSha256": "087f1ee39f4fd48c2728f31dcde3ca51b2464203feee891732c2647f082a4e76",
+  "evidenceVersion": 1,
+  "explicitEmptyProbe": 470,
+  "gate": "installed-deb-production-changes-tidy-run",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "implicitOwnedProbe": 471,
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50222423050/job/154892887536",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      470,
+      471
+    ],
+    "upgrade": [
+      470,
+      471
+    ]
+  },
+  "linkedVerificationSha256": "a7a8ebefc6827a6f0f19438d6af2ebca595c60e75e38ccf28e10569215eae9e5",
+  "linuxServiceSha256": "3384d25b70c371bc3d7a3cfdb4f995995946cfcd1a101c89d5d2262ba681890a",
+  "oneShot": true,
+  "passed": true,
+  "planProbes": [
+    160,
+    161
+  ],
+  "preservedSharedOwner": "Rust claims the one-shot plan, verifies eligible paths and content, and removes only owned files. The host retains the Work queue, Git facts, path policy and journal writer.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "830d3e61460b078dd631e524fa25155e2638c36d30e90b02fca9bbee6a1bcc1e",
+    "routedBinding": "relai_changes:tidy_run",
+    "serviceSha256": "3384d25b70c371bc3d7a3cfdb4f995995946cfcd1a101c89d5d2262ba681890a",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithImportFreeTripwires": [
+    "src/bridge/legacyTidyRun.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "implicitTidyRun": 479,
+    "unchangedTargetPlanJournal": true
+  },
+  "selectedOwnerDeclaration": "src/mcp/installedReplayOwnership.js",
+  "setupEditProbe": 162,
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 478
+}
