@@ -385,6 +385,7 @@ try {
         onReadEntry(entry) { entry.on('data', chunk => summaryAdapter.push(chunk)); } });
       const sharedHelper = Buffer.concat(summaryAdapter).toString('utf8');
       assert.match(sharedHelper, /function withPinnedRetainedSource\b/);
+      assert.match(sharedHelper, /\bfunction readAdmittedNativeProjectSkill\b/, 'an unselected Read keeps its stock named-skill effect');
       assert.doesNotMatch(sharedHelper, /\b(?:nativeWorkSummaryAvailable|projectNativeWorkSummary|workSummary)\b/);
       assert.deepEqual(fs.readdirSync(destination), [receipt.filename], 'no ordinary or temporary artifact should remain');
       console.log('Linux stdio release synthetic native archive and receipt verified.');

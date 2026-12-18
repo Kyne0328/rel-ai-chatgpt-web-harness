@@ -207,6 +207,7 @@ try {
       onReadEntry(entry) { entry.on('data',chunk => summaryAdapter.push(chunk)); }});
     const sharedHelper = Buffer.concat(summaryAdapter).toString('utf8');
     assert.match(sharedHelper,/function withPinnedRetainedSource\b/);
+    assert.match(sharedHelper,/\bfunction readAdmittedNativeProjectSkill\b/,'an unselected Read keeps its stock named-skill effect');
     assert.doesNotMatch(sharedHelper,/\b(?:nativeWorkSummaryAvailable|projectNativeWorkSummary|workSummary)\b/);
     assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyWorkBegin.js'),false);
     assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyWorkPlan.js'),false);

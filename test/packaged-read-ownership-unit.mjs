@@ -3319,9 +3319,15 @@ try {
   const statusLegacyBytes = fs.readFileSync(workStatusLegacyFile);
   const originalWorkSummaryBytes = fs.readFileSync(workSummaryFile);
   const legacySummaryNames = ['nativeWorkSummaryAvailable','projectNativeWorkSummary'];
+  const legacyProjectSkill = 'readAdmittedNativeProjectSkill';
+  const stockStatusDeclaration = fs.readFileSync(path.join(stage,workStatusMarker));
   const unselectedExports = probe(`console.log(JSON.stringify(Object.keys(await import('./${workSummaryAdapter}'))));`);
   assert(legacySummaryNames.every(name => JSON.parse(unselectedExports.stdout).includes(name)));
+  assert(JSON.parse(unselectedExports.stdout).includes(legacyProjectSkill));
   const workStatusInputs = {stagingRoot:stage,nativeAction:receipts.nativeAction};
+  assert.throws(() => stagePackagedWorkStatusOwnership({...workStatusInputs,installedReadOwnership:{selected:true}}),
+    /requires the selected Read registration/);
+  assert.deepEqual(fs.readFileSync(workSummaryFile),originalWorkSummaryBytes);
   await assert.rejects(invokeInstalledWorkStatus({}, {}, {}),
     {code:'NATIVE_ACTION_OWNER_UNAVAILABLE',retryable:false});
   fs.writeFileSync(workStatusLegacyFile,'tampered');
@@ -3719,6 +3725,28 @@ try {
     await assert.rejects(artifacts.createArtifactResourceLink(), refused);
     await assert.rejects(artifacts.readArtifactResource(), refused);`);
   verifyPackedReadSidecar(archive('selected'), selected);
+  fs.writeFileSync(path.join(stage,workStatusMarker),stockStatusDeclaration);
+  fs.writeFileSync(workStatusLegacyFile,statusLegacyBytes);
+  fs.writeFileSync(workSummaryFile,originalWorkSummaryBytes);
+  const selectedStatus = stagePackagedWorkStatusOwnership({...workStatusInputs,installedReadOwnership:ownership});
+  const selectedSkills = {...selected,installedWorkStatusOwnership:selectedStatus};
+  const selectedSkillBytes = fs.readFileSync(workSummaryFile);
+  assert.doesNotMatch(selectedSkillBytes.toString(),/\b(?:projectSkill|projectSkillResult|readAdmittedNativeProjectSkill)\b/);
+  const selectedSkillExports = probe(`console.log(JSON.stringify(Object.keys(await import('./${workSummaryAdapter}'))));`);
+  assert.deepEqual(JSON.parse(selectedSkillExports.stdout),JSON.parse(selectedExports.stdout)
+    .filter(name => name !== legacyProjectSkill));
+  archivedFiles.push(workStatusMarker,workSummaryAdapter);
+  try {
+    verifyPackedReadSidecar(archive('selected-project-skill'),selectedSkills);
+    for (const [label,bytes] of [['stock',originalWorkSummaryBytes],['partial',selectedWorkSummaryBytes]]) {
+      fs.writeFileSync(workSummaryFile,bytes);
+      assert.throws(() => verifyPackedReadSidecar(archive('selected-project-skill-' + label),selectedSkills),
+        /installed shared helper without legacy Work Summary or project skill.*mismatch/);
+    }
+  } finally {
+    archivedFiles.splice(-2);
+    fs.writeFileSync(workSummaryFile,selectedWorkSummaryBytes);
+  }
   for (const [name, bytes] of [...originalModules, [removedProjection, Buffer.from('inert obsolete projection')]]) {
     const file = path.join(stage, name);
     fs.mkdirSync(path.dirname(file), { recursive: true });
