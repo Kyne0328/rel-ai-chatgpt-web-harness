@@ -548,70 +548,233 @@ mod tests {
         assert!(matches!(before_deadline(Instant::now() + Duration::from_secs(1), &|| true), Err("CANCELLED")));
     }
 
-    /// Uses standard controls in an owned disposable two-window fixture, not
-    /// a mock adapter or any pre-existing window on the test computer.
+    use windows::{
+        Win32::{
+            Foundation::WPARAM,
+            Graphics::{
+                Dwm::DwmFlush,
+                Gdi::{
+                    ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS,
+                    ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW,
+                    DEFAULT_CHARSET, DIB_RGB_COLORS, DeleteDC, DeleteObject, FW_BOLD, GdiFlush,
+                    HBITMAP, HGDIOBJ, OUT_DEFAULT_PRECIS, PatBlt, SelectObject, TextOutW,
+                    UpdateWindow, WHITENESS,
+                },
+            },
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, DispatchMessageW, GetWindowDisplayAffinity,
+                IMAGE_BITMAP, MSG, PM_REMOVE, PeekMessageW, STM_GETIMAGE, STM_SETIMAGE,
+                SW_SHOWMINNOACTIVE, SendMessageW, SetWindowDisplayAffinity, ShowWindow,
+                TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WINDOW_STYLE,
+                WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WindowFromPoint,
+            },
+        },
+        core::{Error, w},
+    };
+
+    const MARKER_SIZE: (i32, i32) = (320, 80);
+
+    struct FixtureWindow(HWND);
+    impl Drop for FixtureWindow {
+        fn drop(&mut self) { let _ = unsafe { DestroyWindow(self.0) }; }
+    }
+
+    struct FixtureBitmap(HBITMAP);
+    impl Drop for FixtureBitmap {
+        fn drop(&mut self) { let _ = unsafe { DeleteObject(HGDIOBJ(self.0.0)) }; }
+    }
+
+    fn painted_marker(text: &str) -> windows::core::Result<FixtureBitmap> {
+        let (width, height) = MARKER_SIZE;
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                // No alpha: the static control shares the original bitmap.
+                biBitCount: 24,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let text: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: paint only the new test-owned offscreen DIB. This uses
+        // neither a window/screen DC nor any captured desktop pixels.
+        unsafe {
+            let bitmap = FixtureBitmap(CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?);
+            let dc = CreateCompatibleDC(None);
+            if dc.0.is_null() { return Err(Error::from_win32()); }
+            let font = CreateFontW(-34, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0, DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, w!("Arial"));
+            let old_bitmap = SelectObject(dc, HGDIOBJ(bitmap.0.0));
+            let old_font = SelectObject(dc, HGDIOBJ(font.0));
+            let selected = |object: HGDIOBJ| !object.0.is_null() && object.0 as isize != -1;
+            let drawn = selected(old_bitmap) && selected(old_font)
+                && PatBlt(dc, 0, 0, width, height, WHITENESS).as_bool()
+                && TextOutW(dc, 10, 12, &text).as_bool()
+                && GdiFlush().as_bool();
+            let draw_error = (!drawn).then(Error::from_win32);
+            if selected(old_font) { let _ = SelectObject(dc, old_font); }
+            if selected(old_bitmap) { let _ = SelectObject(dc, old_bitmap); }
+            let _ = DeleteDC(dc);
+            if !font.0.is_null() { let _ = DeleteObject(HGDIOBJ(font.0)); }
+            if let Some(error) = draw_error { return Err(error); }
+            Ok(bitmap)
+        }
+    }
+
+    fn show_marker(parent: HWND, bitmap: &FixtureBitmap) -> windows::core::Result<FixtureWindow> {
+        // SAFETY: the caller holds the private fixture window and the
+        // borrowed bitmap until this control is destroyed on its UI thread.
+        unsafe {
+            let control = FixtureWindow(CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""),
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0x0e), // SS_BITMAP
+                20, 100, MARKER_SIZE.0, MARKER_SIZE.1, Some(parent), None, None, None)?);
+            let kind = Some(WPARAM(IMAGE_BITMAP.0 as usize));
+            let _ = SendMessageW(control.0, STM_SETIMAGE, kind, Some(LPARAM(bitmap.0.0 as isize)));
+            if SendMessageW(control.0, STM_GETIMAGE, kind, None).0 != bitmap.0.0 as isize {
+                return Err(Error::from_win32());
+            }
+            Ok(control)
+        }
+    }
+
+    fn assert_fresh_ocr(
+        observed: &Observation, pin: &WindowIdentity, own: &str, unrelated: &str,
+    ) {
+        let content = &observed.semantic;
+        assert_eq!(content["ocrAvailable"], true, "WinRT OCR must be available");
+        let capture = &content["capture"];
+        assert_eq!(capture["scope"], "app-window");
+        assert_eq!(capture["method"], "windows-graphics-capture", "no PrintWindow substitution");
+        assert_eq!(capture["freshness"], "fresh-compositor-frame");
+        assert_eq!(capture["boundsSource"], "dwm-extended-frame");
+        assert_eq!(capture["windowId"].as_str(), Some(pin.window_id.as_str()));
+        assert_eq!(capture["processId"].as_u64(), Some(u64::from(pin.process.process_id)));
+        assert_eq!(capture["processStartedAt"].as_str(), Some(pin.process.process_started_at.as_str()));
+        assert!(capture["fallbackReason"].is_null());
+        let requested = capture["requestQpc100ns"].as_i64().expect("QPC request");
+        let delivered = capture["frameQpc100ns"].as_i64().expect("QPC compositor frame");
+        assert!(requested > 0 && delivered >= requested, "frame must be at or after request");
+        let lines = content["elements"].as_array().expect("native semantic rows");
+        let contains = |row: &serde_json::Value, marker: &str| {
+            row["name"].as_str().is_some_and(|name| {
+                let letters: String = name.chars().filter(char::is_ascii_alphabetic)
+                    .map(|c| c.to_ascii_uppercase()).collect();
+                letters.contains(marker)
+            })
+        };
+        assert!(lines.iter().any(|row| row["source"] == "ocr" && contains(row, own)),
+            "the raster-only target marker must come from native OCR, not UIA");
+        assert!(!lines.iter().any(|row| contains(row, unrelated)),
+            "the neighboring fixture marker must not enter the target observation");
+        assert!(observed.png.is_none(), "semantic OCR must not publish a raw bitmap");
+    }
+
+    /// Exercises both native perception paths against the original owned,
+    /// overlapping two-window fixture; never observes a desktop or other app.
     #[test]
     #[ignore = "requires an interactive Windows desktop"]
     fn owned_control_view_preserves_root_and_rejects_stale_identity() {
         use std::{sync::mpsc, thread};
-        use windows::{
-            Win32::UI::WindowsAndMessaging::{
-                CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
-                TranslateMessage, WINDOW_EX_STYLE, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
-            },
-            core::w,
-        };
         let (show, ready) = mpsc::sync_channel(1);
         let (close, closing) = mpsc::channel();
-        let worker = thread::spawn(move || {
-            // SAFETY: both windows and their children are standard controls
-            // owned by this thread; the fixture never sends application input.
+        let worker = thread::spawn(move || -> windows::core::Result<()> {
+            // Marker strings exist only as raster pixels in otherwise unnamed
+            // image controls. Keep those DIBs alive after their HWNDs.
+            let app_bitmap = painted_marker("TARGET ALPHA")?;
+            let other_bitmap = painted_marker("FOREIGN BRAVO")?;
+            // SAFETY: both windows and their children are owned by this thread;
+            // no input is sent to them, and no other window is inspected.
             unsafe {
-                let app = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("RelAI owned Observe fixture"),
-                    WS_OVERLAPPEDWINDOW | WS_VISIBLE, 50, 70, 640, 320, None, None, None, None)?;
-                let other = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("RelAI unrelated Observe fixture"),
-                    WS_OVERLAPPEDWINDOW | WS_VISIBLE, 360, 210, 450, 300, None, None, None, None)?;
-                let result = (|| -> windows::core::Result<()> {
-                    CreateWindowExW(WINDOW_EX_STYLE(0), w!("BUTTON"), w!("APPONLY"),
-                        WS_CHILD | WS_VISIBLE, 20, 20, 190, 65, Some(app), None, None, None)?;
-                    CreateWindowExW(WINDOW_EX_STYLE(0), w!("BUTTON"), w!("OTHERONLY"),
-                        WS_CHILD | WS_VISIBLE, 20, 20, 190, 65, Some(other), None, None, None)?;
-                    if show.send(app.0 as isize).is_ok() {
-                        let end = Instant::now() + Duration::from_secs(20);
-                        while Instant::now() < end && matches!(closing.try_recv(), Err(mpsc::TryRecvError::Empty)) {
-                            let mut msg = MSG::default();
-                            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                                let _ = TranslateMessage(&msg);
-                                DispatchMessageW(&msg);
-                            }
-                            thread::sleep(Duration::from_millis(5));
+                let app = FixtureWindow(CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("RelAI owned Observe fixture"),
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE, 50, 70, 640, 320, None, None, None, None)?);
+                let other = FixtureWindow(CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("RelAI unrelated Observe fixture"),
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE, 360, 210, 450, 300, None, None, None, None)?);
+                CreateWindowExW(WINDOW_EX_STYLE(0), w!("BUTTON"), w!("APPONLY"),
+                    WS_CHILD | WS_VISIBLE, 20, 20, 190, 65, Some(app.0), None, None, None)?;
+                CreateWindowExW(WINDOW_EX_STYLE(0), w!("BUTTON"), w!("OTHERONLY"),
+                    WS_CHILD | WS_VISIBLE, 20, 20, 190, 65, Some(other.0), None, None, None)?;
+                let app_marker = show_marker(app.0, &app_bitmap)?;
+                let other_marker = show_marker(other.0, &other_bitmap)?;
+                let _ = UpdateWindow(app.0);
+                let _ = UpdateWindow(other.0);
+                let _ = UpdateWindow(app_marker.0);
+                let _ = UpdateWindow(other_marker.0);
+                if !GdiFlush().as_bool() { return Err(Error::from_win32()); }
+                DwmFlush()?;
+                // Require actual occlusion at the second marker, not merely
+                // overlapping window rectangles with no z-order witness.
+                let mut point = POINT { x: 100, y: 35 };
+                let mut target_bounds = RECT::default();
+                GetWindowRect(app.0, &mut target_bounds)?;
+                if !ClientToScreen(other_marker.0, &mut point).as_bool()
+                    || !(target_bounds.left..target_bounds.right).contains(&point.x)
+                    || !(target_bounds.top..target_bounds.bottom).contains(&point.y)
+                    || GetAncestor(WindowFromPoint(point), GA_ROOT) != other.0
+                { return Err(Error::from_win32()); }
+                if show.send((app.0.0 as isize, other.0.0 as isize)).is_ok() {
+                    let end = Instant::now() + Duration::from_secs(45);
+                    while Instant::now() < end && matches!(closing.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                        let mut msg = MSG::default();
+                        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
                         }
+                        thread::sleep(Duration::from_millis(5));
                     }
-                    Ok(())
-                })();
-                let _ = DestroyWindow(other);
-                let _ = DestroyWindow(app);
-                result
+                }
             }
+            Ok(())
         });
-        let window = ready.recv_timeout(Duration::from_secs(5)).expect("owned fixture");
+        let (window, other_window) = ready.recv_timeout(Duration::from_secs(8)).expect("owned occluding fixture");
         let pid = std::process::id();
         let process = open_process(pid).expect("fixture process");
         let (family, id) = family_and_app(&process).expect("fixture app model");
-        let mut pin = WindowIdentity { window_id: window.to_string(), content: None, process: ProcessIdentity {
+        let pin = WindowIdentity { window_id: window.to_string(), content: None, process: ProcessIdentity {
             process_id: pid, process_started_at: creation_ticks(&process).expect("fixture creation time").to_string(),
             executable_path: image_path(&process).expect("fixture image"), package_family: family, application_id: id,
         }};
         let observed = observe("relai-test", &pin, None, Perception::Uia, 30,
             Instant::now() + Duration::from_secs(7), || false).expect("native ControlView");
-        pin.process.process_started_at = "1".into();
-        assert!(matches!(observe("relai-test", &pin, None, Perception::Uia, 30,
-            Instant::now() + Duration::from_secs(1), || false), Err(STALE)));
-        let _ = close.send(());
-        worker.join().expect("fixture join").expect("fixture destroy");
         assert!(observed.png.is_none(), "real UIA result, not a pixel substitute");
         let elements = observed.semantic["elements"].as_array().expect("ControlView");
         assert!(elements.iter().any(|row| row["name"] == "APPONLY"));
         assert!(!elements.iter().any(|row| row["name"] == "OTHERONLY"));
+        let mut stale = pin.clone();
+        stale.process.process_started_at = "1".into();
+        assert!(matches!(observe("relai-test", &stale, None, Perception::Uia, 30,
+            Instant::now() + Duration::from_secs(1), || false), Err(STALE)));
+
+        let mut second = pin.clone();
+        second.window_id = other_window.to_string();
+        let hybrid = |target: &WindowIdentity| observe("relai-test", target, None, Perception::Hybrid, 30,
+            Instant::now() + Duration::from_secs(7), || false);
+        assert_fresh_ocr(&hybrid(&second).expect("native OCR control on the occluder"),
+            &second, "FOREIGNBRAVO", "TARGETALPHA");
+        assert_fresh_ocr(&hybrid(&pin).expect("native OCR on the occluded target"),
+            &pin, "TARGETALPHA", "FOREIGNBRAVO");
+
+        let hwnd = parse_handle(&pin.window_id).expect("held fixture HWND");
+        // SAFETY: this is the exact same top-level HWND owned by our process;
+        // the independent OS readback prevents accepting an unprotected test.
+        unsafe {
+            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).expect("protect exact fixture window");
+            let mut affinity = 0;
+            GetWindowDisplayAffinity(hwnd, &mut affinity).expect("read capture protection");
+            assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE.0);
+            assert!(matches!(hybrid(&pin), Err("COMPUTER_APP_CAPTURE_UNAVAILABLE")),
+                "a protected target must not disclose pixels or retry another provider");
+            SetWindowDisplayAffinity(hwnd, WDA_NONE).expect("clear fixture protection");
+            let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+            assert!(IsIconic(hwnd).as_bool(), "OS must confirm the fixture is minimized");
+        }
+        assert!(matches!(hybrid(&pin), Err(STALE | UNAVAILABLE)),
+            "a minimized target cannot supply a current app-window frame");
+        let _ = close.send(());
+        worker.join().expect("fixture join").expect("fixture destroy");
     }
 }
