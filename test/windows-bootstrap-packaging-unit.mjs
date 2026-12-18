@@ -10,7 +10,7 @@ const packager = fs.readFileSync(new URL('../scripts/electron-package.mjs', impo
 const installer = fs.readFileSync(new URL('../electron/build/installer.nsh', import.meta.url), 'utf8');
 assert.match(packager, /else if \(value === '--windows-installed-bootstrap'\) windowsInstalledBootstrap = true/);
 assert.match(packager, /REL_AI_WINDOWS_INSTALLED_BOOTSTRAP: options\.windowsInstalledBootstrap \? '1' : '0'/);
-assert.match(installer, /!if "\$%REL_AI_WINDOWS_INSTALLED_BOOTSTRAP%" == "1"\n!include "getProcessInfo\.nsh"/);
+assert.match(installer, /!if "\$%REL_AI_WINDOWS_INSTALLED_BOOTSTRAP%" == "1"\r?\n!include "getProcessInfo\.nsh"/);
 
 const electronRoot = fileURLToPath(new URL('../electron/', import.meta.url));
 const peLockfile = JSON.parse(fs.readFileSync(path.join(electronRoot, 'package-lock.json'), 'utf8'));
