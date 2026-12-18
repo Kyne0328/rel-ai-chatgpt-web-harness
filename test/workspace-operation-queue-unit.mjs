@@ -303,6 +303,106 @@ assert.equal(pendingWorkspaceOperations(), 0);
   assert.equal(lateEntered, true);
 }
 
+// A nested request already waiting on the mutation lane must lose its
+// borrowed admission when the originating workspace reader settles.
+{
+  const alias = 'queued-borrowed-workspace-turn';
+  const holding = deferred();
+  const finishHolding = deferred();
+  const requested = deferred();
+  const finishParent = deferred();
+  let borrowedEntered = false;
+  let borrowedOutcome;
+  let borrowed;
+  const holder = runWorkspaceOperation(alias, async () => {
+    holding.resolve();
+    await finishHolding.promise;
+  }, { mode: 'write', scope: 'mutation', taskId: 'holder' });
+  await holding.promise;
+  const parent = runWorkspaceOperation(alias, async () => {
+    borrowed = runWorkspaceMutationBoundary(alias, () => { borrowedEntered = true; }, { taskId: 'child' })
+      .then(() => { borrowedOutcome = 'ran'; }, error => { borrowedOutcome = error; });
+    requested.resolve();
+    await finishParent.promise;
+  }, { mode: 'read', scope: 'task', taskId: 'parent' });
+  await requested.promise;
+  let writerStarted = false;
+  const writer = runWorkspaceOperation(alias, () => { writerStarted = true; },
+    { mode: 'write', scope: 'workspace', taskId: 'global' });
+  try {
+    finishParent.resolve();
+    await parent;
+    await nextTurn();
+    assert.equal(borrowedOutcome?.code, 'WORKSPACE_OPERATION_ABORTED');
+    assert.equal(borrowedOutcome.executed, false);
+    assert.equal(borrowedEntered, false);
+    assert.equal(writerStarted, false, 'the older mutation still holds its workspace barrier');
+  } finally {
+    finishHolding.resolve();
+    await Promise.all([holder, parent, borrowed, writer]);
+  }
+  assert.equal(writerStarted, true);
+  assert.equal(borrowedEntered, false);
+  assert.equal(pendingWorkspaceOperations(), 0);
+}
+
+// An entered borrow belongs to the actual turn until it unwinds; neither a
+// detached return nor the failing effect permits a repository writer to pass.
+{
+  const alias = 'entered-borrowed-workspace-turn';
+  const entered = deferred();
+  const finishBorrow = deferred();
+  const finishParent = deferred();
+  const failure = new Error('inert borrowed effect result');
+  let borrowed;
+  let borrowFinished = false;
+  let parentSettled = false;
+  const parent = runWorkspaceOperation(alias, async () => {
+    borrowed = runWorkspaceMutationBoundary(alias, async () => {
+      entered.resolve();
+      await finishBorrow.promise;
+      borrowFinished = true;
+      throw failure;
+    }, { taskId: 'child' }).then(() => null, error => error);
+    await finishParent.promise;
+    return 'outer result';
+  }, { mode: 'read', scope: 'task', taskId: 'parent' }).then(result => {
+    parentSettled = true;
+    return result;
+  });
+  await entered.promise;
+  let writerStarted = false;
+  const writer = runWorkspaceOperation(alias, () => {
+    assert.equal(borrowFinished, true);
+    writerStarted = true;
+  }, { mode: 'write', scope: 'workspace', taskId: 'global' }).then(() => null, error => error);
+  try {
+    finishParent.resolve();
+    await nextTurn();
+    assert.equal(parentSettled, false);
+    assert.equal(writerStarted, false);
+  } finally {
+    finishBorrow.resolve();
+    await Promise.all([parent, borrowed, writer]);
+  }
+  assert.equal(await parent, 'outer result');
+  assert.equal(await borrowed, failure);
+  assert.equal(await writer, null);
+  assert.equal(writerStarted, true);
+  assert.equal(pendingWorkspaceOperations(), 0);
+}
+
+// Ordinary awaited re-entry preserves the original callback error and still
+// releases the outer and mutation lanes.
+{
+  const alias = 'awaited-borrowed-workspace-error';
+  const failure = new Error('inert awaited failure');
+  await assert.rejects(runWorkspaceOperation(alias,
+    () => runWorkspaceMutationBoundary(alias, () => { throw failure; }),
+    { mode: 'read', scope: 'task', taskId: 'parent' }), error => error === failure);
+  assert.equal(pendingWorkspaceOperations(), 0);
+}
+
 // Independent exact-file edits hold only their path leases. Unknown mutations
 // still own the whole mutation barrier and must wait for every path lease.
 {

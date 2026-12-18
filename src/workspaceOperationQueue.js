@@ -24,11 +24,20 @@ const outerWorkspaceOwnership = new AsyncLocalStorage();
 
 function withOuterWorkspaceOwnership(workspace, operation) {
   const held = new Map(outerWorkspaceOwnership.getStore() || []);
-  const lease = { active: true };
+  const lease = { phase: 'active', waiting: new AbortController(), entered: new Set() };
   held.set(workspaceIdentity(workspace), lease);
   return outerWorkspaceOwnership.run(held, async () => {
-    try { return await operation(); }
-    finally { lease.active = false; }
+    try {
+      return await operation();
+    } finally {
+      lease.phase = 'draining';
+      // Detached nested calls may already be queued under our workspace
+      // barrier. Revoke pending admission, and hold the barrier until any
+      // already-entered mutation actually settles.
+      lease.waiting.abort(new Error('The owning workspace turn ended before execution.'));
+      if (lease.entered.size) await Promise.allSettled(lease.entered);
+      lease.phase = 'closed';
+    }
   });
 }
 const locks = new Map();
@@ -577,13 +586,17 @@ function runWorkspaceMutationBoundary(workspaceAlias, operation, options = {}) {
   // Standalone completion must own the outer workspace reader barrier too.
   // Nested validation already holds that barrier, so reacquiring it here can
   // deadlock behind a waiting repository-wide writer.
-  if (outerWorkspaceOwnership.getStore()?.get(workspaceIdentity(workspace))?.active !== true) {
+  const lease = outerWorkspaceOwnership.getStore()?.get(workspaceIdentity(workspace));
+  if (!lease || lease.phase === 'closed') {
     return runWorkspaceOperation(workspace, operation, {
       ...options, mode: WRITE, scope: MUTATION_SCOPE,
       taskId: String(options.taskId || 'standalone-mutation-boundary'),
       bypassTaskLane: true
     });
   }
+  // Do not enter or enqueue a new borrowed mutation behind the barrier
+  // that this same outer turn is now draining.
+  if (lease.phase === 'draining') return Promise.reject(workspaceOperationAbortError(lease.waiting.signal));
   const queueTimeoutMs = Number.isFinite(Number(options.queueTimeoutMs)) && Number(options.queueTimeoutMs) > 0
     ? Math.floor(Number(options.queueTimeoutMs))
     : 0;
@@ -592,8 +605,12 @@ function runWorkspaceMutationBoundary(workspaceAlias, operation, options = {}) {
   const signal = mutationQueueSignal(workspace, options.signal);
   // Validation may enter this narrower boundary from an already-owned task lane.
   const owner = options.owner || queueOwnerContext.getStore() || null;
-  return withLock(mutationKey(workspace), WRITE, async (waitMs, state) => {
+  // This signal gates admission only. A started operation must settle under
+  // the parent barrier rather than losing ownership on cancellation.
+  const admissionSignal = AbortSignal.any([signal, lease.waiting.signal]);
+  const turn = withLock(mutationKey(workspace), WRITE, async (waitMs, state) => {
     throwIfWorkspaceMutationBlocked(workspace);
+    lease.entered.add(turn);
     notifyWait(options, waitMs, {
       workspace,
       taskId: String(options.taskId || '').trim(),
@@ -602,7 +619,10 @@ function runWorkspaceMutationBoundary(workspaceAlias, operation, options = {}) {
       queued: state.queue.length
     });
     return operation();
-  }, signal, queueDeadline, owner, queueTimeoutMs, options.onQueueState);
+  }, admissionSignal, queueDeadline, owner, queueTimeoutMs, options.onQueueState);
+  const settled = () => { lease.entered.delete(turn); };
+  void turn.then(settled, settled);
+  return turn;
 }
 
 function pendingWorkspaceOperations() {
