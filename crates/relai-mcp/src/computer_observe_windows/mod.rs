@@ -573,6 +573,9 @@ mod tests {
     };
 
     const MARKER_SIZE: (i32, i32) = (320, 80);
+    // STATIC windows without SS_NOTIFY return HTTRANSPARENT to
+    // WM_NCHITTEST, even when their pixels really cover the target.
+    const FIXTURE_SS_NOTIFY: WINDOW_STYLE = WINDOW_STYLE(0x0100);
 
     struct FixtureWindow(HWND);
     impl Drop for FixtureWindow {
@@ -631,7 +634,7 @@ mod tests {
         // borrowed bitmap until this control is destroyed on its UI thread.
         unsafe {
             let control = FixtureWindow(CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""),
-                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0x0e), // SS_BITMAP
+                WS_CHILD | WS_VISIBLE | FIXTURE_SS_NOTIFY | WINDOW_STYLE(0x0e), // SS_BITMAP
                 20, 100, MARKER_SIZE.0, MARKER_SIZE.1, Some(parent), None, None, None)?);
             let kind = Some(WPARAM(IMAGE_BITMAP.0 as usize));
             let _ = SendMessageW(control.0, STM_SETIMAGE, kind, Some(LPARAM(bitmap.0.0 as isize)));
@@ -691,9 +694,9 @@ mod tests {
             // no input is sent to them, and no other window is inspected.
             unsafe {
                 let app = FixtureWindow(CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("RelAI owned Observe fixture"),
-                    WS_OVERLAPPEDWINDOW | WS_VISIBLE, 50, 70, 640, 320, None, None, None, None)?);
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE | FIXTURE_SS_NOTIFY, 50, 70, 640, 320, None, None, None, None)?);
                 let other = FixtureWindow(CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("RelAI unrelated Observe fixture"),
-                    WS_OVERLAPPEDWINDOW | WS_VISIBLE, 360, 210, 450, 300, None, None, None, None)?);
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE | FIXTURE_SS_NOTIFY, 360, 210, 450, 300, None, None, None, None)?);
                 CreateWindowExW(WINDOW_EX_STYLE(0), w!("BUTTON"), w!("APPONLY"),
                     WS_CHILD | WS_VISIBLE, 20, 20, 190, 65, Some(app.0), None, None, None)?;
                 CreateWindowExW(WINDOW_EX_STYLE(0), w!("BUTTON"), w!("OTHERONLY"),
@@ -711,11 +714,17 @@ mod tests {
                 let mut point = POINT { x: 100, y: 35 };
                 let mut target_bounds = RECT::default();
                 GetWindowRect(app.0, &mut target_bounds)?;
-                if !ClientToScreen(other_marker.0, &mut point).as_bool()
-                    || !(target_bounds.left..target_bounds.right).contains(&point.x)
+                if !ClientToScreen(other_marker.0, &mut point).as_bool() {
+                    return Err(Error::new(E_FAIL, "fixture marker point could not be mapped"));
+                }
+                if !(target_bounds.left..target_bounds.right).contains(&point.x)
                     || !(target_bounds.top..target_bounds.bottom).contains(&point.y)
-                    || GetAncestor(WindowFromPoint(point), GA_ROOT) != other.0
-                { return Err(Error::new(E_FAIL, "fixture marker did not occlude the owned target")); }
+                {
+                    return Err(Error::new(E_FAIL, "fixture marker point is outside the target window"));
+                }
+                if GetAncestor(WindowFromPoint(point), GA_ROOT) != other.0 {
+                    return Err(Error::new(E_FAIL, "fixture occluder was not above the target at the marker point"));
+                }
                 if show.send((app.0.0 as isize, other.0.0 as isize)).is_ok() {
                     let end = Instant::now() + Duration::from_secs(45);
                     while Instant::now() < end && matches!(closing.try_recv(), Err(mpsc::TryRecvError::Empty)) {
@@ -730,7 +739,20 @@ mod tests {
             }
             Ok(())
         });
-        let (window, other_window) = ready.recv_timeout(Duration::from_secs(8)).expect("owned occluding fixture");
+        let (window, other_window) = match ready.recv_timeout(Duration::from_secs(8)) {
+            Ok(handles) => handles,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                // The sender has gone away, so the worker is already
+                // returning. Recover its actual setup failure rather than
+                // replacing it with the readiness channel's symptom.
+                match worker.join() {
+                    Ok(Err(error)) => panic!("owned occluding fixture setup failed: {error}"),
+                    Ok(Ok(())) => panic!("owned occluding fixture exited before readiness"),
+                    Err(payload) => std::panic::resume_unwind(payload),
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("owned occluding fixture setup timed out"),
+        };
         let pid = std::process::id();
         let process = open_process(pid).expect("fixture process");
         let (family, id) = family_and_app(&process).expect("fixture app model");
