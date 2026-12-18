@@ -501,6 +501,13 @@ function stagePackagedBrowserStopOwnership(options) {
   return stagePackagedRegistration(options,BROWSER_STOP,SELECTED_BROWSER_STOP,'Browser Stop');
 }
 
+const BROWSER_INTERACT = 'src/browser/interactOwner.js';
+const SELECTED_BROWSER_INTERACT = "export { browserInteract } from '../mcp/installedBrowserInteract.js';\n";
+
+function stagePackagedBrowserInteractOwnership(options) {
+  return stagePackagedRegistration(options,BROWSER_INTERACT,SELECTED_BROWSER_INTERACT,'Browser Interact');
+}
+
 const BROWSER_TABS = 'src/browser/tabsOwner.js';
 const SELECTED_BROWSER_TABS = "export { browserTabs } from '../mcp/installedBrowserTabs.js';\n";
 
@@ -1236,6 +1243,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     receipts.installedBrowserDownloadOwnership = stagePackagedBrowserDownloadOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserScreenshotOwnership = stagePackagedBrowserScreenshotOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserStatusOwnership = stagePackagedBrowserStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+    receipts.installedBrowserInteractOwnership = stagePackagedBrowserInteractOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserTabsOwnership = stagePackagedBrowserTabsOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserOpenTabOwnership = stagePackagedBrowserOpenTabOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserStopOwnership = stagePackagedBrowserStopOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
@@ -1405,6 +1413,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_BROWSER_STATUS);
     required.set('package/' + BROWSER_STATUS,{mode:0,sha256:sha256(bytes),
       size:bytes.length,cap:256,label:'selected Browser status'});
+  }
+  if (expected?.installedBrowserInteractOwnership) {
+    const declaration = expected.installedBrowserInteractOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === BROWSER_INTERACT && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Browser Interact ownership receipt');
+    const bytes = Buffer.from(SELECTED_BROWSER_INTERACT);
+    required.set('package/' + BROWSER_INTERACT,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Browser Interact'});
   }
   if (expected?.installedBrowserTabsOwnership) {
     const declaration = expected.installedBrowserTabsOwnership;
@@ -2054,6 +2071,7 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedBrowserDownloadOwnership,
   stagePackagedBrowserScreenshotOwnership,
   stagePackagedBrowserStatusOwnership,
+  stagePackagedBrowserInteractOwnership,
   stagePackagedBrowserTabsOwnership,
   stagePackagedBrowserOpenTabOwnership,
   stagePackagedBrowserStopOwnership,

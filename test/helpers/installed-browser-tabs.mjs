@@ -15,6 +15,7 @@ import {
 import { headedBrowserLaunch, withInstalledReadFixture } from './installed-stdio-read-fixture.mjs';
 import { checkInstalledComputerDisplays, enableFixtureDisplayReads } from './installed-computer-displays.mjs';
 import { directUiChildren, disposableChrome } from './installed-checks.mjs';
+import { exactPackageIdentity, verifyFiniteReadControl, withLeasedCanonicalOwner } from './installed-native-owner-lease.mjs';
 
 async function withPrivateXvfb(root, body) {
   const home = fs.mkdtempSync(path.join(root, 'browser-x11-'));
@@ -85,7 +86,7 @@ async function withPrivateXvfb(root, body) {
   }
 }
 
-async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invoke, canonical, peer, transport, parent, home}) {
+async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invoke, canonical, helperSha, serviceSha256, peer, transport, parent, home}) {
   const compact = transport === 'streamable-http';
   const navigateFrom = '/navigate-redirect?private=fixture', navigateTo = '/navigate-target?private=fixture';
   const route = { '/first': 'Installed tab one', '/second': 'Installed tab two',
@@ -105,7 +106,11 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
   const uploadName = 'upload-note.txt', uploadBytes = Buffer.from('inert staged upload\n');
   const source = path.join(project,uploadName);
   const uploadScript = String.raw`const f=document.querySelector('#fixture-upload'),b=document.querySelector('#fixture-late');let held,assignments=0;f.addEventListener('change',()=>{held=f.files[0];document.title=++assignments===1&&held?.name==='upload-note.txt'&&held.size===20?'Assigned inert file':'Unexpected upload assignment';});b.addEventListener('click',async()=>{if(assignments===1&&await held?.text()==='inert staged upload\n'){document.title='Installed Navigate destination';b.id='verified-staged-input';}});`;
-  const uploadCsp = "; script-src 'sha256-" + createHash('sha256').update(uploadScript).digest('base64') + "'";
+  const clickLabel = 'Increment fixture', clickedTitle = route[navigateTo] + ' | Fixture clicks 1';
+  const clickScript = "let n=0;document.querySelector('#fixture-interact').addEventListener('click',()=>"
+    + "{document.title='Installed Navigate destination | Fixture clicks '+(++n);});";
+  const uploadCsp = "; script-src 'sha256-" + createHash('sha256').update(uploadScript).digest('base64')
+    + "' 'sha256-" + createHash('sha256').update(clickScript).digest('base64') + "'";
   const uploads = () => fs.readdirSync(state).filter(name=>name.startsWith('browser-upload-'));
   assert.deepEqual(uploads(),[]);
   const page = http.createServer((req,res) => {
@@ -127,7 +132,7 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
     const capturePage = req.url === '/first', uploadPage = req.url === navigateTo;
     const captureMarkup = capturePage ? '<style>' + captureStyle + '</style>' : '';
     const controls = uploadPage ? '<input type="file" id="fixture-upload"><button id="fixture-late">Read inert file</button><script>'
-      + uploadScript + '</script>' : '';
+      + uploadScript + '</script><button id="fixture-interact">' + clickLabel + '</button><script>' + clickScript + '</script>' : '';
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8',
       'Content-Security-Policy':"default-src 'none'; base-uri 'none'; form-action 'none'"
         + (capturePage ? captureCsp : '') + (uploadPage ? uploadCsp : ''),'Cache-Control':'no-store',Connection:'close'});
@@ -343,28 +348,24 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
         correlations:peer.stage2Correlations}));
       assert.deepEqual(peer.launches.slice(start),[true]);
     };
-    // Interact must remain stock for this witness. A visible, exact wait
-    // enters the same Work/session/AI gate without input or navigation.
-    // Omit tabId so a changed active tab cannot be silently re-selected.
-    const waitOnActive = name => call('interact',{sessionId,work_id:work,interaction:'wait',
-      target:{by:'role',value:'heading',name,exact:true},state:'visible',timeoutMs:2500});
+    // The unchanged public Tabs route reads the host's exact authoritative
+    // active slot and attribution without selecting a tab or releasing handoff.
     const witnessLivePage = async (tabId, url = base + '/first', title = route['/first']) => {
-      const before = marks();
-      const name = tabId === left.tabId ? 'Browser semantic fixture Ω 🚀' : 'Inert redirected fixture';
-      const value = clean(await waitOnActive(name));
-      assert.deepEqual([value.action,value.workspace,value.sessionId,value.tabId,value.activeTabId,value.url,value.title],
-        ['interact',workspace,sessionId,tabId,tabId,url,title],
-        'A visible heading must survive on the same active tab in the same session.');
-      if (compact) {
-        assert(!Object.hasOwn(value,'interaction') && !Object.hasOwn(value,'target'));
-      } else {
-        assert.equal(value.interaction,'wait');
-        assert.deepEqual(value.target,{by:'role',value:'heading',name,exact:true});
-      }
+      const [launchAt,frameAt] = marks();
+      const value=clean(await call('tabs',{sessionId,work_id:work}));
+      assert.deepEqual([value.action,value.workspace,value.sessionId,value.activeTabId,value.profile],
+        ['tabs',workspace,sessionId,tabId,'ephemeral']);
       assert((compact ? !Object.hasOwn(value,'handoff') : value.handoff === null)
         && (value.work_id === undefined || value.work_id === work)
-        && !JSON.stringify(value).includes('private=fixture'),'The witnessed tab must stay AI-owned and redacted.');
-      assert.deepEqual(marks(),before,'The stock survival witness must not launch any selected owner.');
+        && value.count===value.tabs.length && !JSON.stringify(value).includes('private=fixture'));
+      const active=value.tabs.filter(row=>row.active);
+      assert.equal(active.length,1);
+      assert.deepEqual([active[0].tabId,active[0].url,active[0].title],[tabId,url,title]);
+      dispatches.push(...await waitForInstalledStage2Dispatch(peer.stage2Frames,frameAt,{
+        transport,routedBinding:'relai_browser:tabs',label:'independent public Browser Tabs',correlations:peer.stage2Correlations}));
+      assert.deepEqual(peer.launches.slice(launchAt),[true]);
+      firstBrowser.present();
+      return value.tabs.map(row=>[row.tabId,row.active,row.url,row.title]);
     };
     // The denied target is still live. Its close must leave the sibling
     // inspectable and the exact closed tab independently unavailable.
@@ -383,8 +384,7 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
     // caller's own ID in its message, never the session or another tab.
     reject(await call('close_tab',{sessionId,tabId:left.tabId}),'BROWSER_TAB_NOT_FOUND',right.tabId);
     assert.deepEqual(marks(),noTab,'An empty session dispatched a close or disclosed a tab.');
-    // Mask only at the end: renaming the executable changes its pinned
-    // ctime even after restoration. Use an actual live target, not a stale ID.
+    // Use an actual live target, not a stale ID, for the final isolated owner-loss check.
     const protectedPage = await open('/first','/first');
     assert(protectedPage.sessionId === sessionId && protectedPage.tabId === protectedPage.activeTabId
       && /^tab_[A-Za-z0-9_-]{20,160}$/.test(protectedPage.tabId)
@@ -417,7 +417,35 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
     const scope = {sessionId,work_id:work}, box = {...scope,tabId:protectedPage.tabId};
     const handoff = {...box,reason:'user_input'};
     const redirectedUrl = base + '/navigate-target?[redacted]';
-    const canObserve = () => witnessLivePage(protectedPage.tabId,redirectedUrl,route[navigateTo]);
+    const canObserve = (expected = route[navigateTo]) => witnessLivePage(protectedPage.tabId,redirectedUrl,expected);
+    const interaction = {...box,interaction:'click',target:{by:'role',value:'button',name:clickLabel,exact:true},timeoutMs:2500};
+    const interactDispatches=[];
+    const interact = async args => {
+      const [launchAt,frameAt] = marks();
+      const result=clean(await call('interact',args));
+      assert.deepEqual([result.action,result.workspace,result.sessionId,result.tabId,result.activeTabId,result.url],
+        ['interact',workspace,sessionId,protectedPage.tabId,protectedPage.tabId,redirectedUrl]);
+      assert(!['ordinal','operandPresent','by','input'].some(key=>Object.hasOwn(result,key)));
+      if (compact) assert(!Object.hasOwn(result,'interaction') && !Object.hasOwn(result,'target'));
+      else {
+        assert.equal(result.interaction,args.interaction);
+        assert.deepEqual(result.target,args.target);
+      }
+      interactDispatches.push(...await waitForInstalledStage2Dispatch(peer.stage2Frames,frameAt,{
+        transport,routedBinding:'relai_browser:interact',label:'public Browser Interact',correlations:peer.stage2Correlations}));
+      assert.deepEqual(peer.launches.slice(launchAt),[true]);
+      return result;
+    };
+    const refuseInteract = async (args,code) => {
+      const before=marks(), reply=await call('interact',args);
+      reject(reply,code,protectedPage.tabId);
+      assert((reply.content || []).every(part=>part.type === 'text')
+        && !['interaction','target','input','key','selectValue','state','bytes','url','title','tabId','sessionId','activeTabId','frames']
+          .some(key=>Object.hasOwn(reply.structuredContent,key))
+        && ![clickLabel,base,sessionId,protectedPage.tabId].some(x=>JSON.stringify(reply).includes(x)));
+      assert.deepEqual(marks(),before,'A refused Interact reached an owner or emitted a frame.');
+    };
+    await refuseInteract({...interaction,work_id:foreign},'BROWSER_SESSION_TASK_MISMATCH');
     await canObserve();
     const [handoffLaunch,handoffFrame] = marks();
     const held = clean(await call('handoff',handoff));
@@ -432,7 +460,7 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
     const beforeGate = marks();
     reject(await call('snapshot',box),'BROWSER_USER_CONTROL_ACTIVE');
     rejectShot(await shot({tabId:protectedPage.tabId}),'BROWSER_USER_CONTROL_ACTIVE',protectedPage.tabId);
-    reject(await waitOnActive('Inert redirected fixture'),'BROWSER_USER_CONTROL_ACTIVE',protectedPage.tabId);
+    await refuseInteract(interaction,'BROWSER_USER_CONTROL_ACTIVE');
     assert.deepEqual(marks(),beforeGate,'The user-control gate must reject before dispatch.');
     // Explicit release from the fixture owner; it never answers a login or
     // credential prompt and no browser data is used to infer consent.
@@ -513,17 +541,17 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
 
     // Chromium must read the original inert bytes after the workspace name
     // changes. This input fixture never sends the File to any server.
-    const beforeLateRead = marks();
     const replacement = path.join(project,'replacement-upload-note.txt');
     fs.writeFileSync(replacement,'replaced workspace source',{flag:'wx',mode:0o600});
     fs.renameSync(replacement,source);
     assert.notEqual(fs.lstatSync(source,{bigint:true}).ino,sourceFile.ino);
-    const act = (interaction,value) => call('interact',{sessionId,work_id:work,tabId:protectedPage.tabId,
+    const act = (interaction,value) => interact({sessionId,work_id:work,tabId:protectedPage.tabId,
       interaction,target:{by:'css',value},timeoutMs:5000});
-    clean(await act('click','#fixture-late'));
-    assert.equal(clean(await act('wait','#verified-staged-input')).title,route[navigateTo]);
-    assert.deepEqual(marks(),beforeLateRead);
+    await act('click','#fixture-late');
+    assert.equal((await act('wait','#verified-staged-input')).title,route[navigateTo]);
     assert.deepEqual(fs.readFileSync(staged),uploadBytes);
+    await canObserve();
+    assert.equal((await interact(interaction)).title,clickedTitle,'The admitted canary must click exactly once.');
     // Keep the original same-tab Navigate/Handoff/resume witness live for
     // the terminal mask. Verify the sole successful Stop on a distinct
     // ephemeral Work session that navigates only to its dedicated fixture URL.
@@ -560,14 +588,24 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
     assert.deepEqual(peer.launches.slice(stopLaunch),[true]);
     await secondBrowser.drained();
     firstBrowser.present();
-    const before = marks(), pin = fs.lstatSync(canonical,{bigint:true});
-    const withheld = canonical + '.tabs-withheld';
-    assert(!fs.existsSync(withheld));
-    fs.renameSync(canonical,withheld);
-    try {
+    const observedBeforeMask = await canObserve(clickedTitle);
+    const binaryDir=path.dirname(canonical), installed=path.resolve(binaryDir,'../../..');
+    const identityFiles=[canonical,...['installed-actions.json','manifest.json','relai-mcp-read']
+      .map(file=>path.join(binaryDir,file)), ...[
+        'src/browser/interactOwner.js','src/browser/browserRuntime.runtime.js','src/browser/playwrightBrowserDriver.runtime.js',
+        'src/browser/playwrightPrimitives.runtime.js','src/mcp/installedBrowserInteract.js'
+      ].map(file=>path.join(installed,file))];
+    const identities=identityFiles.map(exactPackageIdentity);
+    const confirmDependencies = async () => {
+      assert.deepEqual(identityFiles.map(exactPackageIdentity),identities);
+      await verifyFiniteReadControl(canonical,helperSha);
+    };
+    await withLeasedCanonicalOwner({canonical,serviceSha256},async () => {
+      await confirmDependencies();
+      const before = marks();
       reject(await call('tabs',{sessionId}), 'NATIVE_ACTION_UNAVAILABLE');
       rejectDownload(await download('reports/withheld.txt'),'NATIVE_ACTION_UNAVAILABLE');
-      await canObserve(); // Same tab, stock Interact wait only while the Rust owner is withheld.
+
       assert.deepEqual(marks(),before,'Withheld Browser Download reached an owner or emitted success.');
       rejectUpload(await upload(),'NATIVE_ACTION_UNAVAILABLE');
       assert.deepEqual(uploads(),retained);
@@ -583,18 +621,15 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
       assert.deepEqual(marks(),before,'Withheld Browser Open Tab reached any owner.');
       rejectSnapshot(await snapshot({tabId:protectedPage.tabId}), 'NATIVE_ACTION_UNAVAILABLE');
       rejectShot(await shot({tabId:protectedPage.tabId,fullPage:true}),'NATIVE_ACTION_UNAVAILABLE',protectedPage.tabId);
-      // The stock wait must observe the same still-owned tab while
-      // Handoff is actually masked; neither denial can change control.
-      await canObserve();
-      assert.deepEqual(marks(),before,'The stock gate witness dispatched an unexpected native action.');
+      await refuseInteract(interaction,'NATIVE_ACTION_UNAVAILABLE');
+      await refuseInteract({...interaction,interaction:'wait',state:'visible'},'NATIVE_ACTION_UNAVAILABLE');
       reject(await call('stop',{sessionId,work_id:work}), 'NATIVE_ACTION_UNAVAILABLE');
       assert.deepEqual(marks(),before,'Withheld Browser Stop launched an owner or emitted success.');
       firstBrowser.present();
-    } finally { fs.renameSync(withheld,canonical); }
-    const restored = fs.lstatSync(canonical,{bigint:true});
-    assert(restored.dev === pin.dev && restored.ino === pin.ino,'The pinned Browser Tabs owner was not restored.');
-
-    await canObserve();
+      await confirmDependencies();
+    });
+    assert.deepEqual(await canObserve(clickedTitle),observedBeforeMask,
+      'Same-peer public Tabs must prove precisely the same Work, active page and one click after withholding.');
     assert.deepEqual(visits,['/first','/go-second','/second','/first',navigateFrom,navigateTo,'/fixture.txt','/stop-owned'],
       'Only the permitted navigation and single download may reach the local listener.');
     const actual = path.join(project,report), info = fs.lstatSync(actual);
@@ -609,10 +644,13 @@ async function checkBrowserTabs({workspace, wrongWorkspace, project, state, invo
         workBound:true,foreignWorkDenied:true,canonicalWithheld:true,withheldSameTabObserved:true},
       openTab:{dispatches:openDispatches,ownedRedirect:true,protectedPageObserved:true,wrongWorkDenied:true,canonicalWithheld:true,noDeniedNavigation:true},
       closeTab:{dispatches:closeDispatches,setupDispatches,wrongWorkspaceDenied:true,canonicalWithheld:true,withheldTargetAlive:true,
-        survivorConfirmed:true,finalCloseAndNoTabDenial:true,survivalWitness:'stock-public-visible-wait'},
+        survivorConfirmed:true,finalCloseAndNoTabDenial:true,survivalWitness:'same-peer-public-tabs-before-after'},
       handoff:{dispatches:handoffDispatches,sameTabUserGate:true,explicitRelease:true,
         wrongWorkDenied:true,canonicalWithheld:true,noDeniedControlChange:true},
 
+      interact:{dispatches:interactDispatches,foreignWorkDenied:true,userControlDenied:true,
+        canonicalWithheld:true,exactlyOneClick:true,sameTab:true,finiteHelperAvailable:true,
+        survivalWitness:'same-peer-public-tabs-before-after'},
       screenshot:{dispatches:screenshotDispatches,viewportPng:true,fullPagePng:true,workBound:true,
         userControlDenied:true,foreignWorkDenied:true,canonicalWithheld:true},
       snapshot:{dispatches:snapshotDispatches,workBound:true,semanticProjection:true,layoutUtf16Cap:true,
@@ -859,7 +897,7 @@ async function checkBrowserStart({workspace, invoke, canonical, peer, transport}
 }
 
 export async function checkInstalledBrowserTabs(options) {
-  const {stage2Artifact, install, root, archiveSha} = options;
+  const {stage2Artifact, install, root, archiveSha, helperSha} = options;
   assert(stage2Artifact?.binaryPath && /^[a-f0-9]{64}$/.test(archiveSha));
   const packageRoot = path.join(install,'node_modules','rel-ai-mcp');
   const canonical = stage2Artifact.binaryPath;
@@ -873,13 +911,14 @@ export async function checkInstalledBrowserTabs(options) {
       if (verify === checkInstalledComputerDisplays) enableFixtureDisplayReads(config,home);
       const peer = open();
       assert((await peer.call('server/discover')).result?.capabilities?.tools);
-      const options = {workspace,wrongWorkspace,project,state,canonical,peer,transport:'stdio',parent:peer.pid,home,environment:display,
+      const options = {workspace,wrongWorkspace,project,state,canonical,helperSha,serviceSha256:pin.serviceSha256,peer,transport:'stdio',parent:peer.pid,home,environment:display,
         invoke:async params => (await peer.call('tools/call',params)).result};
       const {verifyShutdown,watchdogChromePresent,...proof} = await verify(options);
       if (verifyShutdown) {
         await peer.drain();
         await verifyShutdown();
         (proof.stop ?? proof).ordinaryShutdownReaped = true;
+        if (proof.interact) proof.interact.ordinaryShutdownReaped = true;
       }
       return proof;
     });
@@ -903,7 +942,7 @@ export async function checkInstalledBrowserTabs(options) {
       } catch { throw new Error('The private headed installed HTTP peer could not start.'); }
       const proof = await withHeadedHttpPeerDrain(server,async noteRequest => {
         const session = await createHttpMcpSession(server.base,{token});
-        const options = {workspace,wrongWorkspace,project,state,canonical,peer,transport:'streamable-http',parent:server.child.pid,home,environment:display,
+        const options = {workspace,wrongWorkspace,project,state,canonical,helperSha,serviceSha256:pin.serviceSha256,peer,transport:'streamable-http',parent:server.child.pid,home,environment:display,
           invoke:async params => {
             noteRequest(params);
             const result = await session.request('tools/call',params);
@@ -916,6 +955,7 @@ export async function checkInstalledBrowserTabs(options) {
       if (verifyShutdown) {
         await verifyShutdown();
         (receipt.stop ?? receipt).ordinaryShutdownReaped = true;
+        if (receipt.interact) receipt.interact.ordinaryShutdownReaped = true;
       }
       return receipt;
     });

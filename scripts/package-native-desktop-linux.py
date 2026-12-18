@@ -782,6 +782,17 @@ def verify_released_browser_stop_payload(resources):
                 "The installed Browser Stop owner must be the canonical action.")
 
 
+def browser_interact_release_modules():
+    return {"src/browser/interactOwner.js": b"export { browserInteract } from '../mcp/installedBrowserInteract.js';\n"}
+
+
+def verify_released_browser_interact_payload(resources):
+    for relative, data in browser_interact_release_modules().items():
+        target = resources / relative
+        require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
+                "The installed Browser Interact owner must be the canonical action.")
+
+
 def browser_tabs_release_modules():
     return {"src/browser/tabsOwner.js": b"export { browserTabs } from '../mcp/installedBrowserTabs.js';\n"}
 
@@ -1131,6 +1142,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                       **browser_close_tab_release_modules(),
                                       **browser_stop_release_modules(),
                                       **browser_handoff_release_modules(),
+                                      **browser_interact_release_modules(),
                                       **browser_navigate_release_modules(),
                                       **browser_snapshot_release_modules(),
                                       **browser_resume_release_modules(),
@@ -1432,6 +1444,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_browser_stop_payload(extracted / contract["resource_root"])
             verify_released_browser_close_tab_payload(extracted / contract["resource_root"])
             verify_released_browser_handoff_payload(extracted / contract["resource_root"])
+            verify_released_browser_interact_payload(extracted / contract["resource_root"])
             verify_released_browser_navigate_payload(extracted / contract["resource_root"])
             verify_released_browser_snapshot_payload(extracted / contract["resource_root"])
             verify_released_browser_resume_payload(extracted / contract["resource_root"])

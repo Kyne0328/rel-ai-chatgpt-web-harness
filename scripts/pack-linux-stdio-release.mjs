@@ -71,6 +71,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'Browser download must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserScreenshotOwnership?.selected === true,
       'Browser screenshot must be native in the Linux x64 archive');
+    if (installedReadOwner === 'rust') requireFact(packed.installedBrowserInteractOwnership?.selected === true,
+      'normal installed Browser Interact ownership was not selected');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserStatusOwnership?.selected === true,
       'Browser status must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserOpenTabOwnership?.selected === true,
@@ -215,6 +217,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       ...(packed.installedBrowserDownloadOwnership ? {installedBrowserDownloadOwnership:packed.installedBrowserDownloadOwnership} : {}),
       ...(packed.installedBrowserScreenshotOwnership ? {installedBrowserScreenshotOwnership:packed.installedBrowserScreenshotOwnership} : {}),
       ...(packed.installedBrowserStatusOwnership ? {installedBrowserStatusOwnership:packed.installedBrowserStatusOwnership} : {}),
+      ...(packed.installedBrowserInteractOwnership ? {installedBrowserInteractOwnership:packed.installedBrowserInteractOwnership} : {}),
       ...(packed.installedBrowserTabsOwnership ? {installedBrowserTabsOwnership:packed.installedBrowserTabsOwnership} : {}),
       ...(packed.installedBrowserOpenTabOwnership ? {installedBrowserOpenTabOwnership:packed.installedBrowserOpenTabOwnership} : {}),
       ...(packed.installedBrowserStopOwnership ? {installedBrowserStopOwnership:packed.installedBrowserStopOwnership} : {}),

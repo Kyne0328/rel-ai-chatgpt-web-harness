@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkBegin, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStartOwnership, stagePackagedBrowserDownloadOwnership, stagePackagedBrowserUploadOwnership, stagePackagedBrowserScreenshotOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedBrowserOpenTabOwnership, stagePackagedBrowserStopOwnership, stagePackagedBrowserCloseTabOwnership, stagePackagedBrowserHandoffOwnership, stagePackagedBrowserResumeOwnership, stagePackagedBrowserNavigateOwnership, stagePackagedBrowserSnapshotOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedComputerBatchOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStartOwnership, stagePackagedBrowserDownloadOwnership, stagePackagedBrowserUploadOwnership, stagePackagedBrowserScreenshotOwnership, stagePackagedBrowserInteractOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedBrowserOpenTabOwnership, stagePackagedBrowserStopOwnership, stagePackagedBrowserCloseTabOwnership, stagePackagedBrowserHandoffOwnership, stagePackagedBrowserResumeOwnership, stagePackagedBrowserNavigateOwnership, stagePackagedBrowserSnapshotOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedComputerBatchOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkBeginOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1761,6 +1761,58 @@ async function checkInstalledDrains() {
     startChild.emit('close',0);
     return starting;
   }
+  // Observe the actual selected Tabs registry with one independent owner
+  // turn; fixture drivers never need a compatibility stock Interact path.
+  async function readFixtureTabs(runtime,sessionId) {
+    const readOwner = once(calls,'owner');
+    const original = runtime.listTabs(project,{action:'tabs',sessionId},context,config);
+    const [{child:readChild}] = await readOwner;
+    const read = JSON.parse(readChild.stdin.read().toString());
+    assert.deepEqual(read.request,{method:'tools/call',tool:'relai_browser',arguments:{
+      action:'tabs',workspace:project.alias,work_id:null,clearRevision:null,detail:true}});
+    const respond = fields => readChild.stdout.write(JSON.stringify({version:read.version,requestId:read.requestId,...fields})+'\n');
+    const message = async () => {
+      if (!readChild.stdin.readableLength) await once(readChild.stdin,'readable');
+      return JSON.parse(readChild.stdin.read().toString());
+    };
+    respond({ready:{workspaceAlias:project.alias,workPhase:'host',workId:null,clearRevision:null}});
+    assert.equal((await message()).runAdmitted,true);
+    respond({running:true});
+    respond({browserStatusRequest:{ordinal:0}});
+    assert.deepEqual((await message()).browserStatus,{ordinal:0,kind:'detail',count:1,active:0});
+    respond({ok:true,value:{ok:true,workspace:project.alias,action:'tabs',count:1,tabs:[{slot:0,active:true}]}});
+    await new Promise(resolve => setImmediate(resolve));
+    readChild.emit('close',0);
+    return original;
+  }
+
+  async function performFixtureWait(runtime,sessionId) {
+    const target = {by:'css',value:'body'};
+    const ready = once(calls,'owner');
+    const waiting = runtime.interact(project,{action:'interact',interaction:'wait',sessionId,target},context,{},config);
+    const [{child}] = await ready;
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.deepEqual(request,{method:'tools/call',tool:'relai_browser',arguments:{
+      action:'interact',workspace:project.alias,work_id:null,clearRevision:null,
+      interaction:'wait',by:'css',frame:null,state:null,operandPresent:null,timeoutMs:null}});
+    const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    const next = async () => {
+      if (!child.stdin.readableLength) await once(child.stdin,'readable');
+      return JSON.parse(child.stdin.read().toString());
+    };
+    emit({ready:{workspaceAlias:project.alias,workPhase:'host',workId:null,clearRevision:null}});
+    assert.deepEqual(await next(),{version,requestId,runAdmitted:true});
+    emit({running:true});
+    const turn = {ordinal:0,interaction:'wait',by:'css',frame:null,state:'visible',operandPresent:null,timeoutMs:10000};
+    emit({browserInteractRequest:turn});
+    assert.deepEqual(await next(),{version,requestId,browserInteract:turn});
+    emit({ok:true,value:{ok:true,workspace:project.alias,action:'interact',interaction:'wait'}});
+    await new Promise(resolve => setImmediate(resolve));
+    child.emit('close',0);
+    const result = await waiting;
+    assert.deepEqual({action:result.action,interaction:result.interaction,target:result.target,sessionId:result.sessionId},
+      {action:'interact',interaction:'wait',target,sessionId});
+  }
   const inertTarget = 'http://127.0.0.1:8777/local?fixture=private';
   const inertReported = 'http://127.0.0.1:8777/redirected?[redacted]';
   for (const phase of ['blank','navigate','navigate-direct','wrong-work','early','extra','cross-binding',
@@ -1879,9 +1931,8 @@ async function checkInstalledDrains() {
       else if (phase === 'invalid-url') assert.match(reply.message,/absolute http or https/);
       else assert.deepEqual([reply.code,reply.retryable],['BROWSER_OPEN_TAB_OUTCOME_UNKNOWN',false]);
       assert.deepEqual([created,navigation,described,closed],[2,phase==='invalid-url' ? 0 : 1,1,1]);
-      // Read back the original active page through a stock wait, not a second selected action.
-      const first = await runtime.interact(project,{interaction:'wait',target:{by:'css',value:'body'},sessionId},context);
-      assert.deepEqual([first.sessionId,first.tabId,first.activeTabId],[sessionId,tabId,tabId]);
+      const first = await readFixtureTabs(runtime,sessionId);
+      assert.deepEqual([first.sessionId,first.tabs[0]?.tabId,first.activeTabId],[sessionId,tabId,tabId]);
     } else {
       assert(reply instanceof Error);
       assert.deepEqual([created,navigation,described,closed],[1,0,1,0]);
@@ -2227,9 +2278,11 @@ async function checkInstalledDrains() {
           await assert.rejects(runtime.snapshot(project,{action:'snapshot',sessionId,tabId},context,{},config),{code:'BROWSER_USER_CONTROL_ACTIVE'});
         else {
           const beforeWitness = starts;
-          const observed = await runtime.interact(project,{interaction:'wait',target:{by:'css',value:'body'},sessionId,tabId},context);
-          assert.deepEqual([observed.sessionId,observed.tabId,observed.title],[sessionId,tabId,'inert tab']);
-          assert.equal(starts,beforeWitness,'The stock gate witness must not start another native owner.');
+          const observed = await readFixtureTabs(runtime,sessionId);
+          assert.deepEqual([observed.sessionId,observed.activeTabId,observed.tabs[0]?.tabId,observed.tabs[0]?.title],
+            [sessionId,tabId,tabId,'inert tab']);
+          assert.equal(observed.handoff,null,'The independent Tabs observer must show unchanged AI ownership.');
+          assert.equal(starts,beforeWitness + 1,'Only the independent selected Tabs observer may run.');
         }
       }
     }
@@ -2331,7 +2384,7 @@ async function checkInstalledDrains() {
       async createPage() { return {
         onClosed(callback) { dropTab = callback; },onCrashed() {},async close() {},
         async describe() { return {url:'about:blank',title:''}; },
-        async interact() { used++; return {url:'about:blank',title:''}; }
+        async interact(args) { used++; return {url:'about:blank',title:'',interaction:args.interaction,target:args.target}; }
       }; },
       async setControl(who) {
         if (who === 'user') return;
@@ -2433,7 +2486,7 @@ async function checkInstalledDrains() {
       assert.equal(changes,1);
       if (isReleased) await assert.rejects(runtime.interact(project,{sessionId},context),
         {code:'BROWSER_SESSION_REQUIRES_START'},'released handoff does not reacquire a Work lease');
-      else { await runtime.interact(project,{sessionId},context); assert.equal(used,1); }
+      else { await performFixtureWait(runtime,sessionId); assert.equal(used,1); }
     } else {
       assert(reply instanceof Error);
       const attempted = ['driver-error','cancel','lost-ack','new-handoff'].includes(phase);
@@ -4256,6 +4309,20 @@ try {
   assert.throws(() => verifyPackedReadSidecar(archive('browser-screenshot-restored'),withBrowserScreenshot),/Browser screenshot|oversized/);
   fs.writeFileSync(path.join(stage,browserScreenshotFile),selectedBrowserScreenshot);
 
+  const browserInteractFile = 'src/browser/interactOwner.js';
+  const stockBrowserInteract = fs.readFileSync(path.join(stage,browserInteractFile));
+  assert.throws(() => stagePackagedBrowserInteractOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  const interactOwner = stagePackagedBrowserInteractOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const selectedBrowserInteract = fs.readFileSync(path.join(stage,browserInteractFile));
+  assert.equal(selectedBrowserInteract.toString(),"export { browserInteract } from '../mcp/installedBrowserInteract.js';\n");
+  archivedFiles.push(browserInteractFile);
+  const withBrowserInteract = {...withBrowserScreenshot,installedBrowserInteractOwnership:interactOwner};
+  verifyPackedReadSidecar(archive('browser-interact'),withBrowserInteract);
+  fs.writeFileSync(path.join(stage,browserInteractFile),stockBrowserInteract);
+  assert.throws(() => verifyPackedReadSidecar(archive('browser-interact-restored'),withBrowserInteract),/Browser Interact|oversized/);
+  fs.writeFileSync(path.join(stage,browserInteractFile),selectedBrowserInteract);
+
   const installedUiStopOwnership = stagePackagedUiStopOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
   const browserStopFile = 'src/browser/stopOwner.js';
   const oldBrowserStop = fs.readFileSync(path.join(stage,browserStopFile));
@@ -4265,7 +4332,7 @@ try {
   const selectedBrowserStop = fs.readFileSync(path.join(stage,browserStopFile));
   assert.equal(selectedBrowserStop.toString(),"export { browserStop } from '../mcp/installedBrowserStop.js';\n");
   archivedFiles.push(browserStopFile);
-  const withBrowserStop = {...withBrowserScreenshot,installedBrowserStopOwnership:stopOwner};
+  const withBrowserStop = {...withBrowserInteract,installedBrowserStopOwnership:stopOwner};
   verifyPackedReadSidecar(archive('browser-stop'),withBrowserStop);
   fs.writeFileSync(path.join(stage,browserStopFile),oldBrowserStop);
   assert.throws(() => verifyPackedReadSidecar(archive('browser-stop-restored'),withBrowserStop),/Browser Stop|oversized/);

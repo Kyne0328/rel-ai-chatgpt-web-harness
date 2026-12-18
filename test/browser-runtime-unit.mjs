@@ -17,6 +17,84 @@ const context = { taskId: 'work_browser_unit' };
 const fake = createFakeBrowserHarness();
 const runtime = createBrowserRuntime({ launch: fake.launch, getProfileConfig: () => ({ stateDir }) });
 
+// The selected Interact registration retains real runtime scope and a
+// single Playwright turn. This inert transport controls Ready/Go timing.
+{
+  const {createStdioPrincipal} = await import('../src/mcp/principal.ts');
+  const {bindInstalledStdioPrincipal} = await import('../src/mcp/installedActionProtocol.ts');
+  const runtimeUrl = new URL('../src/browser/browserRuntime.ts?installed-browser-interact',import.meta.url).href;
+  const ownerUrl = new URL('../src/mcp/installedBrowserInteract.js?installed-browser-interact',import.meta.url).href;
+  const stub = 'data:text/javascript,' + encodeURIComponent(
+    'export const invokeInstalledBrowserInteract = (...args) => globalThis.__relaiBrowserInteractTurn(...args);');
+  const hooks = registerHooks({resolve(specifier,context,next) {
+    if (context.parentURL === runtimeUrl && specifier === './interactOwner.js') return {url:ownerUrl,shortCircuit:true};
+    if (context.parentURL === ownerUrl && specifier === '../browser/interactOwner.js') return {url:ownerUrl,shortCircuit:true};
+    if (context.parentURL === ownerUrl && specifier === './installedRustActions.ts') return {url:stub,shortCircuit:true};
+    return next(specifier,context);
+  }});
+  let registry;
+  try {
+    const {createBrowserRuntime: selectedRuntime} = await import(runtimeUrl);
+    const principal = createStdioPrincipal();
+    bindInstalledStdioPrincipal(principal);
+    const caller = {principal,authorizedWorkspaces:[workspace.alias]};
+    const owned = createFakeBrowserHarness();
+    registry = selectedRuntime({launch:owned.launch,getProfileConfig:() => ({stateDir})});
+    const {sessionId,tabId} = await registry.start(workspace,{profile:'ephemeral',url:'http://127.0.0.1:3000/'},caller);
+    const driver = owned.state.drivers[0], first = driver.pages[0];
+    const target = {by:'css',value:'#fixture-click'};
+    let effects = 0, beforeGo, afterGo, withheld = false;
+    first.interact = async (args,timeout) => {
+      assert.deepEqual({interaction:args.interaction,target:args.target,timeout},{interaction:'click',target,timeout:2500});
+      effects++;
+      return {...await first.describe(),interaction:'click',target};
+    };
+    globalThis.__relaiBrowserInteractTurn = async (_config,request,_context,host) => {
+      assert.deepEqual(request,{action:'interact',workspace:workspace.alias,work_id:null,clearRevision:null,
+        interaction:'click',by:'css',frame:null,state:null,operandPresent:null,timeoutMs:2500});
+      host.checkBrowserInteract();
+      if (withheld) throw Object.assign(new Error('No owner'),{code:'NATIVE_ACTION_UNAVAILABLE'});
+      await beforeGo?.();
+      const order = {ordinal:0,interaction:'click',by:'css',frame:null,state:null,operandPresent:null,timeoutMs:2500};
+      await host.exchange(order,new AbortController().signal);
+      await afterGo?.();
+      return host.finish({ok:true,workspace:workspace.alias,action:'interact',interaction:'click'});
+    };
+    const click = (extra = {}) => registry.interact(workspace,
+      {sessionId,action:'interact',interaction:'click',target,timeoutMs:2500,...extra},caller);
+    const switchControl = async () => {
+      await registry.handoff(workspace,{sessionId,reason:'user_input'},caller);
+      await registry.resume(workspace,{sessionId},caller);
+    };
+    withheld = true;
+    await assert.rejects(click(),{code:'NATIVE_ACTION_UNAVAILABLE'});
+    assert.equal(effects,0);
+    withheld = false;
+
+    let popup;
+    beforeGo = async () => { popup = await driver.createPage(); };
+    await assert.rejects(click(),{code:'BROWSER_TAB_NOT_FOUND'});
+    assert.equal(effects,0,'an implicit stale active slot cannot click either tab');
+    await popup.close();
+
+    await click({tabId});
+    assert.equal(effects,1,'an explicitly named, still-owned tab survives an unrelated active-tab change');
+    await popup.close();
+    beforeGo = switchControl;
+    await assert.rejects(click({tabId}),{code:'BROWSER_INTERACT_SCOPE_CHANGED',retryable:false});
+    assert.equal(effects,1,'releasing a newer user gate cannot grant an older prepared turn');
+
+    beforeGo = undefined;
+    afterGo = switchControl;
+    await assert.rejects(click({tabId}),{code:'BROWSER_INTERACT_OUTCOME_UNKNOWN',retryable:false});
+    assert.equal(effects,2,'after effect the changed scope is uncertain and must not retry');
+  } finally {
+    await registry?.shutdown();
+    delete globalThis.__relaiBrowserInteractTurn;
+    hooks.deregister();
+  }
+}
+
 // Use the real selected owner and registry with an inert transport/driver.
 // Actual packaged browser identity and private dispatch are separate gates.
 {

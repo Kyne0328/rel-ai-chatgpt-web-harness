@@ -782,6 +782,8 @@ try {
       "export { browserStart } from '../mcp/installedBrowserStart.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/screenshotOwner.js'),'utf8'),
       "export { browserScreenshot } from '../mcp/installedBrowserScreenshot.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/interactOwner.js'),'utf8'),
+      "export { browserInteract } from '../mcp/installedBrowserInteract.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/statusOwner.js'),'utf8'),
       "export { browserStatus } from '../mcp/installedBrowserStatus.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/handoffOwner.js'),'utf8'),
@@ -809,11 +811,12 @@ try {
     receipt.browserStart = {};
     receipt.browserHandoff = {};
     receipt.browserScreenshot = {};
+    receipt.browserInteract = {};
     receipt.browserSnapshot = {};
     receipt.browserResume = {};
     receipt.browserTabs = {};
     for (const [role,transport] of [['stdio','stdio'],['authenticatedHttp','streamable-http']]) {
-      const {handoff,snapshot,screenshot,resume,browserResumeOwnerLoss:loss,...tabs} = headedBrowser.tabs[role];
+      const {handoff,snapshot,screenshot,resume,interact,browserResumeOwnerLoss:loss,...tabs} = headedBrowser.tabs[role];
       assert(handoff);
       assert.equal(tabs.serviceSha256,canonicalSha);
       assert.equal(tabs.releaseArtifactSha256,archiveSha);
@@ -851,6 +854,15 @@ try {
       for (const key of ['workBound','viewportPng','fullPagePng','userControlDenied','foreignWorkDenied','canonicalWithheld'])
         assert.equal(screenshot[key],true,key);
       receipt.browserScreenshot[role] = {...screenshot,serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha};
+      assert.equal(interact.dispatches.length,3);
+      assert.equal(new Set(interact.dispatches.map(frame => frame.correlation)).size,3);
+      for (const {entrypoint,method,routedBinding,handler,implementationCrate,usedLegacyFallback,transport:observed} of interact.dispatches)
+        assert.deepEqual([entrypoint,method,observed,routedBinding,handler,implementationCrate,usedLegacyFallback],
+          ['installed-production-default','tools/call',transport,'relai_browser:interact','rust','relai-mcp',false]);
+      for (const key of ['foreignWorkDenied','userControlDenied','canonicalWithheld','exactlyOneClick','sameTab','finiteHelperAvailable','ordinaryShutdownReaped'])
+        assert.equal(interact[key],true,key);
+      assert.equal(interact.survivalWitness,'same-peer-public-tabs-before-after');
+      receipt.browserInteract[role] = {...interact,serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha};
       receipt.browserTabs[role] = tabs;
     }
     for (const role of ['stdio','authenticatedHttp']) {
@@ -905,7 +917,7 @@ try {
         assert.equal(open[key],true,key);
       Object.assign(open,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
       const close = owner.closeTab;
-      assert.equal(close.survivalWitness,'stock-public-visible-wait');
+      assert.equal(close.survivalWitness,'same-peer-public-tabs-before-after');
       assert.equal(close.dispatches.length,2);
       assert.equal(close.setupDispatches.length,1);
       assert.equal(close.setupDispatches[0].routedBinding,'relai_browser:start');

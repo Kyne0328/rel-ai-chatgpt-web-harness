@@ -22,6 +22,7 @@ import { executeEdit } from '../src/mcp/installedEdit.js';
 import { relaiRestorePaths } from '../src/mcp/installedRestore.js';
 // Both Linux packages replace the stock Computer and Browser status modules.
 import { uiConsole, uiInteract, uiNavigate, uiNetwork, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from '../src/mcp/installedUiStop.js';
+import { browserInteract } from '../src/mcp/installedBrowserInteract.js';
 import { browserStatus } from '../src/mcp/installedBrowserStatus.js';
 import { browserOpenTab } from '../src/mcp/installedBrowserOpenTab.js';
 import { browserStop } from '../src/mcp/installedBrowserStop.js';
@@ -72,6 +73,7 @@ void uiSnapshot;
 void uiStart;
 void uiStop;
 void uiViewport;
+void browserInteract;
 void browserStatus;
 void browserHandoff;
 void browserTabs;

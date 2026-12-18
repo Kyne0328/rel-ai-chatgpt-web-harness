@@ -7,6 +7,7 @@ import { browserResume } from './resumeOwner.js';
 import { browserDownload } from './downloadOwner.js';
 import { browserDownloadLease } from './browserDownloadLease.ts';
 import { browserUpload } from './uploadOwner.js';
+import { browserInteract } from './interactOwner.js';
 import { browserTabs } from './tabsOwner.js';
 import { browserOpenTab } from './openTabOwner.js';
 import { browserStop } from './stopOwner.js';
@@ -113,7 +114,7 @@ interface BrowserRuntime {
   closeTab(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
   navigate(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   snapshot(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
-  interact(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
+  interact(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   screenshot(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   upload(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   download(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
@@ -610,10 +611,49 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
     workspace: AutomationWorkspace,
     args: BrowserArgs = {},
     context: BrowserContext = {},
-    options: BrowserOperationOptions = {}
+    options: BrowserOperationOptions = {},
+    config?: unknown
   ): Promise<Record<string, unknown>> {
-    return withTab(workspace, args, context, 'interact', options, (record, tab) =>
-      withAbort(tab.page.interact(args, timeoutFor(args.timeoutMs), options.signal), options.signal, browserCancellationError).then(result => sessionResult(record, 'interact', { tabId: tab.tabId, ...result })));
+    throwIfAborted(options.signal, browserCancellationError);
+    const record = requireSession(workspace, args, context);
+    assertAiControl(record, 'interact');
+    const tabInput = args.tabId;
+    const tab = requireTab(record, tabInput);
+    const {attribution, handoffGeneration} = record;
+    let used = false;
+    function check() {
+      throwIfAborted(options.signal, browserCancellationError);
+      if (requireSession(workspace, args, context) !== record || record.attribution !== attribution
+        || record.tabs.get(tab.tabId) !== tab) {
+        throw taskError('BROWSER_TAB_NOT_FOUND', 'The original local browser session or tab changed.');
+      }
+      assertAiControl(record, 'interact');
+      if (record.handoffGeneration !== handoffGeneration) {
+        throw taskError('BROWSER_INTERACT_SCOPE_CHANGED', 'Browser user control changed during this interaction.', {retryable:false});
+      }
+      // A current implicit target may have changed while Rust prepared this
+      // turn. Never act on the old active tab or silently select another.
+      if (!used && requireTab(record, tabInput) !== tab) {
+        throw taskError('BROWSER_TAB_NOT_FOUND', 'The admitted local browser tab is no longer current.');
+      }
+    }
+    return browserInteract(workspace, config, args, context, Object.freeze({
+      check, signal: options.signal, session: record.sessionId, tabId: tab.tabId,
+      timeout: () => timeoutFor(args.timeoutMs),
+      waitForCaller: <T>(result: Promise<T>) => withAbort(result, options.signal, browserCancellationError),
+      metadata: () => ({ sessionId:record.sessionId, tabId:tab.tabId, activeTabId:record.activeTabId,
+        profile:record.profileMode, handoff:record.handoff }),
+      perform: (order: StructuredInteractionArgs, timeout: number, signal?: AbortSignal) => {
+        if (used) throw taskError('BROWSER_TAB_UNAVAILABLE', 'This browser page turn was already used.');
+        check();
+        signal?.throwIfAborted();
+        used = true;
+        record.activeTabId = tab.tabId;
+        // Keep the existing generic driver and actual promise. The selected
+        // owner drains it before returning after canceled/lost acknowledgment.
+        return tab.page.interact(order, timeout, signal);
+      }
+    }));
   }
 
   async function screenshot(
@@ -1030,22 +1070,6 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
     const tab = record.tabs.get(tabId);
     if (!tab) throw taskError('BROWSER_TAB_NOT_FOUND', `Unknown or closed local browser tab: ${tabId}.`);
     return tab;
-  }
-
-  async function withTab<T>(
-    workspace: AutomationWorkspace,
-    args: BrowserArgs,
-    context: BrowserContext,
-    _action: string,
-    options: BrowserOperationOptions,
-    callback: (record: BrowserSessionRecord, tab: BrowserTabRecord) => Promise<T>
-  ): Promise<T> {
-    throwIfAborted(options.signal, browserCancellationError);
-    const record = requireSession(workspace, args, context);
-    if (_action === 'interact') assertAiControl(record, _action);
-    const tab = requireTab(record, args.tabId);
-    record.activeTabId = tab.tabId;
-    return callback(record, tab);
   }
 
   async function tabSummaries(record: BrowserSessionRecord): Promise<Record<string, unknown>[]> {

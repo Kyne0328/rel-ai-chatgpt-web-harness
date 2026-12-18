@@ -490,9 +490,11 @@ class BrowserResumeInstalledFixture(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "wrong owner"):
                 check(reply(errorCode="WRONG"), kind, probe_id=probe)
         proof = inspect.getsource(SMOKE["prove_selected_deb_browser_tabs"])
-        order = ("call(640,", "prove_selected_deb_browser_close_tab(call,", "call(680,", "call(720,",
+        order = ("((690, False, right,", "snapshot(710,", "snapshot(711,",
+                 "prove_selected_deb_browser_close_tab(call,", "call(680,", "call(720,",
                  "call(724,", "call(678,", "call(681,", "call(679,", "call(683,", "call(677,",
-                 "observe_ai(726)", "call(722,", "observe_ai(727)", "call(646,")
+                 "call(760,", '((766, "click"', "before_mask = tabs_witness(640)", "call(722,",
+                 "call(673,", "tabs_witness(727) == before_mask", "call(646,")
         indexes = [proof.index(step) for step in order]
         self.assertEqual(indexes, sorted(indexes))
         self.assertIn("RELAI_INSTALLED_DEB_BROWSER_RESUME_OWNER_LOSS=", proof)
@@ -1913,6 +1915,18 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def test_browser_interact_replaces_only_its_public_registration(self):
+        relative, file, original = self.seed_automation_status("browser", "interactOwner.js")
+        modules = PACKAGE["browser_interact_release_modules"]()
+        self.assertEqual(set(modules), {relative})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_browser_interact_payload"]
+        verify(self.stage)
+        self.assertEqual(file.read_bytes(), b"export { browserInteract } from '../mcp/installedBrowserInteract.js';\n")
+        file.write_bytes(original)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def test_browser_status_replaces_only_the_public_registration(self):
         relative, file, data = self.seed_automation_status("browser")
         modules = PACKAGE["browser_status_release_modules"]()
@@ -2333,6 +2347,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_automation_status("browser", "downloadOwner.js")
         self.seed_automation_status("browser", "uploadOwner.js")
         self.seed_automation_status("browser", "screenshotOwner.js")
+        self.seed_automation_status("browser", "interactOwner.js")
         self.seed_automation_status("computer", "uiStopOwner.js")
         self.seed_automation_status("browser", "openTabOwner.js")
         self.seed_automation_status("browser", "closeTabOwner.js")
@@ -2846,6 +2861,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_automation_status("browser", "downloadOwner.js")
         self.seed_automation_status("browser", "uploadOwner.js")
         self.seed_automation_status("browser", "screenshotOwner.js")
+        self.seed_automation_status("browser", "interactOwner.js")
         self.seed_automation_status("computer", "uiStopOwner.js")
         self.seed_automation_status("browser", "openTabOwner.js")
         self.seed_automation_status("browser", "closeTabOwner.js")
@@ -2895,6 +2911,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_browser_resume_payload"](self.stage)
         PACKAGE["verify_released_browser_download_payload"](self.stage)
         PACKAGE["verify_released_browser_screenshot_payload"](self.stage)
+        PACKAGE["verify_released_browser_interact_payload"](self.stage)
         PACKAGE["verify_released_computer_status_payload"](self.stage)
         PACKAGE["verify_released_computer_displays_payload"](self.stage)
         PACKAGE["verify_released_inspect_readiness_payload"](self.stage)
@@ -2950,7 +2967,10 @@ class DebReadDispatch(unittest.TestCase):
     def setUp(self):
         # Keep the original Read-only controls independent of the additional
         # selected routes; exercise their exact merged sequence below.
-        self.screenshot_actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.interact_actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.screenshot_actions = dict(self.interact_actions)
+        self.assertEqual([self.screenshot_actions.pop(i) for i in (766, 767, 727)],
+                         ["relai_browser:interact"] * 2 + ["relai_browser:tabs"])
         self.batch_upload_actions = dict(self.screenshot_actions)
         self.assertEqual([self.batch_upload_actions.pop(i) for i in (690, 691)], ["relai_browser:screenshot"] * 2)
         self.assertTrue({696, 697, 698, 699, 709, 723, 726, 727, 766, 767, 768, 769, 778, 779}
@@ -4683,6 +4703,88 @@ class DebReadDispatch(unittest.TestCase):
         for bad in (b"".join([*lines, lines[0]]), lines[0].replace(b"tools/call", b"resources/read")):
             with self.assertRaisesRegex(RuntimeError, "dispatch frame was invalid"):
                 SMOKE["private_read_dispatches"](bad + self.end)
+
+        self.assert_browser_interact_receipt(proof, verify, expected, pending)
+
+    def assert_browser_interact_receipt(self, screenshot_proof, verify, observations, pending):
+        # Keep every historical physical witness, including #640, and insert
+        # only two real Interact requests and the second independent Tabs call.
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        grouped = SMOKE["COORDINATED_PROBES"]
+        calls, cursor = [], 0
+        for observation in observations:
+            count = 1 + (observation[0] in grouped)
+            calls.append((observation, screenshot_proof["read_frames"][cursor:cursor + count]))
+            cursor += count
+        self.assertEqual(cursor, len(screenshot_proof["read_frames"]))
+        before = calls.pop(next(i for i, (call, _) in enumerate(calls) if call[0] == 640))
+        added, lines = [], []
+        for n, short, route in ((766, "INTERACT", "interact"), (767, "INTERACT", "interact"), (727, "TABS", "tabs")):
+            pid = 2147483647 - n
+            key = f"00000000-0000-4000-8000-{n:012d}"
+            line = f"RELAI_DEB_BROWSER_{short}_DISPATCH={pid} tools/call {key}\n".encode()
+            lines.append(line)
+            frame = SMOKE["private_read_dispatches"](line + self.end)
+            self.assertEqual(frame, [[pid, "tools/call", key, "relai_browser:" + route]])
+            added.append(((n, "tools/call", pid), frame))
+        after_upload = next(i for i, (call, _) in enumerate(calls) if call[0] == 760) + 1
+        calls[after_upload:after_upload] = [*added[:2], before, added[-1]]
+        self.assertEqual([row[0] for row, _ in calls[after_upload - 1:after_upload + 5]], [760, 766, 767, 640, 727, 646])
+        self.assertEqual(sorted(row[0] for row, _ in calls), sorted([*(row[0] for row in observations), 766, 767, 727]))
+        with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=self.interact_actions,
+                             COORDINATED_PROBES=grouped):
+            for withheld in (False, True):
+                for pending_exec in (False, True):
+                    schedule = [call for call in calls if withheld or call[0][0] not in (17, 23, 140)]
+                    if pending_exec:
+                        early = schedule.pop(next(i for i, (row, _) in enumerate(schedule) if row[0] == 101))
+                        schedule.insert(next(i for i, (row, _) in enumerate(schedule) if row[0] == 27), early)
+                    rows = [row for row, _ in schedule]
+                    frames = [frame for _, trace in schedule for frame in trace]
+                    proof = {**screenshot_proof, "read_frames": frames}
+                    wire = encode(proof)
+                    self.assertEqual(len(frames), (191 if withheld else 188) + int(pending))
+                    self.assertEqual(len({frame[0] for frame in frames}), len(frames))
+                    self.assertEqual(len({frame[2] for frame in frames}), len(frames))
+                    # The full historic fixture stresses 31-bit PIDs and
+                    # unsigned counters. Preserve the cap for both real pending
+                    # conditions rather than relying on a smaller sample.
+                    sizes = ((3998, 4003), (4020, 4025), (4063, 4067), (4085, 4090))
+                    self.assertEqual(len(wire.encode("ascii")), sizes[2 * withheld + pending][pending_exec])
+                    self.assertLessEqual(len(wire.encode("ascii")), 4096)
+                    self.assertEqual(read(io.BytesIO(wire.encode("ascii"))), proof)
+                    self.assertEqual(verify(rows, frames, withheld=withheld, pending_start=pending, pending_exec=pending_exec),
+                                     [13, 27, 14, 15, 16] + ([23] if withheld else []) + [32])
+                    knobs = dict(withheld=withheld, pending_start=pending, pending_exec=pending_exec)
+                    for denied in (*SMOKE["BROWSER_INTERACT_DENIALS"], 696):
+                        with self.assertRaises(RuntimeError):
+                            verify([*rows, (denied, "tools/call", 144)], frames, **knobs)
+                    at = next(i for i, frame in enumerate(frames) if frame[3] == "relai_browser:interact")
+                    first, second = frames[at:at+2]
+                    for wrong in ([second, first], [first, first],
+                                  [[first[0], "resources/read", *first[2:]], second],
+                                  [[*first[:3], "relai_browser:upload"], second]):
+                        with self.assertRaises(RuntimeError):
+                            verify(rows, [*frames[:at], *wrong, *frames[at+2:]], **knobs)
+        log = b"".join(lines)
+        self.assertEqual(len(SMOKE["private_read_dispatches"](log + self.end)), 3)
+        for bad in (log + lines[0], log.replace(b"tools/call", b"resources/read", 1)):
+            with self.assertRaisesRegex(RuntimeError, "dispatch frame was invalid"):
+                SMOKE["private_read_dispatches"](bad + self.end)
+
+    def test_browser_interact_denials_never_reveal_page_or_claim_effect(self):
+        check = SMOKE["require_withheld_reply"]
+        for probe, (kind, code) in SMOKE["BROWSER_INTERACT_DENIALS"].items():
+            def reply(**extra):
+                return {"result": {"isError": True, "structuredContent": {"ok": False, "errorCode": code, **extra}}}
+            check(reply(), kind, probe_id=probe)
+            with self.assertRaisesRegex(RuntimeError, "disclosed page"):
+                check(reply(errorCode="WRONG"), kind, probe_id=probe)
+            with self.assertRaisesRegex(RuntimeError, "disclosed page"):
+                check(reply(), kind, probe_id=696)
+            for field in ("title", "target", "input", "state", "handoff", "activeTabId", "sessionId", "timeoutMs"):
+                with self.assertRaisesRegex(RuntimeError, "disclosed page"):
+                    check(reply(**{field: "private"}), kind, probe_id=probe)
 
     def test_browser_stop_denials_have_no_success_or_session_fields(self):
         check = SMOKE["require_withheld_reply"]

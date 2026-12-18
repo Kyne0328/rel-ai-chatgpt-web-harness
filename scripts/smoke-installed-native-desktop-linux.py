@@ -300,6 +300,12 @@ BROWSER_RESUME_DENIALS = {
 }
 
 
+BROWSER_INTERACT_DENIALS = {
+    672: ("browser-interact-task", "BROWSER_SESSION_TASK_MISMATCH"),
+    673: ("browser-interact", "NATIVE_ACTION_UNAVAILABLE"),
+    674: ("browser-interact-user", "BROWSER_USER_CONTROL_ACTIVE"),
+    675: ("browser-interact", "NATIVE_ACTION_UNAVAILABLE"),
+}
 BROWSER_UPLOAD_DENIALS = {
     768: ("browser-upload-task", "BROWSER_SESSION_TASK_MISMATCH"),
     769: ("browser-upload", "NATIVE_ACTION_UNAVAILABLE"),
@@ -307,7 +313,7 @@ BROWSER_UPLOAD_DENIALS = {
 
 
 def require_withheld_reply(reply, kind, *, probe_id=None, expected_work_id=None):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "push", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-displays", "computer-batch", "computer-displays-unapproved", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "browser-tabs", "browser-tabs-task", "browser-download", "browser-download-task", "browser-upload", "browser-upload-task", "browser-stop", "browser-stop-task", "browser-snapshot", "browser-snapshot-task", "browser-open-tab", "browser-open-tab-task", "browser-handoff", "browser-handoff-task", "browser-handoff-user", "browser-resume", "browser-resume-task", "browser-resume-handoff", "browser-start", "browser-screenshot", "browser-screenshot-task", "browser-screenshot-user", "browser-wait-user", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "ui-network", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "push", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-displays", "computer-batch", "computer-displays-unapproved", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "browser-tabs", "browser-tabs-task", "browser-download", "browser-download-task", "browser-upload", "browser-upload-task", "browser-stop", "browser-stop-task", "browser-snapshot", "browser-snapshot-task", "browser-open-tab", "browser-open-tab-task", "browser-handoff", "browser-handoff-task", "browser-handoff-user", "browser-resume", "browser-resume-task", "browser-resume-handoff", "browser-start", "browser-screenshot", "browser-screenshot-task", "browser-screenshot-user", "browser-wait-user", "browser-interact", "browser-interact-task", "browser-interact-user", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "ui-network", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     # Only the hard-coded harness probe ID, allowlisted refusal kind, and
     # fixed shape label reach CI. Do not include values or keys from the reply.
     probe = probe_id if type(probe_id) is int and 1 <= probe_id <= 9999 else "unknown"
@@ -398,6 +404,13 @@ def require_withheld_reply(reply, kind, *, probe_id=None, expected_work_id=None)
     if kind == "ui-stop":
         require(not any(key in value for key in ("sessionId", "status", "browserEngine", "url", "ordinal", "closeFailed")),
                 "Withheld UI Stop disclosed session metadata or reported a close.")
+    if kind in ("browser-interact", "browser-interact-task", "browser-interact-user"):
+        require(BROWSER_INTERACT_DENIALS.get(probe) == (kind, value.get("errorCode")) and not any(
+            key in value for key in ("sessionId", "tabId", "activeTabId", "target", "interaction", "frames",
+                                     "input", "key", "selectValue", "state", "timeoutMs", "by", "operandPresent",
+                                     "title", "url", "snapshot", "profile", "handoff", "ordinal")),
+            "Refused Browser Interact disclosed page data or reported an effect.")
+        return
     if kind in ("browser-wait-user", "browser-screenshot-user", "browser-screenshot-task", "browser-screenshot"):
         spec = BROWSER_SCREENSHOT_DENIALS.get(probe)
         require(spec is not None and (kind, value.get("errorCode")) == spec[:2]
@@ -802,7 +815,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_BEGIN_DISPATCH=": ("relai_work:begin", 11),
     b"RELAI_DEB_PLAN_DISPATCH=": ("relai_work:plan", 2),
     b"RELAI_DEB_BROWSER_STATUS_DISPATCH=": ("relai_browser:status", 2),
-    b"RELAI_DEB_BROWSER_TABS_DISPATCH=": ("relai_browser:tabs", 1),
+    b"RELAI_DEB_BROWSER_TABS_DISPATCH=": ("relai_browser:tabs", 2),
     b"RELAI_DEB_BROWSER_OPEN_TAB_DISPATCH=": ("relai_browser:open_tab", 2),
     b"RELAI_DEB_BROWSER_STOP_DISPATCH=": ("relai_browser:stop", 2),
     b"RELAI_DEB_BROWSER_CLOSE_TAB_DISPATCH=": ("relai_browser:close_tab", 1),
@@ -814,6 +827,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_BROWSER_START_DISPATCH=": ("relai_browser:start", 3),
     b"RELAI_DEB_BROWSER_DOWNLOAD_DISPATCH=": ("relai_browser:download", 1),
     b"RELAI_DEB_BROWSER_UPLOAD_DISPATCH=": ("relai_browser:upload", 1),
+    b"RELAI_DEB_BROWSER_INTERACT_DISPATCH=": ("relai_browser:interact", 2),
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
     b"RELAI_DEB_COMPUTER_BATCH_DISPATCH=": ("relai_computer:batch", 2),
     b"RELAI_DEB_COMPUTER_DISPLAYS_DISPATCH=": ("relai_computer:displays", 2),
@@ -1003,6 +1017,8 @@ ADDITIONAL_ACTION_PROBES = {
     677: "relai_browser:resume",
     770: "relai_browser:download",
     760: "relai_browser:upload",
+    766: "relai_browser:interact", 767: "relai_browser:interact",
+    727: "relai_browser:tabs",
     530: "relai_computer:approve_app",
     690: "relai_browser:screenshot", 691: "relai_browser:screenshot",
     710: "relai_browser:snapshot", 711: "relai_browser:snapshot",
@@ -1043,7 +1059,10 @@ def private_read_dispatches(log):
         counts[binding] = counts.get(binding, 0) + 1
         require(hit and counts[binding] <= limit and int(hit[1]) <= 2147483647
                 and (prefix == READ_TRACE_PREFIX or hit[2] == b"tools/call")
-                and (binding != "relai_browser:stop" or all(frame[2] != hit[3].decode("ascii") for frame in frames)),
+                and (binding not in ("relai_browser:stop", "relai_browser:tabs", "relai_browser:interact")
+                     or all(frame[2] != hit[3].decode("ascii") for frame in frames))
+                and (binding not in ("relai_browser:tabs", "relai_browser:interact")
+                     or all(frame[0] != int(hit[1]) for frame in frames)),
                 "The installed action dispatch frame was invalid.")
         frames.append([int(hit[1]), hit[2].decode("ascii"), hit[3].decode("ascii"), binding])
     require(ended, "The installed Read observation stream did not drain.")
@@ -1099,7 +1118,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (630, 631) and binding == "relai_ui:network")
                 or (number in (645, 654) and binding == "relai_browser:open_tab")
                 or (number in (700, 701, 644) and binding == "relai_browser:start")
-                or (number == 640 and binding == "relai_browser:tabs")
+                or (number in (640, 727) and binding == "relai_browser:tabs")
                 or (number in (646, 703) and binding == "relai_browser:stop")
                 or (number == 668 and binding == "relai_browser:close_tab")
                 or (number == 720 and binding == "relai_browser:handoff")
@@ -1109,6 +1128,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number == 677 and binding == "relai_browser:resume")
                 or (number == 770 and binding == "relai_browser:download")
                 or (number == 760 and binding == "relai_browser:upload")
+                or (number in (766, 767) and binding == "relai_browser:interact")
                 or (number == 570 and binding == "relai_ui:snapshot")
                 or (number == 580 and binding == "relai_ui:reload")
                 or (number == 590 and binding == "relai_ui:screenshot")
@@ -1159,6 +1179,14 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                   241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
                   300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 521: (520, -11), 550: (520, -10), 620: (520, -9), 570: (520, -8), 580: (520, -7), 590: (520, -6), 600: (520, -5), 632: (520, -4), 633: (520, -3), 630: (520, -2), 631: (520, -1),
                   700: (520, 0.25), 701: (520, 0.5), 703: (520, 0.5625), 644: (520, 0.625), 645: (520, 0.75), 640: (520, 1), 690: (520, 1, 1), 691: (520, 1, 2), 710: (520, 1, 3), 711: (520, 1, 4), 668: (520, 3), 654: (520, 3.25), 680: (520, 3.5), 720: (520, 4), 677: (520, 5), 770: (520, 5.5), 760: (520, 5.75), 646: (520, 6), 660: (530, 1), 661: (530, 2), 780: (530, 3)}
+    if 727 in actions:
+        require(actions.get(640) == actions[727] == "relai_browser:tabs"
+                and actions.get(766) == actions.get(767) == "relai_browser:interact",
+                "The complete installed browser custody schedule must retain both independent Tabs and Interact probes.")
+        # The latest full fixture observes the existing two-tab inventory
+        # immediately before the mask and observes the same inventory after.
+        probe_order.update({766: (520, 5.8), 767: (520, 5.81),
+                            640: (520, 5.82), 727: (520, 5.83)})
     # The two live writes and their readback must precede the stopped tail.
     remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else probe_order.get(n, (n, 0)))
     scheduled = [n for n in first if n in probes or n in actions] + remaining
@@ -4033,7 +4061,15 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project,
     capture_hash = base64.b64encode(hashlib.sha256(capture_style.encode()).digest()).decode("ascii")
     upload_name, upload_bytes = "upload-note.txt", b"inert staged upload\n"
     upload_path = project / upload_name
-    script = "const f=document.querySelector('#fixture-upload'),b=document.querySelector('#fixture-late');let held,assignments=0;f.addEventListener('change',()=>{held=f.files[0];document.title=++assignments===1&&held?.name==='upload-note.txt'&&held.size===20?'Assigned inert file':'Unexpected upload assignment';});b.addEventListener('click',async()=>{if(assignments===1&&await held?.text()===\"inert staged upload\\n\"){document.title='Installed Navigate destination';b.id='verified-staged-input';}});"
+    clicked_title = titles[navigate_to] + " | Fixture clicks 1"
+    # This same still-visible button remains effect-capable under the mask:
+    # every click changes the title even if the late retained read fails.
+    script = ("const f=document.querySelector('#fixture-upload'),b=document.querySelector('#fixture-late');"
+              "let held,assignments=0,clicks=0;f.addEventListener('change',()=>{held=f.files[0];"
+              "document.title=++assignments===1&&held?.name==='upload-note.txt'&&held.size===20"
+              "?'Assigned inert file':'Unexpected upload assignment';});b.addEventListener('click',async()=>"
+              "{document.title='Installed Navigate destination | Fixture clicks '+(++clicks);"
+              "if(assignments===1&&await held?.text()===\"inert staged upload\\n\"){b.dataset.confirmed='yes';}});")
     csp_hash = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode("ascii")
     def retained_uploads():
         return list(profile_state.glob("browser-upload-*"))
@@ -4162,19 +4198,6 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project,
             wrong_open = call(666, "tools/call",
                               request("open_tab", sessionId=session, work_id=other, url=base + "/denied"),
                               refusal="browser-open-tab-task")
-            params = request("tabs", sessionId=session)
-            tabs = call(640, "tools/call", params, canonical=True)["structuredContent"]
-            ordered = [(left.get("tabId"), False, base + "/first", titles["/first"]),
-                       (right.get("tabId"), True, base + "/second", titles["/second"])]
-            rows = tabs.get("tabs")
-            require(tabs.get("ok") is True and tabs.get("action") == "tabs" and tabs.get("workspace") == PROJECT_ALIAS
-                    and tabs.get("sessionId") == session and tabs.get("activeTabId") == right.get("tabId")
-                    and tabs.get("profile") == "ephemeral" and "handoff" not in tabs and tabs.get("count") == 2
-                    and isinstance(rows, list) and len(rows) == 2 and ordered[0][0] != ordered[1][0]
-                    and all(isinstance(row, dict) and re.fullmatch(r"tab_[A-Za-z0-9_-]{20,160}", row.get("tabId") or "")
-                            for row in rows)
-                    and [tuple(row.get(key) for key in ("tabId", "active", "url", "title")) for row in rows] == ordered,
-                    "Installed Browser Tabs did not preserve both real tabs and the active slot.")
             for probe, full_page, live, path in ((690, False, right, "/second"), (691, True, left, "/first")):
                 capture = request("screenshot", sessionId=session,
                                   **({"tabId": live["tabId"], "fullPage": True} if full_page else {}))
@@ -4250,22 +4273,10 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project,
             tab = nav_target
             handoff = {**tab, "reason": "user_input"}
 
-            # Stock Interact wait needs AI control but performs no input.
-            # Omit tabId to check the existing active slot, not reselect it.
+            action = {**tab, "interaction": "click", "target": {"by": "css", "value": "#fixture-late"},
+                      "timeoutMs": 5000}
             visible = request("interact", sessionId=session, interaction="wait", state="visible", timeoutMs=2500,
                               target={"by": "role", "value": "heading", "name": "Inert redirected fixture", "exact": True})
-
-            def observe_ai(number):
-                observed = call(number, "tools/call", visible)["structuredContent"]
-                require(observed.get("ok") is True and observed.get("action") == "interact"
-                        and observed.get("workspace") == PROJECT_ALIAS and observed.get("work_id", work) == work
-                        and observed.get("sessionId") == session and observed.get("tabId") == observed.get("activeTabId") == tab["tabId"]
-                        and observed.get("url") == base + "/navigate-target?[redacted]" and observed.get("title") == titles[navigate_to]
-                        and "interaction" not in observed and "target" not in observed
-                        and "handoff" not in observed and "private=fixture" not in json.dumps(observed),
-                        "The stock visible wait did not see the same AI-owned redirected tab.")
-
-            observe_ai(723)
             held = call(720, "tools/call", request("handoff", **handoff), canonical=True)["structuredContent"]
             state = held.get("handoff") or {}
             require(held.get("ok") is True and held.get("action") == "handoff" and held.get("sessionId") == session
@@ -4277,6 +4288,7 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project,
                     "Browser Handoff did not yield the exact already-owned inert tab.")
             call(724, "tools/call", request("snapshot", **tab), refusal="browser-handoff-user")
             denied_wait = call(696, "tools/call", visible, refusal="browser-wait-user")
+            denied_user = call(674, "tools/call", request("interact", **action), refusal="browser-interact-user")
             denied_shot = call(697, "tools/call", request("screenshot", **tab), refusal="browser-screenshot-user")
             # The fixture owner issues the real explicit release. There is
             # no login page, credential, consent imitation or page input.
@@ -4304,7 +4316,6 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project,
                     "Explicit Browser Resume did not release the same inert tab.")
             wrong_handoff = call(721, "tools/call", request("handoff", **handoff, work_id=other),
                                  refusal="browser-handoff-task")
-            observe_ai(726)
             wrong = call(641, "tools/call", request("tabs", sessionId=session, work_id=other),
                          canonical=True, refusal="browser-tabs-task")
             def download(path, task=work):
@@ -4355,19 +4366,72 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project,
             replacement.replace(upload_path)
             require(not os.path.samestat(upload_path.lstat(), source_info),
                     "The late-read test did not replace the original Workspace file.")
-            for number, interaction, selector in ((766, "click", "#fixture-late"), (767, "wait", "#verified-staged-input")):
+            foreign_interact = call(672, "tools/call", request("interact", work_id=other, **action),
+                                    refusal="browser-interact-task")
+            for number, interaction, selector in ((766, "click", "#fixture-late"),
+                                                  (767, "wait", "#fixture-late[data-confirmed=yes]")):
                 result = call(number, "tools/call", request("interact", sessionId=session, tabId=protected["tabId"],
-                    interaction=interaction, target={"by": "css", "value": selector}, timeoutMs=5000))["structuredContent"]
-                require(result.get("ok") is True and (number != 767 or result.get("title") == titles[navigate_to]),
-                        "The actual browser could not read original assigned bytes after source change.")
+                    interaction=interaction, target={"by":"css","value":selector}, timeoutMs=5000),
+                    canonical=True)["structuredContent"]
+                require(result.get("ok") is True and result.get("action") == "interact"
+                        and result.get("workspace") == PROJECT_ALIAS and result.get("work_id", work) == work
+                        and result.get("sessionId") == session and result.get("tabId") == protected["tabId"]
+                        and result.get("activeTabId") == protected["tabId"] and result.get("title") == clicked_title
+                        and result.get("url") == base + "/navigate-target?[redacted]"
+                        and not any(key in result for key in ("target", "interaction", "ordinal", "input", "state")),
+                        "Owned Interact must confirm one click and Chromium's late read of the original staged bytes.")
             require(retained_uploads() == retained, "The Browser Upload was released before context closure.")
+
+            def tabs_witness(number):
+                observed = call(number, "tools/call", request("tabs", sessionId=session),
+                                canonical=True)["structuredContent"]
+                expected = [(left["tabId"], False, base + "/first", titles["/first"]),
+                            (protected["tabId"], True, base + "/navigate-target?[redacted]", clicked_title)]
+                rows = observed.get("tabs")
+                require(observed.get("ok") is True and observed.get("workspace") == PROJECT_ALIAS
+                        and observed.get("work_id", work) == work and observed.get("action") == "tabs"
+                        and observed.get("sessionId") == session and observed.get("activeTabId") == protected["tabId"]
+                        and observed.get("profile") == "ephemeral" and "handoff" not in observed
+                        and observed.get("count") == 2 and isinstance(rows, list) and len(rows) == 2
+                        and expected[0][0] != expected[1][0]
+                        and all(isinstance(row, dict) and re.fullmatch(r"tab_[A-Za-z0-9_-]{20,160}", row.get("tabId") or "")
+                                for row in rows)
+                        and [tuple(row.get(key) for key in ("tabId", "active", "url", "title")) for row in rows] == expected
+                        and "private=fixture" not in json.dumps(observed),
+                        "The installed read-only Tabs route lost same-Work ownership, active tab, or exact ordered tab metadata.")
+                require_browser_alive()
+                return observed
+
+            before_mask = tabs_witness(640)
             stop = request("stop", sessionId=session)
             foreign_stop = call(647, "tools/call", request("stop", sessionId=session, work_id=other),
                                 refusal="browser-stop-task")
             require_browser_alive()
             if WITHHELD_OBSERVER_ORIGIN is not None:
+                relatives = ("relai-service-runtime.json", "src/browser/interactOwner.js",
+                             "src/browser/browserRuntime.ts", "src/browser/playwrightBrowserDriver.ts",
+                             "src/browser/playwrightPrimitives.ts", "src/mcp/installedBrowserInteract.js",
+                             "node_modules/playwright-core/package.json")
+                deps = [SERVICE_ROOT / name for name in relatives]
+
+                def dependencies():
+                    pins = []
+                    for file in deps:
+                        info = file.lstat()
+                        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                                and file.resolve(strict=True) == file and os.access(file, os.R_OK),
+                                "Browser Interact cannot test an owner mask that conceals its ordinary dependencies.")
+                        pins.append((info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_size,
+                                     info.st_mtime_ns, info.st_ctime_ns))
+                    return pins
+
+                before_dependencies = dependencies()
+                require(deps[1].read_bytes() == b"export { browserInteract } from '../mcp/installedBrowserInteract.js';\n",
+                        "The exact installed Debian Browser Interact registration was not replaced.")
                 with withheld_deb_owner(node_pid, owner):
-                    withheld = call(642, "tools/call", params, refusal="browser-tabs")
+                    require(dependencies() == before_dependencies,
+                            "Withholding the canonical executable altered Browser Interact dependencies.")
+                    withheld = call(642, "tools/call", request("tabs", sessionId=session), refusal="browser-tabs")
                     withheld_stop = call(648, "tools/call", stop, refusal="browser-stop")
                     require_browser_alive()
                     withheld_handoff = call(722, "tools/call", request("handoff", **handoff),
@@ -4379,16 +4443,27 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project,
                                          refusal="browser-open-tab")
                     withheld_shot = call(699, "tools/call", request("screenshot", **tab, fullPage=True),
                                          refusal="browser-screenshot")
-                    # The stock wait must still see the redirected tab and
-                    # work before restoring any selected owner.
                     denied = call(779, "tools/call", download("browser-report/withheld.txt"),
                                   refusal="browser-download")
                     denied_upload = call(769, "tools/call", request("upload", **assignment), refusal="browser-upload")
                     require(retained_uploads() == retained, "Withheld Browser Upload created or removed staging.")
-                    observe_ai(727)
+                    withheld_interact = call(673, "tools/call", request("interact", **action), refusal="browser-interact")
+                    withheld_wait = call(675, "tools/call", request("interact", **tab, interaction="wait",
+                                         state="visible", target=action["target"], timeoutMs=2500), refusal="browser-interact")
                     withheld_snapshot = call(719, "tools/call", request("snapshot", **tab, detail="layout"), refusal="browser-snapshot")
+                    require_browser_alive()
+                    require(dependencies() == before_dependencies,
+                            "The ordinary Browser Interact dependencies changed during withholding.")
+                require(dependencies() == before_dependencies,
+                        "Restoring the canonical executable altered Browser Interact dependencies.")
             else:
-                withheld = withheld_open = withheld_handoff = withheld_navigate = withheld_snapshot = withheld_stop = denied = denied_upload = withheld_shot = {}
+                withheld = withheld_open = withheld_handoff = withheld_navigate = withheld_snapshot = withheld_stop = denied = denied_upload = withheld_shot = withheld_interact = withheld_wait = {}
+            require(tabs_witness(727) == before_mask,
+                    "The exact same Work, ordered live tabs, AI handoff state or one-click page changed during withholding.")
+            for failure in (foreign_interact, denied_user, withheld_interact, withheld_wait):
+                require(not any(secret in json.dumps(failure) for secret in
+                                (session, base, protected["tabId"], clicked_title, "#fixture-late")),
+                        "Refused Browser Interact disclosed the attributed fixture.")
             for failure in (foreign_upload, denied_upload):
                 serial = json.dumps(failure)
                 require(not any(secret in serial for secret in (session, base, protected["tabId"], upload_name,
@@ -4448,6 +4523,7 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project,
         print("RELAI_INSTALLED_DEB_BROWSER_RESUME_OWNER_LOSS=same-app authenticated denied handoff-retained restored",
               flush=True)
         print("RELAI_INSTALLED_DEB_BROWSER_UPLOAD_OWNER_LOSS=denied retained-late-read context-released", flush=True)
+        print("RELAI_INSTALLED_DEB_BROWSER_INTERACT_OWNER_LOSS=same-peer-tabs foreign-and-user-denied one-click restored closed", flush=True)
         print("RELAI_INSTALLED_DEB_BROWSER_STOP_OWNER_LOSS=same-app authenticated denied restored reaped", flush=True)
 
 
@@ -4850,34 +4926,37 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     and method == "tools/call" and params.get("name") == "relai_browser"
                     and params.get("arguments", {}).get("action") == "snapshot",
                     "Invalid denied Browser Snapshot probe.")
-        if request_id in BROWSER_UPLOAD_DENIALS or request_id in (766, 767):
-            upload_denial = BROWSER_UPLOAD_DENIALS.get(request_id)
-            require(admitted and not canonical and refusal == (upload_denial[0] if upload_denial else None)
+        if request_id in BROWSER_UPLOAD_DENIALS:
+            require(admitted and not canonical and refusal == BROWSER_UPLOAD_DENIALS[request_id][0]
                     and method == "tools/call" and params.get("name") == "relai_browser"
-                    and params.get("arguments", {}).get("action") == ("upload" if upload_denial else "interact"),
+                    and params.get("arguments", {}).get("action") == "upload",
                     "Invalid Browser Upload custody probe.")
+        if request_id in BROWSER_INTERACT_DENIALS:
+            require(admitted and not canonical and refusal == BROWSER_INTERACT_DENIALS[request_id][0]
+                    and method == "tools/call" and params.get("name") == "relai_browser"
+                    and params.get("arguments", {}).get("action") == "interact",
+                    "Invalid Browser Interact denial probe.")
         if request_id in BROWSER_SCREENSHOT_DENIALS:
             kind, _, action = BROWSER_SCREENSHOT_DENIALS[request_id]
             require(admitted and not canonical and refusal == kind and method == "tools/call"
                     and params.get("name") == "relai_browser" and params.get("arguments", {}).get("action") == action,
                     "Invalid Browser Screenshot or wait gate denial.")
-        if request_id in (696, 723, 726, 727):
+        if request_id == 696:
             args = params.get("arguments", {})
-            require(admitted and not canonical and refusal == ("browser-wait-user" if request_id == 696 else None)
+            require(admitted and not canonical and refusal == "browser-wait-user"
                     and method == "tools/call" and params.get("name") == "relai_browser"
                     and set(args) == {"workspace", "work_id", "action", "sessionId", "interaction", "state", "target", "timeoutMs"}
                     and args["action"] == "interact" and args["interaction"] == "wait" and args["state"] == "visible"
                     and args["timeoutMs"] == 2500
                     and args["target"] == {"by": "role", "value": "heading", "name": "Inert redirected fixture", "exact": True},
-                    "Invalid stock Browser visible wait witness.")
-        # These denied calls and the stock visibility witnesses must not
-        # launch any selected owner, including #727 while it is masked.
+                    "Invalid Browser Interact user-control wait denial.")
+        # A denied dispatch still has zero observed native children.
         if (canonical or not admitted or refusal in ("browser-close-tab", "browser-open-tab", "browser-open-tab-task") or request_id in BROWSER_HANDOFF_DENIALS
                 or request_id in BROWSER_SNAPSHOT_DENIALS or request_id in BROWSER_RESUME_DENIALS
                 or request_id in BROWSER_SCREENSHOT_DENIALS or request_id in BROWSER_UPLOAD_DENIALS
-                or request_id in (766, 767)
+                or request_id in BROWSER_INTERACT_DENIALS
                 or request_id in (497, 534, 535, 558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611,
-                                  628, 629, 636, 637, 638, 639, 647, 648, 663, 664, 665, 688, 689, 709, 723, 726, 727, 778, 779)):
+                                  628, 629, 636, 637, 638, 639, 647, 648, 663, 664, 665, 688, 689, 709, 778, 779)):
             expected_owners = (2 if request_id in COORDINATED_PROBES else 1) if canonical else 0
             # A denied call still admits no witness. The finite Exec / Stop
             # pair retains its stricter rule: only the exact already-pinned

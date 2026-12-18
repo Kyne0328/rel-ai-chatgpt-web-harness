@@ -225,6 +225,6 @@ function isExecutableFile(file: string): boolean {
 }
 
 export {
-  performStructuredInteraction, resolveChromiumRuntime, safeTitle, screenshotPage, targetLocator
+  performStructuredInteraction, publicTarget, resolveChromiumRuntime, safeTitle, screenshotPage, targetLocator
 };
 export type { StructuredInteractionArgs };
