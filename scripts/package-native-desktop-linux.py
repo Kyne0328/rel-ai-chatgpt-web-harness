@@ -329,10 +329,11 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
     for relative, data in replacements.items():
         file = root / relative
         generated = relative in ("bin/relai-native/search-ranking/project.wasm", REPLAY_PROJECTION)
+        replacement_limit = WORK_STATUS_ADAPTER_LIMIT if relative == WORK_STATUS_ADAPTER else 4096
         require(file.is_relative_to(root) and file.resolve(strict=True) == file and file.is_file()
                 and file.stat().st_nlink == 1 and not file.stat().st_mode & 0o111
                 and (generated or (relative.startswith("src/") and file.suffix in (".js", ".ts")))
-                and (data is None or isinstance(data, bytes) and 0 < len(data) <= 4096),
+                and (data is None or isinstance(data, bytes) and 0 < len(data) <= replacement_limit),
                 "Expected a regular staged action module.")
         previous = file.read_bytes()
         if generated:
@@ -498,14 +499,29 @@ def verify_released_result_payload(resources):
 
 WORK_STATUS_MODULE = "src/mcp/installedWorkStatusOwnership.js"
 WORK_STATUS_RETIRED = "src/tools/legacyWorkStatus.js"
+WORK_STATUS_ADAPTER = "src/nativeOrdinaryRead.js"
+WORK_STATUS_ADAPTER_LIMIT = 128 * 1024
 DEB_WORK_STATUS = (b"export const INSTALLED_WORK_STATUS_OWNER = 'linux-x64-deb-rust';\n"
               b"export async function relaiStatus(config, args, context) {\n"
               b"  const { invokeInstalledWorkStatus } = await import('./installedRustActions.ts');\n"
               b"  return invokeInstalledWorkStatus(config, args, context);\n}\n")
 
 
+def selected_work_status_adapter():
+    # The native desktop loads source TypeScript directly, unlike compiled npm.
+    source = (ROOT / "scripts/packaged-read-sidecar.mjs").as_uri()
+    program = ("import { workStatusAdapterPayloads } from " + json.dumps(source) + ";"
+               "process.stdout.write(JSON.stringify(workStatusAdapterPayloads({compiled:false}).selected));")
+    contents = json.loads(run("node", "--input-type=module", "--eval", program))
+    require(isinstance(contents, str), "Unexpected Work Status shared adapter.")
+    data = contents.encode("utf-8")
+    require(0 < len(data) <= WORK_STATUS_ADAPTER_LIMIT, "Unexpected Work Status shared adapter size.")
+    return data
+
+
 def work_status_release_modules():
-    return {WORK_STATUS_MODULE: DEB_WORK_STATUS, WORK_STATUS_RETIRED: None}
+    return {WORK_STATUS_MODULE: DEB_WORK_STATUS, WORK_STATUS_RETIRED: None,
+            WORK_STATUS_ADAPTER: selected_work_status_adapter()}
 
 
 def verify_released_work_status_payload(resources):
@@ -513,6 +529,11 @@ def verify_released_work_status_payload(resources):
     require(marker.is_file() and not marker.is_symlink() and marker.read_bytes() == DEB_WORK_STATUS
             and not os.path.lexists(resources / WORK_STATUS_RETIRED),
             "The extracted Work Status package retained a superseded owner.")
+    adapter = resources / WORK_STATUS_ADAPTER
+    expected = selected_work_status_adapter()
+    require(adapter.is_file() and not adapter.is_symlink() and adapter.stat().st_size == len(expected)
+            and adapter.read_bytes() == expected,
+            "The extracted Work Status package must contain the exact shared helper without legacy Work Summary.")
 
 
 WORK_BEGIN_MODULE = "src/mcp/installedWorkBeginOwnership.js"

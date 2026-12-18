@@ -1049,10 +1049,11 @@ const WORK_STATUS_ADAPTER = 'src/nativeOrdinaryRead.js';
 
 // The old Status adapter was the only caller of the finite Work Summary
 // operation. Omit that operation, not the shared native admission/launcher.
-function workStatusAdapterPayloads() {
+function workStatusAdapterPayloads({compiled = true} = {}) {
   const input = fs.readFileSync(new URL('../' + WORK_STATUS_ADAPTER, import.meta.url), 'utf8');
   const body = parse(input, {ecmaVersion:'latest',sourceType:'module'}).body;
-  const imports = body.filter(node => node.type === 'ImportDeclaration' && node.source.value.endsWith('.ts'))
+  // Only npm rewrites the checked-in TypeScript import specifiers.
+  const imports = !compiled ? [] : body.filter(node => node.type === 'ImportDeclaration' && node.source.value.endsWith('.ts'))
     .map(({source}) => [source.start, source.end, JSON.stringify(source.value.slice(0,-3) + '.runtime.js')]);
   const apply = edits => edits.sort(([a],[b]) => b-a).reduce((source,[start,end,text]) =>
     source.slice(0,start) + text + source.slice(end), input);
@@ -2175,7 +2176,7 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedGoalUpdateOwnership,
   stagePackagedHistoryOwnership,
   stagePackagedResultOwnership,
-  stagePackagedWorkStatusOwnership,
+  stagePackagedWorkStatusOwnership, workStatusAdapterPayloads,
   stagePackagedWorkBeginOwnership,
   stagePackagedWorkPlanOwnership,
   stagePackagedWorkContextOwnership,

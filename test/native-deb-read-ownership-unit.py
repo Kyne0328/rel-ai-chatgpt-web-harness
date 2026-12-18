@@ -2572,7 +2572,9 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         args = (self.stage, self.resource_root, self.binary, self.owner_receipt, PACKAGE["work_status_release_modules"]())
         marker = self.stage / PACKAGE["WORK_STATUS_MODULE"]
         target = self.stage / PACKAGE["WORK_STATUS_RETIRED"]
+        adapter = self.stage / PACKAGE["WORK_STATUS_ADAPTER"]
         history = self.stage / PACKAGE["HISTORY_MODULE"]
+        original = adapter.read_bytes()
         before = (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes())
         with self.assertRaises(SystemExit):
             verify(self.stage)
@@ -2582,11 +2584,29 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             apply(*args)
         self.assertEqual(before, (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes()))
         target.write_bytes(legacy)
+        adapter.write_bytes(original + b"\n// changed shared helper")
+        with self.assertRaisesRegex(SystemExit, "staged action module differs from its source"):
+            apply(*args)
+        self.assertEqual(before, (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes()))
+        self.assertEqual(target.read_bytes(), legacy)
+        adapter.write_bytes(original)
         apply(*args)
         verify(self.stage)
+        selected = adapter.read_bytes()
+        self.assertRegex(selected, rb"function withPinnedRetainedSource\b")
+        self.assertIn(b"'./contracts/mcp.ts'", selected)
+        self.assertNotIn(b"./contracts/mcp.runtime.js", selected)
+        self.assertNotRegex(selected, rb"\b(?:nativeWorkSummaryAvailable|projectNativeWorkSummary|workSummary)\b")
         receipt = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
         self.assertEqual(receipt[PACKAGE["WORK_STATUS_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
+        self.assertEqual(receipt[PACKAGE["WORK_STATUS_ADAPTER"]],
+                         {"path": PACKAGE["WORK_STATUS_ADAPTER"], "bytes": len(selected),
+                          "sha256": hashlib.sha256(selected).hexdigest(), "executable": False})
         self.assertNotIn(PACKAGE["WORK_STATUS_RETIRED"], receipt)
+        adapter.write_bytes(original)
+        with self.assertRaisesRegex(SystemExit, "exact shared helper without legacy Work Summary"):
+            verify(self.stage)
+        adapter.write_bytes(selected)
         self.assertFalse(os.path.lexists(target))
         self.assertEqual(history.read_bytes(), before[1])
         target.write_bytes(legacy)
@@ -2933,6 +2953,9 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_goal_update_payload"](self.stage)
         PACKAGE["verify_released_result_payload"](self.stage)
         PACKAGE["verify_released_work_status_payload"](self.stage)
+        work_summary_path = PACKAGE["WORK_STATUS_ADAPTER"]
+        self.assertEqual(files[f"{self.resource_root}/{work_summary_path}"], self.stage / work_summary_path)
+        self.assertNotIn(f"{self.resource_root}/{PACKAGE['WORK_STATUS_RETIRED']}", files)
         PACKAGE["verify_released_work_begin_payload"](self.stage)
         PACKAGE["verify_released_work_plan_payload"](self.stage)
         PACKAGE["verify_released_work_context_payload"](self.stage)
