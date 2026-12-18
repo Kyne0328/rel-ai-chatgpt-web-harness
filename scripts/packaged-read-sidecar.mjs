@@ -1045,9 +1045,47 @@ function stagePackagedResultOwnership(options) {
     retired:RESULT_RETIRED, unselected:RESULT_UNSELECTED, selected:RESULT_SELECTED, hook:'invokeInstalledWorkResult' });
 }
 
+const WORK_STATUS_ADAPTER = 'src/nativeOrdinaryRead.js';
+
+// The old Status adapter was the only caller of the finite Work Summary
+// operation. Omit that operation, not the shared native admission/launcher.
+function workStatusAdapterPayloads() {
+  const input = fs.readFileSync(new URL('../' + WORK_STATUS_ADAPTER, import.meta.url), 'utf8');
+  const body = parse(input, {ecmaVersion:'latest',sourceType:'module'}).body;
+  const imports = body.filter(node => node.type === 'ImportDeclaration' && node.source.value.endsWith('.ts'))
+    .map(({source}) => [source.start, source.end, JSON.stringify(source.value.slice(0,-3) + '.runtime.js')]);
+  const apply = edits => edits.sort(([a],[b]) => b-a).reduce((source,[start,end,text]) =>
+    source.slice(0,start) + text + source.slice(end), input);
+  const original = apply([...imports]);
+  const constants = new Set(['MAX_WORK_SUMMARY_BYTES','WORK_SUMMARY_KEYS']);
+  const functions = new Set(['nativeWorkSummaryAvailable','projectNativeWorkSummary']);
+  const declarations = body.filter(node => (node.type === 'VariableDeclaration'
+    && node.declarations.length === 1 && constants.has(node.declarations[0].id.name))
+    || (node.type === 'FunctionDeclaration' && functions.has(node.id.name)));
+  const bindings = body.at(-1);
+  requireFact(declarations.length === constants.size + functions.size && bindings.type === 'ExportNamedDeclaration'
+    && bindings.specifiers.filter(item => functions.has(item.local.name)).length === functions.size,
+  'unexpected legacy Work Summary adapter shape');
+  const remaining = bindings.specifiers.filter(item => !functions.has(item.local.name))
+    .map(item => input.slice(item.start,item.end)).join(', ');
+  const selected = apply([...imports, ...declarations.map(node => [node.start,node.end,'']),
+    [bindings.start,bindings.end,`export { ${remaining} };`]]);
+  requireFact(!/\b(?:nativeWorkSummaryAvailable|projectNativeWorkSummary|MAX_WORK_SUMMARY_BYTES|WORK_SUMMARY_KEYS|workSummary)\b/.test(selected),
+    'legacy Work Summary effect survived');
+  parse(selected, {ecmaVersion:'latest',sourceType:'module'});
+  return {original,selected};
+}
+
 function stagePackagedWorkStatusOwnership(options) {
-  return stagePackagedObservationOwnership(options, { name:'Work Status', modulePath:WORK_STATUS_MODULE,
+  const file = path.join(fs.realpathSync(options.stagingRoot), WORK_STATUS_ADAPTER);
+  const status = fs.lstatSync(file,{throwIfNoEntry:false});
+  const {original,selected} = workStatusAdapterPayloads();
+  requireFact(status?.isFile() && status.nlink === 1 && !(status.mode & 0o111) && fs.realpathSync(file) === file
+    && fs.readFileSync(file,'utf8') === original, 'unexpected staged Work Summary adapter');
+  const receipt = stagePackagedObservationOwnership(options, { name:'Work Status', modulePath:WORK_STATUS_MODULE,
     retired:WORK_STATUS_RETIRED, unselected:WORK_STATUS_UNSELECTED, selected:WORK_STATUS_SELECTED, hook:'invokeInstalledWorkStatus' });
+  fs.writeFileSync(file,selected);
+  return receipt;
 }
 
 function stagePackagedWorkBeginOwnership(options) {
@@ -1754,6 +1792,9 @@ function verifyPackedReadSidecar(artifact, expected) {
       workStatus.size === bytes.length && workStatus.sha256 === sha256(bytes), 'invalid Work Status declaration receipt');
     required.set(workStatusPath, {mode:0,size:bytes.length,sha256:sha256(bytes),cap:4096,
       label:'installed Work Status ownership declaration'});
+    const adapter = Buffer.from(workStatusAdapterPayloads().selected);
+    required.set('package/' + WORK_STATUS_ADAPTER,{mode:0,size:adapter.length,sha256:sha256(adapter),cap:128 * 1024,
+      label:'installed shared helper without legacy Work Summary'});
     removedPayloads.push('package/' + WORK_STATUS_RETIRED);
   }
   const workBeginPath = 'package/' + WORK_BEGIN_MODULE;

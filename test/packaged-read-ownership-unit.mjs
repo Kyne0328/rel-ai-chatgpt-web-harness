@@ -3314,17 +3314,33 @@ try {
   const workStatusMarker = 'src/mcp/installedWorkStatusOwnership.js';
   const workStatusLegacy = 'src/tools/legacyWorkStatus.js';
   const workStatusLegacyFile = path.join(stage,workStatusLegacy);
+  const workSummaryAdapter = 'src/nativeOrdinaryRead.js';
+  const workSummaryFile = path.join(stage,workSummaryAdapter);
   const statusLegacyBytes = fs.readFileSync(workStatusLegacyFile);
+  const originalWorkSummaryBytes = fs.readFileSync(workSummaryFile);
+  const legacySummaryNames = ['nativeWorkSummaryAvailable','projectNativeWorkSummary'];
+  const unselectedExports = probe(`console.log(JSON.stringify(Object.keys(await import('./${workSummaryAdapter}'))));`);
+  assert(legacySummaryNames.every(name => JSON.parse(unselectedExports.stdout).includes(name)));
   const workStatusInputs = {stagingRoot:stage,nativeAction:receipts.nativeAction};
   await assert.rejects(invokeInstalledWorkStatus({}, {}, {}),
     {code:'NATIVE_ACTION_OWNER_UNAVAILABLE',retryable:false});
   fs.writeFileSync(workStatusLegacyFile,'tampered');
   assert.throws(() => stagePackagedWorkStatusOwnership(workStatusInputs), /does not match its owner/);
+  assert.deepEqual(fs.readFileSync(workSummaryFile),originalWorkSummaryBytes);
   fs.writeFileSync(workStatusLegacyFile,statusLegacyBytes);
+  fs.appendFileSync(workSummaryFile,'\n// stale shared helper');
+  assert.throws(() => stagePackagedWorkStatusOwnership(workStatusInputs), /unexpected staged Work Summary adapter/);
+  assert.deepEqual(fs.readFileSync(workStatusLegacyFile),statusLegacyBytes);
+  fs.writeFileSync(workSummaryFile,originalWorkSummaryBytes);
   const workStatusDeclaration = stagePackagedWorkStatusOwnership(workStatusInputs);
   assert.equal(workStatusDeclaration.selected,true);
   assert.equal(workStatusDeclaration.modulePath,workStatusMarker);
   assert(!fs.existsSync(workStatusLegacyFile));
+  const selectedWorkSummaryBytes = fs.readFileSync(workSummaryFile);
+  assert.doesNotMatch(selectedWorkSummaryBytes.toString(),/\bworkSummary\b/);
+  const selectedExports = probe(`console.log(JSON.stringify(Object.keys(await import('./${workSummaryAdapter}'))));`);
+  assert.deepEqual(JSON.parse(selectedExports.stdout),JSON.parse(unselectedExports.stdout)
+    .filter(name => !legacySummaryNames.includes(name)));
   probe(`import assert from 'node:assert/strict';
     const {relaiStatus} = await import('./src/mcp/installedWorkStatusOwnership.js');
     await assert.rejects(relaiStatus({}, {}, {}), {code:'AUTHORIZATION_DENIED'});
@@ -3332,14 +3348,19 @@ try {
     assert.equal(isInstalledRustBinding('relai_work',{action:'status'}),false,'use authorized Work observation only');
     await import('./src/tools/handlers.js');`);
   const workStatusExpected = {...receipts, installedReadOwnership:unselected, installedWorkStatusOwnership:workStatusDeclaration};
-  archivedFiles.push(workStatusMarker);
+  archivedFiles.push(workStatusMarker,workSummaryAdapter);
   const workStatusArchive = archive('workStatus-only');
   verifyPackedReadSidecar(workStatusArchive,workStatusExpected);
   assert.throws(() => verifyPackedReadSidecar(workStatusArchive,{...receipts,installedReadOwnership:unselected}),
     /unselected Work Status ownership declaration/);
+  fs.writeFileSync(workSummaryFile,originalWorkSummaryBytes);
+  assert.throws(() => verifyPackedReadSidecar(archive('workStatus-finite-summary-restored'),workStatusExpected),
+    /installed shared helper without legacy Work Summary.*mismatch/);
+  fs.writeFileSync(workSummaryFile,selectedWorkSummaryBytes);
   fs.writeFileSync(workStatusLegacyFile,statusLegacyBytes);
   archivedFiles.push(workStatusLegacy);
   assert.throws(() => verifyPackedReadSidecar(archive('workStatus-retired'),workStatusExpected));
+  archivedFiles.pop();
   archivedFiles.pop();
   archivedFiles.pop();
   fs.unlinkSync(workStatusLegacyFile);

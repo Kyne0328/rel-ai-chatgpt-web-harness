@@ -202,6 +202,8 @@ if (!noNative) {
   assert.match(fs.readFileSync(path.join(packageRoot,'src/mcp/installedWorkStatusOwnership.js'),'utf8'),
     /INSTALLED_WORK_STATUS_OWNER = 'linux-x64-npm-rust'/);
   assert.equal(fs.lstatSync(path.join(packageRoot,'src/tools/legacyWorkStatus.js'),{throwIfNoEntry:false}),undefined);
+  assert.doesNotMatch(fs.readFileSync(path.join(packageRoot,'src/nativeOrdinaryRead.js'),'utf8'),
+    /\b(?:nativeWorkSummaryAvailable|projectNativeWorkSummary|workSummary)\b/);
   assert.match(fs.readFileSync(path.join(packageRoot,'src/mcp/installedWorkBeginOwnership.js'),'utf8'),
     /INSTALLED_WORK_BEGIN_OWNER = 'linux-x64-npm-rust'/);
   assert.equal(fs.lstatSync(path.join(packageRoot,'src/tools/legacyWorkBegin.js'),{throwIfNoEntry:false}),undefined);
