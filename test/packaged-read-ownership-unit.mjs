@@ -32,9 +32,10 @@ const directory = 'bin/relai-native/linux-x64';
 const receipts = {};
 const legacyReadSource = 'src/bridge/legacyRead.ts';
 const legacyEffects = ['src/bridge/legacyRead.runtime.js', 'src/artifactResources.js'];
-const removedBridges = ['src/bridge/readCursor.js', 'src/bridge/readSelection.js'];
+const readBudgetSource = 'src/budgetResolver.ts';
+const removedModules = ['src/bridge/readCursor.js', 'src/bridge/readSelection.js', 'src/budgetResolver.runtime.js'];
 const removedProjection = 'bin/relai-native/read-selection/project.wasm';
-const archivedFiles = [modulePath, ...legacyEffects, ...removedBridges];
+const archivedFiles = [modulePath, ...legacyEffects, ...removedModules];
 
 // Start must reach the normal installed Rust receiver and its real receipt
 // validator. No browser or child is launched in this source contract.
@@ -3193,7 +3194,8 @@ try {
   fs.symlinkSync(fs.realpathSync(path.join(root, 'node_modules')), path.join(stage, 'node_modules'), 'dir');
   compilePackagedRuntimeTypeScript(stage);
   const originalEffects = new Map(legacyEffects.map(name => [name, fs.readFileSync(path.join(stage, name))]));
-  const originalBridges = new Map(removedBridges.map(name => [name, fs.readFileSync(path.join(stage, name))]));
+  const originalModules = new Map(removedModules.map(name => [name, fs.readFileSync(path.join(stage, name))]));
+  assert.match(originalEffects.get(legacyEffects[0]).toString(), /budgetResolver\.runtime\.js/);
   assert.equal(fs.existsSync(path.join(stage, legacyReadSource)), false);
   assert.equal(fs.readFileSync(moduleFile, 'utf8'), original, 'compilation must not infer ownership');
   assert.throws(() => stagePackagedReadSidecar({ root, stagingRoot: stage, installedReadOwner: 'rust' }),
@@ -3219,8 +3221,8 @@ try {
   }
   const unselected = stagePackagedReadOwnership({ stagingRoot: stage, nativeAction: receipts.nativeAction });
   assert.equal(unselected.selected, false, 'mere canonical binary presence cannot select Rust');
-  for (const [name, bytes] of [...originalEffects, ...originalBridges]) assert.deepEqual(fs.readFileSync(path.join(stage, name)), bytes,
-    'unselected staging must preserve the original legacy effects and bridges');
+  for (const [name, bytes] of [...originalEffects, ...originalModules]) assert.deepEqual(fs.readFileSync(path.join(stage, name)), bytes,
+    'unselected staging must preserve the original legacy effects and modules');
   verifyPackedReadSidecar(archive('unselected'), { ...receipts, installedReadOwnership: unselected });
   probe(`import assert from 'node:assert/strict';
     const {isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
@@ -3640,8 +3642,8 @@ try {
 
   const ownership = stagePackagedReadOwnership({ stagingRoot: stage, installedReadOwner: 'rust', nativeAction: receipts.nativeAction });
   assert.equal(ownership.selected, true);
-  for (const name of removedBridges) {
-    assert.equal(fs.existsSync(path.join(stage, name)), false, 'selected staging physically removes unused Read bridges');
+  for (const name of removedModules) {
+    assert.equal(fs.existsSync(path.join(stage, name)), false, 'selected staging physically removes unused Read modules');
     archivedFiles.splice(archivedFiles.indexOf(name), 1);
   }
   assert.equal(ownership.sha256, sha(fs.readFileSync(moduleFile)));
@@ -3696,13 +3698,13 @@ try {
     await assert.rejects(artifacts.createArtifactResourceLink(), refused);
     await assert.rejects(artifacts.readArtifactResource(), refused);`);
   verifyPackedReadSidecar(archive('selected'), selected);
-  for (const [name, bytes] of [...originalBridges, [removedProjection, Buffer.from('inert obsolete projection')]]) {
+  for (const [name, bytes] of [...originalModules, [removedProjection, Buffer.from('inert obsolete projection')]]) {
     const file = path.join(stage, name);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, bytes);
     archivedFiles.push(name);
     assert.throws(() => verifyPackedReadSidecar(archive('restored-' + path.basename(name)), selected),
-      /retained a legacy Read bridge or read-selection payload/);
+      /retained a legacy Read module or read-selection payload/);
     archivedFiles.pop();
     fs.unlinkSync(file);
   }
@@ -3738,12 +3740,14 @@ try {
     assert.throws(() => verifyPackedReadSidecar(archive('changed-tripwire-' + index), selected), /tripwire.*mismatch/);
     fs.writeFileSync(file, selectedEffects.get(name));
   }
-  fs.copyFileSync(path.join(root, legacyReadSource), path.join(stage, legacyReadSource));
-  archivedFiles.push(legacyReadSource);
-  assert.throws(() => verifyPackedReadSidecar(archive('raw-legacy-read'), selected),
-    /retained a legacy Read TypeScript body/);
-  archivedFiles.pop();
-  fs.unlinkSync(path.join(stage, legacyReadSource));
+  for (const source of [legacyReadSource, readBudgetSource]) {
+    fs.copyFileSync(path.join(root, source), path.join(stage, source));
+    archivedFiles.push(source);
+    assert.throws(() => verifyPackedReadSidecar(archive('raw-' + path.basename(source)), selected),
+      /retained a legacy Read TypeScript body/);
+    archivedFiles.pop();
+    fs.unlinkSync(path.join(stage, source));
+  }
 
   const snapshotMarker = 'src/mcp/installedSnapshotOwnership.js';
   const snapshotBridge = 'src/bridge/snapshot.js';

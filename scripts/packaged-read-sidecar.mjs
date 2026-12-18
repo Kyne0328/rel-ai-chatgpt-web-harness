@@ -64,10 +64,11 @@ export {
 };
 ` }
 ]);
-// Only the removed legacy Read owner imported these bridge modules. The
-// selected npm build also omits their now-unreachable selection projection.
-const SELECTED_READ_REMOVED_BRIDGES = Object.freeze([
-  'src/bridge/readCursor.js', 'src/bridge/readSelection.js'
+// Only the removed legacy Read owner imported these modules. The selected
+// npm build also omits their now-unreachable selection projection.
+const READ_BUDGET_SOURCE = 'src/budgetResolver.ts';
+const SELECTED_READ_REMOVED_MODULES = Object.freeze([
+  'src/bridge/readCursor.js', 'src/bridge/readSelection.js', 'src/budgetResolver.runtime.js'
 ]);
 const SELECTED_READ_REMOVED_PROJECTION = 'bin/relai-native/read-selection';
 const SNAPSHOT_OWNER = 'src/mcp/installedSnapshotOwnership.js';
@@ -290,15 +291,17 @@ function stagePackagedReadOwnership({ stagingRoot, installedReadOwner, nativeAct
         'selected Read requires TypeScript compilation before legacy effect removal');
       return [target, effect.contents];
     });
-    const removedBridges = SELECTED_READ_REMOVED_BRIDGES.map(relative => {
+    requireFact(absent(path.join(root, READ_BUDGET_SOURCE)),
+      'selected Read requires TypeScript compilation before legacy budget removal');
+    const removedModules = SELECTED_READ_REMOVED_MODULES.map(relative => {
       const target = path.join(root, relative);
       const info = fs.lstatSync(target, { throwIfNoEntry: false });
       requireFact(info?.isFile() && fs.realpathSync(target) === target,
-        'selected Read requires regular legacy bridge modules before removal');
+        'selected Read requires regular legacy modules before removal');
       return target;
     });
     for (const [target, contents] of effects) fs.writeFileSync(target, contents);
-    for (const target of removedBridges) fs.unlinkSync(target);
+    for (const target of removedModules) fs.unlinkSync(target);
     fs.writeFileSync(file, SELECTED_READ_OWNER);
   }
   const bytes = Buffer.from(selected ? SELECTED_READ_OWNER : UNSELECTED_READ_OWNER);
@@ -1661,7 +1664,7 @@ function verifyPackedReadSidecar(artifact, expected) {
   }
   const removedSources = new Set();
   const removedPayloads = declaration?.selected
-    ? [...SELECTED_READ_REMOVED_BRIDGES, SELECTED_READ_REMOVED_PROJECTION].map(name => 'package/' + name) : [];
+    ? [...SELECTED_READ_REMOVED_MODULES, SELECTED_READ_REMOVED_PROJECTION].map(name => 'package/' + name) : [];
   const goalStatusPath = 'package/' + GOAL_STATUS_MODULE;
   const goalStatus = expected?.installedGoalStatusOwnership;
   if (goalStatus) {
@@ -1845,6 +1848,7 @@ function verifyPackedReadSidecar(artifact, expected) {
   }
   const removedPayload = name => removedPayloads.some(prefix => name === prefix || name.startsWith(prefix + '/'));
   if (declaration?.selected) {
+    removedSources.add('package/' + READ_BUDGET_SOURCE);
     for (const effect of SELECTED_READ_EFFECTS) {
       const bytes = Buffer.from(effect.contents);
       required.set('package/' + effect.modulePath, { mode: 0, sha256: sha256(bytes), size: bytes.length,
@@ -1917,7 +1921,7 @@ function verifyPackedReadSidecar(artifact, expected) {
       requireFact(!removedPayload(name), searchDeclaration && (name.startsWith('package/bin/relai-native/search-ranking')
         || SELECTED_SEARCH_REMOVED_BRIDGES.some(file => name.startsWith('package/' + file)))
         ? 'selected npm archive retained a legacy text Search bridge or ranking payload'
-        : 'selected npm archive retained a legacy Read bridge or read-selection payload');
+        : 'selected npm archive retained a legacy Read module or read-selection payload');
       if (name === directory || name === `${directory}/`) {
         requireFact(expected !== null && entry.type === 'Directory', 'unexpected native Read directory in the npm artifact');
         return;

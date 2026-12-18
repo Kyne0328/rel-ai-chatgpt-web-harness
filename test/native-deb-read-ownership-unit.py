@@ -38,7 +38,7 @@ UNSELECTED = b"export const INSTALLED_READ_OWNER = 'unselected';\n"
 SELECTED = b"export const INSTALLED_READ_OWNER = 'linux-x64-deb-rust';\n"
 EFFECT_PATHS = ("src/bridge/legacyRead.ts", "src/artifactResources.js")
 PROJECTION = "bin/relai-native/read-selection/project.wasm"
-REMOVED = ("src/bridge/readCursor.js", "src/bridge/readSelection.js", PROJECTION)
+REMOVED = ("src/bridge/readCursor.js", "src/bridge/readSelection.js", "src/budgetResolver.ts", PROJECTION)
 EXEC_PATHS = ("src/bridge/execOwner.js", "src/isolatedExecution.js", "src/tools/workHistoryProjection.js")
 
 
@@ -1394,7 +1394,7 @@ timeout() {
             verify(self.stage)
         self.apply()
         verify(self.stage)
-        for name in (*REMOVED, "src/bridge/legacyRead.runtime.js"):
+        for name in (*REMOVED, "src/bridge/legacyRead.runtime.js", "src/budgetResolver.runtime.js"):
             file = self.stage / name
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(b"retired payload")
@@ -1600,11 +1600,14 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                          "ef4bb96ea53b52df08e086e90745c724ef2beace94a865a13aadb6abbab2519f")
 
     def test_selected_deb_refuses_a_second_compiled_legacy_body(self):
-        (self.stage / "src/bridge/legacyRead.runtime.js").write_bytes(b"unwanted compiled body")
         before = self.module.read_bytes(), self.runtime.read_bytes()
-        with self.assertRaisesRegex(SystemExit, "second compiled legacy Read body"):
-            self.apply()
-        self.assertEqual((self.module.read_bytes(), self.runtime.read_bytes()), before)
+        for name in ("src/bridge/legacyRead.runtime.js", "src/budgetResolver.runtime.js"):
+            file = self.stage / name
+            file.write_bytes(b"unwanted compiled body")
+            with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "second compiled legacy Read body"):
+                self.apply()
+            self.assertEqual((self.module.read_bytes(), self.runtime.read_bytes()), before)
+            file.unlink()
 
     def test_effect_receipts_preflight_before_any_owner_change(self):
         for change in ("missing", "duplicate", "changed-body", "symlink"):

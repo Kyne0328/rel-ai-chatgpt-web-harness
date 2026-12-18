@@ -181,7 +181,8 @@ def selected_exec_effects():
     return replacements
 
 
-READ_BRIDGES = ("src/bridge/readCursor.js", "src/bridge/readSelection.js")
+READ_REMOVED_MODULES = ("src/bridge/readCursor.js", "src/bridge/readSelection.js", "src/budgetResolver.ts")
+READ_FORBIDDEN_COMPILED = ("src/bridge/legacyRead.runtime.js", "src/budgetResolver.runtime.js")
 READ_PROJECTION = "bin/relai-native/read-selection/project.wasm"
 READ_MODULE = "src/mcp/installedReadOwnership.js"
 DEB_READ = b"export const INSTALLED_READ_OWNER = 'linux-x64-deb-rust';\n"
@@ -224,7 +225,7 @@ def verify_released_search_payload(resources):
 
 def verify_released_read_payload(resources):
     """Reopen the extracted archive, not the sources used to stage it."""
-    retired = (*READ_BRIDGES, "src/bridge/legacyRead.runtime.js", Path(READ_PROJECTION).parent.as_posix())
+    retired = (*READ_REMOVED_MODULES, *READ_FORBIDDEN_COMPILED, Path(READ_PROJECTION).parent.as_posix())
     require(not any(os.path.lexists(resources / item) for item in retired),
             "The release archive still includes a retired Node Read payload.")
     for name, expected in {READ_MODULE: DEB_READ, **selected_read_effects(), **selected_exec_effects()}.items():
@@ -263,12 +264,11 @@ def declare_installed_read_owner(directory, resource_root, owner, binary=None, r
             and runtime.get("packageIdentity") == APP_ID and runtime.get("platform") == "linux"
             and runtime.get("arch") == "x64" and isinstance(runtime.get("files"), list),
             "The staged service resource receipt is not for the release DEB target.")
-    require(not os.path.lexists(root / "src/bridge/legacyRead.runtime.js"),
+    require(not any(os.path.lexists(root / item) for item in READ_FORBIDDEN_COMPILED),
             "Selected DEB cannot retain a second compiled legacy Read body.")
-    # The retired Node owner was the only consumer of these two modules
-    # and their WASM projection. Omit all three in the selected DEB only;
-    # other release roles still stage the ordinary, unmodified sources.
-    removals = (*READ_BRIDGES, READ_PROJECTION)
+    # Only the retired Node owner used these modules and their WASM projection.
+    # Other release roles still stage the ordinary, unmodified sources.
+    removals = (*READ_REMOVED_MODULES, READ_PROJECTION)
     replacements = {READ_MODULE: DEB_READ, **selected_read_effects(), **selected_exec_effects(), **dict.fromkeys(removals)}
     changes = []
     for relative, data in replacements.items():
