@@ -154,6 +154,38 @@ for (const text of [
 assert.equal(wrappedCmdStartupIsAtPrompt({ ...flatRecord, ptyLastInputSeq:1 }, startupRange(flatStartup)), false);
 assert.equal(wrappedCmdStartupIsAtPrompt(hostedRecord, startupRange(flatStartup)), false);
 
+// Stock Windows job 155491853935 placed the elevated title between the
+// version and copyright lines. Use a synthetic path with the same width.
+const beforeCopyrightCwd = 'C:\\Fixtures\\pty-' + 'a'.repeat(48) + '\\repo';
+const beforeCopyrightRecord = { ...titleRecord, ptyLaunchCwd: beforeCopyrightCwd };
+const beforeCopyrightPrompt = beforeCopyrightCwd + '>';
+const beforeCopyrightStartup = '\x1b[0mMicrosoft Windows [Version 10.0.26100.34034]\x1b[0K\x1b[?25l\r\n'
+  + '\x1b[0K\x1b[?25h\x1b]0;Administrator:  \x07(c) Microsoft Corporation. All rights reserved.'
+  + '\x1b[0K\x1b[?25l\r\n\x1b[0K\r\n' + beforeCopyrightPrompt + '\x1b[0K\x1b[?25h';
+assert.equal(Buffer.byteLength(beforeCopyrightStartup), 236);
+assert.equal(wrappedCmdStartupIsAtPrompt(beforeCopyrightRecord, startupRange(beforeCopyrightStartup)), true,
+  'the exact owned CMD prompt still proves idle startup when the title precedes copyright');
+for (const text of [
+  '\x1b[?25l' + beforeCopyrightStartup,
+  beforeCopyrightStartup.replace('\x1b[0K\x1b[?25h\x1b]', '\x1b[0K\r\x1b[1A\x1b[?25h\x1b]'),
+  beforeCopyrightStartup.replace('\x1b[0K\x1b[?25l\r\n\x1b[0K\r\n', '\x1b[0K\x1b[?25l\r\n\r\n\x1b[0K\r\n'),
+  beforeCopyrightStartup.replace('Administrator:  ', 'Administrator: echo injected'),
+  beforeCopyrightStartup.replace('Administrator:  ', 'Administrator:\x1b[0m  '),
+  beforeCopyrightStartup.replace('(c) Microsoft Corporation.', 'arbitrary output'),
+  beforeCopyrightStartup.replace(beforeCopyrightPrompt, 'echo injected\r\n' + beforeCopyrightPrompt),
+  beforeCopyrightStartup + '\x1b[0m'
+]) {
+  assert.equal(wrappedCmdStartupIsAtPrompt(beforeCopyrightRecord, startupRange(text)), false,
+    'do not combine the observed title locations or accept added commands, titles or controls');
+}
+for (const change of [
+  { ptyWrappedStartupEligible: false }, { ptyLastInputSeq: 1 },
+  { columns: 79 }, { columns: 70, ptyLaunchColumns: 70 }, { ptyLaunchCwd: titleFixtureCwd }
+]) {
+  assert.equal(wrappedCmdStartupIsAtPrompt({ ...beforeCopyrightRecord, ...change }, startupRange(beforeCopyrightStartup)), false,
+    'the before-copyright title still requires original ownership, no input, and the exact single-row prompt');
+}
+
 async function startTarget(purpose) {
   const originalBind = WindowsProcessJob.prototype.bind;
   selectedJob = undefined;
@@ -348,5 +380,9 @@ async function waitFor(predicate, timeoutMs = 5000) {
     if (predicate(snapshot)) return snapshot;
     await new Promise(resolve => setTimeout(resolve, 25));
   }
-  assert.fail(`Timed out waiting for PTY process output: ${JSON.stringify(snapshot)}`);
+  // The PTY stream can contain commands, window titles and local paths.
+  assert.fail(`Timed out waiting for PTY process output: ${JSON.stringify(snapshot && {
+    status: snapshot.status, pty: snapshot.pty, columns: snapshot.columns, rows: snapshot.rows,
+    stdoutBytes: snapshot.stdoutBytes, stderrBytes: snapshot.stderrBytes
+  })}`);
 }
