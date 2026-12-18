@@ -550,7 +550,7 @@ mod tests {
 
     use windows::{
         Win32::{
-            Foundation::WPARAM,
+            Foundation::{E_FAIL, WPARAM},
             Graphics::{
                 Dwm::DwmFlush,
                 Gdi::{
@@ -606,7 +606,7 @@ mod tests {
         unsafe {
             let bitmap = FixtureBitmap(CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?);
             let dc = CreateCompatibleDC(None);
-            if dc.0.is_null() { return Err(Error::from_win32()); }
+            if dc.0.is_null() { return Err(Error::new(E_FAIL, "fixture memory DC creation failed")); }
             let font = CreateFontW(-34, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0, DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, w!("Arial"));
             let old_bitmap = SelectObject(dc, HGDIOBJ(bitmap.0.0));
@@ -616,7 +616,7 @@ mod tests {
                 && PatBlt(dc, 0, 0, width, height, WHITENESS).as_bool()
                 && TextOutW(dc, 10, 12, &text).as_bool()
                 && GdiFlush().as_bool();
-            let draw_error = (!drawn).then(Error::from_win32);
+            let draw_error = (!drawn).then(|| Error::new(E_FAIL, "fixture raster marker paint failed"));
             if selected(old_font) { let _ = SelectObject(dc, old_font); }
             if selected(old_bitmap) { let _ = SelectObject(dc, old_bitmap); }
             let _ = DeleteDC(dc);
@@ -636,7 +636,7 @@ mod tests {
             let kind = Some(WPARAM(IMAGE_BITMAP.0 as usize));
             let _ = SendMessageW(control.0, STM_SETIMAGE, kind, Some(LPARAM(bitmap.0.0 as isize)));
             if SendMessageW(control.0, STM_GETIMAGE, kind, None).0 != bitmap.0.0 as isize {
-                return Err(Error::from_win32());
+                return Err(Error::new(E_FAIL, "fixture bitmap attachment did not round trip"));
             }
             Ok(control)
         }
@@ -704,7 +704,7 @@ mod tests {
                 let _ = UpdateWindow(other.0);
                 let _ = UpdateWindow(app_marker.0);
                 let _ = UpdateWindow(other_marker.0);
-                if !GdiFlush().as_bool() { return Err(Error::from_win32()); }
+                if !GdiFlush().as_bool() { return Err(Error::new(E_FAIL, "fixture GDI flush failed")); }
                 DwmFlush()?;
                 // Require actual occlusion at the second marker, not merely
                 // overlapping window rectangles with no z-order witness.
@@ -715,7 +715,7 @@ mod tests {
                     || !(target_bounds.left..target_bounds.right).contains(&point.x)
                     || !(target_bounds.top..target_bounds.bottom).contains(&point.y)
                     || GetAncestor(WindowFromPoint(point), GA_ROOT) != other.0
-                { return Err(Error::from_win32()); }
+                { return Err(Error::new(E_FAIL, "fixture marker did not occlude the owned target")); }
                 if show.send((app.0.0 as isize, other.0.0 as isize)).is_ok() {
                     let end = Instant::now() + Duration::from_secs(45);
                     while Instant::now() < end && matches!(closing.try_recv(), Err(mpsc::TryRecvError::Empty)) {
