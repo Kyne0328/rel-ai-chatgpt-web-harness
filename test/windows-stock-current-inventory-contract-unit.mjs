@@ -100,20 +100,29 @@ for (const step of [upgrade.slice(packageAt, freshAt), freshStep, upgrade.slice(
   assert.match(step, /\$work = Join-Path \$env:RUNNER_TEMP 'relai-windows-upgrade-proof'/);
 }
 assert.doesNotMatch(upgrade, /workflow_call|inputs:|gh release|git push|git tag|latest\.yml|blockmap/);
+const sealAt = upgrade.indexOf('      - name: Seal all three verified native predecessor inputs together');
 const retainAt = upgrade.indexOf('      - name: Retain the verified disposable native predecessor fixture');
-assert.ok(retainAt > migrationAt, 'retain only after both lifecycle checks succeed');
+assert.ok(migrationAt < sealAt && sealAt < retainAt, 'seal only after both lifecycle checks succeed');
+const sealStep = upgrade.slice(sealAt, retainAt);
+assert.match(sealStep, /if: success\(\) && matrix\.stock_tag == '1\.3\.0'/);
+assert.match(sealStep, /python -B scripts\/seal-windows-native-predecessor\.py \$work\s+if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/);
 assert.doesNotMatch(upgrade.slice(0, retainAt), /upload-artifact/);
 assert.equal([...upgrade.matchAll(/uses: actions\/upload-artifact@/g)].length, 1);
 const retain = upgrade.slice(retainAt);
 assert.match(retain, /if: success\(\) && matrix\.stock_tag == '1\.3\.0'/);
-assert.match(retain, /name: relai-windows-native-predecessor-fixture-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/);
 assert.match(retain, /if-no-files-found: error/);
-const artifactPaths = retain.match(/path: \|\n((?: {12}[^\n]+\n)+)/)?.[1].trim().split(/\n/).map(row => row.trim());
-assert.deepEqual(artifactPaths, [
-  '${{ runner.temp }}/relai-windows-upgrade-proof/Rel.AI-MCP-Native-Cutover-Setup-x64.exe',
-  '${{ runner.temp }}/relai-windows-upgrade-proof/native-migration-inventory.json',
-  '${{ runner.temp }}/relai-windows-upgrade-proof/installed-fresh-proof.json'
-], 'retain only the binary and two sanitized receipts, never the work directory');
+assert.match(retain, /archive: false/);
+assert.deepEqual([...retain.matchAll(/^\s+path: (.*)$/gm)].map(match => match[1]), [
+  '${{ runner.temp }}/relai-windows-upgrade-proof/relai-windows-native-predecessor-fixture-${{ github.run_id }}-${{ github.run_attempt }}.zip'
+], 'upload one verified ZIP, never three partial paths or the work directory');
+const sealer = await read('../scripts/seal-windows-native-predecessor.py');
+assert.match(sealer, /installer = f"Rel\.AI-MCP-Setup-\{proof\['version'\]\}\.exe"/);
+assert.match(sealer, /ZipFile\(partial, "x", compression=ZIP_STORED\)/);
+assert.match(sealer, /ZipFile\(partial, "r"\)[\s\S]*?checked\.namelist\(\) != list\(members\)[\s\S]*?digest\(contents\) != expected_sha/);
+assert.match(sealer, /partial\.rename\(target\)/);
+assert.match(verifier, /\$recorded = \[IO\.File\]::ReadAllLines\(\$archiveReceipt\.FullName\)/);
+assert.doesNotMatch(verifier, /\$recorded\s*=.*Get-Content/);
+assert.match(verifier, /\$installer = Join-Path \$Work "Rel\.AI-MCP-Setup-\$version\.exe"/);
 assert.match(verifier, /Invoke-InstallerProcess \$stockAsset 0 '\/S \/currentuser'/);
 assert.match(verifier, /\$nativeInstallArguments = if \(\$updaterReopen\) \{ '--updated \/S --force-run' \} elseif \(\$upgrade\) \{ '--updated \/S' \} else \{ '\/S' \}/);
 assert.match(verifier, /Invoke-InstallerProcess \$installer 10 '--updated \/S --force-run'\s+Assert-GuardedInstallerEntriesAbsent \$guardedEntries 'install-preflight'/);

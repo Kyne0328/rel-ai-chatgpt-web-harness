@@ -917,9 +917,11 @@ if ($archiveReceipt.PSIsContainer -or ($archiveReceipt.Attributes -band [IO.File
     $archiveReceipt.Length -gt 4096) {
     throw 'The verified archive digest receipt must be a small regular file.'
 }
-$recorded = @(Get-Content -LiteralPath $archiveReceipt.FullName)
-if ($recorded.Count -ne 3 -or $recorded[0] -ne (Get-Sha $Binary) -or
-    $recorded[1] -ne (Get-Sha $McpBinary) -or $recorded[2] -ne (Get-Sha $installer)) {
+# Get-Content adds provider metadata that ConvertTo-Json would serialize.
+$recorded = [IO.File]::ReadAllLines($archiveReceipt.FullName)
+if ($recorded.Count -ne 3 -or ($recorded -cnotmatch '^[0-9a-f]{64}$') -or
+    $recorded[0] -cne (Get-Sha $Binary) -or $recorded[1] -cne (Get-Sha $McpBinary) -or
+    $recorded[2] -cne (Get-Sha $installer)) {
     throw 'Installer or input executable changed after package verification.'
 }
 if ($currentLifecycle) {
@@ -1857,8 +1859,8 @@ if ($upgrade) {
     # Keep the installed result in place for host teardown and diagnostics.
     if ($null -ne $verificationFailure) { throw $verificationFailure }
     if ($StockReleaseTag -ceq '1.3.0') {
-        # Uploads with multiple literal paths can otherwise succeed when just
-        # one is missing. Check all three here, after lifecycle cleanup.
+        # Recheck all three verified inputs after lifecycle cleanup, before
+        # the workflow seals them into the single-file fixture.
         $retainedInstaller = Get-Item -LiteralPath $installer -Force -ErrorAction Stop
         if ($retainedInstaller.PSIsContainer -or ($retainedInstaller.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             $retainedInstaller.Length -le 0 -or (Get-Sha $retainedInstaller.FullName) -cne $freshProof.installerSha256) {
