@@ -44,6 +44,14 @@ RequestExecutionLevel user
     !error "A current stock receipt requires the migration helper."
   !endif
 !endif
+!ifdef RELAI_NATIVE_PREDECESSOR_FIXTURE
+  !ifndef RELAI_MIGRATION_HELPER
+    !error "The pinned predecessor fixture requires the migration helper."
+  !endif
+  !if "${APP_VERSION}" != "1.4.0"
+    !error "The pinned predecessor fixture only tests a 1.4.0 successor."
+  !endif
+!endif
 Name "${APP_NAME}"
 OutFile "${CANDIDATE_EXE}"
 Icon "${PAYLOAD_DIR}\favicon.ico"
@@ -160,6 +168,15 @@ Function .onInit
           Goto done
         ${EndIf}
       !endif
+      !ifdef RELAI_NATIVE_PREDECESSOR_FIXTURE
+        ${If} $0 == "1.3.65535"
+          ${If} $MigrationHandoff == ""
+            Goto already_present
+          ${EndIf}
+          StrCpy $MigrationMode "3"
+          Goto done
+        ${EndIf}
+      !endif
       ; An updater launch must not fall through to a new install.
       ${If} $MigrationHandoff != ""
         Goto already_present
@@ -210,10 +227,23 @@ Section "Native dashboard"
         File "/oname=relai-stock-current-inventory.json" "${RELAI_MIGRATION_CURRENT_INVENTORY}"
         StrCpy $MigrationStockReceipt "$PLUGINSDIR\relai-stock-current-inventory.json"
       !endif
+      !ifdef RELAI_NATIVE_PREDECESSOR_FIXTURE
+      ${ElseIf} $MigrationMode == "3"
+        File "/oname=relai-native-predecessor-fixture.json" "${RELAI_NATIVE_PREDECESSOR_FIXTURE}"
+        StrCpy $MigrationStockReceipt "$PLUGINSDIR\relai-native-predecessor-fixture.json"
+      !endif
       ${EndIf}
       File "/oname=relai-native-inventory.json" "${RELAI_NATIVE_INVENTORY}"
       ClearErrors
-      ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" reserve-stage "$MigrationStockReceipt" "${APP_VERSION}"$MigrationHandoff' $0
+      !ifdef RELAI_NATIVE_PREDECESSOR_FIXTURE
+      ${If} $MigrationMode == "3"
+        ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" reserve-native-fixture-stage "$MigrationStockReceipt" "${APP_VERSION}"$MigrationHandoff' $0
+      ${Else}
+      !endif
+        ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" reserve-stage "$MigrationStockReceipt" "${APP_VERSION}"$MigrationHandoff' $0
+      !ifdef RELAI_NATIVE_PREDECESSOR_FIXTURE
+      ${EndIf}
+      !endif
       ${If} ${Errors}
       ${OrIf} $0 != 0
         SetErrorLevel 11
@@ -248,12 +278,25 @@ Section "Native dashboard"
         Abort "The verified native stage could not be released for activation."
       ${EndIf}
       ClearErrors
-      ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" publish-installed "$MigrationStockReceipt" "$PLUGINSDIR\relai-native-inventory.json" "${RELAI_NATIVE_INVENTORY_SHA256}" "${APP_VERSION}"$MigrationHandoff' $0
+      !ifdef RELAI_NATIVE_PREDECESSOR_FIXTURE
+      ${If} $MigrationMode == "3"
+        ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" publish-native-fixture "$MigrationStockReceipt" "$PLUGINSDIR\relai-native-inventory.json" "${RELAI_NATIVE_INVENTORY_SHA256}" "${APP_VERSION}"$MigrationHandoff' $0
+      ${Else}
+      !endif
+        ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" publish-installed "$MigrationStockReceipt" "$PLUGINSDIR\relai-native-inventory.json" "${RELAI_NATIVE_INVENTORY_SHA256}" "${APP_VERSION}"$MigrationHandoff' $0
+      !ifdef RELAI_NATIVE_PREDECESSOR_FIXTURE
+      ${EndIf}
+      !endif
       ${If} ${Errors}
         SetErrorLevel 12
         Abort "The native activation helper could not run."
       ${ElseIf} $0 == 4
         SetErrorLevel 13
+        !ifdef RELAI_NATIVE_PREDECESSOR_FIXTURE
+        ${If} $MigrationMode == "3"
+          Abort "The native successor was installed, but prior files may remain at Rel.AI MCP.native-backup."
+        ${EndIf}
+        !endif
         Abort "The native app was installed, but old Electron files may remain at Rel.AI MCP.electron-backup."
       ${ElseIf} $0 == 5
         SetErrorLevel 14
@@ -263,7 +306,15 @@ Section "Native dashboard"
         Abort "Windows native activation did not complete. The original files were not deleted."
       ${EndIf}
       StrCpy $INSTDIR "${APP_HOME}"
-      DetailPrint "Native installation activated and verified stock Electron files removed."
+      !ifdef RELAI_NATIVE_PREDECESSOR_FIXTURE
+      ${If} $MigrationMode == "3"
+        DetailPrint "Native successor activated and verified prior native files removed."
+      ${Else}
+      !endif
+        DetailPrint "Native installation activated and verified stock Electron files removed."
+      !ifdef RELAI_NATIVE_PREDECESSOR_FIXTURE
+      ${EndIf}
+      !endif
       Goto migration_done
     ${EndIf}
   !else

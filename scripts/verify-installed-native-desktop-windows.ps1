@@ -8,6 +8,7 @@ param(
     [string] $MigrationHelper,
     [string] $MigrationInventory,
     [string] $CurrentStockInventory,
+    [string] $NativePredecessorDirectory,
     [ValidateSet('1.2.0', '1.3.0')][string] $StockReleaseTag = '1.2.0'
 )
 Set-StrictMode -Version Latest
@@ -15,8 +16,13 @@ $ErrorActionPreference = 'Stop'
 $upgrade = $Mode -eq 'InstalledUpgrade'
 $releaseFresh = $ReleaseInput -and $Mode -eq 'InstalledSmoke'
 $currentLifecycle = $releaseFresh -or ($StockReleaseTag -ceq '1.3.0')
-$updaterReopen = $upgrade -and $StockReleaseTag -ceq '1.3.0'
+$nativePredecessor = [bool]$NativePredecessorDirectory
+$updaterReopen = $upgrade -and ($StockReleaseTag -ceq '1.3.0' -or $nativePredecessor)
 $migration = [bool]($MigrationHelper -and $MigrationInventory)
+if ($nativePredecessor -and (-not $ReleaseInput -or $Mode -notin @('Package', 'InstalledUpgrade') -or
+    ($Mode -eq 'Package' -and -not $migration) -or $CurrentStockInventory -or $StockReleaseTag -cne '1.2.0')) {
+    throw 'The exact native predecessor is only for its same-run release-input fixture.'
+}
 if (($upgrade -and -not $ReleaseInput) -or
     (($MigrationHelper -or $MigrationInventory) -and (-not $migration -or -not $ReleaseInput -or $Mode -ne 'Package'))) {
     throw 'Only the stock-identity Windows package may carry a migration helper and inventory.'
@@ -498,7 +504,7 @@ function Assert-InstalledNativeService([int] $ParentId, [string] $NodePath, [str
     if ($health.Status -ne 200 -or $healthJson.auth -ne 'bearer') {
         throw 'The app-owned installed service did not report bearer-authenticated health.'
     }
-    if ($currentLifecycle -and $healthJson.version -cne $version) {
+    if (($currentLifecycle -or $nativePredecessor) -and $healthJson.version -cne $version) {
         throw 'The installed app-owned HTTP runtime did not report the exact newer source version.'
     }
     $discovery = @{
@@ -659,6 +665,47 @@ if ($ReleaseInput) {
     $installer = Join-Path $Work "Rel.AI-MCP-Setup-$version.exe"
 }
 
+if ($nativePredecessor) {
+    $fixtureRepo = 'Kyne0328/rel-ai-chatgpt-web-harness'
+    if ($version -cne '1.4.0' -or $env:GITHUB_ACTIONS -cne 'true' -or
+        $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+        $env:GITHUB_REPOSITORY -cne $fixtureRepo -or $env:GITHUB_EVENT_NAME -cne 'push' -or
+        $env:GITHUB_REF -cne 'refs/heads/rust-port' -or
+        $env:GITHUB_WORKFLOW_REF -cne "$fixtureRepo/.github/workflows/rust-native-desktop-windows-upgrade.yml@refs/heads/rust-port" -or
+        [IO.Path]::GetFullPath($NativePredecessorDirectory) -cne (Join-Path $env:RUNNER_TEMP 'relai-native-predecessor-input')) {
+        throw 'Only the exact disposable native 1.4.0 hosted job may use this predecessor.'
+    }
+    Assert-ExecutableProductVersion $Binary $version
+    $priorRoot = Get-Item -LiteralPath $NativePredecessorDirectory -Force -ErrorAction Stop
+    if (-not $priorRoot.PSIsContainer -or ($priorRoot.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Native predecessor inputs must be in the verified work directory.'
+    }
+    $priorInputs = @(Get-ChildItem -LiteralPath $priorRoot.FullName -Force)
+    if (Compare-Object -CaseSensitive ($priorInputs.Name | Sort-Object) @(
+        'installed-fresh-proof.json', 'native-migration-inventory.json', 'Rel.AI-MCP-Setup-1.3.65535.exe')) {
+        throw 'The installed native predecessor input set is incomplete.'
+    }
+    if (@($priorInputs | Where-Object { $_.PSIsContainer -or
+        ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }).Count -ne 0) {
+        throw 'The predecessor input files must be ordinary.'
+    }
+    $priorProofPath = Join-Path $priorRoot.FullName 'installed-fresh-proof.json'
+    $priorInventory = Join-Path $priorRoot.FullName 'native-migration-inventory.json'
+    $priorInstaller = Join-Path $priorRoot.FullName 'Rel.AI-MCP-Setup-1.3.65535.exe'
+    if ((Get-Item -LiteralPath $priorProofPath).Length -gt 4096) { throw 'Predecessor proof too large.' }
+    $priorProof = [IO.File]::ReadAllText($priorProofPath) | ConvertFrom-Json
+    if ($priorProof.schema -cne 'relai-windows-fresh-proof-v2' -or $priorProof.sourceSha -cne $env:GITHUB_SHA -or
+        $priorProof.runId -cne $env:GITHUB_RUN_ID -or $priorProof.runAttempt -cne $env:GITHUB_RUN_ATTEMPT -or
+        $priorProof.version -cne '1.3.65535' -or $priorProof.installIdentity -cne 'com.relai.mcp' -or
+        $priorProof.registration -cne 'hkcu-known-folder-shortcuts-quoted-native-uninstaller-no-quiet' -or
+        $priorProof.fixtureScope -cne 'disposable-native-predecessor-not-a-release' -or
+        $priorProof.profileFixture -cne 'preserved' -or $priorProof.nativeUninstall -cne 'verified' -or
+        (Get-Sha $priorInventory) -cne $priorProof.inventorySha256 -or
+        (Get-Sha $priorInstaller) -cne $priorProof.installerSha256) {
+        throw 'The native predecessor is not the verified same-run fixture.'
+    }
+    Assert-ExecutableProductVersion $priorInstaller $priorProof.version
+}
 $currentStockInventorySha = $null
 if ($CurrentStockInventory -or $currentLifecycle) {
     if ([version]$version -le [version]'1.3.0') {
@@ -807,6 +854,10 @@ if ($Mode -eq 'Package') {
             $migrationMembers['$PLUGINSDIR\relai-stock-current-inventory.json'] = $current.FullName
             $arguments += "/DRELAI_MIGRATION_CURRENT_INVENTORY=$($current.FullName)"
         }
+        if ($nativePredecessor) {
+            $migrationMembers['$PLUGINSDIR\relai-native-predecessor-fixture.json'] = $priorInventory
+            $arguments += "/DRELAI_NATIVE_PREDECESSOR_FIXTURE=$priorInventory"
+        }
         $arguments += @('/DRELAI_MIGRATION_HELPER', "/DRELAI_MIGRATION_HELPER_BINARY=$MigrationHelper",
                        "/DRELAI_MIGRATION_INVENTORY=$MigrationInventory", "/DRELAI_MIGRATION_UNINSTALLER=$packagedUninstaller",
                        "/DRELAI_NATIVE_INVENTORY=$nativeReceipt", "/DRELAI_NATIVE_INVENTORY_SHA256=$receiptHash")
@@ -815,7 +866,7 @@ if ($Mode -eq 'Package') {
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $installer -PathType Leaf)) {
         throw 'NSIS did not produce the branch-only installer.'
     }
-    if ($CurrentStockInventory) { Assert-ExecutableProductVersion $installer $version }
+    if ($CurrentStockInventory -or $nativePredecessor) { Assert-ExecutableProductVersion $installer $version }
     $zip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
     $listing = & $zip 'l' '-slt' '--' $installer
     if ($LASTEXITCODE -ne 0 -or -not ($listing -match '^Type = Nsis$')) {
@@ -1584,7 +1635,59 @@ public static class RelaiEmptyWebviewScaffold {
     }
     Write-Host 'RELAI_WINDOWS_WINDOW_STATE_QUARANTINE_BOUNDARY=exact-document-only extras-shape-streams-links-redirects-collisions-preserved'
 }
-if ($upgrade) {
+if ($nativePredecessor) {
+    foreach ($path in @($desktopLink, "$install.native-stage", "$install.native-backup", "$install.electron-backup")) {
+        if ($null -ne (Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue)) {
+            throw 'The isolated native fixture already has an installer path or recovery entry.'
+        }
+    }
+    Invoke-InstallerProcess $priorInstaller 0 '/S'
+    $oldRegistration = Get-ItemProperty -LiteralPath $key
+    $shortcuts = New-Object -ComObject WScript.Shell
+    if ($oldRegistration.DisplayVersion -cne $priorProof.version -or $oldRegistration.InstallLocation -ine $install -or
+        $oldRegistration.UninstallString -ine ('"{0}"' -f (Join-Path $install $uninstallExecutable)) -or
+        $null -ne $oldRegistration.PSObject.Properties['QuietUninstallString'] -or
+        -not (Test-Path -LiteralPath $link -PathType Leaf) -or -not (Test-Path -LiteralPath $desktopLink -PathType Leaf) -or
+        $shortcuts.CreateShortcut($link).TargetPath -ine $exactExe -or
+        $shortcuts.CreateShortcut($desktopLink).TargetPath -ine $exactExe -or
+        (Get-Sha $exactExe) -cne $priorProof.desktopSha256 -or (Get-Sha $exactMcp) -cne $priorProof.mcpSha256) {
+        throw 'The exact freshly installed native predecessor did not land.'
+    }
+    [void](Get-VerifiedNativeUninstaller $install $uninstallExecutable $priorProof.uninstallerSha256)
+    if (@(Get-CimInstance Win32_Process -Filter "Name = 'Rel.AI MCP.exe'").Count -ne 0) {
+        throw 'The predecessor NSIS installer unexpectedly launched the app.'
+    }
+    # The real next installer must refuse both a modified tree and stock-like
+    # registration while leaving the genuine predecessor eligible.
+    $sentinel = Join-Path $install 'relai-ci-unowned-file.txt'
+    $sentinelStream = [IO.File]::Open($sentinel, [IO.FileMode]::CreateNew)
+    try { $sentinelStream.WriteByte(1) } finally { $sentinelStream.Dispose() }
+    try {
+        Invoke-InstallerProcess $installer 11 '--updated /S --force-run'
+        if (-not (Test-Path -LiteralPath $sentinel -PathType Leaf) -or (Get-Sha $exactExe) -cne $priorProof.desktopSha256) {
+            throw 'A refused native upgrade changed the authentic predecessor or unowned entry.'
+        }
+    } finally { [IO.File]::Delete($sentinel) }
+    New-ItemProperty -LiteralPath $key -Name QuietUninstallString -PropertyType String -Value 'synthetic fixture, do not execute' -ErrorAction Stop | Out-Null
+    try {
+        Invoke-InstallerProcess $installer 11 '--updated /S --force-run'
+        if ((Get-ItemProperty -LiteralPath $key).QuietUninstallString -cne 'synthetic fixture, do not execute' -or
+            (Get-Sha $exactExe) -cne $priorProof.desktopSha256) {
+            throw 'A refused native upgrade changed an unowned registration field.'
+        }
+    } finally { Remove-ItemProperty -LiteralPath $key -Name QuietUninstallString -ErrorAction Stop }
+    Invoke-InstallerProcess $priorInstaller 10 '--updated /S --force-run'
+    foreach ($path in @("$install.native-stage", "$install.native-backup", "$install.electron-backup")) {
+        if ($null -ne (Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue)) {
+            throw 'A refused upgrade touched stage or recovery state.'
+        }
+    }
+    if ((Get-ItemProperty -LiteralPath $key).DisplayVersion -cne $priorProof.version -or
+        (Get-Sha $exactExe) -cne $priorProof.desktopSha256 -or (Get-Sha $exactMcp) -cne $priorProof.mcpSha256) {
+        throw 'Predecessor state changed during denied upgrade controls.'
+    }
+    Write-Host "RELAI_WINDOWS_NATIVE_PREDECESSOR_INSTALLED=version=1.3.65535 installer=$($priorProof.installerSha256) fresh-registration strict-denials"
+} elseif ($upgrade) {
     $stockSource = if ($StockReleaseTag -ceq '1.3.0') {
         Get-Content -LiteralPath (Join-Path $root 'vendor/windows-stock/electron-1.3.0-source.json') -Raw | ConvertFrom-Json
     } else {
@@ -1678,7 +1781,7 @@ try {
             throw "Installed bytes did not match: $($entry.Key)."
         }
     }
-    if ($currentLifecycle) {
+    if ($currentLifecycle -or $nativePredecessor) {
         Assert-ExecutableProductVersion $installer $version
         Assert-ExecutableProductVersion $exactExe $version
     }
@@ -1703,7 +1806,7 @@ try {
     if ($registered.InstallLocation -ne $install -or $registered.DisplayVersion -ne $version) {
         throw 'Wrong isolated Windows installer registration.'
     }
-    if ($releaseFresh) {
+    if ($releaseFresh -or $nativePredecessor) {
         $desktopShortcut = $shortcutMaker.CreateShortcut($desktopLink)
         $compatRegistered = Get-ItemProperty -LiteralPath $compatKey
         $quotedUninstaller = '"{0}"' -f (Join-Path $install $uninstallExecutable)
@@ -1724,7 +1827,7 @@ try {
         $pwsh = Join-Path $env:ProgramFiles 'PowerShell/7/pwsh.exe'
         $mcpSmoke = Join-Path $PSScriptRoot 'verify-installed-native-mcp-windows.ps1'
         $releaseVersionCheck = @()
-        if ($currentLifecycle) { $releaseVersionCheck = @('-ExpectedReleaseVersion', $version) }
+        if ($currentLifecycle -or $nativePredecessor) { $releaseVersionCheck = @('-ExpectedReleaseVersion', $version) }
         & $pwsh -NoLogo -NoProfile -NonInteractive -File $mcpSmoke -Exe $exactMcp -Config $config `
             -Directory $mcpCwd -GrantedFile $grantedFile -DecoyFile $decoyFile -WorkspaceAlias $workspaceAlias @releaseVersionCheck
         if ($LASTEXITCODE -ne 0) { throw "Installed MCP pipe check exited $LASTEXITCODE." }
@@ -1847,13 +1950,31 @@ try {
             }
         } finally { $reopenedProcess.Dispose() }
     }
-    if ($releaseFresh -and $null -eq $verificationFailure) {
+    if (($releaseFresh -or $nativePredecessor) -and $null -eq $verificationFailure) {
         # Never execute an unverified uninstaller to clean up a failed test.
         # The disposable runner handles teardown on failure.
         Invoke-InstallerProcess (Get-VerifiedNativeUninstaller $install $uninstallExecutable $uninstallerHash) 0 '/S'
     } elseif (-not $ReleaseInput -and $installed) {
         Invoke-InstallerProcess (Join-Path $install $uninstallExecutable)
     }
+}
+if ($nativePredecessor) {
+    if ($null -ne $verificationFailure) { throw $verificationFailure }
+    $removed = @($install, $link, $desktopLink, $key, $compatKey,
+        "$install.native-stage", "$install.native-backup", "$install.electron-backup")
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    while (@($removed | Where-Object { $null -ne (Get-Item -LiteralPath $_ -Force -ErrorAction SilentlyContinue) }).Count -ne 0) {
+        if ($deadline.Elapsed.TotalSeconds -ge 15) { throw 'The verified native successor did not uninstall cleanly.' }
+        Start-Sleep -Milliseconds 200
+    }
+    if ((Get-Sha $config) -cne $configHash -or (Get-Sha $envFile) -cne $envHash -or
+        -not $connectionProfileExisted -or (Get-Sha $connectionProfile) -cne $connectionProfileHash -or
+        (Get-Sha $priorInstaller) -cne $priorProof.installerSha256 -or (Get-Sha $installer) -cne $recorded[2] -or
+        (Get-RegistrationState) -cne $registrationBefore -or -not (Test-LocalPortClosed $servicePort)) {
+        throw 'The isolated native lifecycle changed verified profile, installer, or host state.'
+    }
+    Write-Host "RELAI_WINDOWS_NATIVE_FIXTURE_SUCCESSOR=1.3.65535-to-1.4.0 prior=$($priorProof.installerSha256) successor=$($recorded[2]) same-per-user profile-unchanged owned-drain uninstalled no-feed"
+    return
 }
 if ($upgrade) {
     # Keep the installed result in place for host teardown and diagnostics.

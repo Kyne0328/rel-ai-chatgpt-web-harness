@@ -17,6 +17,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 pub const DEFAULT_FOLDER: &str = "Rel.AI MCP";
 pub const STAGE_FOLDER: &str = "Rel.AI MCP.native-stage";
 pub const RECOVERY_FOLDER: &str = "Rel.AI MCP.electron-backup";
+#[cfg(feature = "native-predecessor-fixture")]
+pub const NATIVE_RECOVERY_FOLDER: &str = "Rel.AI MCP.native-backup";
 
 #[derive(Debug)]
 pub enum ActivationError {
@@ -219,16 +221,32 @@ pub(crate) fn reopen_verified_desktop(
 /// Reserve an empty fixed sibling for the native installer. It never replaces
 /// an existing stage and does not move the verified stock install.
 pub fn reserve_stage(programs: &Path, stock: &Inventory) -> Result<(), ActivationError> {
+    reserve_stage_for(programs, stock, RECOVERY_FOLDER)
+}
+
+#[cfg(feature = "native-predecessor-fixture")]
+pub fn reserve_native_fixture_stage(programs: &Path, prior: &Inventory) -> Result<(), ActivationError> {
+    require_absent_backup(&programs.join(RECOVERY_FOLDER))?;
+    reserve_stage_for(programs, prior, NATIVE_RECOVERY_FOLDER)
+}
+
+fn reserve_stage_for(
+    programs: &Path, predecessor: &Inventory, recovery_name: &str,
+) -> Result<(), ActivationError> {
     fixed_programs_folder(programs)?;
     let _pins = pin_ancestors(programs)?;
-    match fs::symlink_metadata(programs.join(RECOVERY_FOLDER)) {
-        Ok(_) => return Err(ActivationError::RecoveryAlreadyExists),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-        Err(e) => return Err(e.into()),
-    }
-    crate::verify_tree(&programs.join(DEFAULT_FOLDER), stock)?;
+    require_absent_backup(&programs.join(recovery_name))?;
+    crate::verify_tree(&programs.join(DEFAULT_FOLDER), predecessor)?;
     fs::create_dir(programs.join(STAGE_FOLDER))?;
     Ok(())
+}
+
+fn require_absent_backup(path: &Path) -> Result<(), ActivationError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Err(ActivationError::RecoveryAlreadyExists),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 /// Callers supply the known per-user Programs folder (not a registry path),
 /// two authenticated inventories, and registration work that restores its
@@ -240,16 +258,35 @@ pub fn activate_staged(
     check_registration: impl FnOnce() -> Result<(), ()>,
     publish_registration: impl FnOnce() -> Result<(), ()>,
 ) -> Result<(), ActivationError> {
+    activate_staged_for(programs, stock, native, RECOVERY_FOLDER, check_registration, publish_registration)
+}
+
+#[cfg(feature = "native-predecessor-fixture")]
+pub fn activate_native_fixture(
+    programs: &Path,
+    prior: &Inventory,
+    next: &Inventory,
+    check_registration: impl FnOnce() -> Result<(), ()>,
+    publish_registration: impl FnOnce() -> Result<(), ()>,
+) -> Result<(), ActivationError> {
+    require_absent_backup(&programs.join(RECOVERY_FOLDER))?;
+    activate_staged_for(programs, prior, next, NATIVE_RECOVERY_FOLDER, check_registration, publish_registration)
+}
+
+fn activate_staged_for(
+    programs: &Path,
+    stock: &Inventory,
+    native: &Inventory,
+    recovery_name: &str,
+    check_registration: impl FnOnce() -> Result<(), ()>,
+    publish_registration: impl FnOnce() -> Result<(), ()>,
+) -> Result<(), ActivationError> {
     fixed_programs_folder(programs)?;
     let _ancestors = pin_ancestors(programs)?;
     let canonical = programs.join(DEFAULT_FOLDER);
     let stage = programs.join(STAGE_FOLDER);
-    let backup = programs.join(RECOVERY_FOLDER);
-    match fs::symlink_metadata(&backup) {
-        Ok(_) => return Err(ActivationError::RecoveryAlreadyExists),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-        Err(error) => return Err(error.into()),
-    }
+    let backup = programs.join(recovery_name);
+    require_absent_backup(&backup)?;
     let old = open_source(&canonical)?;
     let new = open_source(&stage)?;
     verify_pinned_tree(&canonical, stock, Vec::new())?;
@@ -340,6 +377,28 @@ mod tests {
     #[test]
     fn leaves_both_trees_in_place_if_registration_changes_before_activation() {
         exercise(false, true);
+    }
+
+    #[cfg(feature = "native-predecessor-fixture")]
+    #[test]
+    fn native_fixture_restores_prior_on_registration_failure() {
+        let fixture = Fixture::new();
+        let programs = fixture.0.join("Programs");
+        let old = programs.join(DEFAULT_FOLDER);
+        let staged = programs.join(STAGE_FOLDER);
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir(&staged).unwrap();
+        fs::write(old.join("fixture.txt"), b"prior-native").unwrap();
+        fs::write(staged.join("fixture.txt"), b"next-native").unwrap();
+        let result = activate_native_fixture(
+            &programs, &receipt(b"prior-native"), &receipt(b"next-native"),
+            || Ok(()), || Err(()),
+        );
+        assert!(matches!(result, Err(ActivationError::RestoredAfterCommitFailure)));
+        assert_eq!(fs::read(old.join("fixture.txt")).unwrap(), b"prior-native");
+        assert_eq!(fs::read(staged.join("fixture.txt")).unwrap(), b"next-native");
+        assert!(!programs.join(NATIVE_RECOVERY_FOLDER).exists());
+        assert!(!programs.join(RECOVERY_FOLDER).exists());
     }
 
     #[test]

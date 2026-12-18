@@ -108,6 +108,44 @@ fn main() -> std::process::ExitCode {
                     }
                 }
             }
+            #[cfg(feature = "native-predecessor-fixture")]
+            [action, prior, version, handoff @ ..] if action == "reserve-native-fixture-stage" => {
+                use relai_windows_migration::NativeFixturePredecessor as Fixture;
+                if version != Fixture::TARGET || !Path::new(prior).is_absolute() || !updater_reopen(handoff)? {
+                    return Err("The fixed native fixture target and reopen are required.".to_owned());
+                }
+                let prior = Fixture::read(Path::new(prior)).map_err(|e| format!("{e:?}"))?;
+                activate::await_updater_desktop_exit().map_err(|e| format!("{e:?}"))?;
+                registration::reserve_fresh_native_fixture(&prior).map_err(|e| format!("{e:?}"))?;
+                Ok("RELAI_WINDOWS_NATIVE_FIXTURE_STAGE_RESERVED")
+            }
+            #[cfg(feature = "native-predecessor-fixture")]
+            [action, prior, next, digest, version, handoff @ ..] if action == "publish-native-fixture" => {
+                use registration::PublishedNativeFixture;
+                use relai_windows_migration::NativeFixturePredecessor as Fixture;
+                if version != Fixture::TARGET || !Path::new(prior).is_absolute()
+                    || !Path::new(next).is_absolute() || !updater_reopen(handoff)?
+                {
+                    return Err("The fixed native fixture target and reopen are required.".to_owned());
+                }
+                let prior = Fixture::read(Path::new(prior)).map_err(|e| format!("{e:?}"))?;
+                let digest = digest.to_str().ok_or("Invalid successor inventory digest.")?;
+                let next = read_native_inventory(Path::new(next), digest).map_err(|e| format!("{e:?}"))?;
+                activate::require_desktop_closed().map_err(|e| format!("{e:?}"))?;
+                let outcome = registration::publish_fresh_native_fixture(&prior, &next)
+                    .map_err(|e| format!("{e:?}"))?;
+                activated = true;
+                match outcome {
+                    PublishedNativeFixture::PriorNativeRemoved =>
+                        Ok("RELAI_WINDOWS_NATIVE_FIXTURE_ACTIVATED=prior-native-removed native-reopened"),
+                    PublishedNativeFixture::PriorCleanupIncomplete =>
+                        Err("The verified native predecessor could not be retired.".to_owned()),
+                    PublishedNativeFixture::ReopenFailed => {
+                        reopen_failed = true;
+                        Err("The exact native successor did not reopen.".to_owned())
+                    }
+                }
+            }
             _ => Err("Invalid Windows package migration command.".to_owned()),
         }
     })();

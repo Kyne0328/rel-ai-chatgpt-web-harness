@@ -195,6 +195,27 @@ pub fn read_native_inventory(path: &Path, digest: &str) -> Result<Inventory, Che
     Ok(receipt)
 }
 
+// This opt-in fixture always authenticates the old inventory against a
+// pin compiled by its same-run build. No caller-supplied predecessor hash.
+#[cfg(all(windows, feature = "native-predecessor-fixture"))]
+pub struct NativeFixturePredecessor(Inventory);
+
+#[cfg(all(windows, feature = "native-predecessor-fixture"))]
+impl NativeFixturePredecessor {
+    pub const VERSION: &'static str = "1.3.65535";
+    pub const TARGET: &'static str = "1.4.0";
+
+    pub fn read(path: &Path) -> Result<Self, CheckError> {
+        let digest = option_env!("RELAI_NATIVE_PREDECESSOR_FIXTURE_SHA256")
+            .ok_or(CheckError::InvalidInventory)?;
+        read_native_inventory(path, digest).map(Self)
+    }
+
+    fn ownership(&self) -> &Inventory {
+        &self.0
+    }
+}
+
 fn path_key(text: &str) -> Option<String> {
     fn safe_part(part: &str) -> bool {
         let stem = part

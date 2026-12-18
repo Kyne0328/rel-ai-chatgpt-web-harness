@@ -89,10 +89,28 @@ pub fn retire_verified_stock(
     stock: &Inventory,
     native: &Inventory,
 ) -> Result<(), RetirementError> {
+    retire_verified_tree(programs, stock, native, RECOVERY_FOLDER)
+}
+
+#[cfg(feature = "native-predecessor-fixture")]
+pub fn retire_verified_native_fixture(
+    programs: &Path,
+    prior: &Inventory,
+    next: &Inventory,
+) -> Result<(), RetirementError> {
+    retire_verified_tree(programs, prior, next, crate::activate::NATIVE_RECOVERY_FOLDER)
+}
+
+fn retire_verified_tree(
+    programs: &Path,
+    stock: &Inventory,
+    native: &Inventory,
+    recovery_name: &str,
+) -> Result<(), RetirementError> {
     fixed_programs_folder(programs)?;
     let _ancestors = pin_ancestors(programs)?;
     verify_tree(&programs.join(DEFAULT_FOLDER), native)?;
-    let recovery = programs.join(RECOVERY_FOLDER);
+    let recovery = programs.join(recovery_name);
     let mut directories = vec![open_source(&recovery)?];
     let mut pending = vec![(recovery, String::new())];
     let mut files = Vec::with_capacity(stock.files.len());

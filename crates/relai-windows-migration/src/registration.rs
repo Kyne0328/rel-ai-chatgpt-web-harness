@@ -360,3 +360,96 @@ pub fn publish_staged_and_retire(
     }
     Ok(PublishedMigration::StockRemoved)
 }
+
+// Fixture-only fresh-native admission. Stock's argument-suffixed uninstall
+// registration is deliberately a different contract.
+#[cfg(feature = "native-predecessor-fixture")]
+fn open_fresh_native(
+    programs: &Path, version: &str, access: u32,
+) -> Result<Key, RegistrationError> {
+    use windows_sys::Win32::System::Registry::REG_DWORD;
+    require_no_machine_registration()?;
+    let install = programs.join(DEFAULT_FOLDER);
+    let uninstaller = install.join("Uninstall Rel.AI MCP.exe");
+    let mut icon = install.join("Rel.AI MCP.exe").into_os_string();
+    icon.push(",0");
+    let open_view = |view, rights| -> Result<Key, RegistrationError> {
+        open_compat(&install, view)?;
+        let key = Key::open(HKEY_CURRENT_USER, UNINSTALL, rights | view)?
+            .ok_or(RegistrationError::UnexpectedRegistration)?;
+        key.require_string("DisplayName", OsStr::new(DEFAULT_FOLDER))?;
+        key.require_string("DisplayVersion", OsStr::new(version))?;
+        key.require_string("InstallLocation", install.as_os_str())?;
+        key.require_string("UninstallString", &command(&uninstaller, ""))?;
+        key.require_string("DisplayIcon", &icon)?;
+        if key.read("QuietUninstallString")?.is_some() {
+            return Err(RegistrationError::UnexpectedRegistration);
+        }
+        for field in ["NoModify", "NoRepair"] {
+            if !matches!(key.read(field)?, Some(v) if v.kind == REG_DWORD && v.bytes == 1_u32.to_le_bytes()) {
+                return Err(RegistrationError::UnexpectedRegistration);
+            }
+        }
+        Ok(key)
+    };
+    open_view(KEY_WOW64_32KEY, KEY_QUERY_VALUE)?;
+    open_view(KEY_WOW64_64KEY, access)
+}
+
+#[cfg(feature = "native-predecessor-fixture")]
+pub fn reserve_fresh_native_fixture(
+    prior: &crate::NativeFixturePredecessor,
+) -> Result<(), RegistrationError> {
+    let programs = known_programs_folder()?;
+    open_fresh_native(&programs, crate::NativeFixturePredecessor::VERSION, KEY_QUERY_VALUE)?;
+    crate::activate::reserve_native_fixture_stage(&programs, prior.ownership())
+        .map_err(RegistrationError::Activation)
+}
+
+#[cfg(feature = "native-predecessor-fixture")]
+pub enum PublishedNativeFixture {
+    PriorNativeRemoved,
+    PriorCleanupIncomplete,
+    ReopenFailed,
+}
+
+#[cfg(feature = "native-predecessor-fixture")]
+pub fn publish_fresh_native_fixture(
+    prior: &crate::NativeFixturePredecessor,
+    next: &Inventory,
+) -> Result<PublishedNativeFixture, RegistrationError> {
+    use crate::NativeFixturePredecessor as Fixture;
+    let programs = known_programs_folder()?;
+    let key = open_fresh_native(&programs, Fixture::VERSION, KEY_QUERY_VALUE | KEY_SET_VALUE)?;
+    let check = || {
+        crate::activate::require_desktop_closed().map_err(|_| ())?;
+        open_fresh_native(&programs, Fixture::VERSION, KEY_QUERY_VALUE).map_err(|_| ())?;
+        key.require_string("DisplayVersion", OsStr::new(Fixture::VERSION)).map_err(|_| ())
+    };
+    crate::activate::activate_native_fixture(
+        &programs,
+        prior.ownership(),
+        next,
+        || check(),
+        || {
+            check()?;
+            // Every other field and both installed shortcut paths are stable.
+            // A single registry write makes rollback independent of multi-field
+            // registration restoration.
+            key.write("DisplayVersion", Some(&Value::string(OsStr::new(Fixture::TARGET))))
+                .map_err(|_| ())
+        },
+    ).map_err(RegistrationError::Activation)?;
+    if crate::activate::require_desktop_closed().is_err()
+        || open_fresh_native(&programs, Fixture::TARGET, KEY_QUERY_VALUE).is_err()
+        || crate::retirement::retire_verified_native_fixture(&programs, prior.ownership(), next).is_err()
+    {
+        return Ok(PublishedNativeFixture::PriorCleanupIncomplete);
+    }
+    if open_fresh_native(&programs, Fixture::TARGET, KEY_QUERY_VALUE).is_err()
+        || reopen_verified_desktop(&programs, next).is_err()
+    {
+        return Ok(PublishedNativeFixture::ReopenFailed);
+    }
+    Ok(PublishedNativeFixture::PriorNativeRemoved)
+}
