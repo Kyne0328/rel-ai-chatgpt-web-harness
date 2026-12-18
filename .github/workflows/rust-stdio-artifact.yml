@@ -22,6 +22,7 @@ on:
       - 'test/linux-stdio-release-acceptance.mjs'
       - 'test/installed-read-acceptance.mjs'
       - 'test/packaged-read-sidecar-unit.mjs'
+      - 'test/pack-linux-stdio-release-unit.mjs'
       - 'test/packaged-runtime-ts-negative-unit.mjs'
       - 'test/build-work-history-wasm-unit.mjs'
       - 'test/operation-receipts-history-unit.mjs'

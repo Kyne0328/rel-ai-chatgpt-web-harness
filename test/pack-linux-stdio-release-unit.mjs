@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { list } from 'tar';
 import { packLinuxStdioRelease } from '../scripts/pack-linux-stdio-release.mjs';
 import { verifyPackedReadSidecar } from '../scripts/packaged-read-sidecar.mjs';
 
@@ -270,6 +271,10 @@ try {
       'bridge/searchRankingProjection','bridge/filesystemSearchCollectorWorker']) {
       put('src/' + name + '.js', fs.readFileSync(new URL('../src/' + name + '.js',import.meta.url)));
     }
+    // Work Status validates the compiled shared adapter before stripping its retired effect.
+    for (const input of ['nativeOrdinaryRead.js', 'contracts/mcp.ts', 'mcp/principal.ts', 'mcp/contracts.ts']) {
+      put('src/' + input, fs.readFileSync(new URL('../src/' + input, import.meta.url)));
+    }
     put('src/durableState.ts', fs.readFileSync(new URL('../src/durableState.ts', import.meta.url)));
     put('src/tools/history.ts', 'export function workspaceHistory() { throw Error("synthetic history must not run"); }\n');
     put('src/mcp/installedRustActions.ts', 'export function invokeInstalledGoalStatus() { throw Error("synthetic owner must not run"); }\nexport function invokeInstalledWorkHistory() { throw Error("synthetic owner must not run"); }\n'
@@ -374,6 +379,13 @@ try {
       assert.equal(receipt.nativeAction.protocol, 2);
       assert.match(receipt.nativeAction.sha256, /^[a-f0-9]{64}$/);
       verifyPackedReadSidecar(finalPath, receipt);
+      const summaryAdapter = [];
+      list({ file: finalPath, sync: true, strict: true,
+        filter: entry => entry === 'package/src/nativeOrdinaryRead.js',
+        onReadEntry(entry) { entry.on('data', chunk => summaryAdapter.push(chunk)); } });
+      const sharedHelper = Buffer.concat(summaryAdapter).toString('utf8');
+      assert.match(sharedHelper, /function withPinnedRetainedSource\b/);
+      assert.doesNotMatch(sharedHelper, /\b(?:nativeWorkSummaryAvailable|projectNativeWorkSummary|workSummary)\b/);
       assert.deepEqual(fs.readdirSync(destination), [receipt.filename], 'no ordinary or temporary artifact should remain');
       console.log('Linux stdio release synthetic native archive and receipt verified.');
     }
