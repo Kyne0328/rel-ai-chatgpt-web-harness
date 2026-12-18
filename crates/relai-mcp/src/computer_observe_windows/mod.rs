@@ -235,8 +235,8 @@ impl<'a> OwnedTarget<'a> {
     fn element_belongs(&self, element: &IUIAutomationElement) -> bool {
         // SAFETY: UIA validates the provider interface; this method reads only
         // identity metadata before permitting any element name or geometry.
-        let Ok(pid) = unsafe { element.CurrentProcessId() } else { return false };
-        let Ok(hwnd) = unsafe { element.CurrentNativeWindowHandle() } else { return false };
+        let Ok(pid) = (unsafe { element.CurrentProcessId() }) else { return false };
+        let Ok(hwnd) = (unsafe { element.CurrentNativeWindowHandle() }) else { return false };
         let pid = u32::try_from(pid).ok();
         (pid == Some(self.expected.process.process_id)
             || pid.is_some_and(|value| self.expected.content.as_deref().is_some_and(|child| child.process.process_id == value)))
