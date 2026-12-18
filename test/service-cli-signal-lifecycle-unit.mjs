@@ -109,11 +109,23 @@ async function verifyStdioShutdown(signal, failDrain) {
     const workId = started.structuredContent?.work_id;
     assert.match(workId, /^[0-9a-f-]{36}$/i);
     if (failDrain) {
-      // Obstruct only the disposable profile's live database slot. Leave its
-      // contents in place under a private sibling; subsequent opens/flush
-      // cannot succeed by racing a short-lived SQLite lock.
-      fs.renameSync(database, preserved);
-      fs.mkdirSync(database, { mode: 0o700 });
+      // Preserve the accepted Work and obstruct only this disposable database.
+      if (process.platform === 'win32') {
+        // Creating a directory symlink can require privileges on Windows.
+        fs.renameSync(database, preserved);
+        fs.mkdirSync(database, { mode: 0o700 });
+      } else {
+        // A background writer can recreate a vacant SQLite slot between
+        // rename and mkdir. Keep the original inode and swap in the blocker
+        // atomically so a fresh open always sees the database or a directory.
+        const blocked = path.join(state, 'blocked');
+        const next = path.join(state, 'next');
+        fs.mkdirSync(blocked, { mode: 0o700 });
+        fs.symlinkSync(blocked, next, 'dir');
+        fs.linkSync(database, preserved);
+        fs.renameSync(next, database);
+        assert.ok(fs.statSync(database).isDirectory());
+      }
     }
     if (signal) {
       assert.ok(child.kill(signal));
