@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createLocalMcpAuthorization } from '../src/core/mcp-runtime.ts';
 import { MCP_AUTH_MODE } from '../src/contracts/mcp.ts';
 import { createHttpPrincipal, principalFingerprint } from '../src/mcp/principal.ts';
+import { retryStateDatabaseBusy } from '../src/stateDatabase.ts';
 import { getTaskHistoryDir, writeSession } from '../src/taskHistoryStorage.ts';
 import { createHttpMcpSession, mcpBody, mcpHeaders } from './helpers/http-mcp.mjs';
 import { localHttpFetch, startHttpTestServer, stopHttpTestServer } from './helpers/http-test-server.mjs';
@@ -70,7 +71,11 @@ try {
   assert.equal(secondStatus.body.result?.isError, false, JSON.stringify(secondStatus.body));
   assert.deepEqual(secondStatus.body.result.structuredContent.task.recentEvidence,
     [{ kind: 'retained workflow', check: 'synthetic-check' }]);
-  assert.deepEqual(readFixtureRows(), before, 'projection must not write the admitted Work records');
+  // The separate read-only connection may race SQLite WAL recovery.
+  const after = await retryStateDatabaseBusy(readFixtureRows, {
+    shouldRetry: error => error?.code === 'ERR_SQLITE_ERROR' && error.errcode === 261 // SQLITE_BUSY_RECOVERY
+  });
+  assert.deepEqual(after, before, 'projection must not write the admitted Work records');
 
   const title = 'Synthetic history task';
   const begin = await call({ action:'begin', mode:'normal', bootstrap:'none', title, objective:'Observe the fixture history.' });
