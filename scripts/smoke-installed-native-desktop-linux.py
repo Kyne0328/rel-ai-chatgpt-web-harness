@@ -2089,7 +2089,12 @@ def hold_fixture_probe_lease(path, expected):
                 signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
-def request_with_action_observation(send, observe, observed, *, expected_owners, diagnostic_units=None, fixture_lease=None):
+def request_with_action_observation(send, observe, observed, *, expected_owners, diagnostic_units=None,
+                                    fixture_lease=None, definition_running=None):
+    definition_work, definition_deadline = definition_running or (None, None)
+    require(definition_running is None or (expected_owners == 1 and diagnostic_units is None and fixture_lease is None
+            and isinstance(definition_work, str) and bool(definition_work) and definition_deadline is not None),
+            "Invalid running Definition witness assignment.")
     armed = Event()
 
     def request():
@@ -2148,6 +2153,16 @@ def request_with_action_observation(send, observe, observed, *, expected_owners,
         # Completion can race the last loop condition. This samples /proc
         # while available and never reconstructs a child from its response.
         observe()
+        if (definition_running is not None and not observed
+                and action_child_reply_shape(*result, 290, expected_work_id=definition_work) == "tool-running"):
+            # This HTTP acknowledgment is not terminal. The single admitted
+            # Definition can still launch after grace. Keep observing its
+            # original child only within the existing action drain deadline.
+            # The handle schedules observation; only /proc can add a witness.
+            while not observed and time.monotonic() < definition_deadline:
+                observe()
+                if not observed:
+                    time.sleep(0.0005)
         return result
 
 
@@ -2191,7 +2206,7 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
             continue  # Never infer a completed spawn from a vanished PID.
 
 
-def action_child_reply_shape(status, response, probe_id):
+def action_child_reply_shape(status, response, probe_id, *, expected_work_id=None):
     # A tiny closed diagnostic only. The normal HTTP, framing and body
     # assertions never use this classification as authorization or evidence.
     if status != 200:
@@ -2217,6 +2232,11 @@ def action_child_reply_shape(status, response, probe_id):
             return "tool-denied"
         body = result.get("structuredContent")
         if result.get("isError") is False and isinstance(body, dict) and body.get("ok") is True:
+            if probe_id == 290 and body.get("status") == "running":
+                operation = body.get("operationId")
+                return ("tool-running" if reply.get("jsonrpc") == "2.0" and isinstance(operation, str)
+                        and re.fullmatch(r"fallback_[A-Za-z0-9_-]{20,160}", operation)
+                        and (expected_work_id is None or body.get("work_id") == expected_work_id) else "unclassified")
             return "tool-success"
         contents = result.get("contents")
         if (probe_id == 16 and "isError" not in result and isinstance(contents, list) and len(contents) == 1
@@ -4993,10 +5013,14 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 # The file, command, response and later private PID/UUID join
                 # are the same as in the ordinary retained-output proof.
                 lease = (request_id, artifact_path, artifact)
+            definition_running = None
+            if (request_id == 290 and canonical and admitted and refusal is None and method == "tools/call"
+                    and params.get("name") == "relai_inspect" and params.get("arguments", {}).get("action") == "definition"):
+                definition_running = (params["arguments"].get("work_id"), deadline)
             status, response = request_with_action_observation(
                 lambda: local_service_request("POST", "/mcp", token=credential, payload=payload, **observation),
                 observe, observed, expected_owners=expected_owners, diagnostic_units=diagnostic_units,
-                fixture_lease=lease)
+                fixture_lease=lease, definition_running=definition_running)
             require(not needs_ceiling or budget_seen,
                     f"Missing the installed Search child address-space ceiling for request {request_id}.")
             require_action_child_witnesses(observed, expected_owners, request_id,

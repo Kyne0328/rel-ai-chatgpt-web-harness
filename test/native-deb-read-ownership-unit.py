@@ -6731,6 +6731,65 @@ class DebReadDispatch(unittest.TestCase):
                 self.assertEqual(request(lambda: None, sample, {}, expected_owners=expected), (200, b""))
                 sample.assert_called_once_with()
 
+    def test_running_definition_only_keeps_its_original_request_under_the_live_observer(self):
+        request = SMOKE["request_with_action_observation"]
+        require_witnesses = SMOKE["require_action_child_witnesses"]
+        work = "definition-fixture-work"
+        handle = {"ok": True, "status": "running", "operationId": "fallback_" + "x" * 32, "work_id": work}
+        for probe, status, body, denied, deadline, late_at, scans, label in (
+            (290, 200, handle, False, 102, 2, 2, "tool-running"),
+            (290, 200, handle, False, 102, None, 3, "tool-running"),
+            (290, 200, handle, False, 100, None, 1, "tool-running"),
+            (290, 200, handle, False, None, None, 1, "tool-running"),
+            (290, 200, {"ok": True}, False, 102, None, 1, "tool-success"),
+            (290, 200, {"ok": False}, True, 102, None, 1, "tool-denied"),
+            (290, 200, {**handle, "operationId": "invalid"}, False, 102, None, 1, "unclassified"),
+            (290, 200, {**handle, "work_id": "foreign"}, False, 102, None, 1, "tool-running"),
+            (290, 200, {key: value for key, value in handle.items() if key != "work_id"},
+             False, 102, None, 1, "tool-running"),
+            (291, 200, handle, False, 102, None, 1, "tool-success"),
+            (290, 401, handle, False, 102, None, 1, "non-ok-http"),
+        ):
+            response = json.dumps({"jsonrpc": "2.0", "id": probe, "result": {
+                "isError": denied, "structuredContent": body,
+            }}).encode()
+            reply = (status, b"data: " + response + b"\n\n")
+            with self.subTest(probe=probe, label=label, deadline=deadline, late_at=late_at):
+                pool, future = mock.MagicMock(), mock.Mock()
+                pool.__enter__.return_value = pool
+                pool.submit.return_value = future
+                future.done.return_value = True
+                future.result.return_value = reply
+                clock, observed, samples = mock.Mock(), {}, []
+                elapsed = 100
+                clock.monotonic.side_effect = lambda: elapsed
+
+                def sleep(interval):
+                    nonlocal elapsed
+                    self.assertEqual(interval, 0.0005)
+                    elapsed += 1
+
+                clock.sleep.side_effect = sleep
+
+                def observe():
+                    samples.append(elapsed)
+                    if len(samples) == late_at:
+                        observed[(42, 43)] = True
+
+                with mock.patch.dict(request.__globals__, ThreadPoolExecutor=lambda max_workers: pool, time=clock):
+                    self.assertEqual(request(lambda: self.fail("Only the submitted request may call send"),
+                                             observe, observed, expected_owners=1,
+                                             definition_running=(work, deadline) if deadline is not None else None), reply)
+                pool.submit.assert_called_once()
+                future.result.assert_called_once_with()
+                self.assertEqual(len(samples), scans)
+                self.assertEqual(clock.sleep.call_count, 2 if scans == 3 else 0)
+                if late_at is None:
+                    with self.assertRaisesRegex(RuntimeError, f"observed=0, shape=zero, response={label}"):
+                        require_witnesses(observed, 1, probe, status=status, response=reply[1])
+                else:
+                    require_witnesses(observed, 1, probe, status=status, response=reply[1])
+
     def test_armed_sampler_does_not_send_before_the_rapid_window_is_armed(self):
         from time import sleep
 
