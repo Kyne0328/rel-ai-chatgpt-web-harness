@@ -95,7 +95,8 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
         '-Install', installedRoot, '-Unpacked', bootstrapInput,
         '-Artifact', currentArtifact, '-ArtifactSha', bootstrapInstallerSha,
         '-TestRoot', context.testRoot, '-RunId', context.runId],
-      { timeoutMs: 240_000 });
+      // Four refusal probes and three bounded installed startup/shutdown turns.
+      { timeoutMs: 690_000 });
       const matches = result.stdout.split(/\r?\n/).filter(line =>
         /^RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=[0-9a-f]{64} launcher=[0-9a-f]{64} electron=[0-9a-f]{64} shortcuts foreground background reopen drained refused=4$/.test(line));
       assert.equal(matches.length, 1, 'Expected one complete installed Windows bootstrap proof.');

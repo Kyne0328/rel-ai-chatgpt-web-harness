@@ -145,9 +145,9 @@ Remove-Item Env:REL_AI_ELECTRON_DEV_USER_DATA, Env:REL_AI_DESKTOP_SMOKE_NONCE -E
 [IO.File]::WriteAllLines((Join-Path $state '.env'), [string[]]@("REL_AI_MCP_PORT=$port", "REL_AI_MCP_TOKEN=$token", 'REL_AI_MCP_LOCAL_ONLY=1'))
 $health = "http://127.0.0.1:$port/health"
 $mcp = "http://127.0.0.1:$port/mcp"
-function Assert-PortClosed {
+function Assert-PortClosed([string] $Phase) {
     if (@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue).Count -ne 0) {
-        throw 'The test loopback listener did not drain.'
+        throw "The test loopback listener did not drain ($Phase)."
     }
 }
 function Test-Ready {
@@ -162,7 +162,8 @@ function Test-Ready {
 }
 
 function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $IsBackground) {
-    Assert-PortClosed
+    $turn = if ($IsBackground) { 'background-reopen' } elseif ($Role -ceq '--updated') { 'updated' } else { 'foreground-shortcut' }
+    Assert-PortClosed "$turn before launch"
     $start = [Diagnostics.ProcessStartInfo]::new($Entry, $Role)
     $start.WorkingDirectory = $TestRoot
     $start.UseShellExecute = $Entry.EndsWith('.lnk', [StringComparison]::OrdinalIgnoreCase)
@@ -220,23 +221,40 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
                 $show = [Diagnostics.Process]::Start($showInfo)
                 if (-not $show.WaitForExit(10000) -or $show.ExitCode -ne 0) { throw 'The second shortcut did not yield to the running desktop.' }
             }
+            # The configured default/reopen route is Overview. Do not post
+            # WM_CLOSE to a splash, setup document, or untitled window.
+            $dashboardTitle = "Overview $([char]0x00b7) Rel.AI MCP"
+            $windowReady = $false
             $deadline.Restart()
             do {
                 $runtime.Refresh()
-                if ($runtime.HasExited -or $primary.HasExited) { throw 'The exact installed desktop exited before its window became ready.' }
-                if ($runtime.MainWindowHandle -ne [IntPtr]::Zero -and
-                    $runtime.MainWindowTitle -cnotmatch '^(Starting Rel\.AI MCP|.* - (Setup|Update|Connection Recovery))$') { break }
+                if ($runtime.HasExited -or $primary.HasExited) { throw "Installed $turn desktop exited before the dashboard." }
+                if ($runtime.MainWindowHandle -ne [IntPtr]::Zero -and $runtime.MainWindowTitle -ceq $dashboardTitle) {
+                    $windowReady = $true
+                    break
+                }
                 Start-Sleep -Milliseconds 150
-            } while ($deadline.Elapsed.TotalSeconds -lt 20)
-            if ($deadline.Elapsed.TotalSeconds -ge 20 -or -not $runtime.CloseMainWindow() -or -not $runtime.WaitForExit(15000) -or $runtime.ExitCode -ne 0 -or
-                -not $primary.WaitForExit(5000) -or $primary.ExitCode -ne 0 -or
-                -not $serviceProcess.WaitForExit(5000)) {
-                throw 'Normal close did not drain the installed desktop, launcher and local service.'
+            } while ($deadline.Elapsed.TotalSeconds -lt 40)
+            if (-not $windowReady) { throw "Installed $turn dashboard did not become ready for normal close." }
+            $lifecycleFile = Join-Path $profile 'desktop-lifecycle.json'
+            $before = Get-Content -LiteralPath $lifecycleFile -Raw | ConvertFrom-Json
+            if ($before.running -ne $true -or $before.keepRunningOnClose -ne $false -or -not $before.launchId) {
+                throw "Installed $turn lifecycle did not commit the normal-close fixture setting."
             }
-            Assert-PortClosed
-            $saved = Get-Content -LiteralPath (Join-Path $profile 'desktop-lifecycle.json') -Raw | ConvertFrom-Json
-            if ($saved.running -ne $false -or -not $saved.lastCleanExitAt) {
-                throw 'The installed application did not acknowledge clean shutdown.'
+            if (-not $runtime.CloseMainWindow()) { throw "Installed $turn dashboard did not accept normal close." }
+
+            # The ordinary coordinator allows 35s for the service and up to
+            # 90s across all bounded shutdown stages. Allow 5s for scheduling.
+            if (-not $runtime.WaitForExit(95000)) { throw "Installed $turn desktop did not exit after normal close." }
+            if ($runtime.ExitCode -ne 0) { throw "Installed $turn desktop exited uncleanly (exit $($runtime.ExitCode))." }
+            if (-not $primary.WaitForExit(5000)) { throw "Installed $turn launcher did not exit with its desktop." }
+            if ($primary.ExitCode -ne 0) { throw "Installed $turn launcher exited uncleanly (exit $($primary.ExitCode))." }
+            if (-not $serviceProcess.WaitForExit(5000)) { throw "Installed $turn local service did not drain." }
+            Assert-PortClosed "$turn after normal close"
+            $saved = Get-Content -LiteralPath $lifecycleFile -Raw | ConvertFrom-Json
+            if ($saved.running -ne $false -or $saved.launchId -cne $before.launchId -or
+                -not $saved.lastCleanExitAt -or $saved.lastCleanExitAt -ceq $before.lastCleanExitAt) {
+                throw "Installed $turn lifecycle did not acknowledge this clean shutdown."
             }
         } finally { $serviceProcess.Dispose() }
     } finally {
