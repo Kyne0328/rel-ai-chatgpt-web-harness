@@ -177,7 +177,14 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
                 Where-Object ExecutablePath -ieq $electron)
             if ($ownedRows.Count -gt 1) { throw 'The installed launcher created more than one Electron host.' }
             if ($ownedRows.Count -eq 1) {
-                if (-not $runtime) { $runtime = [Diagnostics.Process]::GetProcessById($ownedRows[0].ProcessId) }
+                if (-not $runtime) {
+                    $runtime = [Diagnostics.Process]::GetProcessById($ownedRows[0].ProcessId)
+                    # GetProcessById alone does not retain the handle required by ExitCode.
+                    $runtimeHandle = $runtime.SafeHandle
+                    if ($null -eq $runtimeHandle -or $runtimeHandle.IsInvalid -or $runtimeHandle.IsClosed) {
+                        throw "Installed $turn desktop process handle could not be retained."
+                    }
+                }
                 if ($runtime.Id -ne $ownedRows[0].ProcessId -or $runtime.HasExited -or
                     $runtime.MainModule.FileName -ine $electron -or $primary.MainModule.FileName -ine $launcher) {
                     throw 'The live process is not the installed launcher and its exact Electron child.'
@@ -246,7 +253,9 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
             # The ordinary coordinator allows 35s for the service and up to
             # 90s across all bounded shutdown stages. Allow 5s for scheduling.
             if (-not $runtime.WaitForExit(95000)) { throw "Installed $turn desktop did not exit after normal close." }
-            if ($runtime.ExitCode -ne 0) { throw "Installed $turn desktop exited uncleanly (exit $($runtime.ExitCode))." }
+            $desktopExitCode = $runtime.ExitCode
+            if ($desktopExitCode -isnot [int]) { throw "Installed $turn desktop exit status is unavailable." }
+            if ($desktopExitCode -ne 0) { throw "Installed $turn desktop exited uncleanly (exit $desktopExitCode)." }
             if (-not $primary.WaitForExit(5000)) { throw "Installed $turn launcher did not exit with its desktop." }
             if ($primary.ExitCode -ne 0) { throw "Installed $turn launcher exited uncleanly (exit $($primary.ExitCode))." }
             if (-not $serviceProcess.WaitForExit(5000)) { throw "Installed $turn local service did not drain." }
