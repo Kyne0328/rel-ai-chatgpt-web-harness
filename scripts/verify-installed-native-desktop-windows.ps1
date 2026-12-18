@@ -54,6 +54,21 @@ function Get-Sha([string] $Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+function Get-VerifiedNativeInventorySha([string] $Directory) {
+    $proof = Get-Item -LiteralPath (Join-Path $Directory 'migration-native-inventory-verified') -Force -ErrorAction Stop
+    if ($proof.PSIsContainer -or ($proof.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $proof.Length -ne 64) {
+        throw 'The archived native inventory proof must be an exact digest file.'
+    }
+    $expected = [IO.File]::ReadAllText($proof.FullName)
+    $inventory = Get-Item -LiteralPath (Join-Path $Directory 'native-migration-inventory.json') -Force -ErrorAction Stop
+    if ($expected -cnotmatch '^[0-9a-f]{64}$' -or $inventory.PSIsContainer -or
+        ($inventory.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $inventory.Length -le 0 -or $inventory.Length -gt 8MB -or (Get-Sha $inventory.FullName) -cne $expected) {
+        throw 'The native inventory changed after installer archive verification.'
+    }
+    return $expected
+}
+
 function Assert-GuardedInstallerEntriesAbsent(
     [Collections.IDictionary] $Entries,
     [ValidateSet('install-preflight', 'fresh-receipt')][string] $Phase
@@ -86,7 +101,7 @@ function Get-VerifiedNativeUninstaller([string] $Install, [string] $Name, [strin
 }
 
 function Assert-FreshReleaseProof([string] $Path, [Collections.IDictionary] $Expected) {
-    $item = Get-Item -LiteralPath $Path -Force
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
         $item.Length -le 0 -or $item.Length -gt 4096) {
         throw 'The fresh native lifecycle proof must be a small regular file.'
@@ -857,6 +872,7 @@ if ($Mode -eq 'Package') {
         [IO.File]::WriteAllText((Join-Path $Work 'migration-archive-verified'), $uninstallerHash)
         if ($CurrentStockInventory) {
             [IO.File]::WriteAllText((Join-Path $Work 'migration-current-archive-verified'), $currentStockInventorySha)
+            [IO.File]::WriteAllText((Join-Path $Work 'migration-native-inventory-verified'), $receiptHash)
         }
         Write-Host "RELAI_WINDOWS_MIGRATION_INSTALLER_ARCHIVE_VERIFIED=version=$version inventory=exact helper=exact"
     } elseif ($ReleaseInput) {
@@ -911,9 +927,12 @@ if ($currentLifecycle) {
         $env:GITHUB_RUN_ATTEMPT -cnotmatch '^[1-9][0-9]*$') {
         throw 'The current native lifecycle proof requires an exact hosted commit, run and attempt.'
     }
+    $nativeInventorySha = Get-VerifiedNativeInventorySha $Work
     $freshProofPath = Join-Path $Work 'installed-fresh-proof.json'
+    # Fixed fixture facts only; never serialize registry values, profile data
+    # or runner paths. The paired upgrade compares this exact receipt.
     $freshProof = [ordered]@{
-        schema = 'relai-windows-fresh-proof-v1'
+        schema = 'relai-windows-fresh-proof-v2'
         sourceSha = $env:GITHUB_SHA
         runId = $env:GITHUB_RUN_ID
         runAttempt = $env:GITHUB_RUN_ATTEMPT
@@ -923,7 +942,11 @@ if ($currentLifecycle) {
         desktopSha256 = $recorded[0]
         mcpSha256 = $recorded[1]
         uninstallerSha256 = $uninstallerHash
+        inventorySha256 = $nativeInventorySha
+        fixtureScope = 'disposable-native-predecessor-not-a-release'
+        registration = 'hkcu-known-folder-shortcuts-quoted-native-uninstaller-no-quiet'
         invocation = '/S'
+        profileFixture = 'preserved'
         nativeUninstall = 'verified'
     }
     if ($releaseFresh) {
@@ -1625,9 +1648,21 @@ try {
             throw 'Unexpected file in installed package.'
         }
     }
-    foreach ($directory in @(Get-ChildItem -LiteralPath $install -Recurse -Directory -Force)) {
+    $installedDirectories = @(Get-ChildItem -LiteralPath $install -Recurse -Directory -Force)
+    foreach ($directory in $installedDirectories) {
         if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw 'Unexpected reparse point in installed package subtree.'
+        }
+    }
+    if ($releaseFresh) {
+        # Files are checked below, including the independently pinned
+        # compiler-generated uninstaller. Also close the directory inventory.
+        $nativeInventory = Get-Content -LiteralPath (Join-Path $Work 'native-migration-inventory.json') -Raw | ConvertFrom-Json
+        $relativeDirectories = @($installedDirectories | ForEach-Object {
+            $_.FullName.Substring($install.Length).TrimStart([char[]]'\/') -replace '\\', '/'
+        })
+        if (Compare-Object -CaseSensitive ($nativeInventory.directories | Sort-Object) ($relativeDirectories | Sort-Object)) {
+            throw 'Fresh install directories differ from the verified native inventory.'
         }
     }
     $installedFiles = @(Get-ChildItem -LiteralPath $install -Recurse -File -Force | ForEach-Object {
@@ -1672,7 +1707,8 @@ try {
         $quotedUninstaller = '"{0}"' -f (Join-Path $install $uninstallExecutable)
         if (-not (Test-Path -LiteralPath $desktopLink -PathType Leaf) -or
             $desktopShortcut.TargetPath -ine $exactExe -or $compatRegistered.InstallLocation -ine $install -or
-            $compatRegistered.ShortcutName -cne $name -or $registered.UninstallString -ine $quotedUninstaller) {
+            $compatRegistered.ShortcutName -cne $name -or $registered.UninstallString -ine $quotedUninstaller -or
+            $registered.DisplayName -cne $name -or $null -ne $registered.PSObject.Properties['QuietUninstallString']) {
             throw 'The fresh stock-identity package did not register its own shortcuts and native uninstaller.'
         }
     }
@@ -1791,15 +1827,6 @@ try {
         }
     }
     if ($null -ne $mcpFailure) { throw $mcpFailure }
-    if ($upgrade) {
-        if ((Get-Sha $installer) -cne $recorded[2]) { throw 'The installer bytes changed during upgrade proof.' }
-        if ($StockReleaseTag -ceq '1.3.0') {
-            Write-Host "RELAI_WINDOWS_INSTALLED_NEWER_VERSION=$version installer=$($recorded[2]) desktop=$($recorded[0]) mcp=$($recorded[1]) exact-registration owned-http released-stdio"
-            Write-Host "RELAI_WINDOWS_INSTALLER_REOPEN_VERIFIED=sha256=$($recorded[2]) exact-native interactive-session owned-http no-verifier-launch no-stock-settings-or-feed"
-            Write-Host "RELAI_WINDOWS_SAME_INSTALLER_LIFECYCLE=sha256=$($recorded[2]) source=$env:GITHUB_SHA version=$version fresh-native-uninstall stock-1.3.0-migration"
-        }
-        Write-Host "RELAI_WINDOWS_IN_PLACE_UPGRADE=${StockReleaseTag}-to-native same-per-user-identity stock-electron-removed no-recovery-tree authorized-mcp profile-unchanged"
-    }
 } catch {
     # Still prove normal cleanup; any prior installed check stays a CI failure.
     $verificationFailure = $_
@@ -1829,6 +1856,25 @@ try {
 if ($upgrade) {
     # Keep the installed result in place for host teardown and diagnostics.
     if ($null -ne $verificationFailure) { throw $verificationFailure }
+    if ($StockReleaseTag -ceq '1.3.0') {
+        # Uploads with multiple literal paths can otherwise succeed when just
+        # one is missing. Check all three here, after lifecycle cleanup.
+        $retainedInstaller = Get-Item -LiteralPath $installer -Force -ErrorAction Stop
+        if ($retainedInstaller.PSIsContainer -or ($retainedInstaller.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $retainedInstaller.Length -le 0 -or (Get-Sha $retainedInstaller.FullName) -cne $freshProof.installerSha256) {
+            throw 'The retained installer is not the exact verified regular file.'
+        }
+        if ((Get-VerifiedNativeInventorySha $Work) -cne $freshProof.inventorySha256) {
+            throw 'The retained inventory is not bound to the fresh proof.'
+        }
+        Assert-FreshReleaseProof $freshProofPath $freshProof
+        Write-Host "RELAI_WINDOWS_INSTALLED_NEWER_VERSION=$version installer=$($recorded[2]) desktop=$($recorded[0]) mcp=$($recorded[1]) exact-registration owned-http released-stdio"
+        Write-Host "RELAI_WINDOWS_INSTALLER_REOPEN_VERIFIED=sha256=$($recorded[2]) exact-native interactive-session owned-http no-verifier-launch no-stock-settings-or-feed"
+        Write-Host "RELAI_WINDOWS_SAME_INSTALLER_LIFECYCLE=sha256=$($recorded[2]) source=$env:GITHUB_SHA version=$version fresh-native-uninstall stock-1.3.0-migration"
+    } elseif ((Get-Sha $installer) -cne $recorded[2]) {
+        throw 'The installer bytes changed during upgrade proof.'
+    }
+    Write-Host "RELAI_WINDOWS_IN_PLACE_UPGRADE=${StockReleaseTag}-to-native same-per-user-identity stock-electron-removed no-recovery-tree authorized-mcp profile-unchanged"
     return
 }
 if ($releaseFresh -and $null -ne $verificationFailure) { throw $verificationFailure }
@@ -1887,6 +1933,9 @@ if ($releaseFresh) {
         $roamingProfiles['native-roaming-profile'], [Guid]::NewGuid())
     Assert-GuardedInstallerEntriesAbsent $roamingProfiles 'fresh-receipt'
     if ($quarantined) { Write-Host 'RELAI_WINDOWS_FRESH_WINDOW_STATE_QUARANTINED=known-document-preserved' }
+    if ((Get-VerifiedNativeInventorySha $Work) -cne $nativeInventorySha) {
+        throw 'Fresh install or uninstall changed the verified native inventory.'
+    }
     $output = [IO.File]::Open($freshProofPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try {
         $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($freshProof | ConvertTo-Json -Compress) + [Environment]::NewLine)

@@ -99,7 +99,21 @@ assert.match(freshStep, /-Mode InstalledSmoke -ReleaseInput -Binary \$desktop -M
 for (const step of [upgrade.slice(packageAt, freshAt), freshStep, upgrade.slice(migrationAt)]) {
   assert.match(step, /\$work = Join-Path \$env:RUNNER_TEMP 'relai-windows-upgrade-proof'/);
 }
-assert.doesNotMatch(upgrade, /workflow_call|inputs:|upload-artifact|gh release|git push|git tag/);
+assert.doesNotMatch(upgrade, /workflow_call|inputs:|gh release|git push|git tag|latest\.yml|blockmap/);
+const retainAt = upgrade.indexOf('      - name: Retain the verified disposable native predecessor fixture');
+assert.ok(retainAt > migrationAt, 'retain only after both lifecycle checks succeed');
+assert.doesNotMatch(upgrade.slice(0, retainAt), /upload-artifact/);
+assert.equal([...upgrade.matchAll(/uses: actions\/upload-artifact@/g)].length, 1);
+const retain = upgrade.slice(retainAt);
+assert.match(retain, /if: success\(\) && matrix\.stock_tag == '1\.3\.0'/);
+assert.match(retain, /name: relai-windows-native-predecessor-fixture-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/);
+assert.match(retain, /if-no-files-found: error/);
+const artifactPaths = retain.match(/path: \|\n((?: {12}[^\n]+\n)+)/)?.[1].trim().split(/\n/).map(row => row.trim());
+assert.deepEqual(artifactPaths, [
+  '${{ runner.temp }}/relai-windows-upgrade-proof/Rel.AI-MCP-Native-Cutover-Setup-x64.exe',
+  '${{ runner.temp }}/relai-windows-upgrade-proof/native-migration-inventory.json',
+  '${{ runner.temp }}/relai-windows-upgrade-proof/installed-fresh-proof.json'
+], 'retain only the binary and two sanitized receipts, never the work directory');
 assert.match(verifier, /Invoke-InstallerProcess \$stockAsset 0 '\/S \/currentuser'/);
 assert.match(verifier, /\$nativeInstallArguments = if \(\$updaterReopen\) \{ '--updated \/S --force-run' \} elseif \(\$upgrade\) \{ '--updated \/S' \} else \{ '\/S' \}/);
 assert.match(verifier, /Invoke-InstallerProcess \$installer 10 '--updated \/S --force-run'\s+Assert-GuardedInstallerEntriesAbsent \$guardedEntries 'install-preflight'/);
@@ -119,6 +133,44 @@ assert.match(verifier, /if \(\$releaseFresh -and \$null -eq \$verificationFailur
 assert.match(verifier, /\(Get-Sha \$uninstaller\.FullName\) -cne \$ExpectedSha/);
 assert.match(verifier, /runAttempt = \$env:GITHUB_RUN_ATTEMPT[\s\S]*?installerSha256 = \$recorded\[2\][\s\S]*?uninstallerSha256 = \$uninstallerHash/);
 assert.match(verifier, /Assert-FreshReleaseProof \$freshProofPath \$freshProof[\s\S]*?Invoke-InstallerProcess \$stockAsset 0/);
+const freshReceipt = verifier.match(/\$freshProof = \[ordered\]@\{([\s\S]*?)\n    \}/)?.[1];
+assert.ok(freshReceipt);
+assert.deepEqual([...freshReceipt.matchAll(/^\s*(\w+) = /gm)].map(field => field[1]), [
+  'schema', 'sourceSha', 'runId', 'runAttempt', 'version', 'installIdentity', 'installerSha256', 'desktopSha256',
+  'mcpSha256', 'uninstallerSha256', 'inventorySha256', 'fixtureScope', 'registration', 'invocation', 'profileFixture', 'nativeUninstall'
+]);
+assert.match(freshReceipt, /schema = 'relai-windows-fresh-proof-v2'/);
+assert.match(freshReceipt, /inventorySha256 = \$nativeInventorySha/);
+assert.match(freshReceipt, /fixtureScope = 'disposable-native-predecessor-not-a-release'/);
+assert.match(freshReceipt, /registration = 'hkcu-known-folder-shortcuts-quoted-native-uninstaller-no-quiet'/);
+assert.match(verifier, /\$registered\.DisplayName -cne \$name -or \$null -ne \$registered\.PSObject\.Properties\['QuietUninstallString'\]/);
+assert.match(verifier, /function Get-VerifiedNativeInventorySha[\s\S]*?ReparsePoint[\s\S]*?\$inventory\.Length -gt 8MB[\s\S]*?\(Get-Sha \$inventory\.FullName\) -cne \$expected/);
+assert.match(verifier, /foreach \(\$entry in \$migrationMembers\.GetEnumerator\(\)\)[\s\S]*?\(Get-Sha \$expanded\[\$entry\.Key\]\) -cne \(Get-Sha \$entry\.Value\)[\s\S]*?WriteAllText\(\(Join-Path \$Work 'migration-native-inventory-verified'\), \$receiptHash\)/);
+assert.match(verifier, /Compare-Object -CaseSensitive \(\$nativeInventory\.directories \| Sort-Object\) \(\$relativeDirectories \| Sort-Object\)/);
+assert.match(verifier, /'fresh-receipt'[\s\S]*?\(Get-VerifiedNativeInventorySha \$Work\) -cne \$nativeInventorySha[\s\S]*?FileMode\]::CreateNew/);
+assert.match(verifier, /\$installer = Join-Path \$Work 'Rel\.AI-MCP-Native-Cutover-Setup-x64\.exe'/);
+assert.match(verifier, /\$inventory = Get-Item -LiteralPath \(Join-Path \$Directory 'native-migration-inventory\.json'\) -Force -ErrorAction Stop/);
+assert.match(verifier, /\$freshProofPath = Join-Path \$Work 'installed-fresh-proof\.json'/);
+assert.match(verifier, /function Assert-FreshReleaseProof[\s\S]*?Get-Item -LiteralPath \$Path -Force -ErrorAction Stop[\s\S]*?ReparsePoint[\s\S]*?ReadAllBytes\(\$item\.FullName\)\) -cne \$expectedText/);
+const retentionGuard = verifier.match(/# Keep the installed result in place for host teardown and diagnostics\.\n([\s\S]*?)\n    return\n\}/)?.[1];
+const retainedChecks = [
+  /\$retainedInstaller = Get-Item -LiteralPath \$installer -Force -ErrorAction Stop[\s\S]*?\$retainedInstaller\.PSIsContainer[\s\S]*?ReparsePoint[\s\S]*?\(Get-Sha \$retainedInstaller\.FullName\) -cne \$freshProof\.installerSha256/,
+  /\(Get-VerifiedNativeInventorySha \$Work\) -cne \$freshProof\.inventorySha256/,
+  /Assert-FreshReleaseProof \$freshProofPath \$freshProof/
+];
+const assertRetentionGuard = guard => {
+  assert.ok(guard, 'the final lifecycle must have a pre-upload guard');
+  const success = guard.indexOf('RELAI_WINDOWS_SAME_INSTALLER_LIFECYCLE=');
+  assert.ok(success >= 0);
+  for (const check of retainedChecks) assert.match(guard.slice(0, success), check);
+};
+assertRetentionGuard(retentionGuard);
+for (const missingMemberCheck of retainedChecks) {
+  assert.throws(() => assertRetentionGuard(retentionGuard.replace(missingMemberCheck, '')),
+    { name: 'AssertionError' }, 'the final guard must fail closed if any one file check is absent');
+}
+const nativeInventoryWriter = await read('../scripts/write-windows-native-inventory.mjs');
+assert.match(nativeInventoryWriter, /const required = \['Rel\.AI MCP\.exe', 'Uninstall Rel\.AI MCP\.exe',/);
 assert.match(verifier, /Get-Item -LiteralPath \$defaultWebview -Force -ErrorAction SilentlyContinue[\s\S]*?runner already has a default WebView directory or redirect/);
 assert.match(verifier, /ListDirectory = 1[\s\S]*?ShareRead = 1[\s\S]*?OpenReparsePoint = 0x00200000/);
 assert.match(verifier, /CreateFileW\(segments\.Pop\(\), ListDirectory \| ReadAttributes[\s\S]*?\(info\.Attributes & ReparseAttribute\) != 0/);
