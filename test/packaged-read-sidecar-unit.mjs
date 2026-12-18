@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { list } from 'tar';
 import { packPlugin } from '../scripts/pack-plugin.mjs';
 import { verifyPackedReadSidecar } from '../scripts/packaged-read-sidecar.mjs';
 
@@ -132,6 +133,7 @@ try {
       'src/mcp/installedGoalUpdateOwnership.js', 'src/tools/legacyGoalUpdate.js',
       'src/mcp/installedWorkResultOwnership.js', 'src/tools/legacyOperationResult.js',
       'src/mcp/installedWorkStatusOwnership.js', 'src/tools/legacyWorkStatus.js',
+      'src/nativeOrdinaryRead.js', 'src/contracts/mcp.ts', 'src/mcp/principal.ts', 'src/mcp/contracts.ts',
       'src/mcp/installedWorkBeginOwnership.js', 'src/tools/legacyWorkBegin.js',
       'src/mcp/installedWorkPlanOwnership.js', 'src/tools/legacyWorkPlan.js',
       'src/mcp/installedWorkContextOwnership.js', 'src/tools/legacyWorkContext.js',
@@ -199,6 +201,13 @@ try {
     assert.equal(candidate.installedWorkFinishOwnership.selected, true);
     assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyOperationResult.js'),false);
     assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyWorkStatus.js'),false);
+    const summaryAdapter = [];
+    list({file:candidate.artifactPath,sync:true,strict:true,
+      filter:entry => entry === 'package/src/nativeOrdinaryRead.js',
+      onReadEntry(entry) { entry.on('data',chunk => summaryAdapter.push(chunk)); }});
+    const sharedHelper = Buffer.concat(summaryAdapter).toString('utf8');
+    assert.match(sharedHelper,/function withPinnedRetainedSource\b/);
+    assert.doesNotMatch(sharedHelper,/\b(?:nativeWorkSummaryAvailable|projectNativeWorkSummary|workSummary)\b/);
     assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyWorkBegin.js'),false);
     assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyWorkPlan.js'),false);
     assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyWorkContext.js'),false);
