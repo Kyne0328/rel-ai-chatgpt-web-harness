@@ -152,7 +152,7 @@ assert.match(verifier, /\$installer = Join-Path \$Work 'Rel\.AI-MCP-Native-Cutov
 assert.match(verifier, /\$inventory = Get-Item -LiteralPath \(Join-Path \$Directory 'native-migration-inventory\.json'\) -Force -ErrorAction Stop/);
 assert.match(verifier, /\$freshProofPath = Join-Path \$Work 'installed-fresh-proof\.json'/);
 assert.match(verifier, /function Assert-FreshReleaseProof[\s\S]*?Get-Item -LiteralPath \$Path -Force -ErrorAction Stop[\s\S]*?ReparsePoint[\s\S]*?ReadAllBytes\(\$item\.FullName\)\) -cne \$expectedText/);
-const retentionGuard = verifier.match(/# Keep the installed result in place for host teardown and diagnostics\.\n([\s\S]*?)\n    return\n\}/)?.[1];
+const retentionGuardPattern = /# Keep the installed result in place for host teardown and diagnostics\.\r?\n([\s\S]*?)\r?\n    return\r?\n\}/;
 const retainedChecks = [
   /\$retainedInstaller = Get-Item -LiteralPath \$installer -Force -ErrorAction Stop[\s\S]*?\$retainedInstaller\.PSIsContainer[\s\S]*?ReparsePoint[\s\S]*?\(Get-Sha \$retainedInstaller\.FullName\) -cne \$freshProof\.installerSha256/,
   /\(Get-VerifiedNativeInventorySha \$Work\) -cne \$freshProof\.inventorySha256/,
@@ -164,10 +164,15 @@ const assertRetentionGuard = guard => {
   assert.ok(success >= 0);
   for (const check of retainedChecks) assert.match(guard.slice(0, success), check);
 };
-assertRetentionGuard(retentionGuard);
-for (const missingMemberCheck of retainedChecks) {
-  assert.throws(() => assertRetentionGuard(retentionGuard.replace(missingMemberCheck, '')),
-    { name: 'AssertionError' }, 'the final guard must fail closed if any one file check is absent');
+// PowerShell files can use CRLF on a Windows checkout. Exercise the
+// positive and all three missing-member controls with both line endings.
+for (const lineEnding of ['\n', '\r\n']) {
+  const retentionGuard = verifier.replace(/\r?\n/g, lineEnding).match(retentionGuardPattern)?.[1];
+  assertRetentionGuard(retentionGuard);
+  for (const missingMemberCheck of retainedChecks) {
+    assert.throws(() => assertRetentionGuard(retentionGuard.replace(missingMemberCheck, '')),
+      { name: 'AssertionError' }, 'the final guard must fail closed if any one file check is absent');
+  }
 }
 const nativeInventoryWriter = await read('../scripts/write-windows-native-inventory.mjs');
 assert.match(nativeInventoryWriter, /const required = \['Rel\.AI MCP\.exe', 'Uninstall Rel\.AI MCP\.exe',/);
