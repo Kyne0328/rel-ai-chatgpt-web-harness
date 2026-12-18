@@ -242,7 +242,9 @@ fn wgc(target: &OwnedTarget<'_>, deadline: Instant, canceled: &impl Fn() -> bool
                 let ticks = frame.0.SystemRelativeTime().map_err(classify)?.Duration;
                 if ticks >= request { break (frame, ticks); }
             }
-            Err(error) if error.code().0 as u32 == 0x80004003 => {}, // empty queue projects null as E_POINTER
+            // windows-core 0.62.2 projects the documented success-with-null
+            // (no frame yet) to Error::empty(), whose exposed HRESULT is zero.
+            Err(error) if error.code().0 == 0 => {},
             Err(error) => return Err(classify(error)),
         }
         thread::sleep(Duration::from_millis(8));
