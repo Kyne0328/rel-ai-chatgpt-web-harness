@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkBegin, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStartOwnership, stagePackagedBrowserDownloadOwnership, stagePackagedBrowserUploadOwnership, stagePackagedBrowserScreenshotOwnership, stagePackagedBrowserInteractOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedBrowserOpenTabOwnership, stagePackagedBrowserStopOwnership, stagePackagedBrowserCloseTabOwnership, stagePackagedBrowserHandoffOwnership, stagePackagedBrowserResumeOwnership, stagePackagedBrowserNavigateOwnership, stagePackagedBrowserSnapshotOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedComputerBatchOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStartOwnership, stagePackagedBrowserDownloadOwnership, stagePackagedBrowserUploadOwnership, stagePackagedBrowserScreenshotOwnership, stagePackagedBrowserInteractOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedBrowserOpenTabOwnership, stagePackagedBrowserStopOwnership, stagePackagedBrowserCloseTabOwnership, stagePackagedBrowserHandoffOwnership, stagePackagedBrowserResumeOwnership, stagePackagedBrowserNavigateOwnership, stagePackagedBrowserSnapshotOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedComputerBatchOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, retirePackagedSkillDiscovery, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkBeginOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -3763,6 +3763,27 @@ try {
   assert.match(fs.readFileSync(path.join(stage, snapshotBridge), 'utf8'), /LEGACY_SNAPSHOT_OWNER_REMOVED/);
   archivedFiles.push(snapshotMarker, snapshotBridge);
   verifyPackedReadSidecar(archive('snapshot'), withSnapshot);
+  const skillDiscovery = 'src/skillDiscovery.js';
+  const skillFile = path.join(stage, skillDiscovery);
+  const skillBytes = fs.readFileSync(skillFile);
+  const withSkillsRetired = {...withSnapshot, installedWorkContextOwnership:workContextDeclaration};
+  for (const role of [withSnapshot, {...withSkillsRetired, installedReadOwnership:unselected},
+    {...withSkillsRetired, installedSnapshotOwnership:undefined}]) {
+    retirePackagedSkillDiscovery(stage, role);
+    assert.deepEqual(fs.readFileSync(skillFile), skillBytes, 'a partial selection must retain the Node dependency');
+  }
+  archivedFiles.push(workContextMarker, skillDiscovery);
+  assert.throws(() => verifyPackedReadSidecar(archive('legacy-skills-retained'), withSkillsRetired),
+    /retained legacy skill discovery/);
+  fs.writeFileSync(skillFile, 'altered staged bytes');
+  assert.throws(() => retirePackagedSkillDiscovery(stage, withSkillsRetired), /unexpected staged legacy skill discovery/);
+  fs.writeFileSync(skillFile, skillBytes);
+  retirePackagedSkillDiscovery(stage, withSkillsRetired);
+  assert.equal(fs.existsSync(skillFile), false, 'the fully selected package physically removes legacy skill discovery');
+  archivedFiles.pop();
+  verifyPackedReadSidecar(archive('legacy-skills-retired'), withSkillsRetired);
+  probe("await import('./src/tools/handlers.js');");
+  archivedFiles.pop();
   fs.writeFileSync(path.join(stage, snapshotManifests), originalManifest);
   archivedFiles.push(snapshotManifests);
   assert.throws(() => verifyPackedReadSidecar(archive('snapshot-restored'), withSnapshot), /legacy Snapshot/);

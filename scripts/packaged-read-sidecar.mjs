@@ -1116,6 +1116,26 @@ function stagePackagedObservationOwnership({ stagingRoot, nativeAction },
   return {modulePath,selected:true,size:bytes.length,sha256:sha256(bytes)};
 }
 
+const SKILL_DISCOVERY = 'src/skillDiscovery.js';
+
+// The stock Read, Snapshot and Work Context bodies are the only runtime
+// importers. Do not retire their shared dependency in a partial selection.
+function allSkillConsumersSelected({installedReadOwnership, installedSnapshotOwnership,
+  installedWorkContextOwnership}) {
+  return [installedReadOwnership, installedSnapshotOwnership, installedWorkContextOwnership]
+    .every(declaration => declaration?.selected === true);
+}
+
+function retirePackagedSkillDiscovery(stagingRoot, declarations) {
+  if (!allSkillConsumersSelected(declarations)) return;
+  const target = path.join(fs.realpathSync(stagingRoot), SKILL_DISCOVERY);
+  const info = fs.lstatSync(target, {throwIfNoEntry:false});
+  requireFact(info?.isFile() && info.nlink === 1 && !(info.mode & 0o111) && fs.realpathSync(target) === target
+    && fs.readFileSync(target).equals(fs.readFileSync(new URL('../' + SKILL_DISCOVERY, import.meta.url))),
+  'unexpected staged legacy skill discovery module');
+  fs.unlinkSync(target);
+}
+
 function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, installedReadOwner, installedSearchOwner }) {
   requireFact(installedSearchOwner === undefined || (installedSearchOwner === 'rust' && nativeReadToolchainBin !== undefined),
     'selected Search requires an explicit native build toolchain');
@@ -1211,6 +1231,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
   receipts.installedWorkContextOwnership = stagePackagedWorkContextOwnership({
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
+  retirePackagedSkillDiscovery(realStage, receipts);
   receipts.installedProcessWriteOwnership = stagePackagedProcessWriteOwnership({
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
@@ -1846,7 +1867,9 @@ function verifyPackedReadSidecar(artifact, expected) {
     removedPayloads.push(...[...SELECTED_SEARCH_REMOVED_BRIDGES,SELECTED_SEARCH_REMOVED_PROJECTION]
       .map(name => 'package/' + name));
   }
-  const removedPayload = name => removedPayloads.some(prefix => name === prefix || name.startsWith(prefix + '/'));
+  const retiredSkillDiscovery = expected && allSkillConsumersSelected(expected) ? 'package/' + SKILL_DISCOVERY : null;
+  const removedPayload = name => name === retiredSkillDiscovery
+    || removedPayloads.some(prefix => name === prefix || name.startsWith(prefix + '/'));
   if (declaration?.selected) {
     removedSources.add('package/' + READ_BUDGET_SOURCE);
     for (const effect of SELECTED_READ_EFFECTS) {
@@ -1913,6 +1936,7 @@ function verifyPackedReadSidecar(artifact, expected) {
       || name === directory || name.startsWith(`${directory}/`),
     onReadEntry(entry) {
       const name = entry.path;
+      requireFact(name !== retiredSkillDiscovery, 'selected npm archive retained legacy skill discovery');
       requireFact(!removedSources.has(name), 'selected npm archive retained a legacy Read TypeScript body');
       requireFact(!snapshot || name !== 'package/' + SNAPSHOT_MANIFESTS,
         'selected npm archive retained the legacy Snapshot manifest owner');
@@ -2118,4 +2142,4 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedWorkCancelOwnership,
   stagePackagedWorkFinishOwnership,
   SELECTED_SEARCH_REMOVED_BRIDGES, selectedSearchOwnership, stagePackagedSearchOwnership,
-  SELECTED_READ_EFFECTS, stagePackagedReadSidecar, stagePackagedReadOwnership, verifyPackedReadSidecar };
+  SELECTED_READ_EFFECTS, stagePackagedReadSidecar, stagePackagedReadOwnership, retirePackagedSkillDiscovery, verifyPackedReadSidecar };

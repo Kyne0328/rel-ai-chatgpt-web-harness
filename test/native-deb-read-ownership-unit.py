@@ -607,6 +607,11 @@ class DebReadOwnership(unittest.TestCase):
             file.write_bytes(data)
             self.receipt["files"].append({"path": relative, "bytes": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        skills = PACKAGE["SKILL_DISCOVERY"]
+        skill_bytes = (ROOT / skills).read_bytes()
+        (self.stage / skills).write_bytes(skill_bytes)
+        self.receipt["files"].append({"path": skills, "bytes": len(skill_bytes),
+            "sha256": hashlib.sha256(skill_bytes).hexdigest(), "executable": False})
         self.original_effects = {}
         for relative in (*EFFECT_PATHS, *EXEC_PATHS):
             data = (ROOT / relative).read_bytes()
@@ -2931,6 +2936,16 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_work_begin_payload"](self.stage)
         PACKAGE["verify_released_work_plan_payload"](self.stage)
         PACKAGE["verify_released_work_context_payload"](self.stage)
+        skill_path = PACKAGE["SKILL_DISCOVERY"]
+        self.assertNotIn(f"{self.resource_root}/{skill_path}", files)
+        self.assertNotIn(skill_path, {entry["path"] for entry in json.loads(self.runtime.read_bytes())["files"]})
+        verify_skills = PACKAGE["verify_released_skill_discovery_payload"]
+        verify_skills(self.stage)
+        restored = self.stage / skill_path
+        restored.write_bytes((ROOT / skill_path).read_bytes())
+        with self.assertRaisesRegex(SystemExit, "retired Node skill discovery"):
+            verify_skills(self.stage)
+        restored.unlink()
         PACKAGE["verify_released_work_stop_payload"](self.stage)
         PACKAGE["verify_released_work_cancel_payload"](self.stage)
         PACKAGE["verify_released_compose_payload"](self.stage)

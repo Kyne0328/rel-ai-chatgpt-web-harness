@@ -554,6 +554,7 @@ def verify_released_work_plan_payload(resources):
 
 WORK_CONTEXT_MODULE = "src/mcp/installedWorkContextOwnership.js"
 WORK_CONTEXT_RETIRED = "src/tools/legacyWorkContext.js"
+SKILL_DISCOVERY = "src/skillDiscovery.js"
 DEB_WORK_CONTEXT = (b"export const INSTALLED_WORK_CONTEXT_OWNER = 'linux-x64-deb-rust';\n"
               b"export async function taskContextHandler(config, args, context) {\n"
               b"  const { invokeInstalledWorkContext } = await import('./installedRustActions.ts');\n"
@@ -569,6 +570,11 @@ def verify_released_work_context_payload(resources):
     require(marker.is_file() and not marker.is_symlink() and marker.read_bytes() == DEB_WORK_CONTEXT
             and not os.path.lexists(resources / WORK_CONTEXT_RETIRED),
             "The extracted Work Context package retained a superseded owner.")
+
+
+def verify_released_skill_discovery_payload(resources):
+    require(not os.path.lexists(resources / SKILL_DISCOVERY),
+            "The release archive still contains the retired Node skill discovery module.")
 
 
 WORK_STOP_MODULE = "src/mcp/installedWorkStopOwnership.js"
@@ -1161,8 +1167,10 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                      work_begin_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      work_plan_release_modules())
+        # Read and Snapshot have already retired their stock actions. Remove
+        # shared Node skill discovery when their last caller, Work Context, goes.
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
-                                     work_context_release_modules())
+                                     {**work_context_release_modules(), SKILL_DISCOVERY: None})
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      work_stop_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
@@ -1459,6 +1467,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_work_begin_payload(extracted / contract["resource_root"])
             verify_released_work_plan_payload(extracted / contract["resource_root"])
             verify_released_work_context_payload(extracted / contract["resource_root"])
+            verify_released_skill_discovery_payload(extracted / contract["resource_root"])
             verify_released_work_stop_payload(extracted / contract["resource_root"])
             verify_released_work_cancel_payload(extracted / contract["resource_root"])
             verify_released_work_finish_payload(extracted / contract["resource_root"])
