@@ -5157,8 +5157,11 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     require_read(direct.get("structuredContent", {}))
     # Keep both denials distinct from #26's 1000-byte signature: reading
     # its queued Result does not acknowledge delivery of the original Exec.
+    # Bound this single command below the HTTP synchronous limit so #24
+    # must return the terminal owner refusal, not a background admission.
     exec_params = tool("relai_exec", {
         "work_id": work, "executable": "/usr/bin/cat", "argv": ["read-proof.bin"], "maxOutputBytes": 1001,
+        "timeoutMs": 4000,
     })
     call(25, "tools/call", exec_params, admitted=False)
     output_ref, pending_operation = prove_retained_deb_read(call, tool, work, artifact)
