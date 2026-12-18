@@ -41,7 +41,7 @@ on:
       - 'test/everyday-manifest.js'
       - 'test/lsp-client-*.mjs'
       - 'test/read-issuer-admission-*.mjs'
-      - 'test/service-cli-signal-lifecycle-unit.mjs'
+      - 'test/service-cli-signal-lifecycle-*.mjs'
       - 'test/windows-stock-current-inventory-contract-unit.mjs'
       - 'test/native-*-unit.mjs'
       - 'test/plugin-package-unit.mjs'
