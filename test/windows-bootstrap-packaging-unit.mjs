@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { stageWindowsBootstrap } from '../scripts/windows-bootstrap-package.mjs';
+import { fileURLToPath } from 'node:url';
+import { loadWindowsPeLibrary, stageWindowsBootstrap } from '../scripts/windows-bootstrap-package.mjs';
 
 const packager = fs.readFileSync(new URL('../scripts/electron-package.mjs', import.meta.url), 'utf8');
 const installer = fs.readFileSync(new URL('../electron/build/installer.nsh', import.meta.url), 'utf8');
@@ -12,7 +12,12 @@ assert.match(packager, /else if \(value === '--windows-installed-bootstrap'\) wi
 assert.match(packager, /REL_AI_WINDOWS_INSTALLED_BOOTSTRAP: options\.windowsInstalledBootstrap \? '1' : '0'/);
 assert.match(installer, /!if "\$%REL_AI_WINDOWS_INSTALLED_BOOTSTRAP%" == "1"\n!include "getProcessInfo\.nsh"/);
 
-const peLibrary = createRequire(new URL('../electron/package.json', import.meta.url))('pe-library');
+const electronRoot = fileURLToPath(new URL('../electron/', import.meta.url));
+const peLockfile = JSON.parse(fs.readFileSync(path.join(electronRoot, 'package-lock.json'), 'utf8'));
+const peLibrary = await loadWindowsPeLibrary(electronRoot, peLockfile);
+const mismatch = structuredClone(peLockfile);
+mismatch.packages['node_modules/pe-library'].version = '0.0.0';
+await assert.rejects(loadWindowsPeLibrary(electronRoot, mismatch), /Electron lockfile and Node ESM entry/);
 const { NtExecutable, NtExecutableResource } = peLibrary;
 const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relai-boot-package-')));
 const stableName = 'Rel.AI MCP.exe', childName = 'Rel.AI MCP Electron.exe';

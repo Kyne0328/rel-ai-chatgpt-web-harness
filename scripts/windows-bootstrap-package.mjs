@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
 const STABLE = 'Rel.AI MCP.exe';
@@ -44,6 +45,27 @@ function readRegular(file, cap) {
   } finally {
     fs.closeSync(fd);
   }
+}
+
+// npm ci verifies the locked tarball. Resolve only its installed Node ESM
+// export, never by an ambient module lookup or another workspace's package.
+export async function loadWindowsPeLibrary(electronRoot, lockfile) {
+  const locked = lockfile?.packages?.['node_modules/pe-library'];
+  const directory = path.resolve(electronRoot, 'node_modules', 'pe-library');
+  const entry = './dist/index.mjs';
+  const manifest = JSON.parse(readRegular(path.join(directory, 'package.json'), 32 * 1024).toString('utf8'));
+  if (manifest.name !== 'pe-library' || !locked?.version || manifest.version !== locked.version
+      || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(locked.integrity || '') || manifest.exports?.node?.import !== entry) {
+    throw new Error('Installed Windows PE package does not match the Electron lockfile and Node ESM entry.');
+  }
+  const file = path.join(directory, entry);
+  readRegular(file, 32 * 1024);
+  const library = await import(pathToFileURL(file).href);
+  if (library.version !== locked.version || typeof library.NtExecutable !== 'function'
+      || typeof library.NtExecutableResource !== 'function') {
+    throw new Error('Unexpected Windows PE ESM exports.');
+  }
+  return library;
 }
 
 function record(bytes) {

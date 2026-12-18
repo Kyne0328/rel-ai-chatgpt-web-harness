@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { assertSafeControllerOperation } from './active-controller-guard.mjs';
@@ -12,7 +11,7 @@ import { stageLinuxUpdaterConfig, stageWindowsUpdaterConfig } from './electron-u
 import { verifyLinuxFeedConsumer, verifyWindowsFeedConsumer } from './verify-updater-artifacts.mjs';
 import { buildRuntimeWasm } from './build-runtime-wasm.mjs';
 import { buildDesktopBackend, verifyDesktopBackend } from './build-desktop-backend.mjs';
-import { stageWindowsBootstrap, verifyWindowsBootstrapArchive } from './windows-bootstrap-package.mjs';
+import { loadWindowsPeLibrary, stageWindowsBootstrap, verifyWindowsBootstrapArchive } from './windows-bootstrap-package.mjs';
 import {
   buildSystemGitProbe, SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH, verifySystemGitProbe
 } from './build-system-git-probe.mjs';
@@ -215,7 +214,7 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
     // The portable clone is already independent. Only the NSIS input changes.
     const bootstrap = options.windowsInstalledBootstrap ? stageWindowsBootstrap({
       directory: prepackaged, version,
-      peLibrary: createRequire(path.join(electronRoot, 'package.json'))('pe-library'),
+      peLibrary: await loadWindowsPeLibrary(electronRoot, electronLockfile),
       build(pins) {
         runExecutable('Rust Windows installed bootstrap', 'cargo', [
           '+1.95.0', 'build', '--release', '--locked', '--offline',
