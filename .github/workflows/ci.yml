@@ -104,6 +104,21 @@ jobs:
       - name: Run Windows platform regression tests
         shell: pwsh
         run: |
+          if ($env:GITHUB_REF -eq 'refs/heads/rust-port') {
+            # Opt in only for this hosted fixture; the packaged backend and
+            # production selector continue to use their existing features.
+            $observeTest = 'computer_observe_windows::tests::owned_control_view_preserves_root_and_rejects_stale_identity'
+            $observeTarget = Join-Path $env:RUNNER_TEMP 'relai-native-observe-target'
+            $observeOutput = @(cargo +1.95.0 test --locked --offline --color never `
+              --manifest-path crates/relai-mcp/Cargo.toml --features desktop-computer-observe `
+              --target x86_64-pc-windows-msvc --target-dir $observeTarget --lib $observeTest -- --ignored --exact)
+            $observeExit = $LASTEXITCODE
+            $observeOutput | ForEach-Object { Write-Host $_ }
+            if ($observeExit -ne 0) { exit $observeExit }
+            if (@($observeOutput | Where-Object { $_ -ceq "test $observeTest ... ok" }).Count -ne 1) {
+              throw 'The exact interactive Windows Observe fixture did not pass once.'
+            }
+          }
           node test/electron-platform-unit.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node test/current-unpacked-unit.mjs

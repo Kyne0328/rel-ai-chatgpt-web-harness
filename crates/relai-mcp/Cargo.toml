@@ -6,6 +6,8 @@ rust-version = "1.95"
 publish = false
 
 [features]
+# The private Windows Observe effect. No ordinary route or release enables it.
+desktop-computer-observe = ["dep:windows"]
 # No-argument saved project file-access read in the private Electron payload.
 desktop-project-status = []
 # Desktop-only OS file manager and alias-only CLI. The public stdio binary
@@ -55,5 +57,14 @@ ring = "=0.17.14"
 sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "=0.62.2", optional = true, features = [
+    "Foundation_Metadata", "Graphics_Capture", "Graphics_DirectX_Direct3D11", "Graphics_Imaging",
+    "Media_Ocr", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Com",
+    "Win32_System_Performance", "Win32_System_Threading", "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging",
+] }
 windows-sys = { version = "=0.61.2", optional = true, features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console"] }
 zeroize = { version = "1.9", optional = true }
