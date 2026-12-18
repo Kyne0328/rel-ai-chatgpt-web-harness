@@ -161,7 +161,7 @@ assert.match(verifier, /if \(\(\$releaseFresh -or \$nativePredecessor\) -and \$n
 assert.match(verifier, /\(Get-Sha \$uninstaller\.FullName\) -cne \$ExpectedSha/);
 assert.match(verifier, /runAttempt = \$env:GITHUB_RUN_ATTEMPT[\s\S]*?installerSha256 = \$recorded\[2\][\s\S]*?uninstallerSha256 = \$uninstallerHash/);
 assert.match(verifier, /Assert-FreshReleaseProof \$freshProofPath \$freshProof[\s\S]*?Invoke-InstallerProcess \$stockAsset 0/);
-const freshReceipt = verifier.match(/\$freshProof = \[ordered\]@\{([\s\S]*?)\n    \}/)?.[1];
+const freshReceipt = verifier.match(/\$freshProof = \[ordered\]@\{([\s\S]*?)\n {4}\}/)?.[1];
 assert.ok(freshReceipt);
 assert.deepEqual([...freshReceipt.matchAll(/^\s*(\w+) = /gm)].map(field => field[1]), [
   'schema', 'sourceSha', 'runId', 'runAttempt', 'version', 'installIdentity', 'installerSha256', 'desktopSha256',
@@ -180,7 +180,7 @@ assert.match(verifier, /\$installer = Join-Path \$Work 'Rel\.AI-MCP-Native-Cutov
 assert.match(verifier, /\$inventory = Get-Item -LiteralPath \(Join-Path \$Directory 'native-migration-inventory\.json'\) -Force -ErrorAction Stop/);
 assert.match(verifier, /\$freshProofPath = Join-Path \$Work 'installed-fresh-proof\.json'/);
 assert.match(verifier, /function Assert-FreshReleaseProof[\s\S]*?Get-Item -LiteralPath \$Path -Force -ErrorAction Stop[\s\S]*?ReparsePoint[\s\S]*?ReadAllBytes\(\$item\.FullName\)\) -cne \$expectedText/);
-const retentionGuardPattern = /# Keep the installed result in place for host teardown and diagnostics\.\r?\n([\s\S]*?)\r?\n    return\r?\n\}/;
+const retentionGuardPattern = /# Keep the installed result in place for host teardown and diagnostics\.\r?\n([\s\S]*?)\r?\n {4}return\r?\n\}/;
 const retainedChecks = [
   /\$retainedInstaller = Get-Item -LiteralPath \$installer -Force -ErrorAction Stop[\s\S]*?\$retainedInstaller\.PSIsContainer[\s\S]*?ReparsePoint[\s\S]*?\(Get-Sha \$retainedInstaller\.FullName\) -cne \$freshProof\.installerSha256/,
   /\(Get-VerifiedNativeInventorySha \$Work\) -cne \$freshProof\.inventorySha256/,
