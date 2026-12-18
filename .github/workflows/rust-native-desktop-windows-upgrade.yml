@@ -261,15 +261,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Passing the Windows filename to GNU sha256sum can prefix escaped
+          # output with a backslash. Hash exact bytes on stdin instead.
+          inventory="$RUNNER_TEMP/relai-native-predecessor-input/native-migration-inventory.json"
+          if ! digest_line=$(sha256sum --binary < "$inventory"); then
+            echo "Could not hash the verified native predecessor inventory." >&2
+            exit 1
+          fi
+          RELAI_NATIVE_PREDECESSOR_FIXTURE_SHA256="${digest_line%% *}"
+          if [[ ! "$RELAI_NATIVE_PREDECESSOR_FIXTURE_SHA256" =~ ^[0-9a-f]{64}$ ||
+                "$digest_line" != "$RELAI_NATIVE_PREDECESSOR_FIXTURE_SHA256 *-" ]]; then
+            echo "The verified native predecessor inventory SHA-256 is malformed." >&2
+            exit 1
+          fi
+          export RELAI_NATIVE_PREDECESSOR_FIXTURE_SHA256
+          echo "RELAI_WINDOWS_NATIVE_PREDECESSOR_PIN=sha256=$RELAI_NATIVE_PREDECESSOR_FIXTURE_SHA256"
           npm run build:frontend
           node scripts/prepare-native-dashboard.mjs
           npm run build:desktop-runtime
           export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-successor-target"
           cargo +1.95.0 build --locked --release --manifest-path crates/relai-desktop/Cargo.toml --no-default-features --features custom-protocol,windows-local-setup
           cargo +1.95.0 build --locked --release --target x86_64-pc-windows-msvc --manifest-path crates/relai-mcp/Cargo.toml
-          read -r RELAI_NATIVE_PREDECESSOR_FIXTURE_SHA256 _ < <(sha256sum "$RUNNER_TEMP/relai-native-predecessor-input/native-migration-inventory.json")
-          [[ "$RELAI_NATIVE_PREDECESSOR_FIXTURE_SHA256" =~ ^[0-9a-f]{64}$ ]]
-          export RELAI_NATIVE_PREDECESSOR_FIXTURE_SHA256
           cargo +1.95.0 test --locked --release --target x86_64-pc-windows-msvc --manifest-path crates/relai-windows-migration/Cargo.toml --features native-predecessor-fixture
           cargo +1.95.0 build --locked --release --target x86_64-pc-windows-msvc --manifest-path crates/relai-windows-migration/Cargo.toml --features native-predecessor-fixture
       - name: Verify the exact successor NSIS archive and the installed lifecycle
