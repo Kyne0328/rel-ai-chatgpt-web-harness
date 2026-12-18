@@ -4772,6 +4772,34 @@ class DebReadDispatch(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "dispatch frame was invalid"):
                 SMOKE["private_read_dispatches"](bad + self.end)
 
+    def test_browser_interact_tabs_witness_ignores_only_invocation_timeline(self):
+        witness = SMOKE["browser_tabs_witness_state"]
+        before = {"ok": True, "workspace": "RelAI", "work_id": "work", "sessionId": "session",
+                  "activeTabId": "right", "profile": "ephemeral", "count": 2,
+                  "timeline": {"lastProgressAt": "2026-12-18T04:04:00Z"}, "tabs": [
+                      {"tabId": "left", "active": False, "url": "http://127.0.0.1/first",
+                       "title": "First", "createdAt": "2026-12-18T04:03:00Z"},
+                      {"tabId": "right", "active": True, "url": "http://127.0.0.1/next?[redacted]",
+                       "title": "Fixture clicks 1", "frames": [{"index": 0, "name": "fixture"}]},
+                  ]}
+        after = copy.deepcopy(before)
+        after["timeline"] = {"lastProgressAt": "2026-12-18T04:04:04Z"}
+        self.assertNotEqual(before, after)
+        self.assertEqual(witness(before), witness(after))
+        for path, value in [(("work_id",), "other"), (("sessionId",), "other"), (("activeTabId",), "left"),
+                            (("handoff",), {"active": True}), (("tabs",), list(reversed(after["tabs"]))),
+                            (("tabs", 1, "tabId"), "different"), (("tabs", 1, "title"), "Fixture clicks 2"),
+                            (("tabs", 1, "url"), "http://127.0.0.1/other"),
+                            (("tabs", 0, "createdAt"), "2026-12-18T04:04:01Z"),
+                            (("tabs", 1, "frames", 0, "name"), "different")]:
+            with self.subTest(path=path):
+                changed = copy.deepcopy(after)
+                node = changed
+                for part in path[:-1]:
+                    node = node[part]
+                node[path[-1]] = value
+                self.assertNotEqual(witness(before), witness(changed))
+
     def test_browser_interact_denials_never_reveal_page_or_claim_effect(self):
         check = SMOKE["require_withheld_reply"]
         for probe, (kind, code) in SMOKE["BROWSER_INTERACT_DENIALS"].items():

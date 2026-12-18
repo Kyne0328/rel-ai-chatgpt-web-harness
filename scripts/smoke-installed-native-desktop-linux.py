@@ -4047,6 +4047,12 @@ def require_browser_fixture_png(encoded, image, *, full_page, expected):
             f"actual={width}x{height}, expected={expected[0]}x{expected[1]}).")
 
 
+def browser_tabs_witness_state(observed):
+    # The public tool envelope adds a fresh per-invocation timeline. Compare
+    # every other field, including the entire ordered tab rows, across the mask.
+    return {key: value for key, value in observed.items() if key != "timeline"}
+
+
 def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project, profile_state):
     """Bounded installed browser proofs including the Resume, Download, Upload, and Stop sequence."""
     navigate_from, navigate_to = "/navigate-redirect?private=fixture", "/navigate-target?private=fixture"
@@ -4400,7 +4406,7 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other, project,
                         and "private=fixture" not in json.dumps(observed),
                         "The installed read-only Tabs route lost same-Work ownership, active tab, or exact ordered tab metadata.")
                 require_browser_alive()
-                return observed
+                return browser_tabs_witness_state(observed)
 
             before_mask = tabs_witness(640)
             stop = request("stop", sessionId=session)
