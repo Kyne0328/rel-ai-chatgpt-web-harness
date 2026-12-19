@@ -61,6 +61,21 @@ if ($launcherInput.Sha -ceq $electronInput.Sha -or
 }
 Assert-SameFile $electron $electronInput
 
+# Seal the two selected catalog files to the common prepackaged Windows
+# input. Bootstrap restoration changes the launcher, not these resources.
+$catalogFiles = @{
+    'resources\bin\relai-native\public-tool-catalog\project.wasm' = $null
+    'resources\src\tools\publicToolCatalog.js' = $null
+}
+foreach ($relative in @($catalogFiles.Keys)) {
+    $catalogFiles[$relative] = Get-ExactFile (Join-Path $Unpacked $relative)
+    Assert-SameFile (Join-Path $Install $relative) $catalogFiles[$relative]
+}
+if ((Test-Path -LiteralPath (Join-Path $Install 'resources\src\tools\publicSchema.js')) -or
+    (Test-Path -LiteralPath (Join-Path $Unpacked 'resources\src\tools\publicSchema.js'))) {
+    throw 'The installed Windows catalog contains its superseded compactor.'
+}
+
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Rel.AI MCP.lnk'
 $desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Rel.AI MCP.lnk'
 $shortcuts = New-Object -ComObject WScript.Shell
@@ -161,6 +176,42 @@ function Test-Ready {
     } catch { return $false }
 }
 
+function Assert-OwnedPublicToolCatalog {
+    $reference = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\release-manifest.json') -Raw | ConvertFrom-Json
+    $protocol = [string]$reference.protocolVersion
+    $headers = @{ Authorization = "Bearer $token"; Accept = 'application/json, text/event-stream';
+        'MCP-Protocol-Version' = $protocol; 'MCP-Method' = 'tools/list' }
+    $payload = @{ jsonrpc = '2.0'; id = 3101; method = 'tools/list'; params = @{ _meta = @{
+        'io.modelcontextprotocol/protocolVersion' = $protocol
+        'io.modelcontextprotocol/clientInfo' = @{ name = 'windows-installed-catalog-fixture'; version = '1.0.0' }
+        'io.modelcontextprotocol/clientCapabilities' = @{}
+    } } } | ConvertTo-Json -Compress -Depth 8
+    $response = Invoke-WebRequest -Uri $mcp -Method Post -NoProxy -SkipHttpErrorCheck -TimeoutSec 10 -ContentType 'application/json' -Headers $headers -Body $payload
+    if ($response.StatusCode -ne 200 -or [Text.Encoding]::UTF8.GetByteCount($response.Content) -gt 69632) {
+        throw 'The app-owned HTTP catalog was unavailable or exceeded its response budget.'
+    }
+    $compare = @'
+import fs from 'node:fs';
+import {isDeepStrictEqual} from 'node:util';
+import {verifyPackagedPublicToolCatalog} from './scripts/packaged-public-tool-catalog.mjs';
+try {
+  const body = fs.readFileSync(0,'utf8').trim();
+  const frames = body.split(/\r?\n/).filter(line => line.startsWith('data:'));
+  const reply = JSON.parse(frames.length === 1 ? frames[0].slice(5) : body);
+  const {artifact,tools} = verifyPackagedPublicToolCatalog(process.argv[1], process.cwd());
+  if (reply.jsonrpc !== '2.0' || reply.id !== 3101 || Object.hasOwn(reply,'error')
+      || !isDeepStrictEqual(reply.result?.tools,tools)) process.exit(1);
+  console.log('RELAI_WINDOWS_INSTALLED_PUBLIC_TOOL_CATALOG=rust-wasm sha256=' + artifact.sha256
+    + ' tools=' + tools.length + ' app-owned-http-tools-list stock-schema-parity node-compactor-absent');
+} catch { process.exit(1); }
+'@
+    $catalogReceipt = $response.Content | & node --input-type=module --eval $compare (Join-Path $Install 'resources')
+    if ($LASTEXITCODE -ne 0 -or $catalogReceipt -cnotmatch '\ARELAI_WINDOWS_INSTALLED_PUBLIC_TOOL_CATALOG=rust-wasm sha256=[0-9a-f]{64} tools=[1-9][0-9]? app-owned-http-tools-list stock-schema-parity node-compactor-absent\z') {
+        throw 'The authenticated app-owned catalog did not match the exact installed Rust and stock schema bytes.'
+    }
+    return $catalogReceipt
+}
+
 function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $IsBackground) {
     $turn = if ($IsBackground) { 'background-reopen' } elseif ($Role -ceq '--updated') { 'updated' } else { 'foreground-shortcut' }
     Assert-PortClosed "$turn before launch"
@@ -216,6 +267,15 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
         }
         $serviceProcess = [Diagnostics.Process]::GetProcessById($service.ProcessId)
         try {
+            if ($turn -ceq 'foreground-shortcut') {
+                $catalogReceipt = Assert-OwnedPublicToolCatalog
+                $catalogListener = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction Stop)
+                if ($runtime.HasExited -or $serviceProcess.HasExited -or $catalogListener.Count -ne 1 -or
+                    $catalogListener[0].OwningProcess -ne $serviceProcess.Id) {
+                    throw 'The installed utility process no longer owns the verified catalog listener.'
+                }
+                Write-Host $catalogReceipt
+            }
             if ($IsBackground) {
                 $runtime.Refresh()
                 if ($runtime.MainWindowHandle -ne [IntPtr]::Zero) {
@@ -283,4 +343,7 @@ Assert-SameFile $launcher $launcherInput
 Assert-SameFile $electron $electronInput
 Assert-SameFile $Artifact $artifactInput
 Assert-SameFile $stampPath $stampInput
+foreach ($relative in $catalogFiles.Keys) {
+    Assert-SameFile (Join-Path $Install $relative) $catalogFiles[$relative]
+}
 Write-Host "RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=$($artifactInput.Sha) launcher=$($launcherInput.Sha) electron=$($electronInput.Sha) shortcuts foreground background reopen drained refused=4"

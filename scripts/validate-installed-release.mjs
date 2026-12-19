@@ -102,6 +102,10 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
       assert.equal(matches.length, 1, 'Expected one complete installed Windows bootstrap proof.');
       assert.ok(matches[0].startsWith(`RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=${bootstrapInstallerSha} `),
         'Installed Windows bootstrap proof names a different installer.');
+      const catalogs = result.stdout.split(/\r?\n/).filter(line =>
+        /^RELAI_WINDOWS_INSTALLED_PUBLIC_TOOL_CATALOG=rust-wasm sha256=[0-9a-f]{64} tools=[1-9][0-9]? app-owned-http-tools-list stock-schema-parity node-compactor-absent$/.test(line));
+      assert.equal(catalogs.length, 1, 'Expected one app-owned installed Windows public catalog proof.');
+      console.log(catalogs[0]);
       console.log(matches[0]);
     }
   } finally {

@@ -3,11 +3,14 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  buildPublicToolCatalogWasm, MAX_PUBLIC_TOOL_CATALOG_BYTES, MAX_PUBLIC_TOOL_CATALOG_WASM_BYTES
+  buildPublicToolCatalogWasm, verifyPublicToolCatalogWasm, PUBLIC_TOOL_CATALOG_WASM_PATH,
+  MAX_PUBLIC_TOOL_CATALOG_BYTES, MAX_PUBLIC_TOOL_CATALOG_WASM_BYTES
 } from './build-work-history-wasm.mjs';
 
-const OWNER = 'src/tools/publicToolCatalog.js';
-const COMPACTOR = 'src/tools/publicSchema.js';
+export const PUBLIC_TOOL_CATALOG_OWNER = 'src/tools/publicToolCatalog.js';
+export const PUBLIC_TOOL_CATALOG_COMPACTOR = 'src/tools/publicSchema.js';
+const OWNER = PUBLIC_TOOL_CATALOG_OWNER;
+const COMPACTOR = PUBLIC_TOOL_CATALOG_COMPACTOR;
 
 export function stagePublicToolCatalog(stagingRoot, options, { prepareOnly = false } = {}) {
   const root = fs.realpathSync(stagingRoot);
@@ -19,16 +22,7 @@ export function stagePublicToolCatalog(stagingRoot, options, { prepareOnly = fal
     }
     return file;
   });
-  const result = spawnSync(process.execPath, ['--input-type=module', '--eval',
-    "import { getPublicToolSchemas } from './src/tools/schema.js';"
-    + 'process.stdout.write(JSON.stringify(getPublicToolSchemas()));'], {
-    cwd:root, env:{LC_ALL:'C'}, timeout:15_000, maxBuffer:MAX_PUBLIC_TOOL_CATALOG_BYTES
-  });
-  if (result.error || result.signal || result.status !== 0
-      || !Array.isArray(JSON.parse(result.stdout.toString('utf8')))) {
-    throw new Error('Could not materialize the exact staged public tool catalog.');
-  }
-  const artifact = buildPublicToolCatalogWasm(result.stdout, {
+  const artifact = buildPublicToolCatalogWasm(measureStockCatalog(root), {
     rootDir:options.rootDir, outputRoot:root, toolchainBin:options.toolchainBin
   });
   const bytes = Buffer.from(ownerSource(artifact.sha256));
@@ -39,6 +33,43 @@ export function stagePublicToolCatalog(stagingRoot, options, { prepareOnly = fal
   }
   return {artifact:{...artifact, label:'Public Tool Catalog', cap:MAX_PUBLIC_TOOL_CATALOG_WASM_BYTES},
     owner:{assetPath:OWNER, bytes, label:'Public Tool Catalog Owner', omitted:[COMPACTOR]}};
+}
+
+function measureStockCatalog(root) {
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval',
+    "import { getPublicToolSchemas } from './src/tools/schema.js';"
+    + 'process.stdout.write(JSON.stringify(getPublicToolSchemas()));'], {
+    cwd:root, env:{LC_ALL:'C', ...(process.platform === 'win32' && process.env.SystemRoot
+      ? {SystemRoot:process.env.SystemRoot} : {})}, windowsHide:true,
+    timeout:15_000, maxBuffer:MAX_PUBLIC_TOOL_CATALOG_BYTES
+  });
+  if (result.error || result.signal || result.status !== 0
+      || !Array.isArray(JSON.parse(result.stdout.toString('utf8')))) {
+    throw new Error('Could not materialize the exact staged public tool catalog.');
+  }
+  return result.stdout;
+}
+
+// Only an independently materialized stock catalog and the exact loader for
+// these bounded immutable Rust bytes can qualify the Windows substitution.
+export function verifyPackagedPublicToolCatalog(stagingRoot, rootDir) {
+  const root = fs.realpathSync(stagingRoot);
+  const read = (relative, limit) => {
+    const file = path.join(root, relative), stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size <= 0 || stat.size > limit
+        || fs.realpathSync(file) !== file) throw new Error('Invalid packaged public catalog file.');
+    return fs.readFileSync(file);
+  };
+  const bytes = read(PUBLIC_TOOL_CATALOG_WASM_PATH, MAX_PUBLIC_TOOL_CATALOG_WASM_BYTES);
+  const expected = measureStockCatalog(rootDir);
+  const artifact = verifyPublicToolCatalogWasm(bytes, expected);
+  const owner = Buffer.from(ownerSource(artifact.sha256));
+  if (!read(OWNER, 4096).equals(owner)
+      || fs.lstatSync(path.join(root, COMPACTOR), { throwIfNoEntry:false })
+      || fs.readdirSync(path.dirname(path.join(root, PUBLIC_TOOL_CATALOG_WASM_PATH))).join('\n') !== 'project.wasm') {
+    throw new Error('Packaged public catalog has an altered owner or a live legacy compactor.');
+  }
+  return {artifact, bytes, owner, tools:JSON.parse(expected.toString('utf8'))};
 }
 
 function ownerSource(sha256) {

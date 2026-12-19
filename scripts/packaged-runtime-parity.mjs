@@ -3,6 +3,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH } from './build-system-git-probe.mjs';
+import {
+  PUBLIC_TOOL_CATALOG_COMPACTOR, PUBLIC_TOOL_CATALOG_OWNER, verifyPackagedPublicToolCatalog
+} from './packaged-public-tool-catalog.mjs';
 
 // These package roots are authoring/type surfaces, not Electron runtime trees.
 const NON_ELECTRON_ROOTS = new Set(['examples', 'types']);
@@ -116,12 +119,18 @@ function digest(file) {
 }
 
 function assertPackagedRuntimeParity(options) {
-  const { sourceRoot, resourcesRoot, systemGitProbeSource } = options;
+  const { sourceRoot, resourcesRoot, systemGitProbeSource, windowsPublicToolCatalog } = options;
   const mappings = assertRuntimeResourceMappings(options);
   if (systemGitProbeSource !== undefined) {
     assert.ok(options.platform === 'linux' && path.isAbsolute(systemGitProbeSource)
       && mappings.some(mapping => mapping.relative === 'bin'), 'System Git probe parity requires an isolated Linux bin resource tree.');
   }
+  if (windowsPublicToolCatalog !== undefined) {
+    assert.ok(windowsPublicToolCatalog === true && options.platform === 'win32'
+      && ['src', 'bin'].every(name => mappings.some(mapping => mapping.relative === name)),
+    'Public catalog substitution requires the exact Windows runtime trees.');
+  }
+  const catalog = windowsPublicToolCatalog ? verifyPackagedPublicToolCatalog(resourcesRoot, sourceRoot) : null;
   const results = [];
   for (const mapping of mappings) {
     const expected = new Map();
@@ -147,6 +156,18 @@ function assertPackagedRuntimeParity(options) {
         expected.set(relative, source);
       }
     }
+    if (catalog && mapping.relative === 'src') {
+      assert.ok(expected.delete(path.posix.relative('src', PUBLIC_TOOL_CATALOG_COMPACTOR)),
+        'Windows public catalog must retire the source compactor.');
+      const owner = path.posix.relative('src', PUBLIC_TOOL_CATALOG_OWNER);
+      assert.ok(expected.has(owner), 'Windows public catalog must replace the source owner.');
+      expected.set(owner, catalog.owner);
+    }
+    if (catalog && mapping.relative === 'bin') {
+      const asset = path.posix.relative('bin', catalog.artifact.assetPath);
+      assert.ok(!expected.has(asset), 'Windows public catalog must not originate in the source bin tree.');
+      expected.set(asset, catalog.bytes);
+    }
     const packagedRoot = containedDirectory(resourcesRoot, mapping.relative);
     const actual = collectTree(packagedRoot);
     const actualSet = new Set(actual);
@@ -155,7 +176,8 @@ function assertPackagedRuntimeParity(options) {
     assert.deepEqual({ missing, unexpected }, { missing: [], unexpected: [] },
       `Packaged runtime file set differs: ${mapping.relative}`);
     for (const [file, source] of expected) {
-      assert.equal(digest(path.join(packagedRoot, file)), digest(source),
+      const expectedDigest = Buffer.isBuffer(source) ? crypto.createHash('sha256').update(source).digest('hex') : digest(source);
+      assert.equal(digest(path.join(packagedRoot, file)), expectedDigest,
         `Packaged runtime SHA-256 differs: ${mapping.relative}/${file}`);
     }
     results.push({ root: mapping.relative, files: actual.length });

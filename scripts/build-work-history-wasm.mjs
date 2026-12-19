@@ -81,6 +81,12 @@ export function buildPublicToolCatalogWasm(bytes, options) {
   return buildWasm(PUBLIC_TOOL_CATALOG, options, bytes);
 }
 
+export function verifyPublicToolCatalogWasm(wasm, catalog) {
+  check(Buffer.isBuffer(catalog) && catalog.length > 2 && catalog.length <= MAX_PUBLIC_TOOL_CATALOG_BYTES,
+    'invalid expected public tool catalog');
+  return verifyWasm(wasm, PUBLIC_TOOL_CATALOG, catalog);
+}
+
 export const LOCAL_MCP_BEARER_WASM_PATH = 'bin/relai-native/local-mcp-bearer/project.wasm';
 export const MAX_LOCAL_MCP_BEARER_WASM_BYTES = 64 * 1024;
 const LOCAL_MCP_BEARER = {

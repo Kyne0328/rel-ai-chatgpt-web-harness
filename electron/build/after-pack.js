@@ -7,6 +7,8 @@ import { flipFuses, FuseVersion, FuseV1Options } from '@electron/fuses';
 import { normalizeBuildProvenance } from '../../src/buildProvenance.js';
 import { Arch } from 'electron-builder';
 import { preparePackagedSevenZipExecutable } from '../../scripts/packaged-seven-zip.mjs';
+import { PUBLIC_TOOL_CATALOG_WASM_PATH } from '../../scripts/build-work-history-wasm.mjs';
+import { stagePublicToolCatalog } from '../../scripts/packaged-public-tool-catalog.mjs';
 
 export default async function hardenElectronBinary(context) {
   const executable = resolveExecutable(context);
@@ -21,7 +23,16 @@ export default async function hardenElectronBinary(context) {
     [FuseV1Options.LoadBrowserProcessSpecificV8Snapshot]: false,
     [FuseV1Options.GrantFileProtocolExtraPrivileges]: false
   });
-  preparePackagedSevenZipExecutable(resolveResourcesDirectory(context), context.electronPlatformName, Arch[context.arch]);
+  const resources = resolveResourcesDirectory(context);
+  preparePackagedSevenZipExecutable(resources, context.electronPlatformName, Arch[context.arch]);
+  if (context.electronPlatformName === 'win32') {
+    if (fs.lstatSync(path.dirname(path.join(resources, PUBLIC_TOOL_CATALOG_WASM_PATH)), { throwIfNoEntry:false })) {
+      throw new Error('Expected no prebuilt public tool catalog in the Windows package stage.');
+    }
+    // This private unpacked tree feeds both ordinary Windows archives, before
+    // a Stock CI launcher can be substituted for just the NSIS entry point.
+    stagePublicToolCatalog(resources, { rootDir:path.resolve(import.meta.dirname, '../..') });
+  }
   writeBuildProvenance(context);
 };
 

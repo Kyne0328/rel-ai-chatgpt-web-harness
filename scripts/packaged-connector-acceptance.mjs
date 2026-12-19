@@ -13,6 +13,7 @@ import {
 } from '@modelcontextprotocol/server';
 import { resolveCurrentUnpacked } from './current-unpacked.mjs';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from './electron-platform.mjs';
+import { verifyPackagedPublicToolCatalog } from './packaged-public-tool-catalog.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const releaseManifest = JSON.parse(fs.readFileSync(path.join(root, 'release-manifest.json'), 'utf8'));
@@ -28,6 +29,7 @@ const packageDirectory = directoryArgument >= 0
 const resources = path.join(packageDirectory, platformSpec.resourcesDirectory || 'resources');
 const packagedServer = path.join(resources, 'bin', 'rel-ai-mcp-http.js');
 assert.equal(fs.existsSync(packagedServer), true, `Packaged backend is missing from ${packageDirectory}. Build the unpacked app before connector acceptance.`);
+const windowsPublicCatalog = platform === 'win32' ? verifyPackagedPublicToolCatalog(resources, root) : null;
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-packaged-connector-'));
 const workspace = path.join(sandbox, 'workspace');
@@ -112,6 +114,10 @@ try {
 
   const tools = await mcp(primarySession, 11, 'tools/list', {});
   assert.equal(tools.result?.tools?.length, mcpToolCount);
+  if (windowsPublicCatalog) {
+    assert.deepEqual(tools.result.tools, windowsPublicCatalog.tools,
+      'Windows packaged HTTP tools/list must match the exact sealed Rust catalog and stock SDK schema.');
+  }
   const toolNames = new Set(tools.result.tools.map(tool => tool.name));
   for (const requiredTool of ['relai_work', 'relai_read', 'relai_validate']) {
     assert.equal(toolNames.has(requiredTool), true, `Packaged tool surface is missing ${requiredTool}.`);
