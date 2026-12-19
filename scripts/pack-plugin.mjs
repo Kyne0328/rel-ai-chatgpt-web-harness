@@ -9,6 +9,7 @@ import { buildRuntimeWasm } from './build-runtime-wasm.mjs';
 import { workspaceQueueOwnerDeclaration } from './build-work-history-wasm.mjs';
 import { stagePackagedReadSidecar, verifyPackedReadSidecar } from './packaged-read-sidecar.mjs';
 import { compilePackagedRuntimeTypeScript } from './packaged-runtime-ts.mjs';
+import { stagePublicToolCatalog } from './packaged-public-tool-catalog.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -37,6 +38,11 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     fs.writeFileSync(path.join(stagingRoot, 'package.json'), `${JSON.stringify(publishManifest, null, 2)}\n`);
 
     stageBundledDependencies(root, stagingRoot, bundledRuntime);
+    // Use the separately compiled, actual staged SDK schema generator with
+    // its packaged dependencies; no runtime capture or alternate tool table.
+    const catalog = queue ? stagePublicToolCatalog(stagingRoot, wasmOptions) : null;
+    if (catalog) wasm.publicToolCatalogWasm = catalog.artifact;
+
     const artifactStage = path.join(stagingRoot, '.npm-artifact');
     fs.mkdirSync(artifactStage);
 
@@ -69,7 +75,7 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     }
     const stagedArtifact = path.join(artifactStage, metadata.filename);
     verifyPackedReadSidecar(stagedArtifact, native);
-    verifyPackedWasm(stagedArtifact, Object.values(wasm), queueOwner);
+    verifyPackedWasm(stagedArtifact, Object.values(wasm), [queueOwner, catalog?.owner].filter(Boolean));
     fs.mkdirSync(outputDirectory, { recursive: true });
     const artifactPath = path.join(outputDirectory, metadata.filename);
     fs.copyFileSync(stagedArtifact, artifactPath);
@@ -110,16 +116,17 @@ function materializeWorkspaceQueueOwner(stagingRoot, receipt) {
 
 // Import-free modules were verified before packing. Bind their exact
 // archive members to those receipts without executing archive-supplied code.
-function verifyPackedWasm(archive, receipts, queueOwner) {
+function verifyPackedWasm(archive, receipts, owners) {
   const assets = new Map(receipts.map(receipt => {
     const file = 'package/' + receipt.assetPath;
     return [path.posix.dirname(file), { ...receipt, file, hash:createHash('sha256'), found:false, bytes:0 }];
   }));
-  if (queueOwner) {
-    const { assetPath, bytes } = queueOwner;
+  const retired = new Set();
+  for (const { assetPath, bytes, omitted = [], label = 'Workspace Queue Owner' } of owners) {
+    for (const relative of omitted) retired.add('package/' + relative);
     const file = 'package/' + assetPath;
     assets.set(file, { file, sha256:createHash('sha256').update(bytes).digest('hex'), size:bytes.length,
-      cap:bytes.length, label:'Workspace Queue Owner', hash:createHash('sha256'), found:false, bytes:0 });
+      cap:bytes.length, label, hash:createHash('sha256'), found:false, bytes:0 });
   }
   function assetFor(name) {
     for (const [directory, asset] of assets) {
@@ -129,8 +136,9 @@ function verifyPackedWasm(archive, receipts, queueOwner) {
   }
   list({
     file: archive, sync: true, strict: true,
-    filter: name => Boolean(assetFor(name)),
+    filter: name => retired.has(name) || Boolean(assetFor(name)),
     onReadEntry(entry) {
+      if (retired.has(entry.path)) throw new Error('Retired public catalog computation reached the npm archive.');
       const asset = assetFor(entry.path);
       if (entry.type === 'Directory' && entry.path.replace(/\/$/u, '') === path.posix.dirname(asset.file)) return;
       if (asset.found || entry.path !== asset.file || entry.type !== 'File' ||

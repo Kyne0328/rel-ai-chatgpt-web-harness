@@ -166,6 +166,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'the normal Linux x64 archive must contain only the canonical Replay owner');
     if (installedReadOwner === 'rust') requireFact(packed.workspaceQueueWasm?.abiVersion === 1,
       'the selected Linux x64 archive must seal its Rust workspace queue');
+    if (installedReadOwner === 'rust') requireFact(packed.publicToolCatalogWasm?.abiVersion === 1,
+      'the selected Linux x64 archive must seal its exact Rust public tool catalog');
     const { nativeRead, nativeAction } = packed;
     const expectedPack = path.join(stage, `${PACKAGE}-${version}.tgz`);
     requireFact(packed.name === PACKAGE && packed.version === version && packed.artifactPath === expectedPack,
@@ -189,6 +191,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'packaged archive does not match npm size and integrity');
     const receipt = { artifactPath, filename, version, size, sha256: sha256.digest('hex'), nativeRead, nativeAction,
       ...(packed.workspaceQueueWasm ? { workspaceQueueWasm: packed.workspaceQueueWasm } : {}),
+      ...(packed.publicToolCatalogWasm ? { publicToolCatalogWasm: packed.publicToolCatalogWasm } : {}),
       ...(packed.installedReplayOwnership ? { installedReplayOwnership: packed.installedReplayOwnership } : {}),
       ...(packed.installedSnapshotOwnership ? { installedSnapshotOwnership: packed.installedSnapshotOwnership } : {}),
       installedProcessListOwnership:packed.installedProcessListOwnership,

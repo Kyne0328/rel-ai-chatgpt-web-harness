@@ -67,6 +67,20 @@ export function workspaceQueueOwnerDeclaration(sha256) {
     + "export function createWorkspaceQueueState() { return native('" + sha256 + "'); }\n";
 }
 
+export const PUBLIC_TOOL_CATALOG_WASM_PATH = 'bin/relai-native/public-tool-catalog/project.wasm';
+export const MAX_PUBLIC_TOOL_CATALOG_BYTES = 64 * 1024;
+export const MAX_PUBLIC_TOOL_CATALOG_WASM_BYTES = 128 * 1024;
+const PUBLIC_TOOL_CATALOG = {
+  label:'Public Tool Catalog WASM', crate:'relai-public-tool-catalog', assetPath:PUBLIC_TOOL_CATALOG_WASM_PATH,
+  maxBytes:MAX_PUBLIC_TOOL_CATALOG_WASM_BYTES, maxMemory:2 * 1024 * 1024, exactMemoryPages:32, buffers:{},
+  functions:{ abi_version:0, catalog_ptr:0, catalog_len:0 }
+};
+export function buildPublicToolCatalogWasm(bytes, options) {
+  check(Buffer.isBuffer(bytes) && bytes.length > 2 && bytes.length <= MAX_PUBLIC_TOOL_CATALOG_BYTES,
+    'invalid staged public tool catalog');
+  return buildWasm(PUBLIC_TOOL_CATALOG, options, bytes);
+}
+
 const TUNNEL_RECOVERY = {
   label:'Tunnel recovery WASM', crate:'relai-tunnel-recovery', assetPath:TUNNEL_RECOVERY_WASM_PATH,
   maxBytes:64 * 1024, maxMemory:2 * 1024 * 1024, buffers:{ input_ptr:[384,1] },
@@ -185,7 +199,7 @@ export function verifyExactReplaceWasm(bytes) {
   return verifyWasm(bytes, EXACT_REPLACE);
 }
 
-function verifyWasm(bytes, spec) {
+function verifyWasm(bytes, spec, catalog) {
   const check = (condition, text) => requireFact(condition, spec.label + ': ' + text);
   check(bytes instanceof Uint8Array && bytes.length > 8 && bytes.length <= spec.maxBytes, 'invalid module size');
   const module = new WebAssembly.Module(bytes);
@@ -238,6 +252,11 @@ function verifyWasm(bytes, spec) {
   }).sort(([left], [right]) => left - right);
   check(e.memory.buffer.byteLength === limit && buffers.every(([offset], index) => !index
     || offset >= buffers[index - 1][1]), 'incompatible ABI buffers');
+  if (catalog) {
+    const offset = e.catalog_ptr(), length = e.catalog_len();
+    check(Number.isInteger(offset) && offset >= 0 && length === catalog.length && offset + length <= limit
+      && Buffer.from(e.memory.buffer, offset, length).equals(catalog), 'embedded catalog differs from staged SDK input');
+  }
   return { assetPath:spec.assetPath, sha256:createHash('sha256').update(bytes).digest('hex'), size:bytes.length, abiVersion:1 };
 }
 
@@ -257,7 +276,7 @@ export function buildExactReplaceWasm(options) {
   return buildWasm(EXACT_REPLACE, options);
 }
 
-function buildWasm(spec, { rootDir = ROOT, outputRoot = rootDir, toolchainBin } = {}) {
+function buildWasm(spec, { rootDir = ROOT, outputRoot = rootDir, toolchainBin } = {}, catalog) {
   const root = fs.realpathSync(rootDir), output = fs.realpathSync(outputRoot);
   const { cargo, rustc, hosts } = hostToolchain(toolchainBin);
   const crate = path.join(root, 'crates', spec.crate), manifest = path.join(crate, 'Cargo.toml');
@@ -265,6 +284,11 @@ function buildWasm(spec, { rootDir = ROOT, outputRoot = rootDir, toolchainBin } 
   const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relai-wasm-build-')));
   try {
     const env = { RUSTC:rustc, CARGO_NET_OFFLINE:'true', CARGO_INCREMENTAL:'0', CARGO_BUILD_JOBS:'1', LC_ALL:'C' };
+    if (catalog) {
+      const input = path.join(work, 'staged-public-catalog.json');
+      fs.writeFileSync(input, catalog, {flag:'wx',mode:0o600});
+      env.RELAI_BUILD_PUBLIC_TOOL_CATALOG = input;
+    }
     // Cargo must link build.rs for the build HOST before producing wasm32.
     // Preserve the SDK/linker environment on Windows/macOS, not Rust flags,
     // compiler wrappers, registry credentials or application settings.
@@ -289,7 +313,7 @@ function buildWasm(spec, { rootDir = ROOT, outputRoot = rootDir, toolchainBin } 
     const built = path.join(work, TARGET, 'release', spec.crate.replaceAll('-', '_') + '.wasm');
     regular(built);
     check(fs.statSync(built).size <= spec.maxBytes, 'build output exceeds its limit');
-    const bytes = fs.readFileSync(built), receipt = verifyWasm(bytes, spec);
+    const bytes = fs.readFileSync(built), receipt = verifyWasm(bytes, spec, catalog);
     let dir = output;
     for (const part of spec.assetPath.split('/').slice(0, -1)) {
       dir = path.join(dir, part);

@@ -499,7 +499,9 @@ try {
   const stage2Artifact = detectInstalledStage2Artifact({ packageRoot, archive, archiveSha256:archiveSha,
     readBindingEnabled:receipt.normalReadBinding === true });
   if (stage2Artifact) {
-    receipt.workspaceQueueOwnership = await checkInstalledWorkspaceQueue({install,root,helperSha,stage2Artifact});
+    const {publicToolCatalog, ...queueOwnership} = await checkInstalledWorkspaceQueue({install,root,helperSha,stage2Artifact});
+    receipt.workspaceQueueOwnership = queueOwnership;
+    receipt.publicToolCatalogOwnership = publicToolCatalog;
   }
   const execArtifact = stage2Artifact ?? detectInstalledStage2Artifact({packageRoot,archive,archiveSha256:archiveSha,
     bindingEnabled:receipt.execEvidence?.canonicalProcess === true});

@@ -7,7 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkWorkspaceQueueOwnerDifferential } from './workspace-queue-owner-differential.mjs';
 import { withInstalledReadFixture } from './installed-stdio-read-fixture.mjs';
-import { createHttpMcpSession } from './http-mcp.mjs';
+import { createHttpMcpSession, postMcp } from './http-mcp.mjs';
+import { getPublicToolSchemas, getToolSurfaceManifest } from '../../src/tools/schema.js';
 import { startHttpTestServer, stopHttpTestServer, reserveHttpTestPort } from './http-test-server.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -91,6 +92,48 @@ async function checkAliasQueue({ call, workspace, alias, project, transport }) {
   return true;
 }
 
+function verifyRestrictedCatalog(pkg, env, workspace, forbidden, expected) {
+  // The packaged SDK factory receives a genuinely limited principal in
+  // process. The shipped loopback bearer only mints admin by design; this
+  // check does not add an OAuth route or send a policy in public JSON.
+  const source = `
+    import {createMcpHandler,CLIENT_CAPABILITIES_META_KEY,CLIENT_INFO_META_KEY,PROTOCOL_VERSION_META_KEY}
+      from '@modelcontextprotocol/server';
+    import {createMcpServerForRequest} from './src/core/mcp-runtime.runtime.js';
+    import {createConsentPolicy,CAPABILITIES} from './src/mcp/authorizationPolicy.runtime.js';
+    const [workspace,forbidden] = process.argv.slice(1);
+    const authInfo = {clientId:'catalog-limited-fixture',authMode:'oauth',token:'disposable',
+      authorizationPolicy:createConsentPolicy({workspaces:[workspace],capabilities:[CAPABILITIES.REPOSITORY_READ]})};
+    const handler = createMcpHandler(ctx => createMcpServerForRequest(ctx.authInfo,ctx.era), {legacy:'stateless'});
+    const request = async (id, method, params, name = '') => {
+      const version = '2026-07-28';
+      const response = await handler.fetch(new Request('http://127.0.0.1/mcp',{method:'POST',headers:{
+        'content-type':'application/json',accept:'application/json, text/event-stream',
+        'mcp-method':method,'mcp-protocol-version':version,...(name ? {'mcp-name':name} : {})
+      },body: JSON.stringify({jsonrpc:'2.0',id,method,params:{...params,_meta:{
+        [PROTOCOL_VERSION_META_KEY]:version,
+        [CLIENT_INFO_META_KEY]:{name:'catalog-limited-fixture',version:'1.0.0'},
+        [CLIENT_CAPABILITIES_META_KEY]:{}
+      }}})}), {authInfo});
+      if (response.status !== 200) throw Error('restricted SDK fixture refused');
+      return response.json();
+    };
+    try {
+      const listed = await request(61,'tools/list',{});
+      const denied = await request(62,'tools/call',{name:'relai_read',
+        arguments:{workspace:forbidden,paths:['queue.txt'],guidanceMode:'none'}},'relai_read');
+      process.stdout.write(JSON.stringify({tools:listed.result?.tools,
+        deniedCode:denied.result?.structuredContent?.errorCode,denied:denied.result?.isError}));
+    } finally { await handler.close(); }
+  `;
+  const child = spawnSync(process.execPath,['--input-type=module','--eval',source,workspace,forbidden],
+    {cwd:pkg,env,timeout:10_000,encoding:'utf8',maxBuffer:256 * 1024});
+  assert.equal(child.status,0,'compiled installed SDK could not serve the limited principal fixture');
+  const capability = JSON.parse(child.stdout);
+  assert.deepEqual(capability.tools,expected,'limited clients retain the ordinary public catalog, not extra authority');
+  assert.deepEqual([capability.denied,capability.deniedCode],[true,'AUTHORIZATION_DENIED']);
+}
+
 export async function checkInstalledWorkspaceQueue(options) {
   const modules = path.join(options.install, 'node_modules');
   const pkg = path.join(modules, 'rel-ai-mcp');
@@ -105,6 +148,31 @@ export async function checkInstalledWorkspaceQueue(options) {
   'the exact selected archive must not include the stock admission policy');
   const {createWorkspaceQueueState} = await import(pathToFileURL(path.join(pkg, 'src/workspaceQueueState.js')).href);
   checkWorkspaceQueueOwnerDifferential(createWorkspaceQueueState());
+  const catalogFile = path.join(pkg,'bin/relai-native/public-tool-catalog/project.wasm');
+  const catalogBytes = fs.readFileSync(catalogFile), catalogDigest = sha(catalogBytes);
+  assert.equal(fs.realpathSync(catalogFile),catalogFile);
+  const catalogOwner = fs.readFileSync(path.join(pkg,'src/tools/publicToolCatalog.js'),'utf8');
+  assert(catalogOwner.includes("'public-tool-catalog'") && catalogOwner.includes("'" + catalogDigest + "'"));
+  assert(!fs.existsSync(path.join(pkg,'src/tools/publicSchema.js')),
+    'the installed catalog must not retain the stock runtime compactor');
+  assert(fs.existsSync(path.join(pkg,'src/tools/schema.runtime.js'))
+    && !fs.existsSync(path.join(pkg,'src/tools/schema.ts')), 'use the real independently compiled SDK schema module');
+  const installedSchema = await import(pathToFileURL(path.join(pkg,'src/tools/schema.js')).href);
+  const catalog = installedSchema.getPublicToolSchemas(), expectedCatalog = getPublicToolSchemas();
+  assert.equal(installedSchema.getPublicToolSchemas(),catalog, 'validator schema identity must remain stable');
+  assert.deepEqual(catalog,expectedCatalog,'the complete archived catalog must match the current source projection');
+  assert.equal(JSON.stringify(catalog),JSON.stringify(expectedCatalog),'exact source array, key order, and values must survive');
+
+  const verifyCatalog = (discovery, listed, http) => {
+    assert.deepEqual(listed.result?.tools,expectedCatalog,
+      'the ordinary SDK tools/list must preserve every ordered public schema and metadata field');
+    const capabilities = discovery.result?.capabilities;
+    assert(capabilities?.tools && capabilities?.resources);
+    assert.equal(Boolean(capabilities.events),http);
+    assert.equal(capabilities.experimental?.relai?.toolCount,catalog.length);
+    assert.equal(capabilities.experimental?.relai?.toolSurfaceVersion,getToolSurfaceManifest().toolSurfaceVersion);
+    assert.equal(capabilities.experimental?.relai?.compatibilityMode,'modern');
+  };
   return withInstalledReadFixture(options, 'workspace-queue', async ({ workspace, project, open, home, state, config }) => {
     const token = 'workspace-queue-test-credential';
     const alias = workspace + '-alias';
@@ -112,9 +180,19 @@ export async function checkInstalledWorkspaceQueue(options) {
     configured.workspaces[alias] = configured.workspaces[workspace];
     fs.writeFileSync(config,JSON.stringify(configured),{mode:0o600});
     const params = {name:'relai_read', arguments:{workspace,paths:['queue.txt'],guidanceMode:'none'}};
+    const invalid = {name:'relai_process',arguments:{action:'read',workspace,processId:[false]}};
+    const verifyInvalid = reply => {
+      assert.equal(reply.error,undefined);
+      assert.equal(reply.result?.isError,true,'the existing SDK must reject a non-string retained process ID');
+      assert.equal(reply.result?.structuredContent,undefined,'validation must run before the tool body');
+      assert.match(reply.result?.content?.[0]?.text ?? '',/processId/i);
+    };
     const text = 'workspace-queue fixture\n';
     fs.writeFileSync(path.join(project, 'queue.txt'), text, { mode:0o600, flag:'wx' });
     const stdio = open();
+    verifyCatalog(await stdio.call('server/discover'),await stdio.call('tools/list'),false);
+    verifyInvalid(await stdio.call('tools/call',invalid));
+    assert.deepEqual(stdio.launches,[],'invalid catalog arguments must not dispatch an executable');
     const direct = await stdio.call('tools/call', params);
     assert.equal(direct.result?.structuredContent?.items?.[0]?.content, text);
     assert.equal(direct.result?.structuredContent?.timeline?.executed, true);
@@ -128,6 +206,17 @@ export async function checkInstalledWorkspaceQueue(options) {
     let httpAliasQueue;
     try {
       const session = await createHttpMcpSession(server.base, {token});
+      const listing = await session.request('tools/list');
+      assert.equal(listing.response.status,200);
+      verifyCatalog(session.discovery.body,listing.body,true);
+      for (const credential of ['', 'wrong-catalog-fixture-token']) {
+        const denied = await postMcp(server.base,{id:55,method:'tools/list',token:credential});
+        assert.equal(denied.response.status,401);
+        assert.equal(denied.body?.result,undefined);
+      }
+      const malformed = await session.request('tools/call',invalid);
+      assert.equal(malformed.response.status,200);
+      verifyInvalid(malformed.body);
       const {response, body} = await session.request('tools/call', params);
       assert.equal(response.status, 200);
       assert.equal(body.result?.structuredContent?.items?.[0]?.content, text);
@@ -143,31 +232,44 @@ export async function checkInstalledWorkspaceQueue(options) {
 
     // Fresh transports must refuse missing or altered ownership before any
     // tool request, not enter the removed JS scheduler or start listening.
+    const env = {HOME:home, TMPDIR:home, PATH:path.dirname(process.execPath) + ':/usr/bin:/bin', LC_ALL:'C',
+      REL_AI_MCP_CONFIG:config, REL_AI_MCP_STATE_DIR:state, REL_AI_MCP_TOKEN:token,
+      REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',REL_AI_REDUCED_BACKGROUND_WORK:'1'};
+    verifyRestrictedCatalog(pkg,env,workspace,alias,expectedCatalog);
+
     const port = await reserveHttpTestPort();
-    const refused = () => {
+    const refused = message => {
       for (const [program, args] of [[entry, []], [process.execPath,
         [path.join(pkg, 'bin/rel-ai-mcp-http.js'), '--host', '127.0.0.1', '--port', String(port), '--no-profile-write']]]) {
         const result = spawnSync(program, args, {cwd:home, timeout:6000, encoding:'utf8', maxBuffer:256 * 1024,
-          env:{HOME:home, PATH:path.dirname(process.execPath) + ':/usr/bin:/bin', LC_ALL:'C',
-            REL_AI_MCP_CONFIG:config, REL_AI_MCP_STATE_DIR:state, REL_AI_MCP_TOKEN:token}});
+          env});
         assert.equal(result.status, 1, 'a changed installed queue owner must not start either transport');
-        assert.match(result.stderr, /Installed workspace queue owner unavailable/);
+        assert.match(result.stderr,message);
         assert(!result.stderr.includes('HTTP server listening on http://'));
       }
     };
-    const withheld = file + '.withheld';
-    fs.renameSync(file, withheld);
-    try {
-      refused();
-      // An otherwise valid custom section changes the digest without
-      // changing the ABI. This must fail the same startup check.
-      fs.writeFileSync(file, Buffer.concat([bytes, Buffer.from([0, 1, 0])]), {flag:'wx',mode:0o600});
-      try { refused(); } finally { fs.unlinkSync(file); }
-    } finally {
-      fs.renameSync(withheld, file);
+    for (const [asset, original, message] of [
+      [file,bytes,/Installed workspace queue owner unavailable/],
+      [catalogFile,catalogBytes,/Installed public tool catalog unavailable/]
+    ]) {
+      const withheld = asset + '.withheld';
+      fs.renameSync(asset, withheld);
+      try {
+        refused(message);
+        // An otherwise valid custom section changes the digest without
+        // changing the ABI. This must fail the same startup check.
+        fs.writeFileSync(asset, Buffer.concat([original, Buffer.from([0, 1, 0])]), {flag:'wx',mode:0o600});
+        try { refused(message); } finally { fs.unlinkSync(asset); }
+      } finally {
+        fs.renameSync(withheld, asset);
+      }
+      assert.equal(sha(fs.readFileSync(asset)),sha(original));
     }
-    assert.equal(sha(fs.readFileSync(file)), digest);
-    return { owner:'rust-wasm', sha256:digest, differential:true, stdio:true, authenticatedHttp:true,
-      stdioAliasQueue,httpAliasQueue,missingRefused:true,changedRefused:true };
+    return {owner:'rust-wasm', sha256:digest, differential:true, stdio:true, authenticatedHttp:true,
+      stdioAliasQueue,httpAliasQueue,missingRefused:true,changedRefused:true,
+      publicToolCatalog:{owner:'rust-wasm',sha256:catalogDigest,tools:catalog.length,knownSchemaIdentity:true,
+        exactToolsListStdio:true,exactAuthenticatedToolsListHttp:true,unauthenticatedRefused:true,
+        capabilitiesUnchanged:true,restrictedFactoryScopePreserved:true,sdkValidationPreserved:true,
+        missingRefused:true,changedRefused:true}};
   });
 }
