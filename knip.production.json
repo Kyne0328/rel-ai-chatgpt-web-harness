@@ -16,6 +16,7 @@
         "src/http/dashboardSessions.ts!",
         "src/http/desktop-project-rust-bridge.js!",
         "src/processManager.js!",
+        "src/nativeWorkspaceQueueState.js!",
         "public/dashboard.js!"
       ],
       "project": [
