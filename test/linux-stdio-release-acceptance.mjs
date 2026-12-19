@@ -25,6 +25,7 @@ import { checkInstalledDirectoryRead } from './helpers/installed-directory-read.
 import { checkInstalledBatchRead } from './helpers/installed-batch-read.mjs';
 import { checkInstalledArtifactRead } from './helpers/installed-artifact-read.mjs';
 import { checkInstalledWorkspaceQueue } from './helpers/installed-workspace-queue.mjs';
+import { checkInstalledLocalMcpBearer } from './helpers/installed-local-mcp-bearer.mjs';
 import { checkPackagedHttpSpill } from './helpers/installed-retained-output-http.mjs';
 import { createHttpMcpSession } from './helpers/http-mcp.mjs';
 import { observeInstalledBegin, waitForInstalledStage2Dispatch, detectInstalledStage2Artifact, observeInstalledExecutableDescriptors,
@@ -502,6 +503,7 @@ try {
     const {publicToolCatalog, ...queueOwnership} = await checkInstalledWorkspaceQueue({install,root,helperSha,stage2Artifact});
     receipt.workspaceQueueOwnership = queueOwnership;
     receipt.publicToolCatalogOwnership = publicToolCatalog;
+    receipt.localMcpBearerOwnership = await checkInstalledLocalMcpBearer({packageRoot,root});
   }
   const execArtifact = stage2Artifact ?? detectInstalledStage2Artifact({packageRoot,archive,archiveSha256:archiveSha,
     bindingEnabled:receipt.execEvidence?.canonicalProcess === true});

@@ -4,6 +4,7 @@ import { getRequestListener } from '@hono/node-server';
 import * as connection from "./connectionProfile.js";
 import { DEFAULT_MAX_BODY_BYTES, normalizeMaxBodyBytes } from './http/io.ts';
 import { isLoopbackHost } from './http/serverPolicy.ts';
+import { PACKAGED_CONFIGURED_LOCAL_BEARER, createConfiguredLocalBearerVerifier } from './http/configuredLocalBearerOwner.js';
 import { recordHttpCliShutdownProgress } from './http/close-server.js';
 import { createHttpApp, prewarmHttpRoutes, shutdownHttpRoutes } from './http/routes.ts';
 import type { HttpServerOptions, RelaiHttpServer, ResolvedHttpServerOptions } from './http/types.ts';
@@ -61,6 +62,16 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
     throw new Error('REL_AI_MCP_ALLOW_NO_AUTH is permitted only on a loopback bind.');
   }
 
+  // Only the ordinary one-server CLI with a configured bearer and no tunnel
+  // resolver can take the packaged local role. Select once, before startup
+  // writes or listen; the package owner reports failure rather than falling back.
+  const selectConfiguredBearer = PACKAGED_CONFIGURED_LOCAL_BEARER && ownsProcessBrowserSessions
+    && Boolean(token) && isLoopbackHost(host) && !options.getTunnelIds;
+  const admitConfiguredBearer = selectConfiguredBearer ? createConfiguredLocalBearerVerifier(token) : null;
+  if (selectConfiguredBearer && typeof admitConfiguredBearer !== 'function') {
+    throw new Error('Installed local MCP bearer owner unavailable.');
+  }
+
   const configurationStarted = performance.now();
   ensureConfig();
   const coreRuntime = createRelaiCoreRuntime({
@@ -91,6 +102,7 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
     port,
     token,
     allowNoAuth,
+    admitConfiguredBearer,
     maxBodyBytes,
     ...(pickFolder ? { pickFolder } : {}),
     ...(getBrowserPreview ? { getBrowserPreview } : {}),
@@ -103,6 +115,7 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
     ...(clearRuntimeLogs ? { clearRuntimeLogs } : {}),
     ...(onRuntimeLogChange ? { onRuntimeLogChange } : {})
   };
+  Object.defineProperty(routeOptions, 'admitConfiguredBearer', {writable:false,configurable:false});
 
   const httpSetupStarted = performance.now();
   const app = createHttpApp(routeOptions);

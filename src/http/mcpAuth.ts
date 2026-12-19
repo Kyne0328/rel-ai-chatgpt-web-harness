@@ -8,7 +8,15 @@ import type { ResolvedHttpServerOptions } from './types.ts';
 function mcpAuthorization(
   req: IncomingMessage,
   options: Pick<ResolvedHttpServerOptions, 'token' | 'allowNoAuth' | 'getTunnelIds'>
+    & Partial<Pick<ResolvedHttpServerOptions, 'admitConfiguredBearer'>>
 ): McpAuthorization | null {
+  const admit = options.admitConfiguredBearer;
+  if (admit) {
+    // The selected role has no second policy or fallback on an ordinary deny
+    // or on owner failure. The SDK still materializes its original principal.
+    return admit(String(req.headers.authorization || '')) === 'local_admin'
+      ? localAuthorization(MCP_AUTH_MODE.STATIC_BEARER, 'secure-tunnel') : null;
+  }
   if (isAuthorized(req, { ...options, allowNoAuth: false })) {
     return localAuthorization(MCP_AUTH_MODE.STATIC_BEARER, 'secure-tunnel');
   }

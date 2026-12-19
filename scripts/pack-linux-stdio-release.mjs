@@ -168,6 +168,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'the selected Linux x64 archive must seal its Rust workspace queue');
     if (installedReadOwner === 'rust') requireFact(packed.publicToolCatalogWasm?.abiVersion === 1,
       'the selected Linux x64 archive must seal its exact Rust public tool catalog');
+    if (installedReadOwner === 'rust') requireFact(packed.localMcpBearerWasm?.abiVersion === 1,
+      'the selected Linux x64 archive must seal its configured local MCP bearer owner');
     const { nativeRead, nativeAction } = packed;
     const expectedPack = path.join(stage, `${PACKAGE}-${version}.tgz`);
     requireFact(packed.name === PACKAGE && packed.version === version && packed.artifactPath === expectedPack,
@@ -192,6 +194,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
     const receipt = { artifactPath, filename, version, size, sha256: sha256.digest('hex'), nativeRead, nativeAction,
       ...(packed.workspaceQueueWasm ? { workspaceQueueWasm: packed.workspaceQueueWasm } : {}),
       ...(packed.publicToolCatalogWasm ? { publicToolCatalogWasm: packed.publicToolCatalogWasm } : {}),
+      ...(packed.localMcpBearerWasm ? { localMcpBearerWasm: packed.localMcpBearerWasm } : {}),
       ...(packed.installedReplayOwnership ? { installedReplayOwnership: packed.installedReplayOwnership } : {}),
       ...(packed.installedSnapshotOwnership ? { installedSnapshotOwnership: packed.installedSnapshotOwnership } : {}),
       installedProcessListOwnership:packed.installedProcessListOwnership,

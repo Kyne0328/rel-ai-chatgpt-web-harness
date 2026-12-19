@@ -10,6 +10,7 @@ import { workspaceQueueOwnerDeclaration } from './build-work-history-wasm.mjs';
 import { stagePackagedReadSidecar, verifyPackedReadSidecar } from './packaged-read-sidecar.mjs';
 import { compilePackagedRuntimeTypeScript } from './packaged-runtime-ts.mjs';
 import { stagePublicToolCatalog } from './packaged-public-tool-catalog.mjs';
+import { stageConfiguredLocalBearer } from './packaged-local-mcp-bearer.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -42,6 +43,8 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     // its packaged dependencies; no runtime capture or alternate tool table.
     const catalog = queue ? stagePublicToolCatalog(stagingRoot, wasmOptions) : null;
     if (catalog) wasm.publicToolCatalogWasm = catalog.artifact;
+    const localBearer = queue ? stageConfiguredLocalBearer(stagingRoot, wasmOptions) : null;
+    if (localBearer) wasm.localMcpBearerWasm = localBearer.artifact;
 
     const artifactStage = path.join(stagingRoot, '.npm-artifact');
     fs.mkdirSync(artifactStage);
@@ -75,7 +78,7 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     }
     const stagedArtifact = path.join(artifactStage, metadata.filename);
     verifyPackedReadSidecar(stagedArtifact, native);
-    verifyPackedWasm(stagedArtifact, Object.values(wasm), [queueOwner, catalog?.owner].filter(Boolean));
+    verifyPackedWasm(stagedArtifact, Object.values(wasm), [queueOwner, catalog?.owner, localBearer?.owner].filter(Boolean));
     fs.mkdirSync(outputDirectory, { recursive: true });
     const artifactPath = path.join(outputDirectory, metadata.filename);
     fs.copyFileSync(stagedArtifact, artifactPath);

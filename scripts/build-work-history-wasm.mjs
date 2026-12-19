@@ -81,6 +81,16 @@ export function buildPublicToolCatalogWasm(bytes, options) {
   return buildWasm(PUBLIC_TOOL_CATALOG, options, bytes);
 }
 
+export const LOCAL_MCP_BEARER_WASM_PATH = 'bin/relai-native/local-mcp-bearer/project.wasm';
+export const MAX_LOCAL_MCP_BEARER_WASM_BYTES = 64 * 1024;
+const LOCAL_MCP_BEARER = {
+  label:'Local MCP Bearer WASM', crate:'relai-local-mcp-bearer', assetPath:LOCAL_MCP_BEARER_WASM_PATH,
+  maxBytes:MAX_LOCAL_MCP_BEARER_WASM_BYTES, maxMemory:2 * 1024 * 1024, exactMemoryPages:32,
+  buffers:{token_ptr:[4096,1], offer_ptr:[4103,1]},
+  functions:{abi_version:0, token_ptr:0, offer_ptr:0, begin:2, feed:2}
+};
+export const buildLocalMcpBearerWasm = options => buildWasm(LOCAL_MCP_BEARER, options);
+
 const TUNNEL_RECOVERY = {
   label:'Tunnel recovery WASM', crate:'relai-tunnel-recovery', assetPath:TUNNEL_RECOVERY_WASM_PATH,
   maxBytes:64 * 1024, maxMemory:2 * 1024 * 1024, buffers:{ input_ptr:[384,1] },
@@ -345,11 +355,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const opts = {};
   const keys = new Map([['--output-root','outputRoot'], ['--toolchain-bin','toolchainBin'], ['--asset','asset']]);
   const assetBuilders = new Map([['git-status', buildGitStatusWasm], ['process-list', buildProcessListWasm], ['snapshot', buildSnapshotWasm], ['read-selection', buildReadSelectionWasm], ['review', buildReviewPresentationWasm], ['review-replay', buildReviewReplayWasm], ['diagnostics', buildDiagnosticsPresentationWasm],
-    ['exact-replace', buildExactReplaceWasm], ['tunnel-recovery', buildTunnelRecoveryWasm], ['search-ranking', buildSearchRankingWasm], ['workspace-queue', buildWorkspaceQueueWasm]]);
+    ['exact-replace', buildExactReplaceWasm], ['tunnel-recovery', buildTunnelRecoveryWasm], ['search-ranking', buildSearchRankingWasm], ['workspace-queue', buildWorkspaceQueueWasm],
+    ['local-mcp-bearer', buildLocalMcpBearerWasm]]);
   for (let i=2; i<process.argv.length; i+=2) {
     const key = keys.get(process.argv[i]), value = process.argv[i+1];
     check(key && !Object.hasOwn(opts, key) && value && (key === 'asset' ? assetBuilders.has(value) : path.isAbsolute(value)),
-      'expected optional --output-root /directory, --toolchain-bin /directory, or --asset git-status|process-list|snapshot|read-selection|review|review-replay|diagnostics|exact-replace|tunnel-recovery|search-ranking|workspace-queue');
+      'expected optional --output-root /directory, --toolchain-bin /directory, or --asset git-status|process-list|snapshot|read-selection|review|review-replay|diagnostics|exact-replace|tunnel-recovery|search-ranking|workspace-queue|local-mcp-bearer');
     opts[key] = value;
   }
   const build = opts.asset === undefined ? buildWorkHistoryWasm : assetBuilders.get(opts.asset);
