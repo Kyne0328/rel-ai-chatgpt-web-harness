@@ -6,7 +6,8 @@
         "bin/*.js",
         "scripts/*.mjs",
         "test/*.mjs",
-        "test/helpers/installed-native-first-read.mjs"
+        "test/helpers/installed-native-first-read.mjs",
+        "test/helpers/installed-workspace-queue.mjs"
       ],
       "project": [
         "bin/**/*.js",
