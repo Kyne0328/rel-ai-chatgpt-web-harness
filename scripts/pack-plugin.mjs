@@ -26,6 +26,8 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
       ...(native?.installedReplayOwnership?.selected ? { installedReplayOwner: 'rust' } : {}),
       ...(native?.installedReadOwnership?.selected ? { installedReadOwner: 'rust' } : {}) };
     const wasm = buildRuntimeWasm('mcp', wasmOptions);
+    const queue = wasm.workspaceQueueWasm;
+    const queueOwner = queue ? materializeWorkspaceQueueOwner(stagingRoot, queue) : null;
     const publishManifest = { ...manifest };
     delete publishManifest.overrides;
     const bundledRuntime = bundledRuntimeDependencies(root, manifest);
@@ -66,7 +68,7 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     }
     const stagedArtifact = path.join(artifactStage, metadata.filename);
     verifyPackedReadSidecar(stagedArtifact, native);
-    verifyPackedWasm(stagedArtifact, Object.values(wasm));
+    verifyPackedWasm(stagedArtifact, Object.values(wasm), queueOwner);
     fs.mkdirSync(outputDirectory, { recursive: true });
     const artifactPath = path.join(outputDirectory, metadata.filename);
     fs.copyFileSync(stagedArtifact, artifactPath);
@@ -93,13 +95,33 @@ function copyPackageEntry(root, stagingRoot, rawEntry) {
   fs.cpSync(source, target, { recursive: true, force: true, verbatimSymlinks: true, filter: sourceInput });
 }
 
+const WORKSPACE_QUEUE_OWNER = 'src/workspaceQueueState.js';
+
+function materializeWorkspaceQueueOwner(stagingRoot, receipt) {
+  if (!/^[a-f0-9]{64}$/.test(receipt.sha256)) throw new Error('Invalid installed workspace queue digest.');
+  const target = path.join(stagingRoot, WORKSPACE_QUEUE_OWNER);
+  if (!fs.lstatSync(target).isFile() || fs.realpathSync(target) !== target) {
+    throw new Error('Workspace queue source must be the exact packaged module.');
+  }
+  const selected = Buffer.from("import { createWorkspaceQueueState as native } from './nativeWorkspaceQueueState.js';\n"
+    + "export function createWorkspaceQueueState() { return native('" + receipt.sha256 + "'); }\n");
+  fs.writeFileSync(target, selected);
+  return { assetPath: WORKSPACE_QUEUE_OWNER, bytes: selected };
+}
+
 // Import-free modules were verified before packing. Bind their exact
 // archive members to those receipts without executing archive-supplied code.
-function verifyPackedWasm(archive, receipts) {
+function verifyPackedWasm(archive, receipts, queueOwner) {
   const assets = new Map(receipts.map(receipt => {
     const file = 'package/' + receipt.assetPath;
     return [path.posix.dirname(file), { ...receipt, file, hash:createHash('sha256'), found:false, bytes:0 }];
   }));
+  if (queueOwner) {
+    const { assetPath, bytes } = queueOwner;
+    const file = 'package/' + assetPath;
+    assets.set(file, { file, sha256:createHash('sha256').update(bytes).digest('hex'), size:bytes.length,
+      cap:bytes.length, label:'Workspace Queue Owner', hash:createHash('sha256'), found:false, bytes:0 });
+  }
   function assetFor(name) {
     for (const [directory, asset] of assets) {
       if (name === directory || name.startsWith(directory + '/')) return asset;

@@ -749,4 +749,116 @@ async function nextTurn() {
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
+// Exercise the production callback host with an inert, per-import faulted
+// owner. No installed selector override or replacement package is exposed.
+{
+  const { registerHooks } = await import('node:module');
+  const queue = new URL('../src/workspaceOperationQueue.js', import.meta.url);
+  const stock = new URL('../src/workspaceQueueState.js', import.meta.url).href;
+  const stockFactory = (await import(stock)).createWorkspaceQueueState;
+  const trap = new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(
+    '0061736d0100000001040160000003020100070801047472617000000a05010300000b', 'hex'
+  ))).exports.trap;
+  const refuse = error => error?.code === 'WORKSPACE_QUEUE_UNAVAILABLE'
+    && error.executed === false && error.retryable === false
+    && !error.message.includes('unreachable');
+  const cases = ['enqueue', 'advance', 'remove', 'timeout-remove', 'release', 'release-error',
+    'invalid-ticket', 'invalid-writer', 'post-admit-observation', 'invalid-count'];
+  for (const fault of cases) {
+    const owner = stockFactory();
+    const calls = [];
+    let armed = false, heldTicket = 0, faultCount = 0;
+    const name = ({
+      'timeout-remove':'remove', 'release-error':'release', 'invalid-ticket':'advance',
+      'invalid-writer':'writer', 'post-admit-observation':'readers', 'invalid-count':'pending'
+    })[fault] ?? fault;
+    const fixture = Object.fromEntries(Object.entries(owner).map(([method, invoke]) => [method, (...args) => {
+      calls.push(method);
+      const result = invoke(...args);
+      if (method === 'advance' && result > 0 && !heldTicket) heldTicket = result;
+      if (!armed || method !== name) return result;
+      faultCount += 1;
+      if (fault === 'invalid-ticket') return heldTicket;
+      if (fault === 'invalid-writer') return 0x7fff_ffff;
+      if (fault === 'invalid-count') return -1;
+      return trap();
+    }]));
+    // Isolate each process-wide latch in its own module; inject only this
+    // instance's private owner module during import, then remove the hook.
+    const url = new URL(queue);
+    url.searchParams.set('test-owner-fault', fault);
+    const key = Symbol.for('relai.fixture.workspaceQueueFaultOwner');
+    assert(!globalThis[key]);
+    globalThis[key] = fixture;
+    const hook = registerHooks({resolve(specifier, context, next) {
+      if (specifier === './workspaceQueueState.js' && context.parentURL === url.href) {
+        const source = 'const owner = globalThis[Symbol.for("relai.fixture.workspaceQueueFaultOwner")];'
+          + 'export const createWorkspaceQueueState = () => owner;'
+          + '// ' + fault;
+        return {url:'data:text/javascript,' + encodeURIComponent(source),shortCircuit:true};
+      }
+      return next(specifier, context);
+    }});
+    let loaded;
+    try { loaded = await import(url.href); }
+    finally { hook.deregister(); delete globalThis[key]; }
+    const run = loaded.runWorkspaceOperation;
+    const drained = loaded.pendingWorkspaceOperations;
+    const entered = deferred(), finish = deferred();
+    let effects = 0;
+    const ownFailure = new Error('original entered effect failed');
+    const active = run('fault-lane', async () => {
+      effects += 1;
+      entered.resolve();
+      await finish.promise;
+      if (fault === 'release-error') throw ownFailure;
+      return 'original result';
+    }, {mode:'read'});
+    const result = active.then(value => ({value}), error => ({error}));
+    await entered.promise;
+    assert.equal(drained(), 1);
+    const queued = deferred();
+    const forbidden = () => { effects += 1; return 'incorrectly entered'; };
+    const extra = fault === 'invalid-ticket' ? 'other-lane' : 'fault-lane';
+    // Invalid-ticket uses a shared-read admission on the already-held lane,
+    // so its one real grant can be replaced with the old, already-held ID.
+    const waitingSignal = new AbortController();
+    const blocker = fault === 'invalid-ticket' ? run(extra, async () => {
+      await finish.promise;
+    }) : null;
+    const waiting = run(extra, forbidden, {signal:waitingSignal.signal,
+      ...(fault === 'timeout-remove' && {queueTimeoutMs:20}),
+      onQueueState:({queuePosition}) => { assert.equal(queuePosition,1); queued.resolve(); }});
+    const refusedWaiting = assert.rejects(waiting, refuse);
+    await queued.promise;
+    assert.equal(effects, 1);
+    armed = true;
+    let trigger;
+    if (fault === 'remove') {
+      assert.doesNotThrow(() => waitingSignal.abort());
+    } else if (fault.startsWith('release')) {
+      finish.resolve();
+    } else if (fault !== 'timeout-remove') {
+      trigger = assert.rejects(run(fault === 'invalid-ticket' ? 'fault-lane' : 'fault-trigger',
+        forbidden, {mode:fault === 'invalid-ticket' ? 'read' : 'write'}), refuse);
+    }
+    await refusedWaiting;
+    await trigger;
+    assert.equal(faultCount, 1, fault + ': never contact a failed owner twice');
+    if (!fault.startsWith('release')) {
+      assert.equal(drained(), blocker ? 2 : 1, 'entered callbacks remain counted until they settle');
+    }
+    const stoppedAt = calls.length;
+    await assert.rejects(run('new-fault-lane', forbidden), refuse);
+    finish.resolve();
+    await blocker;
+    const outcome = await result;
+    if (fault === 'release-error') assert.equal(outcome.error,ownFailure);
+    else assert.deepEqual(outcome,{value:'original result'});
+    assert.equal(drained(),0, fault + ': drain must not strand callbacks');
+    assert.equal(effects,1, fault + ': no queued or newly requested effect after owner failure');
+    assert.equal(calls.length,stoppedAt, fault + ': no retry or fallback owner calls');
+  }
+}
+
 console.log('Workspace operation queue tests passed.');

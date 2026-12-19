@@ -10,7 +10,8 @@ import {
   TUNNEL_RECOVERY_WASM_PATH, DIAGNOSTICS_WASM_PATH, EXACT_REPLACE_WASM_PATH, READ_SELECTION_WASM_PATH,
   MAX_WORK_HISTORY_WASM_BYTES, MAX_REVIEW_PRESENTATION_WASM_BYTES, MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES,
   MAX_EXACT_REPLACE_WASM_BYTES, MAX_READ_SELECTION_WASM_BYTES, WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH,
-  buildSearchRankingWasm, SEARCH_RANKING_WASM_PATH, MAX_SEARCH_RANKING_WASM_BYTES
+  buildSearchRankingWasm, SEARCH_RANKING_WASM_PATH, MAX_SEARCH_RANKING_WASM_BYTES,
+  buildWorkspaceQueueWasm, WORKSPACE_QUEUE_WASM_PATH, MAX_WORKSPACE_QUEUE_WASM_BYTES
 } from './build-work-history-wasm.mjs';
 
 // An installed MCP needs all the common projections, not the desktop-only window and tunnel modules.
@@ -48,7 +49,9 @@ export function buildRuntimeWasm(target, options) {
     || process.platform !== 'linux' || process.arch !== 'x64')) {
     throw new Error('Search ranking omission requires an explicit Linux x64 npm Rust Search owner.');
   }
-  const members = target === 'desktop' ? desktop : common;
+  const members = target === 'desktop' ? desktop : selectedRead ? [...common,
+    ['workspaceQueueWasm', WORKSPACE_QUEUE_WASM_PATH, 'Workspace Queue', buildWorkspaceQueueWasm, MAX_WORKSPACE_QUEUE_WASM_BYTES]
+  ] : common;
   const buildOptions = selectedRead || selectedSearch || selectedReplay ? { ...options } : options;
   if (selectedReplay) delete buildOptions.installedReplayOwner;
   if (selectedSearch) delete buildOptions.installedSearchOwner;

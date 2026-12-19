@@ -24,6 +24,7 @@ import { checkInstalledSingleRead } from './helpers/installed-single-read.mjs';
 import { checkInstalledDirectoryRead } from './helpers/installed-directory-read.mjs';
 import { checkInstalledBatchRead } from './helpers/installed-batch-read.mjs';
 import { checkInstalledArtifactRead } from './helpers/installed-artifact-read.mjs';
+import { checkInstalledWorkspaceQueue } from './helpers/installed-workspace-queue.mjs';
 import { checkPackagedHttpSpill } from './helpers/installed-retained-output-http.mjs';
 import { createHttpMcpSession } from './helpers/http-mcp.mjs';
 import { observeInstalledBegin, waitForInstalledStage2Dispatch, detectInstalledStage2Artifact, observeInstalledExecutableDescriptors,
@@ -497,6 +498,9 @@ try {
   receipt.canonicalFirstReadPrerequisite = privatePrerequisite;
   const stage2Artifact = detectInstalledStage2Artifact({ packageRoot, archive, archiveSha256:archiveSha,
     readBindingEnabled:receipt.normalReadBinding === true });
+  if (stage2Artifact) {
+    receipt.workspaceQueueOwnership = await checkInstalledWorkspaceQueue({install,root,helperSha,stage2Artifact});
+  }
   const execArtifact = stage2Artifact ?? detectInstalledStage2Artifact({packageRoot,archive,archiveSha256:archiveSha,
     bindingEnabled:receipt.execEvidence?.canonicalProcess === true});
   assert(execArtifact);

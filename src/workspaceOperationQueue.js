@@ -18,6 +18,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createWorkspaceQueueState } from './workspaceQueueState.js';
 
 const queueOwnerContext = new AsyncLocalStorage();
 const outerWorkspaceOwnership = new AsyncLocalStorage();
@@ -40,7 +41,14 @@ function withOuterWorkspaceOwnership(workspace, operation) {
     }
   });
 }
-const locks = new Map();
+const admission = createWorkspaceQueueState();
+let admissionFailed = false;
+// These entries hold host callbacks and their redacted diagnostic metadata.
+// Only the selected admission engine decides which ticket holds a turn.
+const laneCallbacks = new Map();
+let lastLane = 0;
+const MAX_ID = 0x7fff_ffff;
+const nextId = value => (value % MAX_ID) + 1;
 const mutationBlocks = new Map();
 const workspaceIdentities = new Map();
 const mutationBlockListeners = new Set();
@@ -53,43 +61,120 @@ const MUTATION_SCOPE = 'mutation';
 const PATH_SCOPE = 'paths';
 const WORKSPACE_SCOPE = 'workspace';
 
+function admissionUnavailable() {
+  return Object.assign(new Error('Workspace queue admission is unavailable.'), {
+    code: 'WORKSPACE_QUEUE_UNAVAILABLE', executed: false, retryable: !admissionFailed
+  });
+}
+
+function poisonAdmission() {
+  admissionFailed = true;
+  // The owner may have changed state before a fault. Never invoke it again or
+  // resume admission; only already-entered effects retain host drain custody.
+  for (const [key, state] of laneCallbacks) {
+    for (const [ticket, entry] of state.callbacks) {
+      if (entry.phase === 'entered') continue;
+      state.callbacks.delete(ticket);
+      entry.reject(admissionUnavailable());
+    }
+    deleteIdleLock(key, state);
+  }
+  return admissionUnavailable();
+}
+
+function requireAdmission() {
+  if (admissionFailed) throw admissionUnavailable();
+}
+
+function receipt(ok) {
+  if (!ok) throw poisonAdmission();
+}
+
+function ownerCall(method, ...args) {
+  requireAdmission();
+  try { return admission[method](...args); }
+  catch { throw poisonAdmission(); }
+}
+
+function ownerFlag(method, ...args) {
+  const flag = ownerCall(method, ...args);
+  receipt(flag === 0 || flag === 1 || flag === false || flag === true);
+  return Boolean(flag);
+}
+
+function ownerInt(method, state, low, high, ...args) {
+  const number = ownerCall(method, state.lane, ...args);
+  receipt(Number.isSafeInteger(number) && low <= number && number <= high);
+  return number;
+}
+
+function waitingTicket(state, index) {
+  const ticket = ownerInt('waiting', state, 1, MAX_ID, index);
+  receipt(state.callbacks.get(ticket)?.phase === 'waiting');
+  return ticket;
+}
+
 function lockStateFor(key) {
-  let state = locks.get(key);
+  requireAdmission();
+  let state = laneCallbacks.get(key);
   if (!state) {
-    state = { activeReaders: 0, activeWriter: false, activeWriterOwner: null, queue: [] };
-    locks.set(key, state);
+    if (lastLane === MAX_ID) {
+      if (laneCallbacks.size) throw admissionUnavailable();
+      lastLane = 0;
+    }
+    const lane = ++lastLane;
+    state = {
+      lane, callbacks: new Map(), lastTicket: 0,
+      get pending() { return ownerInt('pending', this, 0, this.callbacks.size); },
+      get writer() {
+        const ticket = ownerInt('writer', this, 0, MAX_ID);
+        if (ticket) {
+          const entry = this.callbacks.get(ticket);
+          receipt(entry?.mode === WRITE && entry.phase !== 'waiting');
+        }
+        return ticket;
+      },
+      get activeWriterOwner() { return this.callbacks.get(this.writer)?.owner; }
+    };
+    laneCallbacks.set(key, state);
   }
   return state;
 }
 
-function admitWaiting(state) {
-  while (state.queue.length > 0) {
-    const next = state.queue[0];
-    // Timers may be delayed; expiry must be checked before reserving ownership.
-    if (next.deadlineAtMs > 0 && Date.now() >= next.deadlineAtMs) {
-      state.queue.shift();
-      next.timeout();
+function advance(state) {
+  for (;;) {
+    // Check the returned ticket against the owner's previous FIFO head and
+    // our live callback for that lane, not solely against an allocated ID.
+    const pending = state.pending;
+    const head = pending ? waitingTicket(state, 0) : 0;
+    const now = Date.now();
+    const selected = ownerInt('advance', state, -MAX_ID, MAX_ID, now);
+    receipt(state.pending === pending - Number(selected !== 0));
+    if (!selected) break;
+    receipt(Math.abs(selected) === head);
+    const entry = state.callbacks.get(head);
+    // Timers may be delayed; the owner checks expiry before granting a turn.
+    const expired = entry.deadline > 0 && now >= entry.deadline;
+    receipt(expired === (selected < 0));
+    if (expired) {
+      entry.timeout(() => state.callbacks.delete(head));
       continue;
     }
-    if (next.mode === READ) {
-      if (state.activeWriter) return;
-      state.queue.shift();
-      state.activeReaders += 1;
-      next.admit();
-      continue;
-    }
-    if (state.activeWriter || state.activeReaders > 0) return;
-    state.queue.shift();
-    state.activeWriter = true;
-    state.activeWriterOwner = next.owner || null;
-    next.admit();
-    return;
+    entry.phase = 'reserved';
+    const writer = state.writer;
+    receipt(writer === (entry.mode === WRITE ? selected : 0));
+    entry.admit();
+    if (writer) break;
   }
 }
 
 function acquire(state, mode, signal, deadlineAtMs = 0, owner = null, reportedTimeoutMs = 0, onQueueState = null) {
   throwIfAborted(signal);
   const queuedAt = Date.now();
+  let ticket;
+  do {
+    ticket = state.lastTicket = nextId(state.lastTicket);
+  } while (state.callbacks.has(ticket));
   return new Promise((resolve, reject) => {
     let timer = null;
     const cleanupWait = () => {
@@ -99,65 +184,83 @@ function acquire(state, mode, signal, deadlineAtMs = 0, owner = null, reportedTi
     };
     const entry = {
       mode,
-      deadlineAtMs,
+      phase: 'waiting',
+      deadline: deadlineAtMs,
       owner: owner && typeof owner === 'object' ? { ...owner } : null,
-      settled: false,
       onQueueState,
       lastQueueState: '',
-      timeout: () => {
-        if (entry.settled) return;
-        entry.settled = true;
+      reject: error => {
         cleanupWait();
-        reject(workspaceOperationQueueTimeoutError(reportedTimeoutMs, state, entry.owner));
+        reject(error);
+      },
+      timeout: removeCallback => {
+        // Keep the callback reachable until any diagnostic owner read succeeds.
+        const error = workspaceOperationQueueTimeoutError(reportedTimeoutMs, state, entry.owner);
+        removeCallback();
+        entry.reject(error);
       },
       admit: () => {
-        if (entry.settled) return;
-        entry.settled = true;
         cleanupWait();
-        resolve(Date.now() - queuedAt);
+        resolve({ ticket, waitMs: Date.now() - queuedAt });
       }
     };
-    const removeWaitingEntry = () => {
-      const index = state.queue.indexOf(entry);
-      if (index < 0) return false;
-      state.queue.splice(index, 1);
-      return true;
+    const removeCallback = () => state.callbacks.delete(ticket);
+    const settleWaitEvent = error => {
+      if (entry.phase !== 'waiting' || state.callbacks.get(ticket) !== entry) return;
+      try {
+        receipt(ownerFlag('remove', state.lane, ticket));
+        if (error) {
+          removeCallback();
+          entry.reject(error);
+        } else {
+          entry.timeout(removeCallback);
+        }
+        advance(state);
+        notifyQueueStates(state);
+      } catch (fault) {
+        // An owner fault already rejected every pending effect. In particular,
+        // never let it escape an AbortSignal handler or timer callback.
+        if (!admissionFailed) throw fault;
+      }
     };
-    const onAbort = () => {
-      if (entry.settled || !removeWaitingEntry()) return;
-      entry.settled = true;
-      cleanupWait();
-      reject(workspaceOperationAbortError(signal));
-      admitWaiting(state);
-      notifyQueueStates(state);
-    };
-    state.queue.push(entry);
+    const onAbort = () => settleWaitEvent(workspaceOperationAbortError(signal));
+    if (!ownerFlag('enqueue', state.lane, ticket, Number(mode === WRITE), deadlineAtMs)) {
+      reject(admissionUnavailable());
+      return;
+    }
+    state.callbacks.set(ticket, entry);
     signal?.addEventListener?.('abort', onAbort, { once: true });
     if (deadlineAtMs > 0) {
-      timer = setTimeout(() => {
-        if (entry.settled || !removeWaitingEntry()) return;
-        entry.timeout();
-        admitWaiting(state);
-        notifyQueueStates(state);
-      }, Math.max(1, deadlineAtMs - Date.now()));
+      timer = setTimeout(() => settleWaitEvent(null), Math.max(1, deadlineAtMs - Date.now()));
     }
-    admitWaiting(state);
+    advance(state);
     notifyQueueStates(state);
   });
 }
 
 function notifyQueueStates(state) {
   let precedingWriter = null;
-  for (let index = 0; index < state.queue.length; index += 1) {
-    const entry = state.queue[index];
-    const owner = state.activeWriterOwner || precedingWriter?.owner;
+  const activeWriterOwner = state.activeWriterOwner;
+  const activeReaderCount = ownerInt('readers', state, 0, state.callbacks.size);
+  // Resolve the whole snapshot before invoking an observer which can itself
+  // enqueue or cancel work. Observers never acquire authority.
+  const observations = [], seen = new Set();
+  for (let index = 0, pending = state.pending; index < pending; index += 1) {
+    const ticket = waitingTicket(state, index);
+    receipt(!seen.has(ticket));
+    seen.add(ticket);
+    const entry = state.callbacks.get(ticket);
+    const owner = activeWriterOwner || precedingWriter?.owner;
     if (!precedingWriter && entry.mode === WRITE) precedingWriter = entry;
     if (typeof entry.onQueueState !== 'function') continue;
-    const details = {
+    observations.push({ ticket, entry, details: {
       queuePosition: index + 1,
       blocking: disclosedQueueOwner(owner, entry.owner),
-      activeReaderCount: state.activeReaders
-    };
+      activeReaderCount
+    } });
+  }
+  for (const { ticket, entry, details } of observations) {
+    if (state.callbacks.get(ticket) !== entry) continue;
     const signature = JSON.stringify(details);
     if (signature === entry.lastQueueState) continue;
     entry.lastQueueState = signature;
@@ -165,44 +268,52 @@ function notifyQueueStates(state) {
   }
 }
 
-function release(key, state, mode) {
-  if (mode === READ) state.activeReaders = Math.max(0, state.activeReaders - 1);
-  else {
-    state.activeWriter = false;
-    state.activeWriterOwner = null;
-  }
-  admitWaiting(state);
-  notifyQueueStates(state);
-  deleteIdleLock(key, state);
+function deleteIdleLock(key, state) {
+  if (!state.callbacks.size && laneCallbacks.get(key) === state) laneCallbacks.delete(key);
 }
 
-function deleteIdleLock(key, state) {
-  if (state.activeReaders === 0 && !state.activeWriter && state.queue.length === 0) {
-    locks.delete(key);
+function release(key, state, ticket) {
+  if (!state.callbacks.has(ticket)) return; // Already discarded by poison before effect.
+  try {
+    if (!admissionFailed) receipt(ownerFlag('release', state.lane, ticket));
+    state.callbacks.delete(ticket);
+    if (!admissionFailed) {
+      advance(state);
+      notifyQueueStates(state);
+    }
+  } catch (fault) {
+    // The actual callback already settled. Its outcome must not be replaced
+    // by a misleading "not executed" error or trigger another native release.
+    if (!admissionFailed) throw fault;
+    state.callbacks.delete(ticket);
+  } finally {
+    deleteIdleLock(key, state);
   }
 }
 
 async function withLock(key, mode, operation, signal, deadlineAtMs = 0, owner = null, reportedTimeoutMs = 0, onQueueState = null) {
   const state = lockStateFor(key);
-  let waitMs;
+  let permit;
   try {
-    waitMs = await acquire(state, mode, signal, deadlineAtMs, owner, reportedTimeoutMs, onQueueState);
+    permit = await acquire(state, mode, signal, deadlineAtMs, owner, reportedTimeoutMs, onQueueState);
   } catch (error) {
     deleteIdleLock(key, state);
     throw error;
   }
   try {
-    // The signal can flip after admission resolves but before this continuation
-    // resumes. In that race, release the acquired lock without invoking work.
+    // A callback resolved before a subsequent owner fault is only reserved.
+    // Check the permanent fault latch before it can start any effect.
+    requireAdmission();
+    const entry = state.callbacks.get(permit.ticket);
+    receipt(entry?.phase === 'reserved');
     throwIfAborted(signal);
-    // Admission may resolve before a delayed continuation resumes. This guard
-    // applies only before work starts, never to an already-running operation.
     if (deadlineAtMs > 0 && Date.now() >= deadlineAtMs) {
       throw workspaceOperationQueueTimeoutError(reportedTimeoutMs);
     }
-    return await queueOwnerContext.run(owner, () => operation(waitMs, state));
+    entry.phase = 'entered';
+    return await queueOwnerContext.run(owner, () => operation(permit.waitMs, state));
   } finally {
-    release(key, state, mode);
+    release(key, state, permit.ticket);
   }
 }
 
@@ -268,7 +379,7 @@ function bindWorkspaceOperationIdentity(workspaceAlias, directory) {
   const identity = canonicalWorkspaceAuthority(directory);
   const previous = workspaceIdentity(alias);
   if (previous === identity) return;
-  if ([...locks.keys()].some(key => key === 'workspace:' + previous || key.startsWith('workspace:' + previous + ':'))) {
+  if ([...laneCallbacks.keys()].some(key => key === 'workspace:' + previous || key.startsWith('workspace:' + previous + ':'))) {
     throw Object.assign(new Error('Workspace identity changed while operations were active. Retry after they settle.'), { code: 'WORKSPACE_IDENTITY_BUSY', retryable: true });
   }
   const block = mutationBlocks.get(previous);
@@ -510,7 +621,7 @@ async function runWorkspaceOperation(workspaceAlias, operation, options = {}) {
         taskId,
         scope,
         mode,
-        queued: state.queue.length
+        queued: state.pending
       });
       return withOuterWorkspaceOwnership(workspace, operation);
     }, signal, queueDeadline, options.owner, queueTimeoutMs, options.onQueueState);
@@ -526,7 +637,7 @@ async function runWorkspaceOperation(workspaceAlias, operation, options = {}) {
           let totalWait = workspaceWaitMs + taskWaitMs + mutationWaitMs;
           const enterPath = index => index === paths.length
             ? (notifyWait(options, totalWait, { workspace, taskId, scope, mode: WRITE,
-                queued: workspaceState.queue.length + taskState.queue.length + mutationState.queue.length }), operation())
+                queued: workspaceState.pending + taskState.pending + mutationState.pending }), operation())
             : withLock(
             pathMutationKey(workspace, paths[index]), WRITE,
             waitMs => { totalWait += waitMs; return enterPath(index + 1); },
@@ -549,7 +660,7 @@ async function runWorkspaceOperation(workspaceAlias, operation, options = {}) {
           taskId,
           scope,
           mode,
-          queued: workspaceState.queue.length + (taskState?.queue.length || 0) + mutationState.queue.length
+          queued: workspaceState.pending + (taskState?.pending || 0) + mutationState.pending
         });
         return operation();
       }, signal, queueDeadline, options.owner, queueTimeoutMs, options.onQueueState);
@@ -570,7 +681,7 @@ async function runWorkspaceOperation(workspaceAlias, operation, options = {}) {
         taskId,
         scope,
         mode,
-        queued: workspaceState.queue.length + taskState.queue.length
+        queued: workspaceState.pending + taskState.pending
       });
       return operation();
     }, options.signal, queueDeadline, options.owner, queueTimeoutMs, options.onQueueState);
@@ -616,7 +727,7 @@ function runWorkspaceMutationBoundary(workspaceAlias, operation, options = {}) {
       taskId: String(options.taskId || '').trim(),
       scope: MUTATION_SCOPE,
       mode: WRITE,
-      queued: state.queue.length
+      queued: state.pending
     });
     return operation();
   }, admissionSignal, queueDeadline, owner, queueTimeoutMs, options.onQueueState);
@@ -626,7 +737,7 @@ function runWorkspaceMutationBoundary(workspaceAlias, operation, options = {}) {
 }
 
 function pendingWorkspaceOperations() {
-  return locks.size;
+  return laneCallbacks.size;
 }
 
 export { canonicalWorkspaceAuthority, bindWorkspaceOperationIdentity, workspaceOperationAliases, blockWorkspaceMutations, updateOwnedWorkspaceMutationBlock, clearOwnedWorkspaceMutationBlock, workspaceMutationBlockSummary, onWorkspaceMutationBlockChange, runWorkspaceMutationBoundary, runWorkspaceOperation, pendingWorkspaceOperations };

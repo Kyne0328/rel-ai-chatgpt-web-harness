@@ -34,6 +34,7 @@
 /bin/relai-native/git-review/project.wasm
 /bin/relai-native/review-replay/project.wasm
 /bin/relai-native/git-status/project.wasm
+/bin/relai-native/workspace-queue/project.wasm
 /bin/relai-native/diagnostics/project.wasm
 /bin/relai-native/exact-replace/project.wasm
 /bin/relai-native/dashboard-placement/project.wasm

@@ -1,8 +1,9 @@
 // Shared loader for fixed, application-packaged, import-free Rust projections.
 // The folder and ABI come only from the module's constant definitions.
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
-export function loadPackagedProjection(folder, ABI, sizes, MAX_FILE, MAX_MEMORY, fail) {
+export function loadPackagedProjection(folder, ABI, sizes, MAX_FILE, MAX_MEMORY, fail, sha256) {
   const check = ok => { if (!ok) throw fail(); };
   const root = fs.realpathSync(new URL('../../', import.meta.url));
   const ASSET = path.join(root, 'bin', 'relai-native', folder, 'project.wasm');
@@ -11,6 +12,7 @@ export function loadPackagedProjection(folder, ABI, sizes, MAX_FILE, MAX_MEMORY,
     && fs.realpathSync(ASSET) === ASSET);
   const bytes = fs.readFileSync(ASSET);
   check(bytes.length === st.size);
+  if (sha256 !== undefined) check(createHash('sha256').update(bytes).digest('hex') === sha256);
   const module = new WebAssembly.Module(bytes);
   check(WebAssembly.Module.imports(module).length === 0);
   const layout = WebAssembly.Module.exports(module);

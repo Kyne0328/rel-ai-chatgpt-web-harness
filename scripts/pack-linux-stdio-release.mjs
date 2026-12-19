@@ -164,6 +164,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'the normal Linux x64 archive must contain only the canonical text Search owner');
     requireFact(packed.installedReplayOwnership?.selected === true && !packed.reviewReplayWasm,
       'the normal Linux x64 archive must contain only the canonical Replay owner');
+    if (installedReadOwner === 'rust') requireFact(packed.workspaceQueueWasm?.abiVersion === 1,
+      'the selected Linux x64 archive must seal its Rust workspace queue');
     const { nativeRead, nativeAction } = packed;
     const expectedPack = path.join(stage, `${PACKAGE}-${version}.tgz`);
     requireFact(packed.name === PACKAGE && packed.version === version && packed.artifactPath === expectedPack,
@@ -186,6 +188,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
     requireFact(size > 0 && size === packed.size && packed.integrity === `sha512-${sha512.digest('base64')}`,
       'packaged archive does not match npm size and integrity');
     const receipt = { artifactPath, filename, version, size, sha256: sha256.digest('hex'), nativeRead, nativeAction,
+      ...(packed.workspaceQueueWasm ? { workspaceQueueWasm: packed.workspaceQueueWasm } : {}),
       ...(packed.installedReplayOwnership ? { installedReplayOwnership: packed.installedReplayOwnership } : {}),
       ...(packed.installedSnapshotOwnership ? { installedSnapshotOwnership: packed.installedSnapshotOwnership } : {}),
       installedProcessListOwnership:packed.installedProcessListOwnership,
