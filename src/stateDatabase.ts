@@ -644,6 +644,45 @@ function withStateDatabase<TResult, TMissing = undefined>(
 ): TResult | TMissing {
   const db = openStateDatabase(config, options);
   if (!db) return options.missingValue as TMissing;
+  return useStateConnection(db, operation, options);
+}
+
+/** Wait only for the journal-mode read before a single terminal Goal transaction. */
+async function withStateDatabaseAfterJournalReady<TResult>(
+  config: StateDatabaseConfig,
+  operation: (db: DatabaseSync) => TResult,
+  options: { signal?: AbortSignal; deadlineAtMs?: number; beforeTransaction?: () => void } = {}
+): Promise<TResult> {
+  const { beforeTransaction, ...retryOptions } = options;
+  const db = await retryStateDatabaseBusy(() => openStateConnection(config, {}, true), {
+    ...retryOptions,
+    shouldRetry: error => error instanceof StateJournalModeBusyError
+  });
+  if (!db) throw new Error('Writable durable state is unavailable.');
+  const assertReady = () => {
+    options.signal?.throwIfAborted();
+    const deadline = options.deadlineAtMs;
+    if (typeof deadline === 'number' && Number.isFinite(deadline) && deadline > 0 && Date.now() >= deadline) {
+      throw new DOMException('Durable state access deadline expired.', 'TimeoutError');
+    }
+  };
+  try {
+    assertReady();
+    beforeTransaction?.();
+    assertReady();
+  } catch (error) {
+    try { db.close(); } catch {}
+    throw error;
+  }
+  // Do not reopen or retry an acquired connection's transaction or outcome.
+  return useStateConnection(db, operation, { transaction: true });
+}
+
+function useStateConnection<TResult>(
+  db: DatabaseSync,
+  operation: (db: DatabaseSync) => TResult,
+  options: OpenStateDatabaseOptions & { transaction?: boolean }
+): TResult {
   const transaction = options.transaction === true;
   try {
     if (transaction) db.exec(options.readonly === true ? 'BEGIN' : 'BEGIN IMMEDIATE');
@@ -814,5 +853,6 @@ export {
   stateDatabaseBackupPath,
   stateDatabasePath,
   stateMetaValue,
-  withStateDatabase
+  withStateDatabase,
+  withStateDatabaseAfterJournalReady
 };

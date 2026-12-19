@@ -1,6 +1,6 @@
 // Durable Goal/Loop records share the existing state_meta namespace so upgrades
 // preserve stopped goals, spent counters and unresolved submission receipts.
-import { withStateDatabase } from './stateDatabase.ts';
+import { withStateDatabase, withStateDatabaseAfterJournalReady } from './stateDatabase.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { principalFingerprint } from './mcp/principal.ts';
 import { principalTunnelId } from './mcp/tunnelIdentity.js';
@@ -228,19 +228,27 @@ function saveGoal(config, goal, options = {}) {
 // Synchronous mutations such as Stop must operate on the current record inside
 // one transaction. Async observations instead pass the revision they observed.
 function updateGoal(config, workId, updater, options = {}) {
-  return withStateDatabase(config, db => {
-    const row = readGoalRow(db, workId);
-    if (!row?.goal) return null;
-    if (options.expectedRevision !== undefined && options.expectedRevision !== row.goal.revision) return row.goal;
-    // Optional owner fence, inside this same immediate transaction. A
-    // revision conflict never enters either the guard or the updater.
-    options.beforeUpdate?.(db, row.value);
-    const next = updater(structuredClone(row.goal));
-    if (!next) return null;
-    if (typeof next.then === 'function') throw new TypeError('Goal state updater must be synchronous.');
-    if (next.workId !== row.goal.workId) throw new Error('Goal state updater cannot change the work ID.');
-    return writeGoalRow(db, row, next, { ...options, expectedRevision: row.goal.revision });
-  }, { transaction: true });
+  return withStateDatabase(config, db => updateGoalInTransaction(db, workId, updater, options), { transaction: true });
+}
+
+function updateGoalAfterJournalReady(config, workId, updater, options = {}) {
+  const { signal, deadlineAtMs, beforeTransaction } = options;
+  return withStateDatabaseAfterJournalReady(config, db =>
+    updateGoalInTransaction(db, workId, updater, options), { signal, deadlineAtMs, beforeTransaction });
+}
+
+function updateGoalInTransaction(db, workId, updater, options) {
+  const row = readGoalRow(db, workId);
+  if (!row?.goal) return null;
+  if (options.expectedRevision !== undefined && options.expectedRevision !== row.goal.revision) return row.goal;
+  // Optional owner fence, inside this same immediate transaction. A
+  // revision conflict never enters either the guard or the updater.
+  options.beforeUpdate?.(db, row.value);
+  const next = updater(structuredClone(row.goal));
+  if (!next) return null;
+  if (typeof next.then === 'function') throw new TypeError('Goal state updater must be synchronous.');
+  if (next.workId !== row.goal.workId) throw new Error('Goal state updater cannot change the work ID.');
+  return writeGoalRow(db, row, next, { ...options, expectedRevision: row.goal.revision });
 }
 
 function claimContinuation(config, workId, nodeId, taskCalls, options = {}) {
@@ -335,4 +343,4 @@ function recordGoalCompletionRequest(config, workId, completion, options = {}) {
   }, { transaction: true });
 }
 
-export { acceptNormalWorkMode, goalDiscoveryStore, ensureChatLink, readChatLink, commitGoalBinding, goalKey, normalizeGoalRecord, loadGoal, listGoals, saveGoal, updateGoal, claimContinuation, clearUnsentContinuation, recordLoopMilestone, recordGoalCompletionRequest };
+export { acceptNormalWorkMode, goalDiscoveryStore, ensureChatLink, readChatLink, commitGoalBinding, goalKey, normalizeGoalRecord, loadGoal, listGoals, saveGoal, updateGoal, updateGoalAfterJournalReady, claimContinuation, clearUnsentContinuation, recordLoopMilestone, recordGoalCompletionRequest };

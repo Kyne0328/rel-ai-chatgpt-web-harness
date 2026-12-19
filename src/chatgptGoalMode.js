@@ -6,7 +6,7 @@ import { readTaskHistorySessionRecord, readRecentWorkflowEvidence } from './task
 import { readTaskIntegrity, readWorkspaceIntegrity } from './taskIntegrity.ts';
 import { resolveWorkspace } from './config.js';
 import { createValidationFingerprint } from './bridge/validationPlan.js';
-import { goalKey, loadGoal, listGoals, saveGoal as persistGoal, updateGoal as mutateGoal, claimContinuation, clearUnsentContinuation, readChatLink, commitGoalBinding, goalDiscoveryStore } from './chatgptGoalState.js';
+import { goalKey, loadGoal, listGoals, saveGoal as persistGoal, updateGoal as mutateGoal, updateGoalAfterJournalReady, claimContinuation, clearUnsentContinuation, readChatLink, commitGoalBinding, goalDiscoveryStore } from './chatgptGoalState.js';
 import { buildGoalEvidence } from './chatgptGoalEvidence.js';
 import { evaluateGoalDecision } from './chatgptGoalEvaluator.js';
 import { isTerminalTaskStatus } from './taskState.js';
@@ -481,16 +481,26 @@ function stopGoalRecord(config, goal) {
 
 // The successful terminal transition also disables scheduled continuation.
 // Goal state is durable; task completion is committed by the shared work.finish path.
-function finishGoalMonitor(config, workId, expectedRevision, options = {}) {
-  const blocked = resolvedGoalPlan(statusForTask(config, { workId })) === 'blocked';
-  if (blocked && options.requireSuccess === true) {
-    throw Object.assign(new Error('Resolve the blocked plan steps before claiming successful task completion.'),
-      { code: 'TASK_PLAN_BLOCKED' });
-  }
-  const finished = mutateGoal(config, workId, current => ({ ...current,
+async function finishGoalMonitor(config, workId, expectedRevision, options = {}) {
+  let blocked = false;
+  const finished = await updateGoalAfterJournalReady(config, workId, current => ({ ...current,
     active: false, state: blocked ? 'blocked' : 'finished', objectiveAchieved: !blocked,
     authRequired: false, nextAttemptAt: 0, challenge: null, error: '', updatedAt: Date.now()
-  }), { expectedRevision, successfulCompletion: !blocked });
+  }), {
+    expectedRevision,
+    // Goal state writes only treat a true, actually successful terminal
+    // transition as completion. Recheck the plan after any open wait.
+    get successfulCompletion() { return !blocked; },
+    signal: options.signal,
+    deadlineAtMs: options.deadlineAtMs,
+    beforeTransaction() {
+      blocked = resolvedGoalPlan(statusForTask(config, { workId })) === 'blocked';
+      if (blocked && options.requireSuccess === true) {
+        throw Object.assign(new Error('Resolve the blocked plan steps before claiming successful task completion.'),
+          { code: 'TASK_PLAN_BLOCKED' });
+      }
+    }
+  });
   if (!finished || finished.revision !== expectedRevision + 1 || finished.objectiveAchieved !== !blocked) {
     throw Object.assign(new Error('Goal/Loop state changed before successful task completion. Retry against the current work_id.'),
       { code: 'GOAL_STATE_CHANGED' });

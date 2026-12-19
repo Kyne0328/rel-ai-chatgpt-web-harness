@@ -14,7 +14,7 @@ import { validateToolOutput } from '../src/tools/outputValidation.js';
 import { readSessionPolicy } from "../src/policyResolver.js";
 import { readTaskIntegrity, recordTaskIntegrityEvent } from '../src/taskIntegrity.ts';
 import { taskEphemeralDirectory } from '../src/taskEphemeral.ts';
-import { openStateDatabase, stateDatabasePath, withStateDatabase } from '../src/stateDatabase.ts';
+import { openStateDatabase, StateJournalModeBusyError, stateDatabasePath, withStateDatabase, withStateDatabaseAfterJournalReady } from '../src/stateDatabase.ts';
 import { observeTaskHistoryClearRevision, readCommittedTaskHistoryAuthority } from '../src/taskHistoryStorage.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { registerHooks } from 'node:module';
@@ -63,7 +63,86 @@ fs.writeFileSync(configPath, JSON.stringify({
 }, null, 2), 'utf8');
 process.env.REL_AI_MCP_CONFIG = configPath;
 
+async function checkTerminalGoalConnectionAdmission() {
+  const config = { stateDir: path.join(temp, 'journal-admission') };
+  const other = { stateDir: path.join(temp, 'post-open-contender') };
+  // Create only the two disposable test databases. Hold the real SQLite
+  // EXCLUSIVE lock before each test opens its transaction connection.
+  assert.equal(stateDatabasePath(config), path.join(config.stateDir, 'durable-state.sqlite'));
+  const lock = state => {
+    const db = openStateDatabase(state);
+    try { db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE'); return db; }
+    catch (error) { db.close(); throw error; }
+  };
+  const row = db => db.prepare("SELECT value FROM state_meta WHERE key='goal-admission-fixture'").get()?.value;
+  const write = (db, value) => db.prepare("INSERT OR REPLACE INTO state_meta (key,value) VALUES ('goal-admission-fixture',?)").run(value);
+  withStateDatabase(config, db => write(db, 'before'));
+  const holder = lock(config);
+  let mutations = 0;
+  let released = false;
+  let release;
+  try {
+    assert.throws(() => openStateDatabase(config), error => error.errcode === 5,
+      'ordinary open must encounter the actual journal-mode contention');
+    const pending = withStateDatabaseAfterJournalReady(config, db => {
+      assert.equal(db.isTransaction, true);
+      assert.equal(row(db), 'before');
+      ++mutations;
+      write(db, 'committed once');
+    }, { beforeTransaction() { assert.equal(released, true); } });
+    assert.equal(mutations, 0);
+    release = setImmediate(() => { holder.close(); released = true; });
+    await pending;
+  } finally {
+    clearImmediate(release);
+    if (holder.isOpen) holder.close();
+  }
+  assert.equal(mutations, 1);
+  assert.equal(withStateDatabase(config, row, { readonly: true }), 'committed once');
+
+  let preparations = 0;
+  let postOpenWriter;
+  try {
+    await assert.rejects(withStateDatabaseAfterJournalReady(config, () => { ++mutations; }, {
+      beforeTransaction() {
+        ++preparations;
+        postOpenWriter = new DatabaseSync(stateDatabasePath(config), { timeout: 0 });
+        postOpenWriter.exec('BEGIN IMMEDIATE');
+      }
+    }), error => error.errcode === 5 && !(error instanceof StateJournalModeBusyError));
+    assert.equal(preparations, 1, 'a busy BEGIN after successful open must not restart preparation');
+    assert.equal(mutations, 1, 'busy BEGIN must not enter the writer');
+  } finally { postOpenWriter?.close(); }
+
+  const otherHolder = lock(other);
+  const contended = new DatabaseSync(stateDatabasePath(other), { timeout: 0 });
+  try {
+    await assert.rejects(withStateDatabaseAfterJournalReady(config, db => {
+      ++mutations;
+      write(db, 'must roll back');
+      // A real SQLite busy after BEGIN and a write must not replay the callback.
+      contended.prepare('PRAGMA journal_mode').get();
+    }), error => error.errcode === 5 && !(error instanceof StateJournalModeBusyError));
+    assert.equal(mutations, 2);
+    assert.equal(withStateDatabase(config, row, { readonly: true }), 'committed once');
+  } finally { contended.close(); otherHolder.close(); }
+
+  const stillLocked = lock(config);
+  const controller = new AbortController();
+  const aborted = new Error('Synthetic Goal caller aborted while waiting to open state.');
+  try {
+    const pending = withStateDatabaseAfterJournalReady(config, () => { ++mutations; }, { signal: controller.signal });
+    controller.abort(aborted);
+    await assert.rejects(pending, error => error === aborted);
+    await assert.rejects(withStateDatabaseAfterJournalReady(config, () => { ++mutations; }, {
+      deadlineAtMs: Date.now() + 80
+    }), error => error.name === 'TimeoutError' || error instanceof StateJournalModeBusyError);
+    assert.equal(mutations, 2, 'abort and exhaustion must never enter a Goal transaction');
+  } finally { stillLocked.close(); }
+}
+
 try {
+  await checkTerminalGoalConnectionAdmission();
 
 
 
@@ -197,6 +276,7 @@ try {
   const { loadGoal: loadDurableGoal } = await import('../src/chatgptGoalState.js');
   const persistedLoop = loadDurableGoal(readConfig(), validatedLoop.work_id);
   assert.equal(persistedLoop.state, 'finished');
+  assert.equal(persistedLoop.revision, stopValidatedLoop.revision + 1, 'terminal Goal update must commit one revision');
   assert.equal(persistedLoop.objectiveAchieved, true);
   assert.equal(persistedLoop.active, false);
   resetTaskHistoryCaches();

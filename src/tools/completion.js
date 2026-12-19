@@ -19,8 +19,8 @@ import { finishGoalMonitor } from '../chatgptGoalMode.js';
 const WORK_FINISH_SOURCE = 'relai_work:finish';
 const VALIDATE_CHECKS_SOURCE = 'relai_validate:checks';
 
-function finalizeProjectlessTask(config, taskId, goal, summary, completionSource, explicitComplete) {
-  if (goal) finishGoalMonitor(config, taskId, goal.revision, { requireSuccess: explicitComplete });
+async function finalizeProjectlessTask(config, taskId, goal, summary, completionSource, explicitComplete, signal) {
+  if (goal) await finishGoalMonitor(config, taskId, goal.revision, { requireSuccess: explicitComplete, signal });
   const completion = requestCurrentTaskCompletion({
     summary,
     validationStatus: 'not_required',
@@ -157,7 +157,9 @@ async function finalizeDrainedTask(config, workspace, taskId, options, authority
   if ((!options.explicitComplete && requiresLoopIteration(finalGoal)) || requiresGoalEvidence(finalGoal)) {
     throw taskError('GOAL_STATE_CHANGED', 'Goal/Loop completion evidence changed during finalization. The work remains open.');
   }
-  if (finalGoal) finishGoalMonitor(config, taskId, finalGoal.revision, { requireSuccess: options.explicitComplete });
+  if (finalGoal) await finishGoalMonitor(config, taskId, finalGoal.revision, {
+    requireSuccess: options.explicitComplete, signal: options.signal
+  });
   const completion = requestCurrentTaskCompletion({
     summary,
     validationStatus,

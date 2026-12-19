@@ -51,7 +51,7 @@ export async function completeTask(config, args = {}, handlerContext = {}) {
       changedFiles: [], completionSource
     }, handlerContext, goal);
     await assertCompletionGoalUnchanged(config, requestedTaskId, goal, signal);
-    return finalizeProjectlessTask(config, requestedTaskId, goal, summary, completionSource, explicitComplete);
+    return finalizeProjectlessTask(config, requestedTaskId, goal, summary, completionSource, explicitComplete, signal);
   }
   const authority = readCompletionIntegrity(config, requestedTaskId, workspace.alias);
   const validation = await factualValidationState(config, workspace, authority, { signal });
