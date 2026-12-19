@@ -1395,6 +1395,14 @@ def main():
         else:
             (package if args.mode == "package" else installed_smoke)(work, binary, mcp)
     except subprocess.CalledProcessError as error:
+        if error.cmd[0] == "/usr/bin/hdiutil":
+            # Only report the fixed subcommand. Paths and subprocess output
+            # may describe private mounts, profiles, or artifacts.
+            phase = error.cmd[1] if len(error.cmd) > 1 else None
+            if phase not in ("create", "verify", "attach", "detach"):
+                phase = "unknown"
+            raise SystemExit(f"macOS candidate tool hdiutil failed "
+                             f"(mode={args.mode}, phase={phase}, exit {error.returncode}).") from None
         tool = Path(error.cmd[0]).name
         raise SystemExit(f"macOS candidate tool {tool} failed (exit {error.returncode}).") from None
     except subprocess.TimeoutExpired:
