@@ -612,8 +612,38 @@ terminal.onData(data=>{
     print("RELAI_MACOS_INSTALLED_NODE_PTY=loaded-and-spawned-by-bundled-node", flush=True)
 
 
+def classify_desktop_setup(log_path):
+    # The Rust supervisor does not forward arbitrary child stderr on Mac.
+    # Only the two pre-existing desktop captures can contain this outer
+    # Tauri setup failure. Do not send any captured bytes to CI logs.
+    limit = 16 * 1024
+    try:
+        with open(log_path, "rb", opener=lambda path, flags: os.open(
+                path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as log:
+            if not stat.S_ISREG(os.fstat(log.fileno()).st_mode):
+                return "unknown"
+            captured = log.read(limit + 1)
+    except OSError:
+        return "unknown"
+    prefix = b"Failed to setup app: error encountered during setup hook: "
+    if len(captured) > limit or not captured.endswith(b"\n") or captured.count(prefix) != 1:
+        return "unknown"
+    failures = {
+        b"HTTP service could not start": "child-spawn-failed",
+        b"HTTP service exited before becoming ready": "child-exited-before-ready",
+        b"HTTP service did not become ready": "child-ready-deadline",
+        b"HTTP service readiness monitor stopped": "readiness-monitor-stopped",
+        b"HTTP service health check failed": "owner-health-check-failed",
+    }
+    for line in captured.split(b"\n"):
+        if line.startswith(prefix):
+            return failures.get(line[len(prefix):], "unknown")
+    return "unknown"
+
+
 def report_service_startup_evidence(desktop_process, *, bundled_observed,
-                                    authenticated_ready, category):
+                                    authenticated_ready, category, phase,
+                                    last_health, desktop_log):
     # This runs only after the original bounded readiness window.  Popen.poll()
     # is a passive one-shot observation; no polling or proof branch is changed.
     if desktop_process is None:
@@ -622,20 +652,24 @@ def report_service_startup_evidence(desktop_process, *, bundled_observed,
         desktop = "exited" if desktop_process.poll() is not None else "alive"
     bundled = "observed" if bundled_observed else "not-observed"
     readiness = "reached" if authenticated_ready else "not-reached"
+    setup = ("not-captured" if desktop_log is None else
+             classify_desktop_setup(desktop_log) if desktop == "exited" else "unknown")
     raise SystemExit(
         "The installed desktop did not start its exact bundled local service. "
         "RELAI_MACOS_INSTALLED_SERVICE_STARTUP_EVIDENCE="
         f"desktop-{desktop} bundled-process-{bundled} "
-        f"authenticated-readiness-{readiness} category-{category}"
+        f"authenticated-readiness-{readiness} category-{category} "
+        f"phase={phase} last-health={last_health} desktop-setup={setup}"
     )
 
 
 def prove_owned_http_service(parent_pid, node, entry, service_root, arch, token,
-                             *, desktop_process=None, selected_bearer=False):
+                             *, phase, desktop_process=None, selected_bearer=False, desktop_log=None):
     deadline = time.monotonic() + 35
     bundled_observed = False
     authenticated_ready = False
     category = "bundled-process-not-observed"
+    last_health = "not-probed"
     while time.monotonic() < deadline:
         if parent_pid <= 1:
             category = "desktop-exited-before-readiness"
@@ -682,12 +716,25 @@ def prove_owned_http_service(parent_pid, node, entry, service_root, arch, token,
                 print("RELAI_MACOS_INSTALLED_NATIVE_SERVICE=owned-bundled-node "
                       "bearer-required mcp-discover", flush=True)
                 return children[0]
+            # Report only the latest existing observation; a missing response
+            # does not distinguish a refused socket, timeout, or invalid HTTP.
+            if health_status is None:
+                last_health = "no-http-response"
+            elif health_status != 200:
+                last_health = "non-200-http"
+            elif not isinstance(health, dict):
+                last_health = "invalid-health-body"
+            else:
+                last_health = "not-bearer-health"
         time.sleep(0.2)
     report_service_startup_evidence(
         desktop_process,
         bundled_observed=bundled_observed,
         authenticated_ready=authenticated_ready,
         category=category,
+        phase=phase,
+        last_health=last_health,
+        desktop_log=desktop_log,
     )
 
 
@@ -890,7 +937,8 @@ def prove_pristine_local_setup(work, executable, service_root, probe):
             require(match is not None and "REL_AI_MCP_LOCAL_ONLY=1" in secret.splitlines(),
                     "The installed local setup did not save a private local-only bearer.")
             service_pid = prove_owned_http_service(child.pid, service_node, service_entry, service_root,
-                                                   native_node_arch(), match[1], desktop_process=child)
+                                                   native_node_arch(), match[1], phase="pristine",
+                                                   desktop_process=child, desktop_log=log_path)
             closed = run(*probe, str(child.pid), "close-running", timeout=45)
             require(closed.stdout.strip() == "RELAI_MACOS_PRISTINE_RUNNING_AND_CLOSED" and
                     child.wait(timeout=12) == 0,
@@ -1066,7 +1114,8 @@ def prove_installed_workspace_queue(work, executable, service_root, probe, stage
     child = subprocess.Popen([executable], cwd=home, env={**env, "REL_AI_MCP_CONFIG": str(config)},
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        service = prove_owned_http_service(child.pid, node, entry, service_root, arch, token, desktop_process=child)
+        service = prove_owned_http_service(child.pid, node, entry, service_root, arch, token,
+                                           phase="workspace-queue", desktop_process=child)
         database = check_saved_service_state(roots, state, store)
         # The test client only calls the app's authenticated endpoint. The
         # shared fixture's process.execPath pins the guest to the bundled Node.
@@ -1233,8 +1282,10 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
             # the existing AX probe below then presses the real native Close
             # button and the drain proof confirms ownership ended normally.
             service_pid = prove_owned_http_service(child.pid, service_node, service_entry, service_root,
-                                                   native_node_arch(), token, desktop_process=child,
-                                                   selected_bearer=release_input)
+                                                   native_node_arch(), token,
+                                                   phase="release-saved-profile" if release_input else "candidate-saved-profile",
+                                                   desktop_process=child, selected_bearer=release_input,
+                                                   desktop_log=log_path)
             if release_input:
                 catalog_bytes, catalog_count = prove_owned_public_catalog(
                     child.pid, service_pid, service_node, service_entry, service_root, token, env)
