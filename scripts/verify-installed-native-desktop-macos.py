@@ -34,6 +34,11 @@ QUEUE_OWNER = "src/workspaceQueueState.js"
 QUEUE_WASM = "bin/relai-native/workspace-queue/project.wasm"
 LOCAL_BEARER_OWNER = "src/http/configuredLocalBearerOwner.js"
 LOCAL_BEARER_WASM = "bin/relai-native/local-mcp-bearer/project.wasm"
+PUBLIC_CATALOG_OWNER = "src/tools/publicToolCatalog.js"
+PUBLIC_CATALOG_RETIRED = "src/tools/publicSchema.js"
+PUBLIC_CATALOG_WASM = "bin/relai-native/public-tool-catalog/project.wasm"
+MAX_PUBLIC_CATALOG_JSON = 64 * 1024
+MAX_PUBLIC_CATALOG_WASM = 128 * 1024
 DEVELOPER_GIT = Path("/Library/Developer/CommandLineTools/usr/bin/git")
 GIT_CHECKED = b"[relai-desktop] system Git check completed"
 SERVICE_STAGER = REPO / "scripts/stage-node-service-resources.mjs"
@@ -217,6 +222,30 @@ def verify_local_bearer(service_root, receipt, *, release_input):
             "The Mac release changed the configured local MCP bearer loader.")
 
 
+def verify_public_catalog(service_root, receipt, *, release_input):
+    owner = measure_service_file(service_root, receipt, PUBLIC_CATALOG_OWNER, 4096)
+    source = (REPO / PUBLIC_CATALOG_OWNER).read_bytes()
+    asset = service_root / PUBLIC_CATALOG_WASM
+    if not release_input:
+        require(owner == source and not os.path.lexists(asset.parent)
+                and measure_service_file(service_root, receipt, PUBLIC_CATALOG_RETIRED, 64 * 1024)
+                    == (REPO / PUBLIC_CATALOG_RETIRED).read_bytes(),
+                "Candidate public tool catalog must remain unselected.")
+        return
+    wasm = measure_service_file(service_root, receipt, PUBLIC_CATALOG_WASM, MAX_PUBLIC_CATALOG_WASM)
+    digest = hashlib.sha256(wasm).hexdigest().encode("ascii")
+    require(wasm.startswith(b"\0asm\1\0\0\0") and len(wasm) > 8 and owner != source
+            and b"loadPackagedProjection('public-tool-catalog', abi" in owner
+            and owner.count(b"'" + digest + b"'") == 1
+            and list(asset.parent.iterdir()) == [asset]
+            and not os.path.lexists(service_root / PUBLIC_CATALOG_RETIRED)
+            and all(row.get("path") != PUBLIC_CATALOG_RETIRED for row in receipt["files"] if isinstance(row, dict)),
+            "The Mac release must contain the digest-bound Rust public catalog without the Node compactor.")
+    for relative in ("src/tools/schema.js", "src/tools/schema.ts"):
+        require(measure_service_file(service_root, receipt, relative, 32 * 1024) == (REPO / relative).read_bytes(),
+                "The Mac public tool catalog changed the normal SDK schema registration.")
+
+
 def service_expected_files(app, *, verify=True, release_input=False):
     service_root = app / SERVICE_ROOT
     if verify:
@@ -228,6 +257,7 @@ def service_expected_files(app, *, verify=True, release_input=False):
     require(isinstance(receipt, dict), "The packaged service receipt is not an object.")
     verify_workspace_queue(service_root, receipt, release_input=release_input)
     verify_local_bearer(service_root, receipt, release_input=release_input)
+    verify_public_catalog(service_root, receipt, release_input=release_input)
     expected = {SERVICE_RECEIPT}
     for item in receipt.get("files", []):
         require(isinstance(item, dict) and isinstance(item.get("path"), str),
@@ -446,7 +476,7 @@ def port_closed(port):
         client.close()
 
 
-def local_service_request(method, route, *, token=None, payload=None):
+def local_service_request(method, route, *, token=None, payload=None, response_limit=None):
     headers = {"Accept": "application/json, text/event-stream"}
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
@@ -455,14 +485,15 @@ def local_service_request(method, route, *, token=None, payload=None):
         body = json.dumps(payload, separators=(",", ":")).encode()
         headers.update({
             "Content-Type": "application/json",
-            "MCP-Method": "server/discover",
+            "MCP-Method": payload["method"],
             "MCP-Protocol-Version": "2026-07-28",
         })
     connection = HTTPConnection("127.0.0.1", SERVICE_PORT, timeout=5)
     try:
         connection.request(method, route, body=body, headers=headers)
         response = connection.getresponse()
-        return response.status, response.read()
+        body = response.read() if response_limit is None else response.read(response_limit + 1)
+        return response.status, body
     except (HTTPException, OSError):
         return None, None
     finally:
@@ -658,6 +689,49 @@ def prove_owned_http_service(parent_pid, node, entry, service_root, arch, token,
         authenticated_ready=authenticated_ready,
         category=category,
     )
+
+
+def prove_owned_public_catalog(parent, service, node, entry, service_root, token, env):
+    # Compare with the same stock projection used by the npm and Debian
+    # protocol gates. No schema data or credentials appear in the evidence.
+    program = """
+import {pathToFileURL} from 'node:url';
+import {getPublicToolSchemas} from './src/tools/schema.js';
+const installed = await import(pathToFileURL(process.argv[1] + '/src/tools/schema.js'));
+const expected = getPublicToolSchemas(), owned = installed.getPublicToolSchemas();
+const reference = JSON.stringify(expected);
+if (!Array.isArray(expected) || !expected.length || expected.length > 64
+    || Buffer.byteLength(reference) > 64 * 1024
+    || installed.getPublicToolSchemas() !== owned
+    || JSON.stringify(owned) !== reference) process.exit(1);
+process.stdout.write(reference);
+"""
+    measured = run(node, "--input-type=module", "--eval", program, service_root,
+                   env=env, cwd=REPO, stdin=subprocess.DEVNULL, timeout=12).stdout
+    catalog_bytes = len(measured.encode("utf-8"))
+    require(2 < catalog_bytes <= MAX_PUBLIC_CATALOG_JSON, "The expected Mac tool catalog exceeds its bound.")
+    expected = decode_mcp_body(measured.encode("utf-8"))
+    require(isinstance(expected, list) and 0 < len(expected) <= 64,
+            "The expected Mac tool catalog is unavailable.")
+    payload = {"jsonrpc": "2.0", "id": 3101, "method": "tools/list", "params": {"_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "native-installed-mac-fixture", "version": "1.0.0"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }}}
+    # Allow only the bounded ordered catalog plus the JSON-RPC/SSE envelope.
+    limit = MAX_PUBLIC_CATALOG_JSON + 4096
+    denied, _ = local_service_request("POST", "/mcp", payload=payload, response_limit=limit)
+    require(denied == 401, "The app-owned Mac tool catalog accepted an unauthenticated request.")
+    status, body = local_service_request("POST", "/mcp", token=token, payload=payload, response_limit=limit)
+    require(status == 200 and body and len(body) <= limit,
+            "The app-owned Mac tool catalog did not return a bounded authenticated response.")
+    message = decode_mcp_body(body)
+    require(isinstance(message, dict) and message.get("id") == 3101 and "error" not in message
+            and isinstance(message.get("result"), dict) and isinstance(message["result"].get("tools"), list)
+            and json.dumps(message["result"]["tools"], sort_keys=True) == json.dumps(expected, sort_keys=True)
+            and owned_service_children(parent, node, entry, forbidden=token) == [service],
+            "The app-owned Mac HTTP catalog differs from the exact ordered public schema.")
+    return catalog_bytes, len(expected)
 
 
 def prove_local_bearer_owner_withheld(work, node, entry, service_root, env):
@@ -1161,6 +1235,9 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
             service_pid = prove_owned_http_service(child.pid, service_node, service_entry, service_root,
                                                    native_node_arch(), token, desktop_process=child,
                                                    selected_bearer=release_input)
+            if release_input:
+                catalog_bytes, catalog_count = prove_owned_public_catalog(
+                    child.pid, service_pid, service_node, service_entry, service_root, token, env)
             database = check_saved_service_state(roots, state, selected)
             require(owned_service_children(child.pid, service_node, service_entry, forbidden=token) == [service_pid],
                     "The installed service changed during state verification.")
@@ -1206,6 +1283,12 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
     verify_saved_profile()
     verify_installed_mcp(work, copied_app / MCP_BINARY, mcp_sha)
     if release_input:
+        catalog_asset = service_root / PUBLIC_CATALOG_WASM
+        print(f"RELAI_MACOS_INSTALLED_PUBLIC_TOOL_CATALOG=rust-wasm arch={native_node_arch()} "
+              f"sha256={sha(catalog_asset)} wasmBytes={catalog_asset.stat().st_size} "
+              f"catalogBytes={catalog_bytes} tools={catalog_count} "
+              "app-owned-http-tools-list stock-schema-parity absent-bearer-refused node-compactor-absent",
+              flush=True)
         bearer_digest = sha(service_root / LOCAL_BEARER_WASM)
         print(f"RELAI_MACOS_INSTALLED_LOCAL_MCP_BEARER=rust-wasm arch={native_node_arch()} sha256={bearer_digest} "
               "app-owned-discovery correct-bearer-admitted wrong-and-absent-bearer-refused cli-withheld-owner-refused",
