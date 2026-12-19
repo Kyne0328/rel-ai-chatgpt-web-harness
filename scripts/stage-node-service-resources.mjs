@@ -310,6 +310,12 @@ async function main() {
   await stageDependencies(destination, platform, arch);
   if (platform === 'darwin' && process.env.RELAI_BUILD_MACOS_RELEASE_INPUT === '1') {
     await stageMacWorkspaceQueue(destination);
+    const { LOCAL_MCP_BEARER_WASM_PATH } = await import('./build-work-history-wasm.mjs');
+    const { stageConfiguredLocalBearer } = await import('./packaged-local-mcp-bearer.mjs');
+    if (lstatSync(dirname(join(destination, LOCAL_MCP_BEARER_WASM_PATH)), { throwIfNoEntry: false })) {
+      fail('expected no prebuilt local MCP bearer owner before macOS release staging');
+    }
+    stageConfiguredLocalBearer(destination, { rootDir: root });
   }
   const files = await listFiles(destination);
   await scanForElectron(destination, files);

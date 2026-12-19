@@ -32,6 +32,8 @@ SERVICE_RECEIPT = SERVICE_ROOT / "relai-service-runtime.json"
 SERVICE_PORT = 3333
 QUEUE_OWNER = "src/workspaceQueueState.js"
 QUEUE_WASM = "bin/relai-native/workspace-queue/project.wasm"
+LOCAL_BEARER_OWNER = "src/http/configuredLocalBearerOwner.js"
+LOCAL_BEARER_WASM = "bin/relai-native/local-mcp-bearer/project.wasm"
 DEVELOPER_GIT = Path("/Library/Developer/CommandLineTools/usr/bin/git")
 GIT_CHECKED = b"[relai-desktop] system Git check completed"
 SERVICE_STAGER = REPO / "scripts/stage-node-service-resources.mjs"
@@ -152,23 +154,27 @@ def stage_service(app):
     return binding
 
 
+def measure_service_file(service_root, receipt, relative, limit):
+    """Match an ordinary resource to its sole Rust inventory row."""
+    require(isinstance(receipt.get("files"), list), "No Mac service file inventory.")
+    path = service_root / relative
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+            and path.resolve(strict=True) == path and 0 < info.st_size <= limit,
+            "Unexpected macOS service file identity.")
+    data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    rows = [row for row in receipt["files"] if isinstance(row, dict) and row.get("path") == relative]
+    require(len(data) == info.st_size and rows == [
+        {"path": relative, "sha256": digest, "bytes": len(data), "executable": False}],
+        "The macOS service bytes do not match their sole receipt entry.")
+    return data
+
+
 def verify_workspace_queue(service_root, receipt, *, release_input):
     """Recheck the one registration in the Rust inventory, including mounted and installed copies."""
-    require(isinstance(receipt.get("files"), list), "No Mac service file inventory.")
-
     def measured(relative, limit):
-        path = service_root / relative
-        info = path.lstat()
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
-                and path.resolve(strict=True) == path and 0 < info.st_size <= limit,
-                "Unexpected macOS workspace queue file identity.")
-        data = path.read_bytes()
-        digest = hashlib.sha256(data).hexdigest()
-        rows = [row for row in receipt["files"] if isinstance(row, dict) and row.get("path") == relative]
-        require(len(data) == info.st_size and rows == [
-            {"path": relative, "sha256": digest, "bytes": len(data), "executable": False}],
-            "The Mac workspace queue bytes do not match their sole receipt entry.")
-        return data
+        return measure_service_file(service_root, receipt, relative, limit)
 
     module = measured(QUEUE_OWNER, 16 * 1024)
     asset = service_root / QUEUE_WASM
@@ -190,6 +196,27 @@ def verify_workspace_queue(service_root, receipt, *, release_input):
     return digest
 
 
+def verify_local_bearer(service_root, receipt, *, release_input):
+    owner = measure_service_file(service_root, receipt, LOCAL_BEARER_OWNER, 16 * 1024)
+    source = (REPO / LOCAL_BEARER_OWNER).read_bytes()
+    unsealed = b"const LOCAL_MCP_BEARER_SHA256 = null;"
+    asset = service_root / LOCAL_BEARER_WASM
+    require(source.count(unsealed) == 1, "The configured local MCP bearer declaration changed.")
+    if not release_input:
+        require(owner == source and not os.path.lexists(asset.parent),
+                "Candidate local MCP bearer verification must remain unselected.")
+        return
+    wasm = measure_service_file(service_root, receipt, LOCAL_BEARER_WASM, 64 * 1024)
+    digest = hashlib.sha256(wasm).hexdigest().encode("ascii")
+    declaration = source.replace(unsealed, b"const LOCAL_MCP_BEARER_SHA256 = '" + digest + b"';")
+    require(wasm.startswith(b"\0asm\1\0\0\0") and len(wasm) > 8 and owner == declaration
+            and list(asset.parent.iterdir()) == [asset],
+            "The Mac release must contain only the digest-bound Rust local MCP bearer owner.")
+    loader = "src/core/nativeConfiguredLocalBearer.js"
+    require(measure_service_file(service_root, receipt, loader, 16 * 1024) == (REPO / loader).read_bytes(),
+            "The Mac release changed the configured local MCP bearer loader.")
+
+
 def service_expected_files(app, *, verify=True, release_input=False):
     service_root = app / SERVICE_ROOT
     if verify:
@@ -200,6 +227,7 @@ def service_expected_files(app, *, verify=True, release_input=False):
         raise SystemExit("The packaged service receipt is not valid JSON.") from None
     require(isinstance(receipt, dict), "The packaged service receipt is not an object.")
     verify_workspace_queue(service_root, receipt, release_input=release_input)
+    verify_local_bearer(service_root, receipt, release_input=release_input)
     expected = {SERVICE_RECEIPT}
     for item in receipt.get("files", []):
         require(isinstance(item, dict) and isinstance(item.get("path"), str),
@@ -572,7 +600,7 @@ def report_service_startup_evidence(desktop_process, *, bundled_observed,
 
 
 def prove_owned_http_service(parent_pid, node, entry, service_root, arch, token,
-                             *, desktop_process=None):
+                             *, desktop_process=None, selected_bearer=False):
     deadline = time.monotonic() + 35
     bundled_observed = False
     authenticated_ready = False
@@ -607,6 +635,10 @@ def prove_owned_http_service(parent_pid, node, entry, service_root, arch, token,
                 denied_status, _ = local_service_request("POST", "/mcp", payload=discovery)
                 require(denied_status == 401,
                         "The installed macOS service accepted an unauthenticated MCP request.")
+                if selected_bearer:
+                    wrong_token = token[:-1] + ("a" if token[-1] != "a" else "b")
+                    wrong_status, _ = local_service_request("POST", "/mcp", token=wrong_token, payload=discovery)
+                    require(wrong_status == 401, "The installed Rust bearer route accepted the wrong credential.")
                 admitted_status, admitted_body = local_service_request(
                     "POST", "/mcp", token=token, payload=discovery)
                 result = decode_mcp_body(admitted_body)
@@ -626,6 +658,30 @@ def prove_owned_http_service(parent_pid, node, entry, service_root, arch, token,
         authenticated_ready=authenticated_ready,
         category=category,
     )
+
+
+def prove_local_bearer_owner_withheld(work, node, entry, service_root, env):
+    """Use only the stopped disposable install; the original sealed DMG is never altered."""
+    asset = service_root / LOCAL_BEARER_WASM
+    held = work / "withheld-local-mcp-bearer.wasm"
+    require(not os.path.lexists(held) and port_closed(SERVICE_PORT),
+            "Expected a stopped disposable Mac service before the bearer owner-loss check.")
+    original = asset.lstat()
+    asset.rename(held)
+    try:
+        result = subprocess.run([node, entry, "--host", "127.0.0.1", "--no-profile-write"],
+                                cwd=service_root, env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=8)
+        diagnostic = b"[rel-ai-mcp-http] fatal: Error: Installed local MCP bearer owner unavailable."
+        require(result.returncode == 1 and not result.stdout
+                and len(result.stderr) <= 16 * 1024 and diagnostic in result.stderr.splitlines()
+                and port_closed(SERVICE_PORT),
+                "The installed Mac HTTP launcher did not fail closed without the Rust bearer owner.")
+    finally:
+        held.rename(asset)
+    require(os.path.samestat(original, asset.lstat()),
+            "The installed Mac bearer file changed identity during restoration.")
+
 
 def service_process_alive(pid, node, entry):
     if process_image(pid) != node.resolve(strict=True):
@@ -1103,7 +1159,8 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
             # the existing AX probe below then presses the real native Close
             # button and the drain proof confirms ownership ended normally.
             service_pid = prove_owned_http_service(child.pid, service_node, service_entry, service_root,
-                                                   native_node_arch(), token, desktop_process=child)
+                                                   native_node_arch(), token, desktop_process=child,
+                                                   selected_bearer=release_input)
             database = check_saved_service_state(roots, state, selected)
             require(owned_service_children(child.pid, service_node, service_entry, forbidden=token) == [service_pid],
                     "The installed service changed during state verification.")
@@ -1139,12 +1196,20 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
     prove_pristine_local_setup(work, executable, service_root, probe)
     if release_input:
         queue_digest = prove_installed_workspace_queue(work, executable, service_root, probe, staged_binding)
+        prove_local_bearer_owner_withheld(work, service_node, service_entry, service_root, env)
+        require(check_saved_service_state(roots, state, selected) == database,
+                "The bearer owner-loss check changed the installed Mac service state identity.")
         verify_release_seal(copied_app)
         inspect_native(copied_app)
-        require(sha(work / dmg) == image_sha, "Mac release image changed during queue verification.")
+        require(service_binding(service_root, native_node_arch()) == staged_binding and sha(work / dmg) == image_sha,
+                "Mac release image or service receipt changed during installed verification.")
     verify_saved_profile()
     verify_installed_mcp(work, copied_app / MCP_BINARY, mcp_sha)
     if release_input:
+        bearer_digest = sha(service_root / LOCAL_BEARER_WASM)
+        print(f"RELAI_MACOS_INSTALLED_LOCAL_MCP_BEARER=rust-wasm arch={native_node_arch()} sha256={bearer_digest} "
+              "app-owned-discovery correct-bearer-admitted wrong-and-absent-bearer-refused cli-withheld-owner-refused",
+              flush=True)
         print(f"RELAI_MACOS_INSTALLED_WORKSPACE_QUEUE=rust-wasm arch={native_node_arch()} sha256={queue_digest} "
               "bearer-required http same-root-two-aliases queued cancelled-no-execution completed native-close drained",
               flush=True)
