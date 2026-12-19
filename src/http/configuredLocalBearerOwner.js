@@ -1,4 +1,4 @@
-import { createNativeConfiguredLocalBearerVerifier } from './nativeConfiguredLocalBearer.js';
+import { createNativeConfiguredLocalBearerVerifier } from '../core/nativeConfiguredLocalBearer.js';
 
 // Only the selected Linux npm stage seals the expected artifact digest.
 // Eligibility at server startup is separate from the owner's result.

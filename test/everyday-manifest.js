@@ -90,7 +90,7 @@ export const EVERYDAY_TEST_FILES = [
   "http-smoke.mjs",
   "knowledge-continuity-unit.mjs",
   "local-analytics-unit.mjs",
-  "local-mcp-bearer-owner-unit.mjs",
+  "native-local-mcp-bearer-owner-unit.mjs",
   "lsp-client-unit.mjs",
   "mcp-stdio-legacy-rejection.mjs",
   "multi-chat-mcp-integration.mjs",

@@ -45,7 +45,7 @@ function fixture(version, fault) {
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(),'relai-bearer-unit-'));
 try {
-  for (const relative of ['src/http/nativeConfiguredLocalBearer.js','src/bridge/packagedProjection.js']) {
+  for (const relative of ['src/core/nativeConfiguredLocalBearer.js','src/bridge/packagedProjection.js']) {
     const target = path.join(root,relative);
     fs.mkdirSync(path.dirname(target),{recursive:true});
     fs.copyFileSync(new URL('../' + relative,import.meta.url),target);
@@ -53,7 +53,7 @@ try {
   fs.writeFileSync(path.join(root,'package.json'),'{"type":"module"}');
   const asset = path.join(root,'bin/relai-native/local-mcp-bearer/project.wasm');
   fs.mkdirSync(path.dirname(asset),{recursive:true});
-  const relative = 'src/http/nativeConfiguredLocalBearer.js';
+  const relative = 'src/core/nativeConfiguredLocalBearer.js';
   const {createNativeConfiguredLocalBearerVerifier:create} = await import(pathToFileURL(path.join(root,relative)).href);
   const token = randomBytes(32).toString('base64url');
   const error = {message:'Installed local MCP bearer owner unavailable.'};
