@@ -1,4 +1,4 @@
-// Build only from the compiled stock generator in the private package stage.
+// Build only from the exact stock generator in the private package stage.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,7 +9,7 @@ import {
 const OWNER = 'src/tools/publicToolCatalog.js';
 const COMPACTOR = 'src/tools/publicSchema.js';
 
-export function stagePublicToolCatalog(stagingRoot, options) {
+export function stagePublicToolCatalog(stagingRoot, options, { prepareOnly = false } = {}) {
   const root = fs.realpathSync(stagingRoot);
   const old = [OWNER, COMPACTOR].map(relative => {
     const file = path.join(root, relative), stat = fs.lstatSync(file);
@@ -32,8 +32,11 @@ export function stagePublicToolCatalog(stagingRoot, options) {
     rootDir:options.rootDir, outputRoot:root, toolchainBin:options.toolchainBin
   });
   const bytes = Buffer.from(ownerSource(artifact.sha256));
-  fs.writeFileSync(old[0], bytes);
-  fs.unlinkSync(old[1]);
+  // Native Debian applies these exact source changes with its resource receipt.
+  if (!prepareOnly) {
+    fs.writeFileSync(old[0], bytes);
+    fs.unlinkSync(old[1]);
+  }
   return {artifact:{...artifact, label:'Public Tool Catalog', cap:MAX_PUBLIC_TOOL_CATALOG_WASM_BYTES},
     owner:{assetPath:OWNER, bytes, label:'Public Tool Catalog Owner', omitted:[COMPACTOR]}};
 }

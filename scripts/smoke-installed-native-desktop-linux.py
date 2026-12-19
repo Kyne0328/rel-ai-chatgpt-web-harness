@@ -5166,12 +5166,116 @@ def prove_installed_local_bearer_requests(node_pid, token):
             "The local Bearer proof replaced the original app-owned service.")
 
 
+def installed_public_catalog(home, archive_extract):
+    packager = runpy.run_path(str(Path(__file__).with_name("package-native-desktop-linux.py")))
+    archived_root = archive_extract / SERVICE_ROOT.relative_to("/")
+    selected = packager["PUBLIC_CATALOG_MODULE"], packager["PUBLIC_CATALOG_WASM"]
+    for relative, cap in ((selected[0], 4096), (selected[1], 128 * 1024),
+                          ("src/tools/schema.js", 4096), ("src/tools/schema.ts", 16 * 1024),
+                          ("src/bridge/packagedProjection.js", 8192)):
+        installed, archived = SERVICE_ROOT / relative, archived_root / relative
+        info, other = installed.lstat(), archived.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+                and not info.st_mode & 0o133 and installed.resolve(strict=True) == installed
+                and stat.S_ISREG(other.st_mode) and archived.resolve(strict=True) == archived
+                and 0 < info.st_size == other.st_size <= cap and installed.read_bytes() == archived.read_bytes(),
+                "The installed public tool catalog differs from the exact Debian archive.")
+    require(not os.path.lexists(SERVICE_ROOT / packager["PUBLIC_CATALOG_RETIRED"]),
+            "The installed Debian still contains the stock public tool compactor.")
+    module, asset = ((archived_root / item).read_bytes() for item in selected)
+    packager["verify_released_public_catalog_payload"](archived_root, module, asset)
+
+    # Independently compare compact ordered bytes from the current stock
+    # generator and installed ordinary native-TS schema using the bundled Node.
+    with tempfile.TemporaryDirectory(prefix="catalog-owner-", dir=home) as tmp:
+        root = Path(tmp)
+        env = {"HOME": str(root), "TMPDIR": str(root), "LC_ALL": "C.UTF-8"}
+        program = ("import {getPublicToolSchemas} from './src/tools/schema.js';"
+                   "const tools=getPublicToolSchemas();"
+                   "if (tools!==getPublicToolSchemas()) process.exit(1);"
+                   "process.stdout.write(JSON.stringify(tools));")
+        values = []
+        for cwd in (Path(__file__).resolve().parents[1], SERVICE_ROOT):
+            result = subprocess.run([SERVICE_NODE, "--input-type=module", "-e", program], cwd=cwd, env=env,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12)
+            require(result.returncode == 0 and 2 < len(result.stdout) <= 64 * 1024,
+                    "The installed public tool schema or its stock comparison was unavailable.")
+            values.append(result.stdout)
+        require(values[0] == values[1], "The installed Rust tool schemas changed stock order or public metadata.")
+        tools = json.loads(values[0])
+        require(isinstance(tools, list) and tools, "The installed Rust tool schemas are empty.")
+
+        # Negative loader controls use only the private staged bytes, never
+        # modify installed paths or claim a second public entry point.
+        for relative in (*selected, "src/bridge/packagedProjection.js"):
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as output:
+                output.write((SERVICE_ROOT / relative).read_bytes())
+        (root / "package.json").write_text('{"type":"module"}\n', encoding="utf-8")
+        result = subprocess.run([SERVICE_NODE, "--input-type=module", "-e", """
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {loadPublicToolCatalog} from './src/tools/publicToolCatalog.js';
+const asset='bin/relai-native/public-tool-catalog/project.wasm';
+const expected=fs.readFileSync(asset);
+assert(loadPublicToolCatalog().length>0);
+const refuse=()=>assert.throws(loadPublicToolCatalog,{message:'Installed public tool catalog unavailable.'});
+fs.unlinkSync(asset);
+refuse();
+const changed=Buffer.concat([expected,Buffer.from([0,1,0])]);
+assert(WebAssembly.validate(changed));
+fs.writeFileSync(asset,changed,{flag:'wx',mode:0o600});
+refuse();
+process.stdout.write('withheld-and-changed-refused');
+"""], cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8)
+        require(result.returncode == 0 and result.stdout == b"withheld-and-changed-refused",
+                "The exact installed catalog loader did not refuse withheld and changed owners.")
+    return tools, hashlib.sha256(asset).hexdigest()
+
+
+def prove_installed_public_catalog_requests(node_pid, token, expected):
+    identity = process_identity(node_pid)
+    meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "native-installed-fixture", "version": "1.0.0"},
+            "io.modelcontextprotocol/clientCapabilities": {}}
+
+    def request(probe, method, parameters=None):
+        payload = {"jsonrpc": "2.0", "id": probe, "method": method,
+                   "params": {**(parameters or {}), "_meta": meta}}
+        status, body = local_service_request("POST", "/mcp", token=token, payload=payload)
+        require(status == 200, "The app-owned service rejected ordinary catalog discovery.")
+        if not body.startswith(b"{"):
+            frames = [line[5:].strip() for line in body.splitlines() if line.startswith(b"data:")]
+            require(len(frames) == 1, "Expected one installed catalog response.")
+            body = frames[0]
+        message = json.loads(body)
+        require(message.get("id") == probe and isinstance(message.get("result"), dict),
+                "The app-owned service returned another catalog response.")
+        return message["result"]
+
+    listed = request(3101, "tools/list")
+    discovery = request(3102, "server/discover")
+    capabilities = discovery.get("capabilities", {})
+    experimental = capabilities.get("experimental", {}).get("relai", {})
+    require(listed.get("tools") == expected and all(name in capabilities for name in ("tools", "resources", "events"))
+            and experimental.get("toolCount") == len(expected) and experimental.get("compatibilityMode") == "modern",
+            "The app-owned service changed public tool schemas, metadata, or discovery.")
+    invalid = request(3103, "tools/call", {"name": "relai_process", "arguments": {
+        "action": "read", "workspace": PROJECT_ALIAS, "processId": [False]}})
+    content = invalid.get("content", [])
+    require(invalid.get("isError") is True and "structuredContent" not in invalid and content
+            and "processid" in content[0].get("text", "").lower() and process_identity(node_pid) == identity,
+            "The real installed SDK did not retain pre-effect catalog validation.")
+
+
 def prove_installed_workspace_queue(home, env, project, token, owner, archive_extract, archive, lifecycle):
     require_disposable_ci()
     require(RELEASE_INPUT and lifecycle in ("fresh", "upgrade"), "Invalid installed queue verification role.")
     queue_sha = installed_workspace_queue(archive_extract)
     bearer_sha = installed_local_bearer(archive_extract)
     prove_installed_bearer_loader(home)
+    catalog, catalog_sha = installed_public_catalog(home, archive_extract)
     # A sequential normal launch of the same profile; leave the original
     # traced supervisor, its fixed receipt bound and every canonical row intact.
     clean_env = {key: value for key, value in env.items() if key != "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH"}
@@ -5201,6 +5305,7 @@ def prove_installed_workspace_queue(home, env, project, token, owner, archive_ex
             else:
                 raise RuntimeError("The ordinary installed service did not become available for the queue proof.")
             prove_installed_local_bearer_requests(service, token)
+            prove_installed_public_catalog_requests(service, token, catalog)
             prove_workspace_queue_calls(service, token, project, owner)
             request_normal_close(pid, pidfd, clean_env, window)
             close_requested = True
@@ -5224,6 +5329,8 @@ def prove_installed_workspace_queue(home, env, project, token, owner, archive_ex
           "owned-bearer cross-alias-wait cancelled-before-effect admitted-drained", flush=True)
     print(f"RELAI_INSTALLED_DEB_LOCAL_BEARER={lifecycle} archive={archive_sha} sha256={bearer_sha} "
           "normal-local-cli unauthorized-refused authorized-sdk method-order withheld-loader changed-loader drained", flush=True)
+    print(f"RELAI_INSTALLED_DEB_PUBLIC_TOOL_CATALOG={lifecycle} archive={archive_sha} sha256={catalog_sha} "
+          f"tools={len(catalog)} ordered-schema metadata discover sdk-validation withheld-loader changed-loader drained", flush=True)
 
 
 def prove_selected_deb_read(node_pid, token, project, owner, state):

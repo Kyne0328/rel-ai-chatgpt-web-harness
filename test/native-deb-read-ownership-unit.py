@@ -601,7 +601,7 @@ class DebReadOwnership(unittest.TestCase):
                  "executable": False},
             ],
         }
-        for key in ("LOCAL_BEARER_MODULE", "LOCAL_BEARER_CORE"):
+        for key in ("LOCAL_BEARER_MODULE", "LOCAL_BEARER_CORE", "PUBLIC_CATALOG_MODULE", "PUBLIC_CATALOG_RETIRED"):
             relative = PACKAGE[key]
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -2457,6 +2457,60 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaisesRegex(SystemExit, "changed its local Bearer owner or receipt"):
             verify(self.stage, payload)
 
+    def public_catalog_build_fixture(self):
+        relative, retired, asset_name = (PACKAGE[key] for key in
+            ("PUBLIC_CATALOG_MODULE", "PUBLIC_CATALOG_RETIRED", "PUBLIC_CATALOG_WASM"))
+        owner, compactor, asset = (self.stage / name for name in (relative, retired, asset_name))
+        stock_owner, stock_compactor = owner.read_bytes(), compactor.read_bytes()
+        payload = b"\0asm\1\0\0\0\0\1\0"
+        sha = hashlib.sha256(payload).hexdigest()
+        declaration = f"// inert test-only catalog fixture, not a loader\n// {sha}\n".encode()
+
+        def build(*command):
+            self.assertEqual(command[:3], ("node", "--input-type=module", "--eval"))
+            self.assertIn("{prepareOnly:true}", command[-3])
+            self.assertEqual(Path(command[-2]), self.stage)
+            self.assertEqual(Path(command[-1]), ROOT)
+            self.assertEqual(owner.read_bytes(), stock_owner)
+            self.assertEqual(compactor.read_bytes(), stock_compactor)
+            asset.parent.mkdir(parents=True)
+            asset.write_bytes(payload)
+            return json.dumps({"asset": asset_name, "size": len(payload), "sha256": sha, "abi": 1,
+                               "owner": relative, "retired": [retired], "source": declaration.decode()})
+
+        return owner, compactor, asset, declaration, payload, stock_compactor, build
+
+    def test_public_catalog_release_retires_projection_only_after_the_sealed_build(self):
+        stage = PACKAGE["stage_released_public_catalog"]
+        verify = PACKAGE["verify_released_public_catalog_payload"]
+        owner, compactor, asset, declaration, payload, stock_compactor, build = self.public_catalog_build_fixture()
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt)
+        with mock.patch.dict(stage.__globals__, run=mock.Mock(side_effect=build)) as globals_:
+            with self.assertRaisesRegex(SystemExit, "selected release DEB"):
+                stage(*args)
+            globals_["run"].assert_not_called()
+        self.apply()
+        with mock.patch.dict(stage.__globals__, run=mock.Mock(side_effect=build)) as globals_:
+            stage(*args)
+            with self.assertRaisesRegex(SystemExit, "no prebuilt catalog"):
+                stage(*args)
+            globals_["run"].assert_called_once()
+        verify(self.stage, declaration, payload)
+        self.assertEqual(owner.read_bytes(), declaration)
+        self.assertFalse(compactor.exists())
+        self.assertEqual((self.stage / "unrelated.txt").read_bytes(), b"unchanged")
+        compactor.write_bytes(stock_compactor)
+        with self.assertRaisesRegex(SystemExit, "retained the stock catalog"):
+            verify(self.stage, declaration, payload)
+        compactor.unlink()
+        asset.write_bytes(payload + b"x")
+        with self.assertRaisesRegex(SystemExit, "changed its sealed public tool catalog"):
+            verify(self.stage, declaration, payload)
+        asset.write_bytes(payload)
+        owner.write_bytes((ROOT / PACKAGE["PUBLIC_CATALOG_MODULE"]).read_bytes())
+        with self.assertRaisesRegex(SystemExit, "changed its sealed public tool catalog"):
+            verify(self.stage, declaration, payload)
+
     def test_same_layout_appimage_keeps_unselected_payload_and_cannot_disable_deb_verification(self):
         self.seed_history()
         self.seed_diagnostics()
@@ -3025,6 +3079,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_replay()
         queue_owner, queue_asset, _, queue_declaration, queue_payload, queue_build = self.seed_workspace_queue()
         bearer_owner, bearer_asset, _, bearer_declaration, bearer_payload, bearer_build = self.local_bearer_build_fixture()
+        catalog_owner, compactor, catalog_asset, catalog_declaration, catalog_payload, _, catalog_build = self.public_catalog_build_fixture()
         events = []
         previous = STAGE.__globals__["run"]
 
@@ -3034,6 +3089,10 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                     return queue_build(*argv)
                 if "stageConfiguredLocalBearer" in argv[3]:
                     return bearer_build(*argv)
+                if "stagePublicToolCatalog" in argv[3]:
+                    self.assertEqual((self.stage / PACKAGE["SEARCH_MODULE"]).read_bytes(),
+                                     PACKAGE["selected_search_modules"]()[PACKAGE["SEARCH_MODULE"]])
+                    return catalog_build(*argv)
                 return previous(*argv)  # Read only the shared build-time constants.
             events.append(str(argv[1]))
             expected = UNSELECTED if len(events) == 1 else SELECTED
@@ -3043,6 +3102,9 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 self.assertEqual(queue_asset.read_bytes(), queue_payload)
                 self.assertEqual(bearer_owner.read_bytes(), bearer_declaration)
                 self.assertEqual(bearer_asset.read_bytes(), bearer_payload)
+                self.assertEqual(catalog_owner.read_bytes(), catalog_declaration)
+                self.assertEqual(catalog_asset.read_bytes(), catalog_payload)
+                self.assertFalse(compactor.exists())
             return ""
 
         STAGE.__globals__["run"] = observe_run
@@ -3058,6 +3120,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_workspace_queue_payload"](self.stage, queue_declaration, queue_payload)
         self.assertIn(self.resource_root + "/" + PACKAGE["LOCAL_BEARER_WASM"], files)
         PACKAGE["verify_released_local_bearer_payload"](self.stage, bearer_payload)
+        self.assertIn(self.resource_root + "/" + PACKAGE["PUBLIC_CATALOG_WASM"], files)
+        PACKAGE["verify_released_public_catalog_payload"](self.stage, catalog_declaration, catalog_payload)
         PACKAGE["verify_released_read_payload"](self.stage)
         PACKAGE["verify_released_snapshot_payload"](self.stage)
         PACKAGE["verify_released_process_payload"](self.stage)

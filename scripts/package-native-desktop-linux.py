@@ -1275,6 +1275,68 @@ def stage_released_local_bearer(directory, resource_root, binary, receipt):
         verify_released_local_bearer_payload(root, payload)
 
 
+PUBLIC_CATALOG_MODULE = "src/tools/publicToolCatalog.js"
+PUBLIC_CATALOG_RETIRED = "src/tools/publicSchema.js"
+PUBLIC_CATALOG_WASM = "bin/relai-native/public-tool-catalog/project.wasm"
+PUBLIC_CATALOG_DIRECTORY = str(Path(PUBLIC_CATALOG_WASM).parent)
+
+
+def verify_released_public_catalog_payload(resources, expected_module, expected_asset):
+    owner, artifact = resources / PUBLIC_CATALOG_MODULE, resources / PUBLIC_CATALOG_WASM
+    inventory = json.loads((resources / "relai-service-runtime.json").read_bytes())
+    rows = inventory["files"]
+    for file, expected, cap in ((owner, expected_module, 4096), (artifact, expected_asset, 128 * 1024)):
+        info = file.lstat()
+        relative = file.relative_to(resources).as_posix()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+                and file.resolve(strict=True) == file and 0 < info.st_size == len(expected) <= cap
+                and file.read_bytes() == expected and [row for row in rows if row["path"] == relative] == [
+                    {"path": relative, "bytes": len(expected), "sha256": hashlib.sha256(expected).hexdigest(),
+                     "executable": False}], "The release archive changed its sealed public tool catalog.")
+    require(list(artifact.parent.iterdir()) == [artifact] and expected_asset.startswith(b"\0asm\1\0\0\0")
+            and hashlib.sha256(expected_asset).hexdigest().encode("ascii") in expected_module
+            and not os.path.lexists(resources / PUBLIC_CATALOG_RETIRED)
+            and all(row["path"] != PUBLIC_CATALOG_RETIRED for row in rows),
+            "The release archive retained the stock catalog or lost its Rust owner digest.")
+
+
+def stage_released_public_catalog(directory, resource_root, binary, receipt):
+    root = Path(directory).resolve(strict=True)
+    require(resource_root == release_contract()["resource_root"] and (root / READ_MODULE).read_bytes() == DEB_READ
+            and not os.path.lexists(root / PUBLIC_CATALOG_DIRECTORY),
+            "Public tool catalog ownership requires the selected release DEB with no prebuilt catalog.")
+    builder = (ROOT / "scripts/packaged-public-tool-catalog.mjs").as_uri()
+    program = (
+        "import {stagePublicToolCatalog} from " + json.dumps(builder) + ";"
+        "const {artifact, owner} = stagePublicToolCatalog(process.argv[1], {rootDir:process.argv[2]}, {prepareOnly:true});"
+        "process.stdout.write(JSON.stringify({asset:artifact.assetPath, size:artifact.size, sha256:artifact.sha256,"
+        "abi:artifact.abiVersion, owner:owner.assetPath, retired:owner.omitted, source:owner.bytes.toString('utf8')}));"
+    )
+    built = json.loads(run("node", "--input-type=module", "--eval", program, str(root), str(ROOT)))
+    artifact = root / PUBLIC_CATALOG_WASM
+    info = artifact.lstat()
+    require(isinstance(built, dict) and set(built) == {"asset", "size", "sha256", "abi", "owner", "retired", "source"}
+            and built["asset"] == PUBLIC_CATALOG_WASM and built["owner"] == PUBLIC_CATALOG_MODULE
+            and built["retired"] == [PUBLIC_CATALOG_RETIRED] and built["abi"] == 1
+            and stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+            and artifact.resolve(strict=True) == artifact and list(artifact.parent.iterdir()) == [artifact]
+            and 8 < info.st_size == built["size"] <= 128 * 1024 and sha256(artifact) == built["sha256"]
+            and isinstance(built["source"], str) and built["sha256"] in built["source"],
+            "The sealed release public tool catalog differs from the measured bytes.")
+    owner = built["source"].encode("utf-8")
+    apply_release_action_modules(directory, resource_root, binary, receipt,
+                                 {PUBLIC_CATALOG_MODULE: owner, PUBLIC_CATALOG_RETIRED: None})
+    inventory = root / "relai-service-runtime.json"
+    runtime = json.loads(inventory.read_bytes())
+    require(not any(row["path"] == PUBLIC_CATALOG_WASM for row in runtime["files"]),
+            "The unselected inventory already contains a public tool catalog asset.")
+    runtime["files"].append({"path": PUBLIC_CATALOG_WASM, "bytes": info.st_size,
+                             "sha256": built["sha256"], "executable": False})
+    runtime["files"].sort(key=lambda row: row["path"])
+    inventory.write_text(json.dumps(runtime, indent=2) + "\n", encoding="utf-8")
+    verify_released_public_catalog_payload(root, owner, artifact.read_bytes())
+
+
 def stage_service_resources(directory, resource_root, *, package_role,
                             canonical_binary=None, canonical_receipt=None):
     """The mounted AppImage and release DEB share a layout, not an action owner."""
@@ -1292,6 +1354,10 @@ def stage_service_resources(directory, resource_root, *, package_role,
     require(not os.path.lexists(Path(directory) / LOCAL_BEARER_DIRECTORY)
             and (Path(directory) / LOCAL_BEARER_MODULE).read_bytes() == (ROOT / LOCAL_BEARER_MODULE).read_bytes(),
             "The common stage cannot supply a selected local Bearer owner.")
+    require(not os.path.lexists(Path(directory) / PUBLIC_CATALOG_DIRECTORY)
+            and all((Path(directory) / item).read_bytes() == (ROOT / item).read_bytes()
+                    for item in (PUBLIC_CATALOG_MODULE, PUBLIC_CATALOG_RETIRED)),
+            "The common stage cannot supply a selected public catalog owner.")
     if release_deb:
         # Read and Exec are sealed and selected together in this package.
         declare_installed_read_owner(directory, resource_root, "rust", canonical_binary, canonical_receipt)
@@ -1349,6 +1415,9 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                      work_finish_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      selected_search_modules())
+        # Materialize from the actual final release registries, then retire
+        # only the stock public projection and its otherwise unused compactor.
+        stage_released_public_catalog(directory, resource_root, canonical_binary, canonical_receipt)
     run("node", RESOURCE_VERIFY_SCRIPT, "--root", directory,
         "--platform", "linux", "--arch", "x64")
     files = {}
@@ -1603,6 +1672,9 @@ def _build_package(args, version, sources, *, epoch, contract):
                 sources[f"{resource}/{WORKSPACE_QUEUE_ARTIFACT}"].read_bytes())
             verify_released_local_bearer_payload(extracted / resource,
                 sources[f"{resource}/{LOCAL_BEARER_WASM}"].read_bytes())
+            verify_released_public_catalog_payload(extracted / resource,
+                sources[f"{resource}/{PUBLIC_CATALOG_MODULE}"].read_bytes(),
+                sources[f"{resource}/{PUBLIC_CATALOG_WASM}"].read_bytes())
             verify_released_snapshot_payload(extracted / contract["resource_root"])
             verify_released_process_payload(extracted / contract["resource_root"])
             verify_released_history_payload(extracted / contract["resource_root"])

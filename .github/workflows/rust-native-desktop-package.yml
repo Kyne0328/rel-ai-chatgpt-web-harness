@@ -29,6 +29,8 @@ on:
       - 'crates/relai-workspace-queue/**'
       - 'scripts/packaged-local-mcp-bearer.mjs'
       - 'crates/relai-local-mcp-bearer/**'
+      - 'scripts/packaged-public-tool-catalog.mjs'
+      - 'crates/relai-public-tool-catalog/**'
       - 'test/native-deb-read-ownership-unit.py'
       - 'scripts/verify-linux-native-deb-upgrade.py'
       - 'release-manifest.json'
