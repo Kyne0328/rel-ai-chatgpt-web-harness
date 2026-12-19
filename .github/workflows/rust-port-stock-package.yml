@@ -39,6 +39,7 @@ on:
       - 'test/desktop-project-folder-integration.mjs'
       - 'test/service-process-client-unit.mjs'
       - 'test/everyday-manifest.js'
+      - 'test/code-intelligence-unit.mjs'
       - 'test/lsp-client-*.mjs'
       - 'test/read-issuer-admission-*.mjs'
       - 'test/service-cli-signal-lifecycle-*.mjs'

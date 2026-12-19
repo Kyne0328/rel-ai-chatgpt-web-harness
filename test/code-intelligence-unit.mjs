@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { mock } from 'node:test';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { relaiCodeInspect, isTestPath } from "../src/bridge/codeIntelligence.js";
 import { planEdit } from '../src/executionPlanner.js';
@@ -197,12 +199,23 @@ try {
   assert.ok(diagnostics.validationCommands.standard.length > 0);
 
   const previousFingerprint = diagnostics.index.fingerprint;
-  write('src/math.js', "export function add(left, right) {\n  return Number(left) + Number(right);\n}\n");
+  assert.equal(repositoryIntelligence.status(workspace, {}).dirty, false);
+  const updatedMath = "export function add(left, right) {\n  return Number(left) + Number(right);\n}\n";
+  write('src/math.js', updatedMath);
   const future = new Date(Date.now() + 2000);
   fs.utimesSync(path.join(root, 'src/math.js'), future, future);
+  // A direct write is external to the service. Wait for its watcher to mark
+  // the previously clean index dirty; a synchronous write cannot acknowledge it.
+  const deadline = performance.now() + 5000;
+  while (!repositoryIntelligence.status(workspace, {}).dirty && performance.now() < deadline) {
+    await delay(5);
+  }
+  assert.equal(repositoryIntelligence.status(workspace, {}).dirty, true,
+    'the external src/math.js write must invalidate the index');
   const refreshed = await relaiCodeInspect(workspace, {}, { action: 'symbol', symbol: 'add' });
   assert.equal(refreshed.index.cacheHit, false);
   assert.notEqual(refreshed.index.fingerprint, previousFingerprint);
+  assert.equal(refreshed.definitions[0].sourceSha256, createHash('sha256').update(updatedMath).digest('hex'));
 
   console.log('Code intelligence symbol, relationship, diagnostics, and freshness tests passed.');
 } finally {
