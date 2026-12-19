@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { listMutationProcessRecords, removeMutationProcessRecord, runWithMutationProcessOwnership } from '../src/mutationProcessOwnership.js';
 import { hostResourceStats } from '../src/hostResourceScheduler.js';
+import { WindowsProcessJob } from '../src/windowsProcessJob.ts';
 
 import { isProcessTreeAlive, runProcess, summarizeCommand, terminateProcessTree } from '../src/process.js';
 import { verifyWindowsRootExitTermination } from './fixtures/windows-root-exit-termination.mjs';
@@ -374,9 +375,16 @@ try {
     for (const mode of ['timeout', 'deadline', 'cancel']) {
       const children = [];
       const originalSpawn = childProcess.spawn;
+      const originalBind = WindowsProcessJob.prototype.bind;
+      let nativeJob;
       let budgetTimer;
       let abortTimer;
       try {
+        // Observe the bound helper without changing the 100 ms cancellation race.
+        WindowsProcessJob.prototype.bind = function(pid) {
+          if (children.some(child => child.pid === pid)) nativeJob = this;
+          return originalBind.call(this, pid);
+        };
         childProcess.spawn = (command, args, options) => {
           if (String(command).toLowerCase().endsWith('taskkill.exe')) {
             const helper = new EventEmitter();
@@ -391,8 +399,9 @@ try {
         syncBuiltinESMExports();
         const controller = new AbortController();
         const owner = 'failed-' + mode;
+        const started = path.join(root, owner + '.started');
         const operation = runWithMutationProcessOwnership(config, owner, () => runProcess(
-          process.execPath, ['-e', 'setTimeout(() => {}, 12000)'],
+          process.execPath, ['-e', 'require("node:fs").writeFileSync(process.argv[1], "started");setTimeout(() => {}, 12000)', started],
           {
             cwd: root, forceWaitMs: 25,
             ...(mode === 'timeout' ? { timeout: 100 } : { signal: controller.signal })
@@ -416,13 +425,39 @@ try {
           assert.equal(owners[0].terminationUncertain, true, 'cancellation uncertainty must be durable');
           assert.equal(isProcessTreeAlive(owners[0].pid), true, 'an unconfirmed child must retain its durable owner');
         } else {
-          assert.equal(result.rootExitConfirmed, true, 'native cleanup must also confirm the managed root exited');
+          // receipt() retains the nonce- and helper-PID-checked final proof after cleanup.
+          const receipt = nativeJob?.receipt();
+          assert.equal(result.terminationConfirmed, true);
+          assert.equal(receipt?.final, true, mode + ': missing final native receipt');
+          assert.equal(receipt.jobComplete, true);
+          assert.equal(receipt.cleanupConfirmed, true);
+          assert.equal(receipt.activeProcesses, 0);
+          assert.equal(receipt.stopReason, mode === 'cancel' ? 'cancel' : 'timeout');
+          if (receipt.commandStarted === false) {
+            // The helper can consume the stop before creating a root process.
+            assert.equal(receipt.startupFailedBeforeCommand, true);
+            assert.equal(receipt.rootPid, 0);
+            assert.equal(receipt.rootCreationIdentity, null);
+            assert.equal(receipt.rootExitCode, null);
+            assert.equal(receipt.rootExited, false);
+            assert.equal(result.executed, false);
+            assert.equal(result.rootExitConfirmed, false);
+            assert.throws(() => fs.statSync(started), { code: 'ENOENT' }, 'pre-start cancellation must not run caller code');
+          } else {
+            assert.equal(receipt.commandStarted, true);
+            assert.equal(receipt.startupFailedBeforeCommand, false);
+            assert.ok(Number.isSafeInteger(receipt.rootPid) && receipt.rootPid > 0);
+            assert.equal(receipt.rootExited, true);
+            assert.equal(result.executed, true);
+            assert.equal(result.rootExitConfirmed, true, 'native cleanup must also confirm the managed root exited');
+          }
           assert.deepEqual(owners, [], 'confirmed native cleanup must release durable ownership');
         }
       } finally {
         if (budgetTimer) clearTimeout(budgetTimer);
         if (abortTimer) clearTimeout(abortTimer);
         childProcess.spawn = originalSpawn;
+        WindowsProcessJob.prototype.bind = originalBind;
         syncBuiltinESMExports();
         for (const child of children) {
           if (child.exitCode == null) { try { child.kill('SIGKILL'); } catch {} }

@@ -45,6 +45,7 @@ on:
       - 'test/windows-stock-current-inventory-contract-unit.mjs'
       - 'test/native-*-unit.mjs'
       - 'test/plugin-package-unit.mjs'
+      - 'test/process-cancellation-unit.mjs'
       - 'test/process-pty-unit.mjs'
       - 'test/work-history-http-unit.mjs'
       - 'test/packaged-read-*.mjs'
