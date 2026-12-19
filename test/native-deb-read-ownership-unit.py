@@ -15,6 +15,7 @@ import re
 import runpy
 import select
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -6627,6 +6628,76 @@ class DebReadDispatch(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     with control(state, project):
                         self.fail("unexpected profile was modified")
+
+    def test_workspace_queue_alias_is_sequential_and_restores_the_one_workspace_profile(self):
+        queue = SMOKE["disposable_workspace_queue_alias"]
+        stop = SMOKE["disposable_computer_stop_policy"]
+        primary_alias, queue_alias = SMOKE["PROJECT_ALIAS"], SMOKE["QUEUE_ALIAS"]
+        for lifecycle in ("fresh", "upgrade"):
+            saved = lifecycle == "upgrade"
+            prefix = "relai-linux-deb-proof-" if saved else "relai-ci-installed-"
+            with self.subTest(lifecycle=lifecycle), tempfile.TemporaryDirectory(prefix=prefix) as root:
+                base = Path(root).resolve()
+                project = base / ("saved-project" if saved else "isolated-project")
+                project.mkdir(mode=0o700)
+                primary = {primary_alias: {"path": str(project)}}
+                if saved:
+                    home, state, before_profile = UPGRADE["seed_profile"](base, workspaces=primary)
+                else:
+                    home, state = base, base / ".rel-ai-mcp"
+                    state.mkdir(mode=0o700)
+                    file = state / "config.json"
+                    file.write_text(json.dumps({"version": 7, "workspaces": primary,
+                                                "projectAccess": {"directFilesystem": True}}))
+                    file.chmod(0o600)
+                file = state / "config.json"
+                original = file.read_bytes()
+                prior = file.stat()
+                env = {"HOME": str(home)}
+
+                def restored():
+                    self.assertTrue(os.path.samestat(prior, file.lstat()))
+                    self.assertEqual(file.lstat().st_nlink, 1)
+                    self.assertEqual(file.lstat().st_mode, prior.st_mode)
+                    self.assertEqual(file.read_bytes(), original)
+                    if saved:
+                        UPGRADE["require_profile_unchanged"](state, before_profile, "Sequential Workspace Queue")
+
+                with mock.patch.dict(stop.__wrapped__.__globals__, time=mock.Mock()):
+                    with stop(state, project):
+                        self.assertEqual(json.loads(file.read_bytes())["workspaces"], primary)
+                    restored()
+                    with socket.socket() as listening:
+                        listening.bind(("127.0.0.1", 0))
+                        listening.listen()
+                        port = listening.getsockname()[1]
+                        with mock.patch.dict(queue.__wrapped__.__globals__, SERVICE_PORT=port):
+                            with self.assertRaisesRegex(RuntimeError, "fixed local service port was not closed"):
+                                with queue(home, env, project, lifecycle):
+                                    self.fail("the queue changed a profile while the prior owner was listening")
+                        restored()
+
+                    with mock.patch.dict(queue.__wrapped__.__globals__, SERVICE_PORT=port):
+                        with queue(home, env, project, lifecycle):
+                            both = {**primary, queue_alias: {"path": str(project)}}
+                            self.assertEqual(json.loads(file.read_bytes()),
+                                             {**json.loads(original), "workspaces": both})
+                            self.assertFalse(os.path.samestat(prior, file.lstat()))
+                            self.assertEqual(file.lstat().st_nlink, 1)
+                            # Reproduce the exact hosted failure if this
+                            # queue-only fixture escapes into Computer Stop.
+                            with self.assertRaisesRegex(RuntimeError, "Computer Stop requires the unmodified synthetic profile"):
+                                with stop(state, project):
+                                    self.fail("Computer Stop accepted the queue-only alias")
+                        restored()
+
+                        with self.assertRaises(InterruptedError):
+                            with queue(home, env, project, lifecycle):
+                                raise InterruptedError("synthetic queue proof abort")
+                        restored()
+                    with stop(state, project):
+                        self.assertEqual(json.loads(file.read_bytes())["workspaces"], primary)
+                    restored()
 
     def test_process_start_accepts_inline_or_one_exact_live_result_only(self):
         check = SMOKE["deb_started_process"]

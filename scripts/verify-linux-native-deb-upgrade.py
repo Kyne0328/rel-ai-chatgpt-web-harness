@@ -676,9 +676,7 @@ def prove_deb_upgrade(native_deb, manifest, version, work, *, withheld_origin=No
     smoke = runpy.run_path(str(INSTALLED_DESKTOP_SMOKE))
     project = work / "saved-project"
     project.mkdir(mode=0o700)
-    home, state, before_profile = seed_profile(work, workspaces={
-        alias: {"path": str(project)} for alias in (smoke["PROJECT_ALIAS"], smoke["QUEUE_ALIAS"])
-    })
+    home, state, before_profile = seed_profile(work, workspaces={smoke["PROJECT_ALIAS"]: {"path": str(project)}})
 
     install_package(stock_deb)
     require(installed_version() == STOCK_VERSION, "Pinned stock DEB did not install at its declared version")

@@ -5024,25 +5024,60 @@ def prove_workspace_queue_calls(node_pid, token, project, owner):
           "The installed queue fixture left a controller or guest unreaped.")
 
 
+@contextmanager
+def disposable_workspace_queue_alias(home, env, project, lifecycle):
+    # Leave the traced fresh/upgrade fixtures exactly as seeded. Only the
+    # separately launched queue owner may see the second, same-root alias.
+    fresh = (lifecycle == "fresh" and home.name.startswith("relai-ci-installed-")
+             and project == home / "isolated-project")
+    saved = (lifecycle == "upgrade" and home.name == "home"
+             and home.parent.name.startswith("relai-linux-deb-proof-")
+             and project == home.parent / "saved-project")
+    state = home / ".rel-ai-mcp"
+    file = state / "config.json"
+    info = file.lstat()
+    require((fresh or saved) and home != Path.home() and env.get("HOME") == str(home)
+            and home.resolve(strict=True) == home and home.stat().st_uid == os.geteuid()
+            and stat.S_IMODE(home.stat().st_mode) == 0o700
+            and project.resolve(strict=True) == project and project.stat().st_uid == os.geteuid()
+            and file.resolve(strict=True) == file and stat.S_ISREG(info.st_mode)
+            and info.st_nlink == 1 and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600,
+            "The queue proof requires the original private fresh or upgraded fixture.")
+    original = file.read_bytes()
+    config = json.loads(original)
+    require(config == {"version": 7, "workspaces": {PROJECT_ALIAS: {"path": str(project)}}, **(
+                {"projectAccess": {"directFilesystem": True}} if fresh else
+                {"stateDir": str(state), "telemetry": {"usageReportingEnabled": False,
+                                                      "diagnosticsEnabled": False, "endpoint": ""}})},
+            "The queue proof requires the unmodified single-workspace synthetic profile.")
+    require_service_port_closed()
+    config["workspaces"][QUEUE_ALIAS] = {"path": str(project)}
+    with tempfile.TemporaryDirectory(dir=home) as staging:
+        backup, temporary = Path(staging) / "original", Path(staging) / "queue"
+        temporary.write_bytes(json.dumps(config).encode())
+        temporary.chmod(0o600)
+        os.link(file, backup)
+        try:
+            os.replace(temporary, file)
+            yield
+        finally:
+            os.replace(backup, file)
+            restored = file.lstat()
+            require(os.path.samestat(info, restored) and restored.st_nlink == 1
+                    and restored.st_mode == info.st_mode and file.read_bytes() == original,
+                    "The queue proof did not restore the exact synthetic profile.")
+
+
 def prove_installed_workspace_queue(home, env, project, token, owner, archive_extract, archive, lifecycle):
     require_disposable_ci()
     require(RELEASE_INPUT and lifecycle in ("fresh", "upgrade"), "Invalid installed queue verification role.")
-    require(home.resolve(strict=True) == home and env.get("HOME") == str(home)
-            and home.stat().st_uid == os.geteuid() and stat.S_IMODE(home.stat().st_mode) == 0o700
-            and project.resolve(strict=True) == project and project.stat().st_uid == os.geteuid()
-            and ((lifecycle == "fresh" and home.name.startswith("relai-ci-installed-")
-                  and project == home / "isolated-project")
-                 or (lifecycle == "upgrade" and home.name == "home"
-                     and home.parent.name.startswith("relai-linux-deb-proof-")
-                     and project == home.parent / "saved-project")),
-            "The queue proof requires the original private fresh or upgraded fixture.")
     queue_sha = installed_workspace_queue(archive_extract)
-    require_service_port_closed()
     # A sequential normal launch of the same profile; leave the original
     # traced supervisor, its fixed receipt bound and every canonical row intact.
     clean_env = {key: value for key, value in env.items() if key != "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH"}
-    with subprocess.Popen(supervisor_command(), env=clean_env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=None, cwd=home) as supervisor:
+    with (disposable_workspace_queue_alias(home, clean_env, project, lifecycle),
+          subprocess.Popen(supervisor_command(), env=clean_env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=None, cwd=home) as supervisor):
         pidfd, window, close_requested = None, None, False
         try:
             require(select.select([supervisor.stdout], [], [], 5)[0], "The queue verifier did not launch the installed app.")
@@ -6562,12 +6597,7 @@ def main():
         for leaf in ("run", "config", "data", "state", "cache"):
             (home / leaf).mkdir(mode=0o700)
         config = config_dir / "config.json"
-        aliases = {PROJECT_ALIAS: {"path": str(project)}}
-        expected_text = EXPECTED_TEXT
-        if args.release_input:
-            aliases[QUEUE_ALIAS] = {"path": str(project)}
-            expected_text = EXPECTED_TEXT - {"1 configured project"} | {"2 configured projects"}
-        fixture = json.dumps({"version": 7, "workspaces": aliases,
+        fixture = json.dumps({"version": 7, "workspaces": {PROJECT_ALIAS: {"path": str(project)}},
                               "projectAccess": {"directFilesystem": True}})
         config.write_text(fixture)
         config.chmod(0o600)
@@ -6616,7 +6646,7 @@ def main():
                         pidfd = os.pidfd_open(pid)
                         require(process_identity(pid) == (supervisor.pid, start_ticks) and app_is_alive(pidfd),
                                 "The installed process identity changed before observation.")
-                        wait_for_ui(pid, pidfd, expected=expected_text)
+                        wait_for_ui(pid, pidfd)
                         service_pid = prove_owned_http_service(pid, token)
                         read_owner = selected_deb_read_owner(home, args.archive_extract)
                         if args.release_input:
@@ -6624,7 +6654,7 @@ def main():
                             observations = prove_selected_deb_read(service_pid, token, project, read_owner, config_dir)
                         prove_project_folder(pid, pidfd, project, folder_receipt)
                         restored = prove_duplicate_activation(pid, pidfd, env, home)
-                        wait_for_ui(pid, pidfd, expected=expected_text)
+                        wait_for_ui(pid, pidfd)
                         print("RELAI_INSTALLED_DEB_DUPLICATE=exit0 same-window focused no-second-profile", flush=True)
                         requested_at = request_normal_close(pid, pidfd, env, restored)
                         result = supervisor.wait(timeout=CLOSE_TIMEOUT_S + DRAIN_TIMEOUT_S + 1)
@@ -6656,7 +6686,7 @@ def main():
                 and not os.path.lexists(config_dir / "connection.json"),
                 "The installed app changed the separately seeded profile during the pristine setup proof.")
     Atspi.exit()
-    print(f"RELAI_INSTALLED_DEB_NATIVE_UI=healthy projects={2 if args.release_input else 1} exit=0")
+    print("RELAI_INSTALLED_DEB_NATIVE_UI=healthy projects=1 exit=0")
     if args.release_input:
         print("RELAI_INSTALLED_RELEASE_INPUT=native package=rel-ai-mcp-launcher upgrade=unverified")
 
