@@ -95,7 +95,7 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
         '-Install', installedRoot, '-Unpacked', bootstrapInput,
         '-Artifact', currentArtifact, '-ArtifactSha', bootstrapInstallerSha,
         '-TestRoot', context.testRoot, '-RunId', context.runId],
-      // Four refusal probes and three bounded installed startup/shutdown turns.
+      // Four bootstrap refusals, one bounded bearer-owner loss, and three normal installed turns.
       { timeoutMs: 690_000 });
       const matches = result.stdout.split(/\r?\n/).filter(line =>
         /^RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=[0-9a-f]{64} launcher=[0-9a-f]{64} electron=[0-9a-f]{64} shortcuts foreground background reopen drained refused=4$/.test(line));
@@ -105,7 +105,11 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
       const catalogs = result.stdout.split(/\r?\n/).filter(line =>
         /^RELAI_WINDOWS_INSTALLED_PUBLIC_TOOL_CATALOG=rust-wasm sha256=[0-9a-f]{64} tools=[1-9][0-9]? app-owned-http-tools-list stock-schema-parity node-compactor-absent$/.test(line));
       assert.equal(catalogs.length, 1, 'Expected one app-owned installed Windows public catalog proof.');
+      const bearers = result.stdout.split(/\r?\n/).filter(line =>
+        /^RELAI_WINDOWS_INSTALLED_LOCAL_MCP_BEARER=rust-wasm sha256=[0-9a-f]{64} app-owned-http correct-wrong-absent configured-peer-relaunch unconfigured-denied owner-loss-no-listener$/.test(line));
+      assert.equal(bearers.length, 1, 'Expected one app-owned installed Windows local bearer proof.');
       console.log(catalogs[0]);
+      console.log(bearers[0]);
       console.log(matches[0]);
     }
   } finally {

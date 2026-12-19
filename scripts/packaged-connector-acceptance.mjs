@@ -14,6 +14,7 @@ import {
 import { resolveCurrentUnpacked } from './current-unpacked.mjs';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from './electron-platform.mjs';
 import { verifyPackagedPublicToolCatalog } from './packaged-public-tool-catalog.mjs';
+import { verifyPackagedWindowsLocalMcpBearer } from './packaged-local-mcp-bearer.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const releaseManifest = JSON.parse(fs.readFileSync(path.join(root, 'release-manifest.json'), 'utf8'));
@@ -30,6 +31,7 @@ const resources = path.join(packageDirectory, platformSpec.resourcesDirectory ||
 const packagedServer = path.join(resources, 'bin', 'rel-ai-mcp-http.js');
 assert.equal(fs.existsSync(packagedServer), true, `Packaged backend is missing from ${packageDirectory}. Build the unpacked app before connector acceptance.`);
 const windowsPublicCatalog = platform === 'win32' ? verifyPackagedPublicToolCatalog(resources, root) : null;
+if (platform === 'win32') verifyPackagedWindowsLocalMcpBearer(resources, root);
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-packaged-connector-'));
 const workspace = path.join(sandbox, 'workspace');

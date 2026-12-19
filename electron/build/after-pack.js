@@ -7,8 +7,9 @@ import { flipFuses, FuseVersion, FuseV1Options } from '@electron/fuses';
 import { normalizeBuildProvenance } from '../../src/buildProvenance.js';
 import { Arch } from 'electron-builder';
 import { preparePackagedSevenZipExecutable } from '../../scripts/packaged-seven-zip.mjs';
-import { PUBLIC_TOOL_CATALOG_WASM_PATH } from '../../scripts/build-work-history-wasm.mjs';
+import { LOCAL_MCP_BEARER_WASM_PATH, PUBLIC_TOOL_CATALOG_WASM_PATH } from '../../scripts/build-work-history-wasm.mjs';
 import { stagePublicToolCatalog } from '../../scripts/packaged-public-tool-catalog.mjs';
+import { stageConfiguredLocalBearer } from '../../scripts/packaged-local-mcp-bearer.mjs';
 
 export default async function hardenElectronBinary(context) {
   const executable = resolveExecutable(context);
@@ -31,7 +32,12 @@ export default async function hardenElectronBinary(context) {
     }
     // This private unpacked tree feeds both ordinary Windows archives, before
     // a Stock CI launcher can be substituted for just the NSIS entry point.
-    stagePublicToolCatalog(resources, { rootDir:path.resolve(import.meta.dirname, '../..') });
+    if (fs.lstatSync(path.dirname(path.join(resources, LOCAL_MCP_BEARER_WASM_PATH)), { throwIfNoEntry:false })) {
+      throw new Error('Expected no prebuilt local MCP bearer in the Windows package stage.');
+    }
+    const rootDir = path.resolve(import.meta.dirname, '../..');
+    stagePublicToolCatalog(resources, { rootDir });
+    stageConfiguredLocalBearer(resources, { rootDir, windowsUtility:true });
   }
   writeBuildProvenance(context);
 };

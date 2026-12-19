@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { mcpAuthorization } from '../src/http/mcpAuth.ts';
+import { tunnelLocalToken } from '../src/mcp/tunnelIdentity.js';
 
 function leb(value) {
   const bytes = [];
@@ -74,8 +76,38 @@ try {
     const authorize = create(token,digest);
     assert.throws(()=>authorize('Bearer ' + token),error);
     assert.throws(()=>authorize('Bearer ' + token),error);
+    assert.throws(()=>mcpAuthorization({headers:{authorization:'Bearer ' + token}}, {
+      token,allowNoAuth:false,admitDesktopConfiguredBearer:authorize,
+      getTunnelIds:()=>assert.fail('an owner fault must never reach the tunnel policy')
+    }),error);
   }
-  console.log('Installed local MCP bearer malformed ABI, trap, and impossible decision fail closed.');
+
+  const a = 'tunnel_bearerFixtureA1234', b = 'tunnel_bearerFixtureB1234', unknown = 'tunnel_bearerUnknown1234';
+  let current = [a,b], lookups = 0;
+  const request = offered => ({headers:{authorization:offered}});
+  const resolve = () => { lookups++; return current; };
+  const authorize = offered => offered === 'Bearer ' + token ? 'local_admin' : null;
+  const options = {token,allowNoAuth:false,getTunnelIds:resolve,admitDesktopConfiguredBearer:authorize};
+  const route = offered => mcpAuthorization(request(offered),options);
+  assert.deepEqual(route('Bearer ' + token),mcpAuthorization(request('Bearer ' + token),{token,allowNoAuth:false}));
+  assert.equal(lookups,0,'a local Rust positive must not consult tunnels');
+  assert.equal(route(undefined),null);
+  assert.equal(route('Bearer wrong-fixture'),null);
+  assert.equal(route('Bearer ' + tunnelLocalToken(token,unknown)),null);
+  assert.equal(route('Bearer ' + tunnelLocalToken(token,a)).authInfo.clientId,'secure-tunnel:' + a);
+  assert.equal(route('Bearer ' + tunnelLocalToken(token,b)).authInfo.clientId,'secure-tunnel:' + b);
+  current = [a];
+  assert.equal(route('Bearer ' + tunnelLocalToken(token,b)),null);
+  assert.equal(route('Bearer ' + tunnelLocalToken(token,a)).authInfo.clientId,'secure-tunnel:' + a);
+  assert.equal(mcpAuthorization(request('Bearer ' + token),{...options,admitDesktopConfiguredBearer:()=>null}),null,
+    'a valid Rust denial must not retry the old local JS comparison');
+  assert.throws(()=>mcpAuthorization(request('Bearer ' + tunnelLocalToken(token,a)),{
+    ...options,admitDesktopConfiguredBearer:()=>undefined
+  }),error);
+  assert.equal(mcpAuthorization(request('Bearer ' + tunnelLocalToken(token,a)),{
+    ...options,admitConfiguredBearer:()=>null,getTunnelIds:()=>assert.fail('standalone owner stays terminal')
+  }),null);
+  console.log('Installed local MCP bearer faults fail closed; desktop Rust denial only reaches live configured tunnel policy.');
 } finally {
   fs.rmSync(root,{recursive:true,force:true});
 }

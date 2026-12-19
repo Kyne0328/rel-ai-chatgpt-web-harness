@@ -43,6 +43,7 @@ export interface ResolvedHttpServerOptions extends HttpServerOptions {
   token: string;
   allowNoAuth: boolean;
   readonly admitConfiguredBearer: ((authorization: string) => 'local_admin' | null) | null;
+  readonly admitDesktopConfiguredBearer: ((authorization: string) => 'local_admin' | null) | null;
   maxBodyBytes: number;
 }
 

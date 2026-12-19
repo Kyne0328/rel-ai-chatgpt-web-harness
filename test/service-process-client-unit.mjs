@@ -462,10 +462,16 @@ async function verifyServiceNativeRequestLifecycle() {
     assert.equal(messages.length, projectMessageCount,
       'project folder and file-access reads must not bounce through Electron main');
     assert.equal(Object.hasOwn(serverOptions, 'openFolder'), false);
+    const getLiveTunnelIds = serverOptions.getTunnelIds;
+    parentPort.emit('message', { data: { type: 'context', context: { tunnelConnections: [
+      { tunnelId: 'tunnel_accountA12345', enabled: true }, { tunnelId: 'tunnel_accountB12345', enabled: true }
+    ] } } });
+    assert.deepEqual(getLiveTunnelIds(), ['tunnel_accountA12345','tunnel_accountB12345']);
     parentPort.emit('message', { data: { type: 'context', context: { tunnelConnections: [
       { tunnelId: 'tunnel_accountA12345', enabled: true }, { tunnelId: 'tunnel_accountB12345', enabled: false }
     ] } } });
-    assert.deepEqual(serverOptions.getTunnelIds(), ['tunnel_accountA12345'], 'only configured enabled tunnels may authenticate to the shared service');
+    assert.equal(serverOptions.getTunnelIds, getLiveTunnelIds, 'live IPC does not replace the listener or resolver');
+    assert.deepEqual(getLiveTunnelIds(), ['tunnel_accountA12345'], 'only configured enabled tunnels may authenticate to the shared service');
     for (const tunnelId of ['tunnel_accountA12345', 'tunnel_accountB12345', 'tunnel_unknown12345']) {
       parentPort.emit('message', { data: { type: 'native-event', event: { resource: 'goal', type: 'account_signed_in', tunnelId } } });
     }

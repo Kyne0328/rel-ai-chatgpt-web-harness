@@ -4,7 +4,8 @@ import { getRequestListener } from '@hono/node-server';
 import * as connection from "./connectionProfile.js";
 import { DEFAULT_MAX_BODY_BYTES, normalizeMaxBodyBytes } from './http/io.ts';
 import { isLoopbackHost } from './http/serverPolicy.ts';
-import { PACKAGED_CONFIGURED_LOCAL_BEARER, createConfiguredLocalBearerVerifier } from './http/configuredLocalBearerOwner.js';
+import { PACKAGED_CONFIGURED_LOCAL_BEARER, PACKAGED_DESKTOP_CONFIGURED_LOCAL_BEARER,
+  createConfiguredLocalBearerVerifier } from './http/configuredLocalBearerOwner.js';
 import { closeHttpServer, recordHttpCliShutdownProgress } from './http/close-server.js';
 import { createHttpApp, prewarmHttpRoutes, shutdownHttpRoutes } from './http/routes.ts';
 import type { HttpServerOptions, RelaiHttpServer, ResolvedHttpServerOptions } from './http/types.ts';
@@ -68,7 +69,17 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
   const selectConfiguredBearer = PACKAGED_CONFIGURED_LOCAL_BEARER && ownsProcessBrowserSessions
     && Boolean(token) && isLoopbackHost(host) && !options.getTunnelIds;
   const admitConfiguredBearer = selectConfiguredBearer ? createConfiguredLocalBearerVerifier(token) : null;
-  if (selectConfiguredBearer && typeof admitConfiguredBearer !== 'function') {
+  // The Windows desktop has an independent, live tunnel policy on the same
+  // listener. Select only its configured local leg, not the standalone policy.
+  const electron = process as NodeJS.Process & { type?: string; parentPort?: unknown };
+  const selectDesktopBearer = PACKAGED_DESKTOP_CONFIGURED_LOCAL_BEARER && !ownsProcessBrowserSessions
+    && process.platform === 'win32' && Boolean(process.versions.electron)
+    && electron.type === 'utility' && Boolean(electron.parentPort)
+    && host === '127.0.0.1' && Boolean(options.token) && options.writeProfile === false
+    && typeof options.getTunnelIds === 'function';
+  const admitDesktopConfiguredBearer = selectDesktopBearer ? createConfiguredLocalBearerVerifier(token) : null;
+  if ((selectConfiguredBearer && typeof admitConfiguredBearer !== 'function')
+      || (selectDesktopBearer && typeof admitDesktopConfiguredBearer !== 'function')) {
     throw new Error('Installed local MCP bearer owner unavailable.');
   }
 
@@ -104,6 +115,7 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
     token,
     allowNoAuth,
     admitConfiguredBearer,
+    admitDesktopConfiguredBearer,
     maxBodyBytes,
     ...(pickFolder ? { pickFolder } : {}),
     ...(getBrowserPreview ? { getBrowserPreview } : {}),
@@ -116,7 +128,10 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
     ...(clearRuntimeLogs ? { clearRuntimeLogs } : {}),
     ...(onRuntimeLogChange ? { onRuntimeLogChange } : {})
   };
-  Object.defineProperty(routeOptions, 'admitConfiguredBearer', {writable:false,configurable:false});
+  Object.defineProperties(routeOptions, {
+    admitConfiguredBearer: {writable:false,configurable:false},
+    admitDesktopConfiguredBearer: {writable:false,configurable:false}
+  });
 
   const httpSetupStarted = performance.now();
   const app = createHttpApp(routeOptions);

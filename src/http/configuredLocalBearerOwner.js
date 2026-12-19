@@ -1,10 +1,13 @@
 import { createNativeConfiguredLocalBearerVerifier } from '../core/nativeConfiguredLocalBearer.js';
 
-// Only the selected Linux npm stage seals the expected artifact digest.
+// The exact package seals the artifact digest and the installation role.
 // Eligibility at server startup is separate from the owner's result.
 /** @type {string | null} */
 const LOCAL_MCP_BEARER_SHA256 = null;
-export const PACKAGED_CONFIGURED_LOCAL_BEARER = LOCAL_MCP_BEARER_SHA256 !== null;
+/** @type {string} */
+const LOCAL_MCP_BEARER_ROLE = 'standalone';
+export const PACKAGED_CONFIGURED_LOCAL_BEARER = LOCAL_MCP_BEARER_SHA256 !== null && LOCAL_MCP_BEARER_ROLE === 'standalone';
+export const PACKAGED_DESKTOP_CONFIGURED_LOCAL_BEARER = LOCAL_MCP_BEARER_SHA256 !== null && LOCAL_MCP_BEARER_ROLE === 'windows-utility';
 
 /** @param {string} token */
 export function createConfiguredLocalBearerVerifier(token) {

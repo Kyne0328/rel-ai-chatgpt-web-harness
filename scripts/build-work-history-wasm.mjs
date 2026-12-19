@@ -96,6 +96,7 @@ const LOCAL_MCP_BEARER = {
   functions:{abi_version:0, token_ptr:0, offer_ptr:0, begin:2, feed:2}
 };
 export const buildLocalMcpBearerWasm = options => buildWasm(LOCAL_MCP_BEARER, options);
+export const verifyLocalMcpBearerWasm = bytes => verifyWasm(bytes, LOCAL_MCP_BEARER);
 
 const TUNNEL_RECOVERY = {
   label:'Tunnel recovery WASM', crate:'relai-tunnel-recovery', assetPath:TUNNEL_RECOVERY_WASM_PATH,

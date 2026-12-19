@@ -67,9 +67,17 @@ $catalogFiles = @{
     'resources\bin\relai-native\public-tool-catalog\project.wasm' = $null
     'resources\src\tools\publicToolCatalog.js' = $null
 }
-foreach ($relative in @($catalogFiles.Keys)) {
-    $catalogFiles[$relative] = Get-ExactFile (Join-Path $Unpacked $relative)
-    Assert-SameFile (Join-Path $Install $relative) $catalogFiles[$relative]
+$bearerRelative = 'resources\bin\relai-native\local-mcp-bearer\project.wasm'
+$bearerFiles = @{
+    $bearerRelative = $null
+    'resources\src\http\configuredLocalBearerOwner.js' = $null
+    'resources\src\core\nativeConfiguredLocalBearer.js' = $null
+}
+foreach ($files in @($catalogFiles, $bearerFiles)) {
+    foreach ($relative in @($files.Keys)) {
+        $files[$relative] = Get-ExactFile (Join-Path $Unpacked $relative)
+        Assert-SameFile (Join-Path $Install $relative) $files[$relative]
+    }
 }
 if ((Test-Path -LiteralPath (Join-Path $Install 'resources\src\tools\publicSchema.js')) -or
     (Test-Path -LiteralPath (Join-Path $Unpacked 'resources\src\tools\publicSchema.js'))) {
@@ -160,6 +168,44 @@ Remove-Item Env:REL_AI_ELECTRON_DEV_USER_DATA, Env:REL_AI_DESKTOP_SMOKE_NONCE -E
 [IO.File]::WriteAllLines((Join-Path $state '.env'), [string[]]@("REL_AI_MCP_PORT=$port", "REL_AI_MCP_TOKEN=$token", 'REL_AI_MCP_LOCAL_ONLY=1'))
 $health = "http://127.0.0.1:$port/health"
 $mcp = "http://127.0.0.1:$port/mcp"
+$tunnelA = 'tunnel_bootstrapFixtureA1234'
+$tunnelB = 'tunnel_bootstrapFixtureB1234'
+$tunnelUnconfigured = 'tunnel_bootstrapUnknown1234'
+$tunnelSettings = Join-Path $state 'openai-additional-tunnels.json'
+$mintFixture = @'
+import fs from 'node:fs';
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
+try {
+  const {tunnelLocalToken} = await import(pathToFileURL(path.join(process.argv[1], 'src/mcp/tunnelIdentity.js')));
+  const secret = fs.readFileSync(0,'utf8').trim();
+  process.stdout.write(JSON.stringify(process.argv.slice(2).map(id => tunnelLocalToken(secret,id))));
+} catch { process.exit(1); }
+'@
+$fixtureCredentialsJson = $token | & node --input-type=module --eval $mintFixture (Join-Path $Install 'resources') $tunnelA $tunnelB $tunnelUnconfigured
+if ($LASTEXITCODE -ne 0 -or -not $fixtureCredentialsJson) { throw 'Could not prepare the disposable tunnel authorization fixture.' }
+$fixtureCredentials = @($fixtureCredentialsJson | ConvertFrom-Json)
+if ($fixtureCredentials.Count -ne 3 -or @($fixtureCredentials | Select-Object -Unique).Count -ne 3) {
+    throw 'Expected three distinct disposable tunnel credentials.'
+}
+function Set-FixtureTunnelPeers([string[]] $Ids) {
+    # A colon rejects this inert record before secure storage or the runtime
+    # pool can start a tunnel. Only server-side configured ids are exercised.
+    $peers = @($Ids | ForEach-Object { @{ tunnelId = $_; label = 'Fixture'; enabled = $true;
+        encryptedApiKey = 'fixture:no-runtime-key' } })
+    $document = @{ version = 1; connections = $peers } | ConvertTo-Json -Compress -Depth 4
+    [IO.File]::WriteAllText($tunnelSettings, $document, [Text.UTF8Encoding]::new($false))
+}
+function Assert-McpStatus([string] $Bearer, [int] $Expected) {
+    $headers = @{}
+    if ($Bearer) { $headers.Authorization = "Bearer $Bearer" }
+    $response = Invoke-WebRequest -Uri $mcp -NoProxy -SkipHttpErrorCheck -TimeoutSec 3 -Headers $headers
+    if ($response.StatusCode -ne $Expected -or ($Expected -eq 401 -and
+        $response.Headers['WWW-Authenticate'] -cnotcontains 'Bearer realm="rel-ai-local"')) {
+        throw 'The installed utility changed its configured local or tunnel authentication decisions.'
+    }
+}
+
 function Assert-PortClosed([string] $Phase) {
     if (@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue).Count -ne 0) {
         throw "The test loopback listener did not drain ($Phase)."
@@ -267,14 +313,24 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
         }
         $serviceProcess = [Diagnostics.Process]::GetProcessById($service.ProcessId)
         try {
+            Assert-McpStatus $token 405
+            Assert-McpStatus '' 401
+            # Wrong, same-length local token: do not let a length rejection
+            # alone satisfy the exact credential comparison.
+            $last = if ($token.EndsWith('0', [StringComparison]::Ordinal)) { '1' } else { '0' }
+            Assert-McpStatus ($token.Substring(0, $token.Length - 1) + $last) 401
+            Assert-McpStatus $fixtureCredentials[0] 405
+            $expectedPeerB = if ($turn -ceq 'foreground-shortcut') { 405 } else { 401 }
+            Assert-McpStatus $fixtureCredentials[1] $expectedPeerB
+            Assert-McpStatus $fixtureCredentials[2] 401
             if ($turn -ceq 'foreground-shortcut') {
                 $catalogReceipt = Assert-OwnedPublicToolCatalog
-                $catalogListener = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction Stop)
-                if ($runtime.HasExited -or $serviceProcess.HasExited -or $catalogListener.Count -ne 1 -or
-                    $catalogListener[0].OwningProcess -ne $serviceProcess.Id) {
-                    throw 'The installed utility process no longer owns the verified catalog listener.'
-                }
                 Write-Host $catalogReceipt
+            }
+            $verifiedListener = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction Stop)
+            if ($runtime.HasExited -or $serviceProcess.HasExited -or $verifiedListener.Count -ne 1 -or
+                $verifiedListener[0].OwningProcess -ne $serviceProcess.Id) {
+                throw 'The installed utility process no longer owns its verified MCP listener.'
             }
             if ($IsBackground) {
                 $runtime.Refresh()
@@ -336,14 +392,79 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
     }
 }
 
+# Negative startup against the actual installed app, not a direct verifier
+# or helper. Bounded fixed log evidence is required as well as no listener.
+function Assert-WithheldBearerOwner {
+    Assert-PortClosed 'before bearer-owner loss'
+    $wasm = Join-Path $Install $bearerRelative
+    $backup = "$wasm.$RunId.withheld"
+    $log = Join-Path $profile 'diagnostics\service.log'
+    $start = [Diagnostics.ProcessStartInfo]::new($launcher)
+    $start.WorkingDirectory = $TestRoot
+    $start.UseShellExecute = $false
+    $primary = $null
+    $runtime = $null
+    $attemptedAt = [DateTimeOffset]::UtcNow
+    [IO.File]::Move($wasm, $backup)
+    try {
+        $primary = [Diagnostics.Process]::Start($start)
+        $deadline = [Diagnostics.Stopwatch]::StartNew()
+        $denied = $false
+        while ($deadline.Elapsed.TotalSeconds -lt 35 -and -not $primary.HasExited) {
+            Assert-PortClosed 'during bearer-owner loss'
+            $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($primary.Id)" |
+                Where-Object ExecutablePath -ieq $electron)
+            if ($children.Count -gt 1) { throw 'Expected at most one withheld-owner desktop host.' }
+            if ($children.Count -eq 1 -and -not $runtime) {
+                $runtime = [Diagnostics.Process]::GetProcessById($children[0].ProcessId)
+            }
+            if ($runtime -and -not $runtime.HasExited -and $runtime.MainModule.FileName -ieq $electron -and
+                $primary.MainModule.FileName -ieq $launcher -and (Test-Path -LiteralPath $log -PathType Leaf) -and
+                (Get-Item -LiteralPath $log).Length -lt 262144) {
+                foreach ($line in (Get-Content -LiteralPath $log -Tail 30)) {
+                    try { $entry = $line | ConvertFrom-Json -AsHashtable } catch { continue }
+                    if ($entry['source'] -ceq 'desktop' -and $entry['code'] -ceq 'local_service_start_failed' -and
+                        $entry['message'] -ceq 'Installed local MCP Bearer [redacted] unavailable.' -and
+                        [DateTimeOffset]$entry['ts'] -ge $attemptedAt) { $denied = $true; break }
+                }
+            }
+            if ($denied) { break }
+            Start-Sleep -Milliseconds 125
+        }
+        if (-not $denied) { throw 'The exact installed app did not refuse to start without its bearer owner.' }
+        Assert-PortClosed 'after bearer-owner refusal'
+    } finally {
+        try {
+            # Negative startup never bound a service or reached a dashboard.
+            # The fixture owns this exact launcher and every descendant.
+            if ($primary -and -not $primary.HasExited) {
+                $primary.Kill($true)
+                if (-not $primary.WaitForExit(5000)) { throw 'Withheld-owner launcher failed to drain.' }
+            }
+            if ($runtime -and -not $runtime.WaitForExit(5000)) { throw 'Withheld-owner desktop failed to drain.' }
+            Assert-PortClosed 'after withheld-owner fixture disposal'
+        } finally {
+            if ($runtime) { $runtime.Dispose() }
+            if ($primary) { $primary.Dispose() }
+            [IO.File]::Move($backup, $wasm)
+        }
+    }
+}
+
+Set-FixtureTunnelPeers @($tunnelA, $tunnelB)
 Invoke-InstalledTurn $menu
+# The installed hot-update claim is deliberately not made: normal launcher
+# turns re-open the disposable profile with the changed server-side policy.
+Set-FixtureTunnelPeers @($tunnelA)
 Invoke-InstalledTurn $launcher '--background' -IsBackground
+Assert-WithheldBearerOwner
 Invoke-InstalledTurn $launcher '--updated'
 Assert-SameFile $launcher $launcherInput
 Assert-SameFile $electron $electronInput
 Assert-SameFile $Artifact $artifactInput
 Assert-SameFile $stampPath $stampInput
-foreach ($relative in $catalogFiles.Keys) {
-    Assert-SameFile (Join-Path $Install $relative) $catalogFiles[$relative]
+foreach ($files in @($catalogFiles, $bearerFiles)) {
+    foreach ($relative in $files.Keys) { Assert-SameFile (Join-Path $Install $relative) $files[$relative] }
 }
+Write-Host "RELAI_WINDOWS_INSTALLED_LOCAL_MCP_BEARER=rust-wasm sha256=$($bearerFiles[$bearerRelative].Sha) app-owned-http correct-wrong-absent configured-peer-relaunch unconfigured-denied owner-loss-no-listener"
 Write-Host "RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=$($artifactInput.Sha) launcher=$($launcherInput.Sha) electron=$($electronInput.Sha) shortcuts foreground background reopen drained refused=4"
