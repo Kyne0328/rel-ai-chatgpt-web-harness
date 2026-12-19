@@ -84,7 +84,7 @@ function run(argv) {
   const mode = argv.length === 1 ? 'projects' : argv[1];
   const gitResult = mode === 'git-again' || mode === 'git-close';
   if (argv.length !== (gitResult ? 3 : mode === 'projects' ? 1 : 2) || !Number.isInteger(pid) || pid <= 1 ||
-      !['projects', 'git-open', 'git-again', 'git-close', 'start-ready', 'start-local', 'close-running'].includes(mode) ||
+      !['projects', 'git-open', 'git-again', 'git-close', 'start-ready', 'start-local', 'close-running', 'queue-close'].includes(mode) ||
       (gitResult && !/^git version [0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:\.(?:rc)?[0-9]{1,4})?$/.test(argv[2]))) {
     throw new Error('Invalid owned child PID or proof mode.');
   }
@@ -129,6 +129,10 @@ function run(argv) {
             }
             return 'RELAI_MACOS_INSTALLED_GIT_RECHECK_PRESSED';
           }
+        } else if (mode === 'queue-close') {
+          // Configured owners launch on Projects. Only pristine Start stays on Overview.
+          ready = ['MacQueueProof', 'MacQueueAlias', '2 configured projects', 'Configuration is healthy.']
+            .every(label => findWebControl(window, null, label, pid));
         } else {
           ready = findWebControl(window, null, 'Running: The native owner verified the local connection service.', pid);
         }
@@ -137,6 +141,7 @@ function run(argv) {
           if (!close || !belongsTo(close, pid) || $.AXUIElementPerformAction(close, $('AXPress')) !== 0) {
             throw new Error('Could not request normal close on the installed app’s native Close button.');
           }
+          if (mode === 'queue-close') return 'RELAI_MACOS_QUEUE_PROJECTS_VERIFIED_AND_CLOSED';
           return gitResult ? 'RELAI_MACOS_INSTALLED_GIT_VERIFIED_AND_CLOSED' :
             'RELAI_MACOS_PRISTINE_RUNNING_AND_CLOSED';
         }
@@ -146,6 +151,9 @@ function run(argv) {
   }
   if (mode === 'projects') {
     throw new Error('Installed WKWebView did not expose the expected visible Projects and health labels.');
+  }
+  if (mode === 'queue-close') {
+    throw new Error('Installed WKWebView did not expose the expected queue aliases, project count and health.');
   }
   if (mode === 'git-open' || gitResult) {
     throw new Error('Installed WKWebView did not expose the expected Git check or control.');

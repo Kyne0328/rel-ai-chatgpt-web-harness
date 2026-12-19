@@ -74,6 +74,7 @@ AX_ALLOWED_DIAGNOSTICS = (
     "Installed WKWebView did not expose the expected Git check or control.",
     "Installed WKWebView did not expose the expected pristine local-service control or status.",
     "Installed WKWebView did not expose the expected visible Projects and health labels.",
+    "Installed WKWebView did not expose the expected queue aliases, project count and health.",
 )
 
 
@@ -960,8 +961,12 @@ console.log('RELAI_MACOS_QUEUE_CALLS_OK');
         require(result.stdout == "RELAI_MACOS_QUEUE_CALLS_OK\n"
                 and owned_service_children(child.pid, node, entry, forbidden=token) == [service],
                 "The installed Mac queue calls did not retain the original app-owned service.")
-        closed = run(*probe, str(child.pid), "close-running", timeout=45)
-        require(closed.stdout.strip() == "RELAI_MACOS_PRISTINE_RUNNING_AND_CLOSED"
+        try:
+            closed = run(*probe, str(child.pid), "queue-close", timeout=45)
+        except subprocess.CalledProcessError as error:
+            report_ax_error(error)
+            raise SystemExit(f"Installed queue WKWebView evidence failed (AX exit {error.returncode}).") from None
+        require(closed.stdout.strip() == "RELAI_MACOS_QUEUE_PROJECTS_VERIFIED_AND_CLOSED"
                 and child.wait(timeout=12) == 0, "Mac queue proof did not exit through native Close.")
         wait_service_stopped(node, entry, service)
     finally:
