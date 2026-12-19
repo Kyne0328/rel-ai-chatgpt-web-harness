@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { chmod, cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -253,6 +253,29 @@ function verifyNativeDependencyPaths(files, platform, arch) {
   }
 }
 
+// Called only by the existing same-ID macOS release-input role. Replace the
+// pristine admission policy before the Electron scan and Rust receipt, never
+// rewrite an inventory or supply a runtime switch to the installed service.
+async function stageMacWorkspaceQueue(destination) {
+  const { buildWorkspaceQueueWasm, workspaceQueueOwnerDeclaration, WORKSPACE_QUEUE_WASM_PATH } =
+    await import('./build-work-history-wasm.mjs');
+  const relativeOwner = 'src/workspaceQueueState.js';
+  const owner = join(destination, relativeOwner);
+  const info = lstatSync(owner);
+  const asset = join(destination, WORKSPACE_QUEUE_WASM_PATH);
+  if (!info.isFile() || info.nlink !== 1 || (info.mode & 0o111) || realpathSync(owner) !== owner ||
+      sha256(owner) !== sha256(join(root, relativeOwner)) ||
+      lstatSync(dirname(asset), { throwIfNoEntry: false })) {
+    fail('expected only the pristine workspace scheduler before macOS release staging');
+  }
+  const built = buildWorkspaceQueueWasm({ outputRoot: destination });
+  if (built.assetPath !== WORKSPACE_QUEUE_WASM_PATH || built.abiVersion !== 1 ||
+      built.sha256 !== sha256(asset) || built.size !== lstatSync(asset).size) {
+    fail('macOS workspace scheduler does not match its Rust build');
+  }
+  await writeFile(owner, workspaceQueueOwnerDeclaration(built.sha256));
+}
+
 async function main() {
   const { platform, arch, destination } = parseArgs();
   if (existsSync(destination) && readdirSync(destination).length) fail(`destination must be absent or empty: ${destination}`);
@@ -285,6 +308,9 @@ async function main() {
     await copyFile(join(treeSource, file), join(destination, manifest.vendorTreeSitter.source, file));
   }
   await stageDependencies(destination, platform, arch);
+  if (platform === 'darwin' && process.env.RELAI_BUILD_MACOS_RELEASE_INPUT === '1') {
+    await stageMacWorkspaceQueue(destination);
+  }
   const files = await listFiles(destination);
   await scanForElectron(destination, files);
   for (const file of files) {

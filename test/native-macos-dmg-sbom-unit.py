@@ -308,6 +308,56 @@ def exercise_native_inputs(arch):
         assert digest(real_helper) == hashes[1]
 
 
+def exercise_workspace_queue():
+    """Mutated bytes must fail even with fresh file rows; this is not a launch witness."""
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    with tempfile.TemporaryDirectory(prefix="relai-mac-queue-") as name:
+        service = Path(name).resolve()
+        owner, asset = service / driver.QUEUE_OWNER, service / driver.QUEUE_WASM
+        stock = (ROOT / driver.QUEUE_OWNER).read_bytes()
+        write(owner, stock)
+        for path in ("src/workspaceOperationQueue.js", "src/nativeWorkspaceQueueState.js",
+                     "src/bridge/packagedProjection.js"):
+            write(service / path, (ROOT / path).read_bytes())
+
+        def verify(release=True, duplicate=False):
+            rows = [{"path": path.relative_to(service).as_posix(), "bytes": path.stat().st_size,
+                     "sha256": digest(path), "executable": False}
+                    for path in service.rglob("*") if path.is_file()]
+            if duplicate:
+                rows.append(next(row for row in rows if row["path"] == driver.QUEUE_WASM))
+            return driver.verify_workspace_queue(service, {"files": rows}, release_input=release)
+
+        def denied(**options):
+            try:
+                verify(**options)
+            except SystemExit:
+                return
+            raise AssertionError("Mac service accepted the wrong workspace queue owner.")
+
+        assert verify(release=False) is None
+        wasm = b"\0asm\1\0\0\0\0\1\0"
+        write(asset, wasm)
+        denied(release=False)
+        denied()
+        registration = ("import { createWorkspaceQueueState as native } from './nativeWorkspaceQueueState.js';\n"
+                        "export function createWorkspaceQueueState() { return native('" + digest(asset) + "'); }\n")
+        write(owner, registration.encode())
+        assert verify() == digest(asset)
+        denied(duplicate=True)
+        write(asset, wasm + b"\0\1\0")
+        denied()
+        write(asset, wasm)
+        write(owner, registration.encode() + stock)
+        denied()
+        write(owner, registration.encode())
+        write(service / "src/nativeWorkspaceQueueState.js", b"export * from './other.js';")
+        denied()
+
+
 def exercise_service_assembly(arch):
     """Run the normal receipt owner against inert, independently pinned inputs; never launch them."""
     spec = importlib.util.spec_from_file_location(
@@ -493,6 +543,7 @@ def exercise(arch):
 
 
 if __name__ == "__main__":
+    exercise_workspace_queue()
     for platform_arch in ("arm64", "x64"):
         exercise_native_inputs(platform_arch)
         exercise_service_assembly(platform_arch)

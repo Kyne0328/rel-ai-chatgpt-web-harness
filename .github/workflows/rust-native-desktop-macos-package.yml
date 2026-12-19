@@ -15,6 +15,10 @@ on:
       - 'crates/relai-ordinary-read/**'
       - 'crates/relai-snapshot/**'
       - 'crates/relai-work/**'
+      - 'crates/relai-workspace-queue/**'
+      - 'test/helpers/installed-workspace-queue.mjs'
+      - 'test/helpers/http-mcp.mjs'
+      - 'test/helpers/http-test-server.mjs'
       - 'crates/relai-tunnel-recovery/**'
       - 'crates/relai-read-selection-wasm/**'
       - 'crates/relai-work-history-wasm/**'
@@ -198,6 +202,10 @@ jobs:
             crates/relai-git-system-probe
             crates/relai-mcp
             crates/relai-work
+            crates/relai-workspace-queue
+            test/helpers/installed-workspace-queue.mjs
+            test/helpers/http-mcp.mjs
+            test/helpers/http-test-server.mjs
             crates/relai-tunnel-recovery
             crates/relai-read-selection-wasm
             crates/relai-work-history-wasm

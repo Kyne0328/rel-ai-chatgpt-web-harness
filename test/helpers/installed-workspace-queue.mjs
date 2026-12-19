@@ -13,7 +13,7 @@ import { startHttpTestServer, stopHttpTestServer, reserveHttpTestPort } from './
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
-async function checkAliasQueue({ call, workspace, alias, project, transport }) {
+export async function checkAliasQueue({ call, workspace, alias, project, transport }) {
   const hold = 'queue-' + transport + '-entered', release = 'queue-' + transport + '-release';
   const forbidden = 'queue-' + transport + '-cancelled-effect';
   const finished = 'queue-' + transport + '-finished';

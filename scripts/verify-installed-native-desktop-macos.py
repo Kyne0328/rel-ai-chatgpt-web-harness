@@ -30,6 +30,8 @@ LEGAL = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md")
 SERVICE_ROOT = Path("Contents/Resources/relai-service")
 SERVICE_RECEIPT = SERVICE_ROOT / "relai-service-runtime.json"
 SERVICE_PORT = 3333
+QUEUE_OWNER = "src/workspaceQueueState.js"
+QUEUE_WASM = "bin/relai-native/workspace-queue/project.wasm"
 DEVELOPER_GIT = Path("/Library/Developer/CommandLineTools/usr/bin/git")
 GIT_CHECKED = b"[relai-desktop] system Git check completed"
 SERVICE_STAGER = REPO / "scripts/stage-node-service-resources.mjs"
@@ -132,8 +134,15 @@ def stage_service(app):
     service_root = app / SERVICE_ROOT
     require(not service_root.exists(), "The service resource root already exists before staging.")
     arch = native_node_arch()
+    env = os.environ.copy()
+    # Only the ordinary same-ID bundle may select the Rust scheduler. Do not
+    # let an inherited release variable change the unselected candidate.
+    if plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleIdentifier"] != "com.relai.mcp":
+        env.pop("RELAI_BUILD_MACOS_RELEASE_INPUT", None)
+    else:
+        require(env.get("RELAI_BUILD_MACOS_RELEASE_INPUT") == "1", "Missing macOS release-input role.")
     result = run(build_node(), SERVICE_STAGER, "--destination", service_root,
-                 "--platform", "darwin", "--arch", arch)
+                 "--platform", "darwin", "--arch", arch, env=env)
     binding = service_binding(service_root, arch)
     marker = f"RELAI_MACOS_NATIVE_SERVICE_STAGED=rust {binding}"
     require(result.stdout == marker + "\n", "The native Mac service staging receipt did not match.")
@@ -142,7 +151,45 @@ def stage_service(app):
     return binding
 
 
-def service_expected_files(app, *, verify=True):
+def verify_workspace_queue(service_root, receipt, *, release_input):
+    """Recheck the one registration in the Rust inventory, including mounted and installed copies."""
+    require(isinstance(receipt.get("files"), list), "No Mac service file inventory.")
+
+    def measured(relative, limit):
+        path = service_root / relative
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+                and path.resolve(strict=True) == path and 0 < info.st_size <= limit,
+                "Unexpected macOS workspace queue file identity.")
+        data = path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        rows = [row for row in receipt["files"] if isinstance(row, dict) and row.get("path") == relative]
+        require(len(data) == info.st_size and rows == [
+            {"path": relative, "sha256": digest, "bytes": len(data), "executable": False}],
+            "The Mac workspace queue bytes do not match their sole receipt entry.")
+        return data
+
+    module = measured(QUEUE_OWNER, 16 * 1024)
+    asset = service_root / QUEUE_WASM
+    if not release_input:
+        require(module == (REPO / QUEUE_OWNER).read_bytes() and not os.path.lexists(asset.parent),
+                "Candidate workspace admission must remain unselected.")
+        return None
+    wasm = measured(QUEUE_WASM, 64 * 1024)
+    digest = hashlib.sha256(wasm).hexdigest()
+    declaration = (b"import { createWorkspaceQueueState as native } from './nativeWorkspaceQueueState.js';\n"
+                   b"export function createWorkspaceQueueState() { return native('" + digest.encode() + b"'); }\n")
+    require(wasm.startswith(b"\0asm\1\0\0\0") and len(wasm) > 8 and module == declaration
+            and list(asset.parent.iterdir()) == [asset],
+            "The Mac release must contain only the digest-bound Rust workspace queue.")
+    for relative in ("src/workspaceOperationQueue.js", "src/nativeWorkspaceQueueState.js",
+                     "src/bridge/packagedProjection.js"):
+        require(measured(relative, 128 * 1024) == (REPO / relative).read_bytes(),
+                "The Mac release altered the workspace queue transport or loader.")
+    return digest
+
+
+def service_expected_files(app, *, verify=True, release_input=False):
     service_root = app / SERVICE_ROOT
     if verify:
         verify_service(service_root)
@@ -151,6 +198,7 @@ def service_expected_files(app, *, verify=True):
     except (OSError, ValueError, TypeError):
         raise SystemExit("The packaged service receipt is not valid JSON.") from None
     require(isinstance(receipt, dict), "The packaged service receipt is not an object.")
+    verify_workspace_queue(service_root, receipt, release_input=release_input)
     expected = {SERVICE_RECEIPT}
     for item in receipt.get("files", []):
         require(isinstance(item, dict) and isinstance(item.get("path"), str),
@@ -201,7 +249,8 @@ def inspect_app(app, expected_sha, expected_plist=None, *, mcp_sha, release_inpu
     all_paths = list(app.rglob("*"))
     require(not any(p.is_symlink() or not (p.is_file() or p.is_dir()) for p in all_paths),
             "App contains a symlink or special file.")
-    expected_files = (EXPECTED_FILES | service_expected_files(app, verify=verify_service_resources) |
+    service_files = service_expected_files(app, verify=verify_service_resources, release_input=release_input)
+    expected_files = (EXPECTED_FILES | service_files |
                       ({Path("Contents/_CodeSignature/CodeResources")} if sealed else set()))
     require({p.relative_to(app) for p in all_paths if p.is_file()} == expected_files,
             "App contains an unexpected runtime or is missing a required file.")
@@ -343,11 +392,12 @@ def package(work, exact_binary, exact_mcp, *, release_input=False):
     if release_input:
         require(sha(exact_binary) == expected_sha and sha(exact_mcp) == mcp_sha,
                 "Building the release input modified a Cargo output.")
+        image_sha = sha(work / dmg)
         print(f"RELAI_MACOS_{native_node_arch().upper()}_RELEASE_INPUT_VERIFIED "
               f"id={info['CFBundleIdentifier']} signing=adhoc sourceDesktop={expected_sha} "
               f"sealedDesktop={sealed_sha} sourceMcp={mcp_sha} mcp={sealed_mcp_sha} "
-              f"dmg={sha(work / dmg)}", flush=True)
-        return dmg, sealed_sha, sealed_mcp_sha
+              f"dmg={image_sha}", flush=True)
+        return dmg, sealed_sha, sealed_mcp_sha, staged_binding, image_sha
     print(f"RELAI_MACOS_CANDIDATE_PACKAGE_VERIFIED binarySha256={expected_sha} "
           f"dmgSha256={sha(work / DMG)}", flush=True)
     print(f"RELAI_MACOS_CANDIDATE_MCP_PAYLOAD_VERIFIED arch={platform.machine()} sha256={mcp_sha}", flush=True)
@@ -854,11 +904,86 @@ def check_saved_service_state(roots, controls, selected=None):
         raise SystemExit("Could not verify private durable state placement.") from None
 
 
+def prove_installed_workspace_queue(work, executable, service_root, probe, staged_binding):
+    """The one-project UI and pristine proofs stay intact. This separate home needs two aliases."""
+    home = work / "queue-profile"
+    state, store, project, tmp = (home / name for name in (".rel-ai-mcp", "store", "project", "tmp"))
+    for directory in (home, state, store, project, tmp):
+        directory.mkdir(mode=0o700)
+    roots = {root: root.lstat() for root in (state, store)}
+    token = secrets.token_hex(32)
+    config = state / "config.json"
+    config.write_text(json.dumps({
+        "version": 7, "stateDir": str(store),
+        "telemetry": {"diagnosticsEnabled": False, "usageReportingEnabled": False, "endpoint": ""},
+        "workspaces": {name: {"path": str(project)} for name in ("MacQueueProof", "MacQueueAlias")},
+    }))
+    (state / ".env").write_text(f"REL_AI_MCP_TOKEN={token}\nREL_AI_MCP_LOCAL_ONLY=1\n")
+    (state / "connection.json").write_text(json.dumps({
+        "host": "127.0.0.1", "port": SERVICE_PORT, "tunnelId": "",
+        "tunnelProvider": "openai-secure-mcp", "configPath": str(config),
+    }))
+    controls = {path: sha(path) for path in state.iterdir()}
+    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(home), "TMPDIR": str(tmp)}
+    node, entry = service_root / "node-runtime/node", service_root / "bin/rel-ai-mcp-http.js"
+    arch = native_node_arch()
+    require(service_binding(service_root, arch) == staged_binding and port_closed(SERVICE_PORT),
+            "The Mac queue fixture does not have the original service and an unused loopback port.")
+    digest = verify_workspace_queue(service_root, json.loads((service_root / SERVICE_RECEIPT.name).read_bytes()),
+                                    release_input=True)
+    check_saved_service_state(roots, state)
+    child = subprocess.Popen([executable], cwd=home, env={**env, "REL_AI_MCP_CONFIG": str(config)},
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        service = prove_owned_http_service(child.pid, node, entry, service_root, arch, token, desktop_process=child)
+        database = check_saved_service_state(roots, state, store)
+        # The test client only calls the app's authenticated endpoint. The
+        # shared fixture's process.execPath pins the guest to the bundled Node.
+        client = """
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {checkAliasQueue} from './test/helpers/installed-workspace-queue.mjs';
+import {createHttpMcpSession} from './test/helpers/http-mcp.mjs';
+const token = readFileSync(0,'utf8');
+const session = await createHttpMcpSession('http://127.0.0.1:' + process.argv[1], {token});
+const ok = await checkAliasQueue({workspace:'MacQueueProof',alias:'MacQueueAlias',
+  project:process.argv[2],transport:'http',call:async (method, params) => {
+    const {response, body} = await session.request(method, params);
+    assert.equal(response.status,200);
+    return body;
+  }});
+assert.equal(ok,true);
+console.log('RELAI_MACOS_QUEUE_CALLS_OK');
+"""
+        result = run(node, "--input-type=module", "--eval", client, str(SERVICE_PORT), project,
+                     input=token, env=env, cwd=REPO, timeout=45)
+        require(result.stdout == "RELAI_MACOS_QUEUE_CALLS_OK\n"
+                and owned_service_children(child.pid, node, entry, forbidden=token) == [service],
+                "The installed Mac queue calls did not retain the original app-owned service.")
+        closed = run(*probe, str(child.pid), "close-running", timeout=45)
+        require(closed.stdout.strip() == "RELAI_MACOS_PRISTINE_RUNNING_AND_CLOSED"
+                and child.wait(timeout=12) == 0, "Mac queue proof did not exit through native Close.")
+        wait_service_stopped(node, entry, service)
+    finally:
+        if child.poll() is None:  # failure cleanup only
+            child.kill()
+            child.wait(timeout=5)
+    require(check_saved_service_state(roots, state, store) == database
+            and all(sha(path) == digest_before for path, digest_before in controls.items())
+            and not os.path.lexists(project / "queue-http-cancelled-effect")
+            and service_binding(service_root, arch) == staged_binding,
+            "Mac workspace queue changed the service, profile controls, database or cancelled effect on close.")
+    return digest
+
+
 def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
                     public_stock_replacement=False):
     release_input = release_receipt is not None
-    dmg, expected_sha, mcp_sha = (release_receipt if release_input else
-                                  (DMG, sha(exact_binary), sha(exact_mcp)))
+    if release_input:
+        dmg, expected_sha, mcp_sha, staged_binding, image_sha = release_receipt
+        require(sha(work / dmg) == image_sha, "Mac release image changed before private installation.")
+    else:
+        dmg, expected_sha, mcp_sha = DMG, sha(exact_binary), sha(exact_mcp)
     probe = ("/usr/bin/osascript", "-l", "JavaScript", PACKAGING / "installed-dashboard-ax.js")
     # This preflight must not request permission or change settings. Package
     # inspection already succeeded in its own step; do not credit blocked GUI.
@@ -923,6 +1048,8 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
     with mounted(work, dmg) as mount:
         inspect_native(mount / name)
         mounted_binding = service_binding(mount / name / SERVICE_ROOT, native_node_arch())
+        require(not release_input or mounted_binding == staged_binding,
+                "The mounted Mac service does not match the staged release input.")
         run("/usr/bin/ditto", mount / name, staged)
     inspect_native(staged)
     if release_input:
@@ -1005,9 +1132,17 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
     # profile before it can be exported. The stock replacement above still
     # verifies that its original, separately seeded profile stays unchanged.
     prove_pristine_local_setup(work, executable, service_root, probe)
+    if release_input:
+        queue_digest = prove_installed_workspace_queue(work, executable, service_root, probe, staged_binding)
+        verify_release_seal(copied_app)
+        inspect_native(copied_app)
+        require(sha(work / dmg) == image_sha, "Mac release image changed during queue verification.")
     verify_saved_profile()
     verify_installed_mcp(work, copied_app / MCP_BINARY, mcp_sha)
     if release_input:
+        print(f"RELAI_MACOS_INSTALLED_WORKSPACE_QUEUE=rust-wasm arch={native_node_arch()} sha256={queue_digest} "
+              "bearer-required http same-root-two-aliases queued cancelled-no-execution completed native-close drained",
+              flush=True)
         print(f"RELAI_MACOS_PRIVATE_BUNDLE_REPLACEMENT=stock-{STOCK_VERSION}-to-native "
               f"arch={native_node_arch()} same-bundle-id profile-unchanged authorized-mcp "
               "no-electron-in-active-bundle", flush=True)
