@@ -11,6 +11,9 @@ fn main() {
     assert!(info.is_file() && (2..=65536).contains(&info.len()));
     let bytes = std::fs::read(input).expect("read the staged catalog");
     assert_eq!(bytes.len() as u64, info.len());
-    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("build output"));
-    std::fs::write(out.join("public-tool-catalog.json"), bytes).expect("embed the canonical catalog");
+    let catalog = std::str::from_utf8(&bytes).expect("the staged catalog must be UTF-8");
+    // The staged SDK generator emits compact JSON, not Cargo directives.
+    // Preserve its exact bytes; reject anything that isn't one env value.
+    assert!(!bytes.iter().any(|b| matches!(*b, b'\0' | b'\r' | b'\n')));
+    println!("cargo:rustc-env=RELAI_COMPILED_PUBLIC_TOOL_CATALOG={catalog}");
 }

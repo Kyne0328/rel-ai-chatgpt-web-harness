@@ -1,6 +1,6 @@
 //! The immutable public registration catalog owned by the installed package.
 #[cfg(target_arch = "wasm32")]
-const CATALOG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/public-tool-catalog.json"));
+const CATALOG: &[u8] = env!("RELAI_COMPILED_PUBLIC_TOOL_CATALOG").as_bytes();
 
 #[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
