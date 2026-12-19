@@ -609,6 +609,8 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
         smoke["require_service_port_closed"]()
         require_profile_unchanged(state, before_profile, "Installed native GUI and local service")
         smoke["report_installed_read"](observations, receipt, owner, native_deb, "upgrade")
+        smoke["prove_installed_workspace_queue"](home, env, project, token, owner, native_extract, native_deb, "upgrade")
+        require_profile_unchanged(state, before_profile, "Installed Workspace Queue verification")
     finally:
         if supervisor is not None and supervisor.poll() is None:
             if verified_pid is not None and sys.exc_info()[1] is not None:
@@ -674,7 +676,9 @@ def prove_deb_upgrade(native_deb, manifest, version, work, *, withheld_origin=No
     smoke = runpy.run_path(str(INSTALLED_DESKTOP_SMOKE))
     project = work / "saved-project"
     project.mkdir(mode=0o700)
-    home, state, before_profile = seed_profile(work, workspaces={smoke["PROJECT_ALIAS"]: {"path": str(project)}})
+    home, state, before_profile = seed_profile(work, workspaces={
+        alias: {"path": str(project)} for alias in (smoke["PROJECT_ALIAS"], smoke["QUEUE_ALIAS"])
+    })
 
     install_package(stock_deb)
     require(installed_version() == STOCK_VERSION, "Pinned stock DEB did not install at its declared version")

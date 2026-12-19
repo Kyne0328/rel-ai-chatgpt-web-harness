@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { list } from 'tar';
 import { buildRuntimeWasm } from './build-runtime-wasm.mjs';
+import { workspaceQueueOwnerDeclaration } from './build-work-history-wasm.mjs';
 import { stagePackagedReadSidecar, verifyPackedReadSidecar } from './packaged-read-sidecar.mjs';
 import { compilePackagedRuntimeTypeScript } from './packaged-runtime-ts.mjs';
 
@@ -98,13 +99,11 @@ function copyPackageEntry(root, stagingRoot, rawEntry) {
 const WORKSPACE_QUEUE_OWNER = 'src/workspaceQueueState.js';
 
 function materializeWorkspaceQueueOwner(stagingRoot, receipt) {
-  if (!/^[a-f0-9]{64}$/.test(receipt.sha256)) throw new Error('Invalid installed workspace queue digest.');
   const target = path.join(stagingRoot, WORKSPACE_QUEUE_OWNER);
   if (!fs.lstatSync(target).isFile() || fs.realpathSync(target) !== target) {
     throw new Error('Workspace queue source must be the exact packaged module.');
   }
-  const selected = Buffer.from("import { createWorkspaceQueueState as native } from './nativeWorkspaceQueueState.js';\n"
-    + "export function createWorkspaceQueueState() { return native('" + receipt.sha256 + "'); }\n");
+  const selected = Buffer.from(workspaceQueueOwnerDeclaration(receipt.sha256));
   fs.writeFileSync(target, selected);
   return { assetPath: WORKSPACE_QUEUE_OWNER, bytes: selected };
 }

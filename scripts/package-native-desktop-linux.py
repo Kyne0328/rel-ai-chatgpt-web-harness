@@ -1133,6 +1133,64 @@ def verify_released_replay_payload(resources):
                     "The release archive does not contain the exact selected Replay module.")
 
 
+WORKSPACE_QUEUE_MODULE = "src/workspaceQueueState.js"
+WORKSPACE_QUEUE_ARTIFACT = "bin/relai-native/workspace-queue/project.wasm"
+WORKSPACE_QUEUE_DIRECTORY = str(Path(WORKSPACE_QUEUE_ARTIFACT).parent)
+
+
+def stage_released_workspace_queue(directory, resource_root, binary, receipt):
+    root = Path(directory).resolve(strict=True)
+    require(resource_root == release_contract()["resource_root"]
+            and (root / READ_MODULE).read_bytes() == DEB_READ
+            and not os.path.lexists(root / WORKSPACE_QUEUE_DIRECTORY),
+            "Queue ownership requires the selected release DEB with no prebuilt queue asset.")
+    builder = (ROOT / "scripts/build-work-history-wasm.mjs").as_uri()
+    program = (
+        "import {buildWorkspaceQueueWasm,workspaceQueueOwnerDeclaration} from " + json.dumps(builder) + ";"
+        "const receipt = buildWorkspaceQueueWasm({outputRoot:process.argv[1]});"
+        "process.stdout.write(JSON.stringify({...receipt, declaration:workspaceQueueOwnerDeclaration(receipt.sha256)}));"
+    )
+    built = json.loads(run("node", "--input-type=module", "--eval", program, str(root)))
+    asset = root / WORKSPACE_QUEUE_ARTIFACT
+    info = asset.lstat()
+    require(isinstance(built, dict) and set(built) == {"assetPath", "size", "sha256", "abiVersion", "declaration"}
+            and built["assetPath"] == WORKSPACE_QUEUE_ARTIFACT and built["abiVersion"] == 1
+            and stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+            and asset.resolve(strict=True) == asset and list(asset.parent.iterdir()) == [asset]
+            and 8 < info.st_size == built["size"] <= 64 * 1024 and sha256(asset) == built["sha256"]
+            and isinstance(built["declaration"], str) and built["sha256"] in built["declaration"],
+            "The sealed release Workspace Queue build or registration differs from the measured bytes.")
+    # Replace the sole stock admission implementation under the same release
+    # role and original-source/inventory checks as the other selected modules.
+    apply_release_action_modules(directory, resource_root, binary, receipt,
+                                 {WORKSPACE_QUEUE_MODULE: built["declaration"].encode("utf-8")})
+    inventory = root / "relai-service-runtime.json"
+    runtime = json.loads(inventory.read_bytes())
+    require(not any(row["path"] == WORKSPACE_QUEUE_ARTIFACT for row in runtime["files"]),
+            "The unselected inventory already contains a queue owner.")
+    runtime["files"].append({"path": WORKSPACE_QUEUE_ARTIFACT, "bytes": info.st_size,
+                             "sha256": built["sha256"], "executable": False})
+    runtime["files"].sort(key=lambda row: row["path"])
+    inventory.write_text(json.dumps(runtime, indent=2) + "\n", encoding="utf-8")
+
+
+def verify_released_workspace_queue_payload(resources, expected_module, expected_artifact):
+    queue = resources / WORKSPACE_QUEUE_ARTIFACT
+    owner = resources / WORKSPACE_QUEUE_MODULE
+    inventory = json.loads((resources / "relai-service-runtime.json").read_bytes())
+    for relative, file, expected in ((WORKSPACE_QUEUE_MODULE, owner, expected_module),
+                                     (WORKSPACE_QUEUE_ARTIFACT, queue, expected_artifact)):
+        info = file.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+                and file.resolve(strict=True) == file and file.read_bytes() == expected
+                and [row for row in inventory["files"] if row["path"] == relative] == [
+                    {"path": relative, "bytes": len(expected), "sha256": hashlib.sha256(expected).hexdigest(),
+                     "executable": False}], "The release archive changed its sole Workspace Queue owner.")
+    require(list(queue.parent.iterdir()) == [queue]
+            and hashlib.sha256(expected_artifact).hexdigest().encode("ascii") in expected_module,
+            "The release archive does not bind one Workspace Queue owner to its Rust asset.")
+
+
 def stage_service_resources(directory, resource_root, *, package_role,
                             canonical_binary=None, canonical_receipt=None):
     """The mounted AppImage and release DEB share a layout, not an action owner."""
@@ -1145,9 +1203,12 @@ def stage_service_resources(directory, resource_root, *, package_role,
             "Only the release DEB requires the canonical executable and its seal.")
     run("node", RESOURCE_STAGE_SCRIPT, "--destination", directory,
         "--platform", "linux", "--arch", "x64")
+    require(not os.path.lexists(Path(directory) / WORKSPACE_QUEUE_DIRECTORY),
+            "The common stage cannot supply a prebuilt workspace queue owner.")
     if release_deb:
         # Read and Exec are sealed and selected together in this package.
         declare_installed_read_owner(directory, resource_root, "rust", canonical_binary, canonical_receipt)
+        stage_released_workspace_queue(directory, resource_root, canonical_binary, canonical_receipt)
         declare_installed_snapshot_owner(directory, resource_root, canonical_binary, canonical_receipt)
         declare_installed_process_owners(directory, resource_root, canonical_binary, canonical_receipt)
         declare_installed_replay_owner(directory, resource_root, canonical_binary, canonical_receipt)
@@ -1448,6 +1509,10 @@ def _build_package(args, version, sources, *, epoch, contract):
                     f"Wrong package permissions: {relative}.")
         if contract["release"]:
             verify_released_read_payload(extracted / contract["resource_root"])
+            resource = contract["resource_root"]
+            verify_released_workspace_queue_payload(extracted / resource,
+                sources[f"{resource}/{WORKSPACE_QUEUE_MODULE}"].read_bytes(),
+                sources[f"{resource}/{WORKSPACE_QUEUE_ARTIFACT}"].read_bytes())
             verify_released_snapshot_payload(extracted / contract["resource_root"])
             verify_released_process_payload(extracted / contract["resource_root"])
             verify_released_history_payload(extracted / contract["resource_root"])

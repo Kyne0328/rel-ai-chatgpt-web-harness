@@ -25,6 +25,8 @@ on:
       - 'scripts/package-native-desktop-linux.py'
       - 'scripts/native-linux-deb-sbom.py'
       - 'scripts/packaged-read-sidecar.mjs'
+      - 'scripts/build-work-history-wasm.mjs'
+      - 'crates/relai-workspace-queue/**'
       - 'test/native-deb-read-ownership-unit.py'
       - 'scripts/verify-linux-native-deb-upgrade.py'
       - 'release-manifest.json'

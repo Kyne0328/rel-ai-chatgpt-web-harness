@@ -59,6 +59,13 @@ const WORKSPACE_QUEUE = {
   functions:{ abi_version:0, enqueue:4, remove:2, advance:2, release:2, pending:1, waiting:2, writer:1, readers:1 }
 };
 export const buildWorkspaceQueueWasm = options => buildWasm(WORKSPACE_QUEUE, options);
+export function workspaceQueueOwnerDeclaration(sha256) {
+  if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
+    throw new Error('Invalid installed workspace queue digest.');
+  }
+  return "import { createWorkspaceQueueState as native } from './nativeWorkspaceQueueState.js';\n"
+    + "export function createWorkspaceQueueState() { return native('" + sha256 + "'); }\n";
+}
 
 const TUNNEL_RECOVERY = {
   label:'Tunnel recovery WASM', crate:'relai-tunnel-recovery', assetPath:TUNNEL_RECOVERY_WASM_PATH,

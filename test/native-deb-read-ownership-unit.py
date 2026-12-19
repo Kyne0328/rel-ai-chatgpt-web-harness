@@ -2332,6 +2332,60 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def seed_workspace_queue(self):
+        owner_name, artifact_name = PACKAGE["WORKSPACE_QUEUE_MODULE"], PACKAGE["WORKSPACE_QUEUE_ARTIFACT"]
+        owner, artifact = self.stage / owner_name, self.stage / artifact_name
+        old = (ROOT / owner_name).read_bytes()
+        owner.write_bytes(old)
+        self.receipt = json.loads(self.runtime.read_bytes())
+        self.receipt["files"].append({"path": owner_name, "bytes": len(old),
+            "sha256": hashlib.sha256(old).hexdigest(), "executable": False})
+        self.write_runtime()
+        payload = b"\0asm\1\0\0\0\0\1\0"
+        sha = hashlib.sha256(payload).hexdigest()
+        declaration = ("import { createWorkspaceQueueState as native } from './nativeWorkspaceQueueState.js';\n"
+                       "export function createWorkspaceQueueState() { return native('" + sha + "'); }\n").encode()
+        def build(*command):
+            self.assertEqual(command[:3], ("node", "--input-type=module", "--eval"))
+            self.assertEqual(command[-1], str(self.stage))
+            self.assertIn("buildWorkspaceQueueWasm({outputRoot:process.argv[1]})", command[-2])
+            artifact.parent.mkdir(parents=True)
+            artifact.write_bytes(payload)
+            return json.dumps({"assetPath": artifact_name, "size": len(payload), "sha256": sha,
+                               "abiVersion": 1, "declaration": declaration.decode()})
+
+        return owner, artifact, old, declaration, payload, build
+
+    def test_workspace_queue_release_stage_reseals_only_the_measured_owner(self):
+        self.apply()
+        owner, artifact, old, declaration, payload, build = self.seed_workspace_queue()
+        stage = PACKAGE["stage_released_workspace_queue"]
+        verify = PACKAGE["verify_released_workspace_queue_payload"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt)
+        unrelated = (self.stage / "unrelated.txt").read_bytes()
+        with mock.patch.dict(stage.__globals__, run=mock.Mock(side_effect=build)) as globals_:
+            stage(*args)
+            globals_["run"].assert_called_once()
+            with self.assertRaisesRegex(SystemExit, "no prebuilt queue asset"):
+                stage(*args)
+            globals_["run"].assert_called_once()
+        verify(self.stage, declaration, payload)
+        self.assertEqual((self.stage / "unrelated.txt").read_bytes(), unrelated)
+        owner.write_bytes(old)
+        with self.assertRaisesRegex(SystemExit, "sole Workspace Queue owner"):
+            verify(self.stage, declaration, payload)
+        owner.write_bytes(declaration)
+        artifact.write_bytes(payload + b"x")
+        with self.assertRaisesRegex(SystemExit, "sole Workspace Queue owner"):
+            verify(self.stage, declaration, payload)
+        artifact.write_bytes(payload)
+        bad_receipt = json.loads(self.runtime.read_bytes())
+        bad_receipt["files"].append(next(row for row in bad_receipt["files"]
+                                          if row["path"] == PACKAGE["WORKSPACE_QUEUE_ARTIFACT"]))
+        self.runtime.write_text(json.dumps(bad_receipt))
+        with self.assertRaisesRegex(SystemExit, "sole Workspace Queue owner"):
+            verify(self.stage, declaration, payload)
+
     def test_same_layout_appimage_keeps_unselected_payload_and_cannot_disable_deb_verification(self):
         self.seed_history()
         self.seed_diagnostics()
@@ -2898,15 +2952,21 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_process_actions()
         self.seed_search()
         self.seed_replay()
+        queue_owner, queue_asset, _, queue_declaration, queue_payload, queue_build = self.seed_workspace_queue()
         events = []
         previous = STAGE.__globals__["run"]
 
         def observe_run(*argv):
             if argv[1] == "--input-type=module":
+                if "buildWorkspaceQueueWasm({outputRoot:process.argv[1]})" in argv[3]:
+                    return queue_build(*argv)
                 return previous(*argv)  # Read only the shared build-time constants.
             events.append(str(argv[1]))
             expected = UNSELECTED if len(events) == 1 else SELECTED
             self.assertEqual(self.module.read_bytes(), expected)
+            if len(events) > 1:
+                self.assertEqual(queue_owner.read_bytes(), queue_declaration)
+                self.assertEqual(queue_asset.read_bytes(), queue_payload)
             return ""
 
         STAGE.__globals__["run"] = observe_run
@@ -2918,6 +2978,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertEqual(events, [str(PACKAGE["RESOURCE_STAGE_SCRIPT"]), str(PACKAGE["RESOURCE_VERIFY_SCRIPT"])])
         self.assertIn(self.resource_root + "/" + MODULE, files)
         self.assertIn(self.resource_root + "/relai-service-runtime.json", files)
+        self.assertIn(self.resource_root + "/" + PACKAGE["WORKSPACE_QUEUE_ARTIFACT"], files)
+        PACKAGE["verify_released_workspace_queue_payload"](self.stage, queue_declaration, queue_payload)
         PACKAGE["verify_released_read_payload"](self.stage)
         PACKAGE["verify_released_snapshot_payload"](self.stage)
         PACKAGE["verify_released_process_payload"](self.stage)

@@ -46,6 +46,9 @@ DRAIN_TIMEOUT_S = 8
 CLOSE_TIMEOUT_S = 15
 PR_SET_CHILD_SUBREAPER = 36
 PROJECT_ALIAS = "RelaiLinuxProjectsProof"
+QUEUE_ALIAS = "RelaiLinuxProjectsQueueAlias"
+QUEUE_MODULE = "src/workspaceQueueState.js"
+QUEUE_WASM = "bin/relai-native/workspace-queue/project.wasm"
 EXPECTED_TEXT = {"Configuration is healthy.", "1 configured project", PROJECT_ALIAS, "Access outside projects: On"}
 
 
@@ -4868,6 +4871,222 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
         print("RELAI_INSTALLED_DEB_UI_STOP_OWNER_LOSS=same-app authenticated denied restored reaped", flush=True)
 
 
+def installed_workspace_queue(archive_extract):
+    records = {}
+    for relative, limit in (("relai-service-runtime.json", 4 * 1024 * 1024),
+                            (QUEUE_MODULE, 4096), (QUEUE_WASM, 64 * 1024)):
+        installed = SERVICE_ROOT / relative
+        archived = archive_extract / installed.relative_to("/")
+        info, other = installed.lstat(), archived.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+                and not info.st_mode & 0o133 and installed.resolve(strict=True) == installed
+                and stat.S_ISREG(other.st_mode) and info.st_size == other.st_size
+                and 0 < info.st_size <= limit,
+                "The installed Workspace Queue is outside its exact Debian archive seal.")
+        data = installed.read_bytes()
+        require(data == archived.read_bytes() and len(data) == info.st_size,
+                "The installed Workspace Queue differs from the exact Debian archive.")
+        records[relative] = data
+    receipt = json.loads(records["relai-service-runtime.json"])
+    require(receipt.get("schemaVersion") == 1 and receipt.get("packageIdentity") == "com.relai.mcp"
+            and receipt.get("platform") == "linux" and receipt.get("arch") == "x64"
+            and isinstance(receipt.get("files"), list), "The installed Workspace Queue has no valid receipt.")
+    for relative in (QUEUE_MODULE, QUEUE_WASM):
+        value = records[relative]
+        require([row for row in receipt["files"] if isinstance(row, dict) and row.get("path") == relative] == [
+                    {"path": relative, "bytes": len(value), "sha256": hashlib.sha256(value).hexdigest(),
+                     "executable": False}], "The installed Workspace Queue differs from its receipt.")
+    asset = records[QUEUE_WASM]
+    sha = hashlib.sha256(asset).hexdigest()
+    declaration = (b"import { createWorkspaceQueueState as native } from './nativeWorkspaceQueueState.js';\n"
+                   b"export function createWorkspaceQueueState() { return native('" + sha.encode() + b"'); }\n")
+    require(asset.startswith(b"\0asm\1\0\0\0") and records[QUEUE_MODULE] == declaration,
+            "The normal Debian scheduler must use only its digest-pinned Rust queue.")
+    return sha
+
+
+def prove_workspace_queue_calls(node_pid, token, project, owner):
+    node_identity = process_identity(node_pid)
+    ids = iter(range(2000, 3000))
+    meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "native-installed-fixture", "version": "1.0.0"},
+            "io.modelcontextprotocol/clientCapabilities": {}}
+
+    def call(tool, arguments):
+        probe = next(ids)
+        payload = {"jsonrpc": "2.0", "id": probe, "method": "tools/call",
+                   "params": {"name": tool, "arguments": arguments, "_meta": meta}}
+        require(process_identity(node_pid) == node_identity, "The queue proof lost its original app-owned service.")
+        status, body = local_service_request("POST", "/mcp", token=token, payload=payload)
+        require(action_child_reply_shape(status, body, probe) == "tool-success",
+                "The ordinary installed queue fixture call was refused.")
+        if not body.startswith(b"{"):
+            body = next(line[5:].strip() for line in body.splitlines() if line.startswith(b"data:"))
+        return json.loads(body)["result"]["structuredContent"]
+
+    def work(scope, action, **fields):
+        return call("relai_work", {"workspace": scope, "action": action, **fields})
+
+    def begin(scope):
+        value = work(scope, "begin", mode="normal", bootstrap="none", title="Disposable workspace queue",
+                     objective="Measure one installed queue turn.",
+                     steps=[{"id": "fixture", "title": "Observe the installed queue", "status": "pending"}])
+        task = value.get("work_id", "")
+        require(re.fullmatch(r"[a-f0-9-]{36}", task), "The queue fixture did not get its own Work identity.")
+        return task
+
+    def execute(scope, task, source):
+        value = call("relai_exec", {"workspace": scope, "work_id": task, "executable": str(SERVICE_NODE),
+                                    "argv": ["-e", source]})
+        operation = value.get("operationId", "")
+        require(value.get("status") == "running" and re.fullmatch(r"fallback_[A-Za-z0-9_-]{20,160}", operation),
+                "The queue fixture did not retain its original installed operation.")
+        return operation
+
+    def result(scope, task, operation):
+        row = work(scope, "result", work_id=task, operationId=operation, waitMs=0,
+                   maxResponseBytes=65536).get("backgroundOperation", {})
+        require((row.get("workspace"), row.get("work_id"), row.get("operationId")) == (scope, task, operation),
+                "The installed queue proof received a different operation receipt.")
+        return row
+
+    def until(observe, valid, message):
+        until_at = time.monotonic() + 6
+        while time.monotonic() < until_at:
+            value = observe()
+            if valid(value):
+                return value
+            time.sleep(0.02)
+        raise RuntimeError(message)
+
+    entered, released, finished, forbidden = (
+        project / ("installed-queue-" + label) for label in ("entered", "release", "finished", "cancelled-effect"))
+    require(not any(os.path.lexists(file) for file in (entered, released, finished, forbidden)),
+            "Workspace Queue proof must use only fresh disposable files.")
+    source = "".join((
+        "const f=require('node:fs');",
+        f"f.writeFileSync({json.dumps(entered.name + '.tmp')},JSON.stringify([process.pid,process.ppid]),{{flag:'wx',mode:0o600}});",
+        f"f.renameSync({json.dumps(entered.name + '.tmp')},{json.dumps(entered.name)});",
+        "const until=process.hrtime.bigint()+30000000000n;",
+        f"const timer=setInterval(()=>{{if(f.existsSync({json.dumps(released.name)})){{",
+        f"f.writeFileSync({json.dumps(finished.name)},'',{{flag:'wx',mode:0o600}});clearInterval(timer);}}",
+        "else if(process.hrtime.bigint()>=until)process.exit(2);},15);",
+    ))
+    first, second = begin(PROJECT_ALIAS), begin(QUEUE_ALIAS)
+    require(first != second, "The two aliases must use distinct disposable Work identities.")
+    try:
+        held = execute(PROJECT_ALIAS, first, source)
+        until(entered.is_file, bool, "The finite installed queue producer did not enter.")
+        require(0 < entered.stat().st_size <= 100, "Invalid finite queue guest observation.")
+        guest, controller = json.loads(entered.read_bytes())
+        require(all(type(pid) is int and pid > 1 for pid in (guest, controller)),
+                "Invalid finite queue producer identity.")
+        guest_id, controller_id = process_identity(guest), process_identity(controller)
+        require(guest_id[0] == controller and controller_id[0] == node_pid
+                and os.path.samefile(f"/proc/{guest}/exe", SERVICE_NODE),
+                "The installed queue guest did not belong to the app's canonical controller.")
+        pin, sha = owner
+        with Path(f"/proc/{controller}/exe").open("rb") as executable:
+            live = os.fstat(executable.fileno())
+            require((live.st_dev, live.st_ino, live.st_size) == (pin.st_dev, pin.st_ino, pin.st_size)
+                    and hashlib.file_digest(executable, "sha256").hexdigest() == sha,
+                    "The held queue controller differed from the installed canonical executable.")
+
+        waiting = execute(QUEUE_ALIAS, second,
+                          f"require('node:fs').writeFileSync({json.dumps(forbidden.name)},'',{{flag:'wx',mode:0o600}});")
+        row = until(lambda: result(QUEUE_ALIAS, second, waiting),
+                    lambda value: value.get("status") == "running"
+                    and (value.get("timeline", {}).get("phase"), value.get("timeline", {}).get("queuePosition")) == ("queued", 1),
+                    "Public Work Result did not witness the installed cross-alias queue slot.")
+        require(row["timeline"].get("executed") is False
+                and not any(phase.get("phase") in ("admitted", "running") for phase in row["timeline"].get("phases", []))
+                and not released.exists() and not forbidden.exists(),
+                "The cross-alias writer entered before its admitted peer finished.")
+        cancellation = work(QUEUE_ALIAS, "cancel", work_id=second, reason="Cancel the disposable queued turn.")
+        require(cancellation.get("status") in ("cancelling", "cancelled"),
+                "The installed queued writer did not accept its own Work cancellation.")
+        row = until(lambda: result(QUEUE_ALIAS, second, waiting),
+                    lambda value: value.get("status") == "cancelled", "The queued installed mutation did not cancel.")
+        require(row.get("timeline", {}).get("executed") is False and not released.exists() and not forbidden.exists()
+                and process_identity(guest) == guest_id and process_identity(controller) == controller_id,
+                "The revoked writer executed or the original admitted producer lost custody.")
+    finally:
+        # A bounded guest observes this test file even when a later assertion fails.
+        released.touch(mode=0o600, exist_ok=False)
+
+    completed = until(lambda: result(PROJECT_ALIAS, first, held),
+                      lambda value: value.get("status") == "completed" and value.get("resultAvailable") is True,
+                      "The admitted installed writer did not drain after release.")
+    require(completed.get("timeline", {}).get("executed") is True and finished.is_file()
+            and not forbidden.exists() and process_identity(node_pid) == node_identity,
+            "The ordinary queue did not preserve the admitted writer's successful outcome.")
+    until(lambda: not Path(f"/proc/{controller}").exists() and not Path(f"/proc/{guest}").exists(), bool,
+          "The installed queue fixture left a controller or guest unreaped.")
+
+
+def prove_installed_workspace_queue(home, env, project, token, owner, archive_extract, archive, lifecycle):
+    require_disposable_ci()
+    require(RELEASE_INPUT and lifecycle in ("fresh", "upgrade"), "Invalid installed queue verification role.")
+    require(home.resolve(strict=True) == home and env.get("HOME") == str(home)
+            and home.stat().st_uid == os.geteuid() and stat.S_IMODE(home.stat().st_mode) == 0o700
+            and project.resolve(strict=True) == project and project.stat().st_uid == os.geteuid()
+            and ((lifecycle == "fresh" and home.name.startswith("relai-ci-installed-")
+                  and project == home / "isolated-project")
+                 or (lifecycle == "upgrade" and home.name == "home"
+                     and home.parent.name.startswith("relai-linux-deb-proof-")
+                     and project == home.parent / "saved-project")),
+            "The queue proof requires the original private fresh or upgraded fixture.")
+    queue_sha = installed_workspace_queue(archive_extract)
+    require_service_port_closed()
+    # A sequential normal launch of the same profile; leave the original
+    # traced supervisor, its fixed receipt bound and every canonical row intact.
+    clean_env = {key: value for key, value in env.items() if key != "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH"}
+    with subprocess.Popen(supervisor_command(), env=clean_env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=None, cwd=home) as supervisor:
+        pidfd, window, close_requested = None, None, False
+        try:
+            require(select.select([supervisor.stdout], [], [], 5)[0], "The queue verifier did not launch the installed app.")
+            start = json.loads(supervisor.stdout.readline(256))
+            pid = start["pid"]
+            pidfd = os.pidfd_open(pid)
+            require(process_identity(pid) == (supervisor.pid, start["start_ticks"])
+                    and os.path.samefile(f"/proc/{pid}/exe", BINARY), "The queue verifier observed another desktop.")
+            deadline = time.monotonic() + 35
+            while time.monotonic() < deadline:
+                require(app_is_alive(pidfd), "The installed app exited before the queue proof.")
+                windows = managed_windows(clean_env)
+                if len(windows) == 1 and windows[0][1] == pid:
+                    window = windows[0][0]
+                    try:
+                        service = prove_owned_http_service(pid, token)
+                        break
+                    except (RuntimeError, OSError, ValueError):
+                        pass
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("The ordinary installed service did not become available for the queue proof.")
+            prove_workspace_queue_calls(service, token, project, owner)
+            request_normal_close(pid, pidfd, clean_env, window)
+            close_requested = True
+            require(supervisor.wait(timeout=CLOSE_TIMEOUT_S + DRAIN_TIMEOUT_S + 1) == 0,
+                    "The installed queue verification did not drain normally.")
+            receipt = read_supervisor_receipt(supervisor.stdout)
+            require(receipt.get("code") == 0 and receipt.get("rust_bootstraps") == 0,
+                    "The queue proof did not close the original saved-profile service.")
+            require_service_port_closed()
+        finally:
+            try:
+                if window is not None and not close_requested and app_is_alive(pidfd):
+                    request_normal_close(pid, pidfd, clean_env, window)
+                    supervisor.wait(timeout=CLOSE_TIMEOUT_S + DRAIN_TIMEOUT_S + 1)
+            finally:
+                terminate(supervisor)
+                if pidfd is not None:
+                    os.close(pidfd)
+    print(f"RELAI_INSTALLED_DEB_WORKSPACE_QUEUE={lifecycle} archive={digest(archive)} sha256={queue_sha} "
+          "owned-bearer cross-alias-wait cancelled-before-effect admitted-drained", flush=True)
+
+
 def prove_selected_deb_read(node_pid, token, project, owner, state):
     pin, sha256 = owner
     identity = process_identity(node_pid)
@@ -6343,7 +6562,12 @@ def main():
         for leaf in ("run", "config", "data", "state", "cache"):
             (home / leaf).mkdir(mode=0o700)
         config = config_dir / "config.json"
-        fixture = json.dumps({"version": 7, "workspaces": {PROJECT_ALIAS: {"path": str(project)}},
+        aliases = {PROJECT_ALIAS: {"path": str(project)}}
+        expected_text = EXPECTED_TEXT
+        if args.release_input:
+            aliases[QUEUE_ALIAS] = {"path": str(project)}
+            expected_text = EXPECTED_TEXT - {"1 configured project"} | {"2 configured projects"}
+        fixture = json.dumps({"version": 7, "workspaces": aliases,
                               "projectAccess": {"directFilesystem": True}})
         config.write_text(fixture)
         config.chmod(0o600)
@@ -6392,7 +6616,7 @@ def main():
                         pidfd = os.pidfd_open(pid)
                         require(process_identity(pid) == (supervisor.pid, start_ticks) and app_is_alive(pidfd),
                                 "The installed process identity changed before observation.")
-                        wait_for_ui(pid, pidfd)
+                        wait_for_ui(pid, pidfd, expected=expected_text)
                         service_pid = prove_owned_http_service(pid, token)
                         read_owner = selected_deb_read_owner(home, args.archive_extract)
                         if args.release_input:
@@ -6400,7 +6624,7 @@ def main():
                             observations = prove_selected_deb_read(service_pid, token, project, read_owner, config_dir)
                         prove_project_folder(pid, pidfd, project, folder_receipt)
                         restored = prove_duplicate_activation(pid, pidfd, env, home)
-                        wait_for_ui(pid, pidfd)
+                        wait_for_ui(pid, pidfd, expected=expected_text)
                         print("RELAI_INSTALLED_DEB_DUPLICATE=exit0 same-window focused no-second-profile", flush=True)
                         requested_at = request_normal_close(pid, pidfd, env, restored)
                         result = supervisor.wait(timeout=CLOSE_TIMEOUT_S + DRAIN_TIMEOUT_S + 1)
@@ -6423,6 +6647,8 @@ def main():
                         if pidfd is not None:
                             os.close(pidfd)
                         terminate(supervisor)
+                if args.release_input:
+                    prove_installed_workspace_queue(home, env, project, token, read_owner, args.archive_extract, args.archive, "fresh")
                 prove_pristine_setup(home / 'pristine', env)
             finally:
                 terminate(wm)
@@ -6430,7 +6656,7 @@ def main():
                 and not os.path.lexists(config_dir / "connection.json"),
                 "The installed app changed the separately seeded profile during the pristine setup proof.")
     Atspi.exit()
-    print("RELAI_INSTALLED_DEB_NATIVE_UI=healthy projects=1 exit=0")
+    print(f"RELAI_INSTALLED_DEB_NATIVE_UI=healthy projects={2 if args.release_input else 1} exit=0")
     if args.release_input:
         print("RELAI_INSTALLED_RELEASE_INPUT=native package=rel-ai-mcp-launcher upgrade=unverified")
 
