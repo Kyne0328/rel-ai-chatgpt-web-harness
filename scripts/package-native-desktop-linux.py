@@ -1191,6 +1191,90 @@ def verify_released_workspace_queue_payload(resources, expected_module, expected
             "The release archive does not bind one Workspace Queue owner to its Rust asset.")
 
 
+LOCAL_BEARER_MODULE = "src/http/configuredLocalBearerOwner.js"
+LOCAL_BEARER_CORE = "src/core/nativeConfiguredLocalBearer.js"
+LOCAL_BEARER_WASM = "bin/relai-native/local-mcp-bearer/project.wasm"
+LOCAL_BEARER_DIRECTORY = str(Path(LOCAL_BEARER_WASM).parent)
+
+
+def verify_released_local_bearer_payload(resources, expected_asset=None):
+    owner, core, artifact = (resources / name for name in (LOCAL_BEARER_MODULE, LOCAL_BEARER_CORE, LOCAL_BEARER_WASM))
+    inventory = json.loads((resources / "relai-service-runtime.json").read_bytes())
+    require(isinstance(inventory, dict) and inventory.get("schemaVersion") == 1
+            and inventory.get("packageIdentity") == APP_ID and inventory.get("platform") == "linux"
+            and inventory.get("arch") == "x64" and isinstance(inventory.get("files"), list),
+            "The local Bearer owner requires the Linux service inventory.")
+    for file, cap in ((owner, 4096), (core, 4096), (artifact, 64 * 1024)):
+        require(file.is_file() and file.resolve(strict=True) == file and file.stat().st_nlink == 1
+                and not file.stat().st_mode & 0o111 and 0 < file.stat().st_size <= cap,
+                "The release archive lacks a regular bounded local Bearer owner.")
+        require([row for row in inventory["files"] if isinstance(row, dict)
+                 and row.get("path") == file.relative_to(resources).as_posix()] == [
+                     {"path": file.relative_to(resources).as_posix(), "bytes": file.stat().st_size,
+                      "sha256": sha256(file), "executable": False}],
+                "The release archive changed its local Bearer owner or receipt.")
+    payload = artifact.read_bytes()
+    asset_sha = hashlib.sha256(payload).hexdigest()
+    unsealed = (ROOT / LOCAL_BEARER_MODULE).read_bytes()
+    sentinel = b"const LOCAL_MCP_BEARER_SHA256 = null;"
+    require(list(artifact.parent.iterdir()) == [artifact] and 8 < len(payload)
+            and payload.startswith(b"\0asm\1\0\0\0") and (expected_asset is None or payload == expected_asset)
+            and unsealed.count(sentinel) == 1 and owner.read_bytes() == unsealed.replace(
+                sentinel, b"const LOCAL_MCP_BEARER_SHA256 = '" + asset_sha.encode("ascii") + b"';")
+            and core.read_bytes() == (ROOT / LOCAL_BEARER_CORE).read_bytes()
+            and not os.path.lexists(resources / "src/http/nativeConfiguredLocalBearer.js"),
+            "The release archive does not bind the exact Core local Bearer owner to its Rust asset.")
+    return asset_sha
+
+
+def stage_released_local_bearer(directory, resource_root, binary, receipt):
+    root = Path(directory).resolve(strict=True)
+    require(resource_root == release_contract()["resource_root"]
+            and (root / READ_MODULE).read_bytes() == DEB_READ
+            and not os.path.lexists(root / LOCAL_BEARER_DIRECTORY),
+            "Local Bearer ownership requires the selected release DEB with no prebuilt bearer asset.")
+    # Let the ordinary npm/macOS sealer perform the build/ABI check and derive
+    # the single declaration. Commit its output here only through the DEB's
+    # existing release source and resource-inventory checks.
+    builder = (ROOT / "scripts/packaged-local-mcp-bearer.mjs").as_uri()
+    program = (
+        "import {stageConfiguredLocalBearer} from " + json.dumps(builder) + ";"
+        "const {artifact, owner} = stageConfiguredLocalBearer(process.argv[1], {rootDir:process.argv[2]});"
+        "process.stdout.write(JSON.stringify({asset:artifact.assetPath, size:artifact.size,"
+        "sha256:artifact.sha256, abi:artifact.abiVersion, owner:owner.assetPath}));"
+    )
+    with tempfile.TemporaryDirectory(prefix="relai-deb-local-bearer-") as temporary:
+        stage = Path(temporary).resolve(strict=True)
+        declaration = stage / LOCAL_BEARER_MODULE
+        declaration.parent.mkdir(parents=True)
+        shutil.copyfile(root / LOCAL_BEARER_MODULE, declaration)
+        built = json.loads(run("node", "--input-type=module", "--eval", program, str(stage), str(ROOT)))
+        asset = stage / LOCAL_BEARER_WASM
+        info = asset.lstat()
+        require(isinstance(built, dict) and set(built) == {"asset", "size", "sha256", "abi", "owner"}
+                and built["asset"] == LOCAL_BEARER_WASM and built["owner"] == LOCAL_BEARER_MODULE and built["abi"] == 1
+                and stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+                and asset.resolve(strict=True) == asset and list(asset.parent.iterdir()) == [asset]
+                and 8 < info.st_size == built["size"] <= 64 * 1024 and sha256(asset) == built["sha256"],
+                "The sealed release local Bearer build differs from the measured bytes.")
+        apply_release_action_modules(directory, resource_root, binary, receipt,
+                                     {LOCAL_BEARER_MODULE: declaration.read_bytes()})
+        inventory = root / "relai-service-runtime.json"
+        runtime = json.loads(inventory.read_bytes())
+        require(not any(row["path"] == LOCAL_BEARER_WASM for row in runtime["files"]),
+                "The unselected inventory already contains a local Bearer asset.")
+        dest = root / LOCAL_BEARER_WASM
+        dest.parent.mkdir(mode=0o755)
+        payload = asset.read_bytes()
+        with dest.open("xb") as output:
+            output.write(payload)
+        runtime["files"].append({"path": LOCAL_BEARER_WASM, "bytes": info.st_size,
+                                 "sha256": built["sha256"], "executable": False})
+        runtime["files"].sort(key=lambda row: row["path"])
+        inventory.write_text(json.dumps(runtime, indent=2) + "\n", encoding="utf-8")
+        verify_released_local_bearer_payload(root, payload)
+
+
 def stage_service_resources(directory, resource_root, *, package_role,
                             canonical_binary=None, canonical_receipt=None):
     """The mounted AppImage and release DEB share a layout, not an action owner."""
@@ -1205,10 +1289,14 @@ def stage_service_resources(directory, resource_root, *, package_role,
         "--platform", "linux", "--arch", "x64")
     require(not os.path.lexists(Path(directory) / WORKSPACE_QUEUE_DIRECTORY),
             "The common stage cannot supply a prebuilt workspace queue owner.")
+    require(not os.path.lexists(Path(directory) / LOCAL_BEARER_DIRECTORY)
+            and (Path(directory) / LOCAL_BEARER_MODULE).read_bytes() == (ROOT / LOCAL_BEARER_MODULE).read_bytes(),
+            "The common stage cannot supply a selected local Bearer owner.")
     if release_deb:
         # Read and Exec are sealed and selected together in this package.
         declare_installed_read_owner(directory, resource_root, "rust", canonical_binary, canonical_receipt)
         stage_released_workspace_queue(directory, resource_root, canonical_binary, canonical_receipt)
+        stage_released_local_bearer(directory, resource_root, canonical_binary, canonical_receipt)
         declare_installed_snapshot_owner(directory, resource_root, canonical_binary, canonical_receipt)
         declare_installed_process_owners(directory, resource_root, canonical_binary, canonical_receipt)
         declare_installed_replay_owner(directory, resource_root, canonical_binary, canonical_receipt)
@@ -1513,6 +1601,8 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_workspace_queue_payload(extracted / resource,
                 sources[f"{resource}/{WORKSPACE_QUEUE_MODULE}"].read_bytes(),
                 sources[f"{resource}/{WORKSPACE_QUEUE_ARTIFACT}"].read_bytes())
+            verify_released_local_bearer_payload(extracted / resource,
+                sources[f"{resource}/{LOCAL_BEARER_WASM}"].read_bytes())
             verify_released_snapshot_payload(extracted / contract["resource_root"])
             verify_released_process_payload(extracted / contract["resource_root"])
             verify_released_history_payload(extracted / contract["resource_root"])

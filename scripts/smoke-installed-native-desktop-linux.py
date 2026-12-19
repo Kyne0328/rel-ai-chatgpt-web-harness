@@ -5068,10 +5068,110 @@ def disposable_workspace_queue_alias(home, env, project, lifecycle):
                     "The queue proof did not restore the exact synthetic profile.")
 
 
+def installed_local_bearer(archive_extract):
+    # Compare the actual app resources to the same independently extracted .deb
+    # used by the existing release-installed ownership gates.
+    packager = runpy.run_path(str(Path(__file__).with_name("package-native-desktop-linux.py")))
+    archived_root = archive_extract / SERVICE_ROOT.relative_to("/")
+    entries = (("relai-service-runtime.json", 4 * 1024 * 1024),
+               (packager["LOCAL_BEARER_MODULE"], 4096), (packager["LOCAL_BEARER_CORE"], 4096),
+               (packager["LOCAL_BEARER_WASM"], 64 * 1024), ("src/bridge/packagedProjection.js", 8192))
+    for relative, cap in entries:
+        installed, archived = SERVICE_ROOT / relative, archived_root / relative
+        info, other = installed.lstat(), archived.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+                and not info.st_mode & 0o133 and installed.resolve(strict=True) == installed
+                and stat.S_ISREG(other.st_mode) and archived.resolve(strict=True) == archived
+                and 0 < info.st_size == other.st_size <= cap and installed.read_bytes() == archived.read_bytes(),
+                "The installed local Bearer owner differs from the exact Debian archive.")
+    verify = packager["verify_released_local_bearer_payload"]
+    require(not os.path.lexists(SERVICE_ROOT / "src/http/nativeConfiguredLocalBearer.js"),
+            "The Debian service retained the old local Bearer adapter path.")
+    return verify(archived_root)
+
+
+def prove_installed_bearer_loader(home):
+    # Never touch installed paths or the saved credential. In a private copy
+    # of just the authenticated module closure, use the exact bundled Node
+    # and existing loader to exercise withheld and changed asset controls.
+    with tempfile.TemporaryDirectory(prefix="bearer-owner-", dir=home) as tmp:
+        root = Path(tmp)
+        for relative in ("src/http/configuredLocalBearerOwner.js", "src/core/nativeConfiguredLocalBearer.js",
+                         "src/bridge/packagedProjection.js", "bin/relai-native/local-mcp-bearer/project.wasm"):
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as output:
+                output.write((SERVICE_ROOT / relative).read_bytes())
+        (root / "package.json").write_text('{"type":"module"}\n', encoding="utf-8")
+        probe = subprocess.run([SERVICE_NODE, "--input-type=module", "-e", """
+import assert from 'node:assert/strict';
+import {randomBytes} from 'node:crypto';
+import fs from 'node:fs';
+import {PACKAGED_CONFIGURED_LOCAL_BEARER,createConfiguredLocalBearerVerifier} from './src/http/configuredLocalBearerOwner.js';
+const asset='bin/relai-native/local-mcp-bearer/project.wasm';
+const expected=fs.readFileSync(asset), offered=randomBytes(32).toString('base64url');
+assert.equal(PACKAGED_CONFIGURED_LOCAL_BEARER,true);
+const verify=createConfiguredLocalBearerVerifier(offered);
+assert.equal(verify('Bearer '+offered),'local_admin');
+assert.equal(verify('Bearer '+offered+'x'),null);
+const refuse=()=>assert.throws(()=>createConfiguredLocalBearerVerifier(offered),{message:'Installed local MCP bearer owner unavailable.'});
+fs.unlinkSync(asset);
+refuse();
+const changed=Buffer.concat([expected,Buffer.from([0,1,0])]);
+assert.equal(WebAssembly.validate(changed),true);
+fs.writeFileSync(asset,changed,{flag:'wx',mode:0o600});
+refuse();
+process.stdout.write('withheld-and-changed-refused');
+"""], cwd=root, env={"HOME": str(root), "TMPDIR": str(root), "LC_ALL": "C.UTF-8"},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8)
+        require(probe.returncode == 0 and probe.stdout == b"withheld-and-changed-refused",
+                "The exact installed local Bearer loader did not refuse withheld and changed owners.")
+
+
+def prove_installed_local_bearer_requests(node_pid, token):
+    identity = process_identity(node_pid)
+    args = Path(f"/proc/{node_pid}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")[1:]
+    require(args == [os.fsencode(SERVICE_ENTRY), b"--host", b"127.0.0.1", b"--no-profile-write"],
+            "The local Bearer proof requires the ordinary standalone loopback service.")
+    probe = 3100
+    payload = {"jsonrpc": "2.0", "id": probe, "method": "tools/call", "params": {
+        "name": "relai_read", "arguments": {"paths": False}, "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "native-installed-fixture", "version": "1.0.0"},
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }}}
+    wrong = token + "x"
+    for offered in (None, "", wrong):
+        status, body = local_service_request("POST", "/mcp", token=offered, payload=payload)
+        require(status == 401 and "result" not in json.loads(body),
+                "An unadmitted local Bearer reached the installed SDK action.")
+    status, body = local_service_request("POST", "/mcp", token=token, payload=payload)
+    require(status == 200, "The valid local Bearer did not reach exact installed SDK validation.")
+    if not body.startswith(b"{"):
+        frames = [line[5:].strip() for line in body.splitlines() if line.startswith(b"data:")]
+        require(len(frames) == 1, "Expected one local Bearer validation response.")
+        body = frames[0]
+    reply = json.loads(body)
+    result = reply.get("result", {})
+    validation = result.get("structuredContent", {})
+    require(reply.get("id") == probe and result.get("isError") is True
+            and validation.get("errorCode") == "INVALID_TOOL_ARGUMENTS"
+            and [issue["field"] for issue in validation.get("validation", {}).get("issues", [])] == ["paths"]
+            and not validation.get("items") and not (validation.get("timeline") or {}).get("executed"),
+            "The admitted local request did not preserve SDK validation before effect.")
+    for offered, expected in ((wrong, 401), (token, 405)):
+        status, _ = local_service_request("GET", "/mcp", token=offered)
+        require(status == expected, "The installed local Bearer changed authentication before method handling.")
+    require(process_identity(node_pid) == identity,
+            "The local Bearer proof replaced the original app-owned service.")
+
+
 def prove_installed_workspace_queue(home, env, project, token, owner, archive_extract, archive, lifecycle):
     require_disposable_ci()
     require(RELEASE_INPUT and lifecycle in ("fresh", "upgrade"), "Invalid installed queue verification role.")
     queue_sha = installed_workspace_queue(archive_extract)
+    bearer_sha = installed_local_bearer(archive_extract)
+    prove_installed_bearer_loader(home)
     # A sequential normal launch of the same profile; leave the original
     # traced supervisor, its fixed receipt bound and every canonical row intact.
     clean_env = {key: value for key, value in env.items() if key != "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH"}
@@ -5100,6 +5200,7 @@ def prove_installed_workspace_queue(home, env, project, token, owner, archive_ex
                 time.sleep(0.1)
             else:
                 raise RuntimeError("The ordinary installed service did not become available for the queue proof.")
+            prove_installed_local_bearer_requests(service, token)
             prove_workspace_queue_calls(service, token, project, owner)
             request_normal_close(pid, pidfd, clean_env, window)
             close_requested = True
@@ -5118,8 +5219,11 @@ def prove_installed_workspace_queue(home, env, project, token, owner, archive_ex
                 terminate(supervisor)
                 if pidfd is not None:
                     os.close(pidfd)
-    print(f"RELAI_INSTALLED_DEB_WORKSPACE_QUEUE={lifecycle} archive={digest(archive)} sha256={queue_sha} "
+    archive_sha = digest(archive)
+    print(f"RELAI_INSTALLED_DEB_WORKSPACE_QUEUE={lifecycle} archive={archive_sha} sha256={queue_sha} "
           "owned-bearer cross-alias-wait cancelled-before-effect admitted-drained", flush=True)
+    print(f"RELAI_INSTALLED_DEB_LOCAL_BEARER={lifecycle} archive={archive_sha} sha256={bearer_sha} "
+          "normal-local-cli unauthorized-refused authorized-sdk method-order withheld-loader changed-loader drained", flush=True)
 
 
 def prove_selected_deb_read(node_pid, token, project, owner, state):

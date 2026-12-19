@@ -27,6 +27,8 @@ on:
       - 'scripts/packaged-read-sidecar.mjs'
       - 'scripts/build-work-history-wasm.mjs'
       - 'crates/relai-workspace-queue/**'
+      - 'scripts/packaged-local-mcp-bearer.mjs'
+      - 'crates/relai-local-mcp-bearer/**'
       - 'test/native-deb-read-ownership-unit.py'
       - 'scripts/verify-linux-native-deb-upgrade.py'
       - 'release-manifest.json'

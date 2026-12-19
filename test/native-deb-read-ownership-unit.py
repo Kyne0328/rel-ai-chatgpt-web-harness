@@ -601,6 +601,14 @@ class DebReadOwnership(unittest.TestCase):
                  "executable": False},
             ],
         }
+        for key in ("LOCAL_BEARER_MODULE", "LOCAL_BEARER_CORE"):
+            relative = PACKAGE[key]
+            file = self.stage / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            data = (ROOT / relative).read_bytes()
+            file.write_bytes(data)
+            self.receipt["files"].append({"path": relative, "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
         for relative in REMOVED:
             data = b"\0asm\1\0\0\0" if relative == PROJECTION else (ROOT / relative).read_bytes()
             file = self.stage / relative
@@ -2387,6 +2395,68 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaisesRegex(SystemExit, "sole Workspace Queue owner"):
             verify(self.stage, declaration, payload)
 
+    def local_bearer_build_fixture(self):
+        relative, asset_name = PACKAGE["LOCAL_BEARER_MODULE"], PACKAGE["LOCAL_BEARER_WASM"]
+        owner, asset = self.stage / relative, self.stage / asset_name
+        source = owner.read_bytes()
+        payload = b"\0asm\1\0\0\0\0\1\0"
+        sha = hashlib.sha256(payload).hexdigest()
+        declaration = source.replace(b"const LOCAL_MCP_BEARER_SHA256 = null;",
+                                     b"const LOCAL_MCP_BEARER_SHA256 = '" + sha.encode("ascii") + b"';")
+
+        def build(*command):
+            self.assertEqual(command[:3], ("node", "--input-type=module", "--eval"))
+            self.assertIn("stageConfiguredLocalBearer", command[-3])
+            scratch = Path(command[-2])
+            self.assertNotEqual(scratch, self.stage)
+            self.assertEqual(Path(command[-1]), ROOT)
+            self.assertEqual((scratch / relative).read_bytes(), source)
+            self.assertEqual(owner.read_bytes(), source)
+            (scratch / asset_name).parent.mkdir(parents=True)
+            (scratch / asset_name).write_bytes(payload)
+            (scratch / relative).write_bytes(declaration)
+            return json.dumps({"asset": asset_name, "size": len(payload), "sha256": sha, "abi": 1, "owner": relative})
+
+        return owner, asset, source, declaration, payload, build
+
+    def test_local_bearer_reuses_the_sealed_builder_only_for_release_debian(self):
+        stage = PACKAGE["stage_released_local_bearer"]
+        verify = PACKAGE["verify_released_local_bearer_payload"]
+        owner, asset, source, declaration, payload, build = self.local_bearer_build_fixture()
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt)
+        with mock.patch.dict(stage.__globals__, run=mock.Mock(side_effect=build)) as globals_:
+            with self.assertRaisesRegex(SystemExit, "selected release DEB"):
+                stage(*args)
+            globals_["run"].assert_not_called()
+        self.apply()
+        with mock.patch.dict(stage.__globals__, run=mock.Mock(side_effect=build)) as globals_:
+            stage(*args)
+            with self.assertRaisesRegex(SystemExit, "no prebuilt bearer asset"):
+                stage(*args)
+            globals_["run"].assert_called_once()
+        self.assertEqual(owner.read_bytes(), declaration)
+        self.assertEqual(verify(self.stage, payload), hashlib.sha256(payload).hexdigest())
+        unrelated = self.stage / "unrelated.txt"
+        self.assertEqual(unrelated.read_bytes(), b"unchanged")
+        core = self.stage / PACKAGE["LOCAL_BEARER_CORE"]
+        self.assertEqual(core.read_bytes(), (ROOT / PACKAGE["LOCAL_BEARER_CORE"]).read_bytes())
+        for missing_or_changed in (None, payload + b"x"):
+            asset.unlink()
+            if missing_or_changed is not None:
+                asset.write_bytes(missing_or_changed)
+            with self.assertRaises(SystemExit):
+                verify(self.stage, payload)
+            asset.write_bytes(payload)
+        owner.write_bytes(source)
+        with self.assertRaisesRegex(SystemExit, "changed its local Bearer owner or receipt"):
+            verify(self.stage, payload)
+        owner.write_bytes(declaration)
+        duplicate = json.loads(self.runtime.read_bytes())
+        duplicate["files"].append(next(row for row in duplicate["files"] if row["path"] == PACKAGE["LOCAL_BEARER_WASM"]))
+        self.runtime.write_text(json.dumps(duplicate))
+        with self.assertRaisesRegex(SystemExit, "changed its local Bearer owner or receipt"):
+            verify(self.stage, payload)
+
     def test_same_layout_appimage_keeps_unselected_payload_and_cannot_disable_deb_verification(self):
         self.seed_history()
         self.seed_diagnostics()
@@ -2954,6 +3024,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_search()
         self.seed_replay()
         queue_owner, queue_asset, _, queue_declaration, queue_payload, queue_build = self.seed_workspace_queue()
+        bearer_owner, bearer_asset, _, bearer_declaration, bearer_payload, bearer_build = self.local_bearer_build_fixture()
         events = []
         previous = STAGE.__globals__["run"]
 
@@ -2961,6 +3032,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             if argv[1] == "--input-type=module":
                 if "buildWorkspaceQueueWasm({outputRoot:process.argv[1]})" in argv[3]:
                     return queue_build(*argv)
+                if "stageConfiguredLocalBearer" in argv[3]:
+                    return bearer_build(*argv)
                 return previous(*argv)  # Read only the shared build-time constants.
             events.append(str(argv[1]))
             expected = UNSELECTED if len(events) == 1 else SELECTED
@@ -2968,6 +3041,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             if len(events) > 1:
                 self.assertEqual(queue_owner.read_bytes(), queue_declaration)
                 self.assertEqual(queue_asset.read_bytes(), queue_payload)
+                self.assertEqual(bearer_owner.read_bytes(), bearer_declaration)
+                self.assertEqual(bearer_asset.read_bytes(), bearer_payload)
             return ""
 
         STAGE.__globals__["run"] = observe_run
@@ -2981,6 +3056,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertIn(self.resource_root + "/relai-service-runtime.json", files)
         self.assertIn(self.resource_root + "/" + PACKAGE["WORKSPACE_QUEUE_ARTIFACT"], files)
         PACKAGE["verify_released_workspace_queue_payload"](self.stage, queue_declaration, queue_payload)
+        self.assertIn(self.resource_root + "/" + PACKAGE["LOCAL_BEARER_WASM"], files)
+        PACKAGE["verify_released_local_bearer_payload"](self.stage, bearer_payload)
         PACKAGE["verify_released_read_payload"](self.stage)
         PACKAGE["verify_released_snapshot_payload"](self.stage)
         PACKAGE["verify_released_process_payload"](self.stage)
