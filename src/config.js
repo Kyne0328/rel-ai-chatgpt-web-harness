@@ -193,6 +193,9 @@ function normalizeConfig(config) {
 function configSchema(base) {
   return objectSchema(z.object({
     version: z.unknown().optional(),
+    // An opt-in local setup pins its required generation; absence remains
+    // ordinary legacy behavior. A malformed requirement never means default.
+    requiredWorkWriterEpoch:z.string().regex(/^2:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:[0-9]+:[0-9]+$/u).optional(),
     stateDir: stringSchema(base.stateDir),
     auditLogPath: stringSchema(base.auditLogPath),
     trustedBudgetMultiplier: boundedIntegerFallbackSchema(1, 10, base.trustedBudgetMultiplier),

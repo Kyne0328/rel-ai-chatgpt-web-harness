@@ -1,8 +1,11 @@
+import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 import { readConfig } from '../config.js';
 import { initializeKnowledgeDatabase, maintainKnowledgeDatabase } from '../knowledgeStore.js';
-import { initializeStateDatabase, maintainStateDatabase, openStateDatabase, retryStateDatabaseBusy, StateJournalModeBusyError } from '../stateDatabase.ts';
+import { finishExistingWorkWriterCohort, joinExistingWorkWriterCohort, stateDatabasePath, initializeStateDatabase, maintainStateDatabase, openStateDatabase, retryStateDatabaseBusy, StateJournalModeBusyError } from '../stateDatabase.ts';
+import { hasWorkWriterLifetimeSlot } from '../workWriterLifetime.ts';
+import { leaveWorkWriterUnretired } from '../workWriterEpoch.ts';
 import { SqliteCheckpointBusyError } from '../sqliteDurability.ts';
 import { hasInstalledActionOwner, verifyInstalledActionOwnerAtStartup } from '../nativeOrdinaryRead.js';
 import { hasInstalledWorkReader } from '../mcp/installedRustActions.ts';
@@ -18,6 +21,7 @@ export interface RelaiCoreRuntimeOptions {
   isolated?: boolean;
   stopManagedProcessesOnShutdown?: boolean;
   ownsProcessBrowserSessions?: boolean;
+  ownsProcessWorkWriter?: boolean;
 }
 
 export interface CoreShutdownResult {
@@ -34,6 +38,7 @@ export interface RelaiCoreRuntime {
   readonly isolated: boolean;
   start(): Record<string, unknown>;
   shutdown(): Promise<CoreShutdownResult>;
+  finishWorkTransport(transportClean: boolean): Promise<boolean>;
 }
 
 export function createRelaiCoreRuntime(options: RelaiCoreRuntimeOptions = {}): RelaiCoreRuntime {
@@ -47,6 +52,8 @@ export function createRelaiCoreRuntime(options: RelaiCoreRuntimeOptions = {}): R
   let bootWarmup: ReturnType<typeof setImmediate> | null = null;
   let processRecovery: Promise<void> = Promise.resolve();
   let stateView: ReturnType<typeof openStateDatabase> = null;
+  let enrolled = false;
+  let finishPromise:Promise<boolean>|undefined;
 
   function closeStateView(): void {
     if (!stateView) return;
@@ -67,6 +74,14 @@ export function createRelaiCoreRuntime(options: RelaiCoreRuntimeOptions = {}): R
     // Metadata presence is not executable trust. Verify the same bounded
     // descriptor/hash contract as a real installed action before state changes.
     if (installedRead) verifyInstalledActionOwnerAtStartup(config);
+    if (config.requiredWorkWriterEpoch!==undefined || hasWorkWriterLifetimeSlot(path.dirname(stateDatabasePath(config)))) {
+      // Only the actual nonisolated CLI owner can settle this process. Merely
+      // seeing a slot is insufficient: joining verifies the v2 generation,
+      // all SQLite guards, original inode and actual shared OS lifetime.
+      if (isolated || !options.ownsProcessWorkWriter) throw new Error('Work writer cohort requires a standalone owner.');
+      joinExistingWorkWriterCohort(config);
+      enrolled=true;
+    }
     const state = initializeStateDatabase(config, !isolated && hasInstalledActionOwner()
       ? view => { stateView = view; }
       : undefined, installedRead ? prepareInstalledWorkReadState : undefined);
@@ -128,7 +143,23 @@ export function createRelaiCoreRuntime(options: RelaiCoreRuntimeOptions = {}): R
     return shutdownPromise;
   }
 
-  return Object.freeze({ config, isolated, start, shutdown });
+  function finishWorkTransport(transportClean:boolean):Promise<boolean> {
+    if(!enrolled)return Promise.resolve(true); // no change to legacy startup or shutdown
+    return finishPromise ??= (async()=>{
+      const directory=path.dirname(stateDatabasePath(config));
+      try {
+        const result=shutdownPromise && await shutdownPromise;
+        if(!transportClean || !result?.clean || isolated)return false;
+        const history=await import('../taskHistoryStore.ts');
+        if(!history.workHistoryIdleForRetirement())return false;
+        finishExistingWorkWriterCohort(config);
+        return true;
+      } catch { return false; }
+      finally { leaveWorkWriterUnretired(directory); }
+    })();
+  }
+
+  return Object.freeze({ config, isolated, start, shutdown, finishWorkTransport });
 }
 
 async function shutdownIsolatedBrowserSessions(): Promise<CoreShutdownResult> {

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { spawn } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { initializeLocalSetup } from '../src/localSetup.js';
 
 function withState(root, action) {
@@ -76,4 +77,32 @@ test('native local setup has one winner under concurrent first-run attempts', as
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+
+test('an interrupted selected first run never publishes a config before its durable Work database', {skip:process.platform!=='linux'}, () => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'relai-fresh-writer-incomplete-'));
+  try{
+    withState(root,({state,config})=>{
+      const link=fs.linkSync;let observed=false;
+      fs.linkSync=function(from,to){
+        if(path.basename(to)==='durable-state.sqlite' && fs.realpathSync.native(path.dirname(to))===fs.realpathSync.native(state)){
+          observed=true;
+          assert(fs.existsSync(path.join(state,'.env')),'only the credential name has been reserved');
+          assert(!fs.existsSync(config),'a default-startable config must not have been advertised');
+          throw new Error('fixture: interrupted immutable database publication');
+        }
+        return link(from,to);
+      };
+      syncBuiltinESMExports();
+      try{assert.throws(()=>initializeLocalSetup({freshWorkWriter:true}),/fixture: interrupted/);}
+      finally{fs.linkSync=link;syncBuiltinESMExports();}
+      assert(observed);assert(!fs.existsSync(config));assert(!fs.existsSync(path.join(state,'.env')));
+      assert(!fs.existsSync(path.join(state,'durable-state.sqlite')));
+      assert(fs.existsSync(path.join(state,'work-writer-lifetime-v1.sqlite')));
+      assert.throws(()=>initializeLocalSetup({freshWorkWriter:true}),/new state directory/);
+      assert.throws(()=>initializeLocalSetup(),/already has saved state/);
+      assert(!fs.existsSync(config),'retry must not repair or implicitly adopt an interrupted setup');
+    });
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });

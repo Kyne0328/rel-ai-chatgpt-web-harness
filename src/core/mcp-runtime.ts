@@ -211,7 +211,7 @@ function mcpTraceCarrier(headers: Record<string, unknown>, metadata: Record<stri
 }
 
 export async function startMcpStdio(): Promise<unknown> {
-  const coreRuntime = createRelaiCoreRuntime();
+  const coreRuntime = createRelaiCoreRuntime({ownsProcessWorkWriter:true});
   coreRuntime.start();
   const config = coreRuntime.config;
   const principal = createStdioPrincipal();
@@ -243,9 +243,10 @@ export async function startMcpStdio(): Promise<unknown> {
       }
       // Closing the SDK transport aborts handlers but does not join them. A
       // handler can still settle Work after abort; join before the final flush.
-      await Promise.allSettled([...admittedRequests, transport.drain()]);
-      const result = await coreRuntime.shutdown();
-      return transportClosed && result.clean === true;
+      const drained=await Promise.allSettled([...admittedRequests, transport.drain()]);
+      const result=await coreRuntime.shutdown();
+      const owner=await coreRuntime.finishWorkTransport(transportClosed && drained.every(item=>item.status==='fulfilled'));
+      return transportClosed && result.clean === true && owner;
     }).catch(() => false).then(clean => {
       if (clean) return;
       process.exitCode = 1;

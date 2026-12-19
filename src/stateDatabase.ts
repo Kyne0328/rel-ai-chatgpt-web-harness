@@ -5,8 +5,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import type { DatabasePersistenceResult } from './contracts/persistence.ts';
 import { statePath } from './stateLayout.js';
+import { hasWorkWriterLifetimeSlot, retainWorkWriterLifetime } from './workWriterLifetime.ts';
+import { assertWorkWriterMembership, finishWorkWriterMembership, initializeUnpublishedWorkWriterV2, isWorkWriterV2, joinWorkWriterMembership, registerWorkMemberFunction, selectedWorkWriter } from './workWriterEpoch.ts';
+import { installTaskHistoryReadFences } from './taskHistoryPersistence.ts';
 import { TASK_HISTORY_PROJECTION_SCHEMA_SQL } from './taskHistoryProjectionSchema.ts';
-import { registerWorkWriterConnection, verifyWorkWriterCompatibility } from './workReadHandoffStorage.ts';
+import { installWorkReadHandoffStorage, registerWorkWriterConnection, verifyWorkWriterCompatibility } from './workReadHandoffStorage.ts';
 import {
   assertSqliteIntegrity,
   checkpointSqlite,
@@ -506,18 +509,115 @@ function openStateDatabase(config: StateDatabaseConfig = {}, options: OpenStateD
   return openStateConnection(config, options, false);
 }
 
+function writerFor(file: string, requiredEpoch?:unknown) {
+  const directory = path.dirname(file);
+  const member=selectedWorkWriter(directory);
+  if (member && (requiredEpoch===undefined || member.epoch===requiredEpoch)) return member.life;
+  if (requiredEpoch!==undefined || hasWorkWriterLifetimeSlot(directory)) throw cohortError();
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  return undefined;
+}
+
+function cohortError(): Error {
+  return Object.assign(new Error('Work writer cohort could not be verified.'), { code:'WORK_WRITER_COHORT_UNAVAILABLE' });
+}
+
+function syncDirectory(dir: string): void {
+  const fd = fs.openSync(dir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+// Owner-only setup: create a *new*, private directory and initialize the
+// entire generation before publishing the database with a no-replace link.
+// Existing/restored/empty historical state is never an enrollment signal.
+export function publishFreshWorkWriterCohort(config: StateDatabaseConfig, reserveSetup?:(epoch:string)=>(()=>void)): void {
+  const file = stateDatabasePath(config), dir = path.dirname(file), parent = path.dirname(dir);
+  if (process.platform !== 'linux' || !config.stateDir || !path.isAbsolute(config.stateDir)) throw cohortError();
+  const d = fs.lstatSync(parent);
+  if (!d.isDirectory() || d.uid !== process.geteuid!() || (d.mode & 0o022) !== 0) throw cohortError();
+  // Do not open a preexisting profile even if it happens to be empty.
+  fs.mkdirSync(dir, { mode:0o700 });
+  const life = retainWorkWriterLifetime(dir);
+  if (!life) throw cohortError();
+  const anchor = path.dirname(life.databaseFile);
+  const privateDir = fs.mkdtempSync(path.join(anchor, '.work-cohort-'));
+  const staging = path.join(privateDir, 'durable-state.sqlite');
+  try {
+    const fd = fs.openSync(staging, fs.constants.O_WRONLY | fs.constants.O_EXCL | fs.constants.O_CREAT, 0o600);
+    fs.closeSync(fd);
+    const db = new DatabaseSync(staging, { timeout:0 });
+    let epoch:string;
+    try {
+      db.exec('PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL');
+      ensureStateSchema(db, staging);
+      db.exec('BEGIN IMMEDIATE');
+      installTaskHistoryReadFences(db);
+      installWorkReadHandoffStorage(db);
+      setStateMeta(db, 'task_history_read_settlement_v1', '1');
+      epoch=initializeUnpublishedWorkWriterV2(db,staging);
+      db.exec('COMMIT');
+    } finally { if (db.isTransaction) db.exec('ROLLBACK'); db.close(); }
+    const durable = fs.openSync(staging,fs.constants.O_RDONLY);
+    try { fs.fsyncSync(durable); } finally { fs.closeSync(durable); }
+    if (!life.current()) throw cohortError();
+    // In the real installer, only the winner of the existing exclusive
+    // credentials/config transaction can publish a usable generation.
+    const publishSetup=reserveSetup?.(epoch);
+    if (!life.current()) throw cohortError();
+    fs.linkSync(staging, life.databaseFile);
+    fs.unlinkSync(staging);
+    syncDirectory(anchor);
+    syncDirectory(parent);
+    if (!life.current()) throw cohortError();
+    // Config is the last publication. It names this exact prior durable
+    // generation, so interruption cannot advertise an unguarded profile.
+    publishSetup?.();
+  } finally {
+    fs.rmSync(privateDir, { recursive:true, force:true });
+  }
+}
+
+export function joinExistingWorkWriterCohort(config: StateDatabaseConfig): void {
+  const dir = path.dirname(stateDatabasePath(config)), life = retainWorkWriterLifetime(dir, true);
+  if (!life) throw cohortError();
+  const file = life.databaseFile;
+  const pre = new DatabaseSync(file, { readOnly:true, timeout:0 });
+  try {
+    if (!verifyWorkWriterCompatibility(pre)
+      || !isWorkWriterV2(stateMetaValue(pre, 'work_writer_compatibility_v1'))) throw cohortError();
+  } finally { pre.close(); }
+  // SQLite URI mode=rw forbids accidentally creating any substitute file.
+  joinWorkWriterMembership(dir,life,()=>new DatabaseSync(new URL('file:' + file + '?mode=rw').href,{timeout:2500}),config.requiredWorkWriterEpoch);
+}
+
+export function finishExistingWorkWriterCohort(config: StateDatabaseConfig): void {
+  const dir = path.dirname(stateDatabasePath(config));
+  finishWorkWriterMembership(dir,() => {
+    const db = openStateDatabase(config,{timeoutMs:2500});
+    if (!db) throw cohortError();
+    return db;
+  });
+}
+
 function openStateConnection(
   config: StateDatabaseConfig, options: OpenStateDatabaseOptions, maintenance: boolean
 ): DatabaseSync | null {
   const readonly = options.readonly === true;
-  const file = stateDatabasePath(config);
-  if (!readonly) fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  if (readonly && !fs.existsSync(file)) return null;
+  const logical = stateDatabasePath(config);
+  if (readonly && !fs.existsSync(logical)) return null;
   const timeout = Math.max(0, Math.floor(Number(options.timeoutMs ?? 0)));
+  // All ordinary stdio/HTTP startups, standalone writers and the history
+  // worker enter here. Hold across both connection close and deferred work.
+  const writer = readonly ? selectedWorkWriter(path.dirname(logical))?.life : writerFor(logical,config.requiredWorkWriterEpoch);
+  const member = writer ? selectedWorkWriter(path.dirname(logical)) : undefined;
+  const file = writer?.databaseFile ?? logical;
   const db = new DatabaseSync(file, { readOnly: readonly, timeout });
   try {
     db.enableLoadExtension(false);
-    registerWorkWriterConnection(db);
+    registerWorkWriterConnection(db, writer?.current);
+    // Work storage remains unchanged on unenrolled profiles. A v2 database
+    // requires membership independently of whether this opener knew its path.
+    if (member) registerWorkMemberFunction(db, member);
     db.exec('PRAGMA foreign_keys=ON');
     if (!readonly) {
       // Reasserting WAL requires more locking than opening an existing WAL
@@ -526,7 +626,8 @@ function openStateConnection(
       if (mode?.toLowerCase() !== 'wal') db.exec('PRAGMA journal_mode=WAL');
       db.exec('PRAGMA synchronous=NORMAL');
       ensureStateSchema(db, file);
-      verifyWorkWriterCompatibility(db);
+      if (verifyWorkWriterCompatibility(db)) assertWorkWriterMembership(db, member);
+      else if (member) throw cohortError();
       try { fs.chmodSync(file, 0o600); } catch {}
     }
     return db;
@@ -623,7 +724,8 @@ function initializeStateDatabase(
   config: StateDatabaseConfig = {}, retainOwnerView?: (db: DatabaseSync) => void,
   prepareOwner?: (db: DatabaseSync, context: StateOwnerStartupContext) => void
 ): DatabasePersistenceResult {
-  const file = stateDatabasePath(config);
+  const logical = stateDatabasePath(config);
+  const file = writerFor(logical,config.requiredWorkWriterEpoch)?.databaseFile ?? logical;
   const validated = isSqliteValidationCurrent(file, STATE_VALIDATION_KEY);
   function openInitializedView(checkIntegrity: boolean, recovered = false): void {
     const db = openStateDatabase(config);
@@ -662,27 +764,30 @@ function initializeStateDatabase(
     if (!validated) {
       try { writeSqliteValidationStamp(file, STATE_VALIDATION_KEY); } catch {}
     }
-    return { ok: true, recovered: false, path: file };
+    return { ok: true, recovered: false, path: logical };
   } catch (error) {
-    if (!isSqliteCorruptionError(error)) throw error;
+    if (selectedWorkWriter(path.dirname(logical)) || !isSqliteCorruptionError(error)) throw error;
     const recovery = restoreSqliteBackup(file, { label: 'Durable state database' });
     openInitializedView(true, true);
     try { writeSqliteValidationStamp(file, STATE_VALIDATION_KEY); } catch {}
-    return { path: file, ...recovery };
+    return { path: logical, ...recovery,
+      backupPath:path.resolve(path.dirname(logical),path.basename(recovery.backupPath)),
+      corruptPath:recovery.corruptPath ? path.resolve(path.dirname(logical),path.basename(recovery.corruptPath)) : '' };
   }
 }
 
 function maintainStateDatabase(config: StateDatabaseConfig = {}): DatabasePersistenceResult {
-  const file = stateDatabasePath(config);
-  if (!fs.existsSync(file)) return { ok: true, skipped: true, path: file };
+  const logical = stateDatabasePath(config);
+  if (!fs.existsSync(logical)) return { ok: true, skipped: true, path: logical };
+  const file = writerFor(logical,config.requiredWorkWriterEpoch)?.databaseFile ?? logical;
   const db = openStateConnection(config, {}, true);
-  if (!db) return { ok: true, skipped: true, path: file };
+  if (!db) return { ok: true, skipped: true, path: logical };
   let result: DatabasePersistenceResult;
   try {
     const checkpoint = checkpointSqlite(db, 'Durable state database');
     const integrity = assertSqliteIntegrity(db, 'Durable state database');
     const backup = createSqliteBackup(db, file, { label: 'Durable state database' });
-    result = { ok: true, path: file, checkpoint, integrity, backupPath: backup.path };
+    result = { ok: true, path: logical, checkpoint, integrity, backupPath:path.resolve(path.dirname(logical),path.basename(backup.path)) };
   } finally {
     db.close();
   }

@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { registerHooks } from 'node:module';
 import { clearTaskHistory, commitInstalledReadWorkScope, flushTaskHistoryPersistence, readTaskHistory, readTaskHistoryPage, readRecentTaskHistoryEvents, readRecentTaskHistoryEventsPage, recordTaskActivityEvent, recordTaskBackgroundOperation, recordTaskHistoryEvent, readInstalledWorkObservation } from '../src/taskHistoryStore.ts';
 import { openStateDatabase } from '../src/stateDatabase.ts';
+import { checkWorkWriterLifetime } from './helpers/work-writer-lifetime.mjs';
 import {
   clearTaskHistory as clearStoredTaskHistory, listSessionSummaries, listSessionSummaryPage, observeTaskHistoryClearRevision,
   pruneSessionsAsync, readCommittedTaskHistoryAuthority, readSession, removeWorkspaceSessions,
@@ -30,6 +31,7 @@ const acquireWorkReadLease = (db, workId, token) => acquireUnrecoverableWorkRead
 const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-history-projections-'));
 const db = openStateDatabase({ stateDir });
 try {
+  await checkWorkWriterLifetime(stateDir);
   const previousClaimFormat = new DatabaseSync(':memory:');
   try {
     previousClaimFormat.exec(`CREATE TABLE state_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL) STRICT;

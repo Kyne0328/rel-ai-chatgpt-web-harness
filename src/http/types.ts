@@ -75,5 +75,9 @@ export interface HttpRequestError extends Error {
 
 export interface RelaiHttpServer extends Server<typeof IncomingMessage, typeof ServerResponse> {
   waitForShutdown: () => Promise<unknown>;
+  closeStandaloneWorkTransport?: () => Promise<{
+    result:{closed:boolean;forced:boolean};
+    cleanup:{clean?:boolean;errors?:Array<{step:string;error:string}>}
+  }>;
   startupTimings: Record<string, number>;
 }

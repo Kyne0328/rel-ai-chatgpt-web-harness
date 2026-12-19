@@ -2,7 +2,7 @@
 import { Command, InvalidArgumentError } from 'commander';
 import { startStandaloneHttpServer } from '../src/httpServer.ts';
 import {
-  classifyHttpShutdownOwnerSteps, closeHttpServer, registerHttpCliShutdownSignals, recordHttpCliShutdownProgress
+  classifyHttpShutdownOwnerSteps, registerHttpCliShutdownSignals, recordHttpCliShutdownProgress
 } from '../src/http/close-server.js';
 import { initializeLocalSetup } from '../src/localSetup.js';
 
@@ -22,6 +22,7 @@ const program = new Command()
   .option('--token <token>', 'Bearer token. Prefer REL_AI_MCP_TOKEN.')
   .option('--allow-no-auth', 'Disable auth for local testing only.')
   .option('--initialize-local', 'Create a fresh local-only config and bearer credential, then exit.')
+  .option('--fresh-work-writer', 'With --initialize-local only: enroll a new private Linux Work writer profile.')
   .option('--no-profile-write', 'Do not update the saved connector profile (connection.json).')
   .showHelpAfterError();
 
@@ -29,6 +30,10 @@ program.addHelpText('after', '\nExample:\n  REL_AI_MCP_TOKEN=... rel-ai-mcp-http
 program.parse(process.argv);
 
 const parsed = program.opts();
+if (parsed.freshWorkWriter && !parsed.initializeLocal) {
+  console.error('[rel-ai-mcp-http] fresh Work writer enrollment requires --initialize-local.');
+  process.exit(1);
+}
 if (parsed.initializeLocal) {
   // This bootstrap relies on POSIX private file modes and directory syncing.
   // Other packaged platforms can start with saved credentials, not create them here.
@@ -45,7 +50,7 @@ if (parsed.initializeLocal) {
     process.exit(1);
   }
   try {
-    process.stdout.write(`${JSON.stringify(initializeLocalSetup())}\n`);
+    process.stdout.write(`${JSON.stringify(initializeLocalSetup({freshWorkWriter:parsed.freshWorkWriter===true}))}\n`);
     process.exit(0);
   } catch {
     // Never disclose a state path or generated credential in a setup error.
@@ -62,9 +67,7 @@ async function stop(signal) {
   stopping = (async () => {
     try {
       recordHttpCliShutdownProgress('entered');
-      const result = await closeHttpServer(server);
-      if (!result.closed) recordHttpCliShutdownProgress('listener-failed');
-      const cleanup = await server?.waitForShutdown?.();
+      const { result, cleanup } = await server.closeStandaloneWorkTransport();
       if (!result.closed || cleanup?.clean === false) {
         console.error('[rel-ai-mcp-http] Shutdown cleanup could not be confirmed.');
         if (process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1') {

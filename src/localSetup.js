@@ -15,6 +15,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getConfigPath, makeDefaultConfig } from './config.js';
 import { defaultStateDir } from './stateLayout.js';
+import { publishFreshWorkWriterCohort } from './stateDatabase.ts';
+import { hasWorkWriterLifetimeSlot } from './workWriterLifetime.ts';
 
 const LOCAL_PORT = 3333;
 const ENV_FILE = '.env';
@@ -174,7 +176,7 @@ function rollbackDirectories(createdDirectories) {
  * existing crypto primitive and is never returned, logged, or passed on an
  * argument list. The caller starts the existing HTTP owner after this returns.
  */
-function initializeLocalSetup() {
+function initializeLocalSetup({freshWorkWriter=false} = {}) {
   const stateDir = absolutePath(process.env.REL_AI_MCP_STATE_DIR || defaultStateDir());
   const configPath = absolutePath(getConfigPath());
   const envPath = path.join(stateDir, ENV_FILE);
@@ -184,7 +186,10 @@ function initializeLocalSetup() {
   const createdDirectories = [];
   const createdFiles = [];
   const identities = new Map();
-  try {
+  // Normal setup retains its original config-then-credentials ordering.
+  // Selected setup first reserves its credential without replacing any file,
+  // then publishes config *after* the selected database has been synced.
+  function prepareSetup(epoch) {
     ensurePrivateDirectory(stateDir, createdDirectories);
     ensurePrivateDirectory(path.dirname(configPath), createdDirectories);
     // Recheck after directory creation. A concurrent setup must win or make
@@ -193,6 +198,7 @@ function initializeLocalSetup() {
 
     const config = makeDefaultConfig();
     config.stateDir = stateDir;
+    if(epoch)config.requiredWorkWriterEpoch=epoch;
     const token = crypto.randomBytes(32).toString('base64url');
     const env = [
       '# Rel.AI MCP local launch secrets.',
@@ -203,13 +209,26 @@ function initializeLocalSetup() {
       ''
     ].join('\n');
 
-    for (const [target, contents] of [
-      [configPath, `${JSON.stringify(config, null, 2)}\n`],
-      [envPath, env]
-    ]) {
-      const identity = createExclusiveFile(target, contents);
-      createdFiles.push(target);
-      identities.set(target, identity);
+    const publish=(target,contents)=>{
+      const identity=createExclusiveFile(target,contents);
+      createdFiles.push(target);identities.set(target,identity);
+    };
+    const publishConfig=()=>publish(configPath,`${JSON.stringify(config,null,2)}\n`);
+    const publishCredential=()=>publish(envPath,env);
+    if(epoch){publishCredential();return publishConfig;}
+    publishConfig();return publishCredential;
+  }
+  try {
+    if (freshWorkWriter) {
+      // Enroll only through the existing first-run command. A present state
+      // directory (even empty), an external config or a concurrent setup is
+      // not a fresh cohort and must never be adopted.
+      if (process.platform !== 'linux' || configPath !== path.join(stateDir,'config.json')
+        || targetExists(stateDir) || targets.some(targetExists)) throw new Error('Fresh Work writer setup requires a new state directory.');
+      publishFreshWorkWriterCohort({stateDir}, prepareSetup);
+    } else {
+      if(hasWorkWriterLifetimeSlot(stateDir))throw new Error('Native local setup already has saved state.');
+      prepareSetup(undefined)();
     }
     const configIdentity = identities.get(configPath);
     const credentialsIdentity = identities.get(envPath);

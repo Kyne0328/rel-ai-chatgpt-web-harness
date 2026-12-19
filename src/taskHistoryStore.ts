@@ -1,3 +1,5 @@
+import * as path from 'node:path';
+import { recordUnconfirmedWorkPrune, selectedWorkWriter } from './workWriterEpoch.ts';
 import type { TaskActivityDto, TaskDto } from './contracts/tasks.ts';
 import { DEFAULT_TASK_IDLE_MS, installedWorkObservationOf, prepareCommittedWorkScope } from './toolActivity.js';
 import {
@@ -30,7 +32,7 @@ import {
   pruneSessionsAsync,
   readCommittedTaskHistoryAuthority,
   readSession,
-  readSessionForWrite,
+  readSessionForWrite, hasWorkHistoryWorkerRequests,
   removeSession,
   removeWorkspaceSessions,
   writeSession,
@@ -868,6 +870,8 @@ function persistSession(
   directory: string, session: TaskRecord, fence: TaskHistoryWriteFence, options: PersistenceOptions = {}
 ): void {
   if (!session?.id) return;
+  // Deferred snapshots can be accepted without another SQLite open.
+  selectedWorkWriter(path.dirname(path.resolve(directory)));
   const key = pendingSessionKey(directory, session.id);
   if (options.defer !== true && !clearingDirectories.has(directory)) {
     const pending = pendingSessions.get(key);
@@ -1082,6 +1086,7 @@ function scheduleTaskHistoryPrune(directory: string): void {
   const timer = setTimeout(() => {
     pendingPrunes.delete(directory);
     const prune = pruneSessionsAsync(directory).catch((error: unknown) => {
+      recordUnconfirmedWorkPrune(path.dirname(path.resolve(directory)));
       if (process.env.REL_AI_MCP_DEBUG) console.error('[rel-ai-mcp] task history prune:', error);
     });
     activePrunes.add(prune);
@@ -1089,6 +1094,13 @@ function scheduleTaskHistoryPrune(directory: string): void {
   }, TASK_HISTORY_PRUNE_DELAY_MS);
   timer.unref?.();
   pendingPrunes.set(directory, timer);
+}
+
+// Final synchronous quiescence check after the real lifecycle has joined
+// producers, publication and maintenance. A sibling is never declared clean.
+export function workHistoryIdleForRetirement():boolean {
+  return !pendingSessions.size && !pendingFlushTimers.size && !pendingPrunes.size
+    && !activePrunes.size && !clearingDirectories.size && !hasWorkHistoryWorkerRequests();
 }
 
 async function flushTaskHistoryPersistence(): Promise<{ ok: boolean; failed: number; pending: number }> {
@@ -1117,7 +1129,10 @@ async function flushTaskHistoryPersistence(): Promise<{ ok: boolean; failed: num
     clearTimeout(timer);
     pendingPrunes.delete(directory);
     try { await pruneSessionsAsync(directory); }
-    catch (error) { if (process.env.REL_AI_MCP_DEBUG) console.error('[rel-ai-mcp] task history prune flush:', error); }
+    catch (error) {
+      recordUnconfirmedWorkPrune(path.dirname(path.resolve(directory)));
+      if (process.env.REL_AI_MCP_DEBUG) console.error('[rel-ai-mcp] task history prune flush:', error);
+    }
   }
   await Promise.all([...activePrunes]);
   return { ok: failed.size === 0, failed: failed.size, pending: pendingSessions.size };

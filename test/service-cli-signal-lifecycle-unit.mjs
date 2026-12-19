@@ -4,12 +4,47 @@ import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } from '@modelcontextprotocol/server';
 import { MCP_VERSION } from './helpers/mcp-client.mjs';
-import { readInstalledHttpShutdownFailure } from './helpers/http-test-server.mjs';
+import { postMcp, mcpBody } from './helpers/http-mcp.mjs';
+import { readInstalledHttpShutdownFailure, reserveHttpTestPort } from './helpers/http-test-server.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
+
+const sourceRoot=path.resolve(import.meta.dirname,'..');
+const args=process.argv.slice(2);
+assert(args.length===0 || (args.length===2 && args[0]==='--installed-prefix' && path.isAbsolute(args[1])),
+  'optional --installed-prefix requires an absolute npm install prefix');
+const prefix=args[1];
+const productRoot=prefix?path.join(prefix,'node_modules','rel-ai-mcp'):sourceRoot;
+const launcher=name=>{
+  const product=path.join(productRoot,'bin',name+'.js');
+  if(!prefix)return product;
+  const entry=path.join(prefix,'node_modules','.bin',name);
+  assert.equal(fs.realpathSync(entry),product,'use the exact installed command');
+  return entry;
+};
+function provisionFreshCohort(home,state,config){
+  const setup=()=>spawnSync(process.execPath,[launcher('rel-ai-mcp-http'),'--initialize-local','--fresh-work-writer'],{
+    cwd:productRoot,shell:false,encoding:'utf8',timeout:10000,
+    env:{PATH:process.env.PATH || '/usr/bin:/bin',HOME:home,USERPROFILE:home,REL_AI_MCP_CONFIG:config,REL_AI_MCP_STATE_DIR:state}
+  });
+  const result=setup();assert.equal(result.status,0,result.stderr);
+  const receipt=JSON.parse(result.stdout);
+  assert.deepEqual(Object.keys(receipt).sort(),['files','ok']);assert.equal(receipt.ok,true);
+  assert.deepEqual(Object.keys(receipt.files).sort(),['config','credentials']);
+  const database=path.join(state,'durable-state.sqlite'),keys=memberKeys(database);
+  assert.deepEqual(keys,[],'offline provisioning cannot claim or retire any producer');
+  const required=JSON.parse(fs.readFileSync(config,'utf8')).requiredWorkWriterEpoch;
+  const durable=new DatabaseSync(database,{readOnly:true});
+  try {assert.equal(required,durable.prepare("SELECT value FROM state_meta WHERE key='work_writer_compatibility_v1'").get().value);}
+  finally{durable.close();}
+  const identity=fs.statSync(database,{bigint:true});
+  const repeated=setup();assert.equal(repeated.status,1);assert.equal(repeated.stdout,'');
+  assert.equal(fs.statSync(database,{bigint:true}).ino,identity.ino);
+  assert.deepEqual(memberKeys(database),keys);
+}
 
 // A closed HTTP listener with failed private cleanup must remain distinct
 // from the real held-stream timeout exercised below.
@@ -46,21 +81,55 @@ if (process.platform === 'win32') {
   console.log('HTTP CLI closes gracefully on POSIX and bounds an open dashboard stream.');
 }
 
-async function verifyStdioShutdown(signal, failDrain) {
-  const root = path.resolve(import.meta.dirname, '..');
+// Same product launchers and same disposable lifecycle fixtures. Publishing
+// a fresh profile is an owner operation; the child gets no test selector.
+if (process.platform==='linux') {
+  await verifyStdioShutdown('',false,true);
+  await verifyStdioShutdown('SIGTERM',true,true);
+  await verifyStdioShutdown('SIGKILL',false,true);
+  await verifyShutdown('SIGTERM',false,true);
+  await verifyShutdown('SIGINT',true,true);
+  await verifyShutdown('SIGKILL',false,true);
+  await verifyShutdown('isolated',false,true);
+  const fixture=fs.mkdtempSync(path.join(os.tmpdir(),'relai-required-fresh-work-'));
+  try{
+    const state=path.join(fixture,'state'), config=path.join(state,'config.json');
+    provisionFreshCohort(fixture,state,config);
+    for(const file of ['durable-state.sqlite','work-writer-lifetime-v1.sqlite']){
+      fs.renameSync(path.join(state,file),path.join(fixture,file+'.preserved'));
+    }
+    const result=spawnSync(process.execPath,[launcher('rel-ai-mcp')],{cwd:productRoot,encoding:'utf8',timeout:10000,
+      env:{PATH:process.env.PATH||'/usr/bin:/bin',HOME:fixture,REL_AI_MCP_CONFIG:config,REL_AI_MCP_STATE_DIR:state}});
+    assert.equal(result.status,1,'the real launcher must not silently start the config as legacy');
+    assert.equal(result.stdout,'');
+    assert(!fs.existsSync(path.join(state,'durable-state.sqlite')));
+    assert(!fs.existsSync(path.join(state,'work-writer-lifetime-v1.sqlite')));
+  }finally{fs.rmSync(fixture,{recursive:true,force:true});}
+  console.log('Fresh Work writer members retire only after both real transport and owner drain.');
+}
+
+function memberKeys(file) {
+  const db=new DatabaseSync(file,{readOnly:true,timeout:2500});
+  try{return db.prepare("SELECT key FROM state_meta WHERE key GLOB 'work_writer_member_v2:*' ORDER BY key").all().map(row=>row.key);}
+  finally{db.close();}
+}
+
+async function verifyStdioShutdown(signal, failDrain, cohort=false) {
+  const root = productRoot;
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-stdio-lifecycle-'));
   const home = path.join(fixture, 'home');
   const state = path.join(fixture, 'state');
   const workspace = path.join(fixture, 'workspace');
-  const config = path.join(fixture, 'config.json');
+  const config = path.join(cohort?state:fixture, 'config.json');
   const database = path.join(state, 'durable-state.sqlite');
   const preserved = path.join(state, 'preserved.sqlite');
-  for (const directory of [home, state, workspace]) fs.mkdirSync(directory, { mode: 0o700 });
+  for (const directory of [home, workspace]) fs.mkdirSync(directory, { mode: 0o700 });
+  if(cohort)provisionFreshCohort(home,state,config); else fs.mkdirSync(state,{mode:0o700});
   fs.writeFileSync(config, JSON.stringify({
-    version: 7, stateDir: state, auditLogPath: path.join(state, 'audit.jsonl'),
+    ...(cohort?JSON.parse(fs.readFileSync(config,'utf8')):{}), version: 7, stateDir: state, auditLogPath: path.join(state, 'audit.jsonl'),
     workspaces: { fixture: { path: workspace } }, telemetry: { enabled: false }
   }), { mode: 0o600 });
-  const child = spawn(process.execPath, [path.join(root, 'bin/rel-ai-mcp.js')], {
+  const stdioOptions = {
     cwd: root,
     shell: false,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -72,7 +141,11 @@ async function verifyStdioShutdown(signal, failDrain) {
       REL_AI_MCP_STATE_DIR: state,
       OTEL_SDK_DISABLED: 'true'
     }
-  });
+  };
+  const startPeer=()=>spawn(process.execPath,[launcher('rel-ai-mcp')],stdioOptions);
+  const child=startPeer();
+  let sibling, siblingClosed;
+  let siblingMembers=[];
   let stderr = '';
   child.stdin.on('error', () => {});
   child.stderr.setEncoding('utf8');
@@ -108,6 +181,22 @@ async function verifyStdioShutdown(signal, failDrain) {
     assert.equal(started.isError, false, started.structuredContent?.error);
     const workId = started.structuredContent?.work_id;
     assert.match(workId, /^[0-9a-f-]{36}$/i);
+    const original=cohort?memberKeys(database):[];
+    if(cohort)assert.equal(original.length,1);
+    if(cohort && signal==='SIGKILL') {
+      assert(child.kill(signal));assert.deepEqual(await Promise.race([closed,limit]),[null,'SIGKILL']);
+      assert.deepEqual(memberKeys(database),original,'abrupt stdio exit must keep the exact enrolled member');
+      return;
+    }
+    if(cohort && !failDrain){
+      sibling=startPeer();siblingClosed=once(sibling,'close');sibling.stderr.resume();
+      const siblingOutput=createInterface({input:sibling.stdout})[Symbol.asyncIterator]();
+      sibling.stdin.write(mcpBody(990,'server/discover')+'\n');
+      const first=await Promise.race([siblingOutput.next(),limit]);
+      assert(JSON.parse(first.value).result?.capabilities?.tools);
+      siblingMembers=memberKeys(database).filter(key=>!original.includes(key));assert.equal(siblingMembers.length,1);
+    }
+    const originalDatabase = failDrain ? fs.statSync(database, { bigint:true }) : undefined;
     if (failDrain) {
       // Preserve the accepted Work and obstruct only this disposable database.
       if (process.platform === 'win32') {
@@ -139,7 +228,31 @@ async function verifyStdioShutdown(signal, failDrain) {
     assert.doesNotMatch(stderr, /UnhandledPromiseRejection/);
     assert.equal((await output.next()).done, true, 'shutdown must not write a diagnostic to MCP stdout');
 
-    const db = new DatabaseSync(failDrain ? preserved : database, { readOnly: true });
+    if (failDrain) {
+      // The owner is gone and its unclean result was already verified. Reunite
+      // the original inode with its original -wal/-shm names before reading.
+      // Reading the preserved hardlink under a different name drops live WAL
+      // pages, and can falsely report that the accepted Work never existed.
+      if (process.platform === 'win32') {
+        assert.ok(fs.lstatSync(database).isDirectory());
+        fs.rmdirSync(database);
+      } else {
+        assert.equal(fs.readlinkSync(database), path.join(state, 'blocked'));
+      }
+      fs.renameSync(preserved, database);
+      const restored=fs.statSync(database, {bigint:true});
+      assert.equal(restored.dev, originalDatabase.dev);
+      assert.equal(restored.ino, originalDatabase.ino);
+    }
+    if(cohort){
+      assert.deepEqual(memberKeys(database),failDrain?original:siblingMembers,
+        'only the positively drained owner retires; an ambiguous shutdown leaves its exact member');
+      if(sibling){
+        sibling.stdin.end();assert.deepEqual(await Promise.race([siblingClosed,limit]),[0,null]);
+        assert.deepEqual(memberKeys(database),[]);
+      }
+    }
+    const db = new DatabaseSync(database, { readOnly:true });
     try {
       const row = db.prepare('SELECT payload FROM task_history WHERE id = ?').get(workId);
       assert.ok(row, 'accepted Work must still be present in the original profile');
@@ -149,20 +262,26 @@ async function verifyStdioShutdown(signal, failDrain) {
     clearTimeout(timer);
     if (child.exitCode == null && child.signalCode == null) child.kill('SIGKILL');
     await closed.catch(() => {});
+    if(sibling && sibling.exitCode==null && sibling.signalCode==null)sibling.kill('SIGKILL');
+    await siblingClosed?.catch(()=>{});
     fs.rmSync(fixture, { recursive: true, force: true });
   }
 }
 
-async function verifyShutdown(signal, openStream) {
-  const root = path.resolve(import.meta.dirname, '..');
+async function verifyShutdown(signal, openStream, cohort=false) {
+  const root = productRoot;
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-cli-lifecycle-'));
   const home = path.join(fixture, 'home');
   const state = path.join(fixture, 'state');
-  const config = path.join(fixture, 'config.json');
-  for (const directory of [home, state]) fs.mkdirSync(directory, { mode: 0o700 });
-  fs.writeFileSync(config, JSON.stringify({ version: 7, stateDir: state, workspaces: {} }), { mode: 0o600 });
+  const config = path.join(cohort?state:fixture, 'config.json');
+  fs.mkdirSync(home,{mode:0o700});
+  const workspace=path.join(fixture,'project');
+  if(cohort){fs.mkdirSync(workspace,{mode:0o700});provisionFreshCohort(home,state,config);}
+  else fs.mkdirSync(state,{mode:0o700});
+  fs.writeFileSync(config, JSON.stringify({ ...(cohort?JSON.parse(fs.readFileSync(config,'utf8')):{}), version: 7, stateDir: state,
+    workspaces:cohort?{fixture:{path:workspace}}:{} }), { mode: 0o600 });
   const token = 'cli-lifecycle-signal-test-token-0123456789';
-  const child = spawn(process.execPath, [path.join(root, 'bin/rel-ai-mcp-http.js'), '--host', '127.0.0.1', '--port', '0', '--no-profile-write'], {
+  const child = spawn(process.execPath, [launcher('rel-ai-mcp-http'), '--host', '127.0.0.1', '--port', String(cohort && signal!=='isolated'?await reserveHttpTestPort():0), '--no-profile-write'], {
     cwd: root,
     shell: false,
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -172,7 +291,7 @@ async function verifyShutdown(signal, openStream) {
       REL_AI_MCP_CONFIG: config,
       REL_AI_MCP_STATE_DIR: state,
       REL_AI_MCP_TOKEN: token,
-      REL_AI_MCP_ISOLATED: '1',
+      ...(cohort && signal!=='isolated'?{}:{REL_AI_MCP_ISOLATED:'1'}),
       REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH: '1'
     }
   });
@@ -183,6 +302,12 @@ async function verifyShutdown(signal, openStream) {
   const controller = new AbortController();
   let timer;
   try {
+    if(cohort && signal==='isolated'){
+      const [code]=await Promise.race([closed,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('isolated startup did not fail closed')),8000);})]);
+      assert.notEqual(code,0);assert.match(stderr,/requires a standalone owner/);
+      assert.deepEqual(memberKeys(path.join(state,'durable-state.sqlite')),[]);
+      return;
+    }
     const deadline = Date.now() + 20_000;
     const ready = /HTTP server listening on http:\/\/127\.0\.0\.1:(\d+)/;
     while (Date.now() < deadline && !ready.test(stderr)) {
@@ -191,6 +316,19 @@ async function verifyShutdown(signal, openStream) {
     }
     const match = stderr.match(ready);
     assert.ok(match, stderr);
+    const database=path.join(state,'durable-state.sqlite');
+    const original=cohort?memberKeys(database):[];
+    if(cohort) {
+      assert.equal(original.length,1);
+      const {response,body}=await postMcp('http://127.0.0.1:'+match[1],{id:2,method:'tools/call',token,name:'relai_work',
+        params:{name:'relai_work',arguments:{mode:'normal',action:'begin',workspace:'fixture',bootstrap:'none'}}});
+      assert.equal(response.status,200);assert.equal(body.result?.isError,false,body.result?.structuredContent?.error);
+      assert.match(body.result?.structuredContent?.work_id,/^[0-9a-f-]{36}$/i);
+      if(signal==='SIGKILL'){
+        assert(child.kill(signal));assert.deepEqual(await closed,[null,'SIGKILL']);
+        assert.deepEqual(memberKeys(database),original);return;
+      }
+    }
     if (openStream) {
       const base = 'http://127.0.0.1:' + match[1];
       const dashboard = await fetch(base + '/dashboard?token=' + encodeURIComponent(token), { signal: AbortSignal.timeout(5000) });
@@ -215,6 +353,8 @@ async function verifyShutdown(signal, openStream) {
     ]);
     assert.equal(deliveredSignal, null);
     assert.equal(code, openStream ? 1 : 0, stderr);
+    if(cohort)assert.deepEqual(memberKeys(database),openStream?original:[],
+      'even successful core cleanup cannot retire a timed-out listener');
     if (openStream) {
       assert.match(stderr, /Shutdown cleanup could not be confirmed/);
       assert.deepEqual(readInstalledHttpShutdownFailure(stderr),{http:'timeout',owner:'confirmed',ownerSteps:[]});
@@ -231,14 +371,14 @@ async function verifyShutdown(signal, openStream) {
 }
 
 async function verifyParentControl() {
-  const root = path.resolve(import.meta.dirname, '..');
+  const root = productRoot;
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-cli-parent-control-'));
   const home = path.join(fixture, 'home');
   const state = path.join(fixture, 'state');
   const config = path.join(fixture, 'config.json');
   for (const directory of [home, state]) fs.mkdirSync(directory, { mode: 0o700 });
   fs.writeFileSync(config, JSON.stringify({ version: 7, stateDir: state, workspaces: {} }), { mode: 0o600 });
-  const child = spawn(process.execPath, [path.join(root, 'bin/rel-ai-mcp-http.js'), '--host', '127.0.0.1', '--port', '0', '--no-profile-write'], {
+  const child = spawn(process.execPath, [launcher('rel-ai-mcp-http'), '--host', '127.0.0.1', '--port', '0', '--no-profile-write'], {
     cwd: root,
     shell: false,
     stdio: ['pipe', 'ignore', 'pipe'],

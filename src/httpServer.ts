@@ -5,7 +5,7 @@ import * as connection from "./connectionProfile.js";
 import { DEFAULT_MAX_BODY_BYTES, normalizeMaxBodyBytes } from './http/io.ts';
 import { isLoopbackHost } from './http/serverPolicy.ts';
 import { PACKAGED_CONFIGURED_LOCAL_BEARER, createConfiguredLocalBearerVerifier } from './http/configuredLocalBearerOwner.js';
-import { recordHttpCliShutdownProgress } from './http/close-server.js';
+import { closeHttpServer, recordHttpCliShutdownProgress } from './http/close-server.js';
 import { createHttpApp, prewarmHttpRoutes, shutdownHttpRoutes } from './http/routes.ts';
 import type { HttpServerOptions, RelaiHttpServer, ResolvedHttpServerOptions } from './http/types.ts';
 import { createRelaiCoreRuntime } from './core/runtime.ts';
@@ -77,7 +77,8 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
   const coreRuntime = createRelaiCoreRuntime({
     isolated,
     stopManagedProcessesOnShutdown: options.stopManagedProcessesOnClose !== false,
-    ownsProcessBrowserSessions
+    ownsProcessBrowserSessions,
+    ownsProcessWorkWriter:ownsProcessBrowserSessions && !isolated
   });
   const configurationMs = performance.now() - configurationStarted;
   const coreRuntimeStarted = performance.now();
@@ -197,6 +198,23 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
   // Before close, this remains pending rather than issuing an implicit clean
   // receipt. A forced socket close still joins the admitted handlers above.
   server.waitForShutdown = () => shutdownPromise;
+  if (ownsProcessBrowserSessions) {
+    // The standalone listener outcome and final transport/core result are
+    // independent. A force-closed stream must retain its member even after
+    // the core eventually drains successfully.
+    let finished:ReturnType<NonNullable<typeof server.closeStandaloneWorkTransport>>|undefined;
+    server.closeStandaloneWorkTransport=()=>finished ??= (async()=>{
+      const result=await closeHttpServer(server) as {closed:boolean;forced:boolean};
+      if(!result.closed)recordHttpCliShutdownProgress('listener-failed');
+      const cleanup=await shutdownPromise as {clean?:boolean;errors?:Array<{step:string;error:string}>};
+      const owner=await coreRuntime.finishWorkTransport(result.closed && !result.forced && cleanup?.clean===true);
+      if(!owner && result.closed && cleanup?.clean===true){
+        return {result,cleanup:{...cleanup,clean:false,errors:[...(cleanup.errors ?? []),
+          {step:'taskHistory',error:'Work writer retirement was not confirmed.'}]}};
+      }
+      return {result,cleanup};
+    })();
+  }
 
   // Keep a finite total receive bound for slow clients, but scale it with the body
   // size the server explicitly accepts so raising the payload limit does not make

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { inspectWorkWriterV2, isWorkWriterV2 } from './workWriterEpoch.ts';
 import { serializeWorkReadProcessCustody, workReadProcessesGone, type WorkReadProcessCustody } from './workReadProcessCustody.ts';
 
 // A request-scoped handoff, not a new Work writer or an authorization seal.
@@ -124,8 +125,9 @@ function assertInstalled(db: DatabaseSync): void {
 /** Only the current central state-database opener calls this. Read-only opens
  * stay read-only; this does not acquire a lease, install SQL, or adopt an epoch.
  */
-export function registerWorkWriterConnection(db: DatabaseSync): void {
-  db.function(WRITER_EPOCH_FUNCTION, { deterministic: true }, () => 1);
+export function registerWorkWriterConnection(db: DatabaseSync, writerCurrent?: () => boolean): void {
+  // Adopted triggers recheck a retained producer before each durable Work mutation.
+  db.function(WRITER_EPOCH_FUNCTION, { deterministic: !writerCurrent }, () => writerCurrent && !writerCurrent() ? 0 : 1);
 }
 
 /** Read-only inspection of the complete adopted contract, never just a marker.
@@ -136,6 +138,11 @@ export function verifyWorkWriterCompatibility(db: DatabaseSync): boolean {
   const lookup = db.prepare('SELECT type,sql FROM sqlite_schema WHERE name=?');
   const observed = compatibilitySchema.map(entry => lookup.get(entry.name));
   if (marker === undefined && observed.every(entry => entry === undefined)) return false;
+  if (isWorkWriterV2(marker)) {
+    assertInstalled(db);
+    inspectWorkWriterV2(db, marker);
+    return true;
+  }
   if (marker !== '1') throw unavailable();
   assertInstalled(db);
   for (const [index, entry] of compatibilitySchema.entries()) {

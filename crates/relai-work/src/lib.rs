@@ -8,3 +8,5 @@ pub mod domain;
 pub mod read_authority;
 #[cfg(target_os = "linux")]
 pub mod session;
+#[cfg(target_os = "linux")]
+pub mod writer_lifetime;

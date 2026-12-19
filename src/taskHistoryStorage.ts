@@ -1,3 +1,4 @@
+import { assertWorkWriterMembership, selectedWorkWriter, workWriterWorkerTicket } from './workWriterEpoch.ts';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -406,6 +407,7 @@ function readSessionForWrite(directory: string, id: string, localClearInFlight =
   const config = configForDirectory(directory);
   migrateLegacyTaskHistory(config);
   const revision = withStateDatabase(config, db => {
+    assertWorkWriterMembership(db, selectedWorkWriter(getStateDir(config)));
     const fence = taskHistoryWriteFence(db, id);
     if (fence.stamp === null) return { session: null, fence };
     const row = db.prepare('SELECT payload FROM task_history WHERE id=?').get(id);
@@ -710,7 +712,10 @@ async function writeSessionAsync(
 
 function pruneSessions(directory: string, options: TaskHistoryRetentionOptions = {}): void {
   const config = configForDirectory(directory);
-  migrateLegacyTaskHistory(config);
+  // The enrolled worker already uses this finite wait for the real prune.
+  // Apply it to the preceding BEGIN IMMEDIATE as well, before any migration
+  // work. Never retry a possibly executed history effect.
+  migrateLegacyTaskHistory(config, selectedWorkWriter(getStateDir(config)) ? options.timeoutMs : undefined);
   const retentionDays = Math.max(1, Math.floor(Number(options.retentionDays || TASK_HISTORY_RETENTION_DAYS)));
   const storageBudgetBytes = Math.max(0, Math.floor(Number(options.storageBudgetBytes ?? TASK_HISTORY_STORAGE_BUDGET_BYTES)));
   const nowMs = Math.max(0, Math.floor(Number(options.nowMs || Date.now())));
@@ -860,7 +865,7 @@ function preserveRejectedHistorySource(config: TaskHistoryConfig, source: Buffer
   }
 }
 
-function migrateLegacyTaskHistory(config: TaskHistoryConfig = {}): void {
+function migrateLegacyTaskHistory(config: TaskHistoryConfig = {}, timeoutMs?:number): void {
   const stateKey = path.resolve(getStateDir(config));
   if (migratedStateDirs.has(stateKey)) return;
   const imported: Array<{ file: string; sha256: string }> = [];
@@ -897,7 +902,7 @@ function migrateLegacyTaskHistory(config: TaskHistoryConfig = {}): void {
     // Retriable failures must not permanently mark the migration complete.
     setStateMeta(db, LEGACY_MIGRATION_KEY, rejected.length ? 'partial' : '1');
     setStateMeta(db, 'task_history_legacy_recovery_v1', JSON.stringify(rejected));
-  }, { transaction: true });
+  }, { transaction:true, ...(timeoutMs===undefined?{}:{timeoutMs}) });
   migratedStateDirs.add(stateKey);
   // Archive only committed imports, never delete raw evidence. Hash checking
   // avoids retiring changed files; a concurrent replacement remains in the
@@ -961,7 +966,8 @@ function enqueueWorkerRequest(
   return new Promise((resolve, reject) => {
     pendingWriteRequests.set(id, { resolve, reject });
     try {
-      worker.postMessage({ ...payload, id, stateDir: getStateDir(config) });
+      const stateDir = getStateDir(config), ticket = workWriterWorkerTicket(stateDir);
+      worker.postMessage({ ...payload, id, stateDir, ...(ticket ? { writerTicket:ticket } : {}) });
     } catch (error) {
       // A synchronous dispatch failure has no acknowledgement to await.
       // Keep the worker referenced for unrelated requests still in flight.
@@ -971,6 +977,8 @@ function enqueueWorkerRequest(
     }
   });
 }
+
+export function hasWorkHistoryWorkerRequests():boolean { return pendingWriteRequests.size !== 0; }
 
 function ensureWriteWorker(): Worker {
   if (writeWorker) return writeWorker;
