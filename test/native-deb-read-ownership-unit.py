@@ -1691,6 +1691,49 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
         self.write_runtime()
 
+    def test_selected_git_admission_dependency_inventory_is_fail_closed(self):
+        verify = PACKAGE["verify_released_git_admission_payload"]
+        for action in ("draft_pr", "push", "commit", "edit"):
+            for relative, data in PACKAGE[f"{action}_release_modules"]().items():
+                target = self.stage / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+        manifest = json.loads((ROOT / "package.json").read_bytes())
+        del manifest["dependencies"]["simple-git"]
+        manifest["bundleDependencies"].remove("simple-git")
+        (self.stage / "package.json").write_text(json.dumps(manifest))
+        (self.stage / "package-lock.json").write_bytes((ROOT / "package-lock.json").read_bytes())
+        debug = self.stage / "node_modules/debug/package.json"
+        debug.parent.mkdir(parents=True)
+        debug.write_bytes(b"{}")
+        self.receipt["files"].append({"path": "node_modules/debug/package.json"})
+        self.write_runtime()
+        verify(self.stage)
+
+        edit = self.stage / "src/bridge/editOwner.js"
+        original = edit.read_bytes()
+        edit.write_bytes(b"stock edit")
+        with self.assertRaisesRegex(SystemExit, "installed Edit owner"):
+            verify(self.stage)
+        edit.write_bytes(original)
+
+        package = self.stage / "node_modules/simple-git"
+        package.mkdir()
+        with self.assertRaisesRegex(SystemExit, "dependency inventory"):
+            verify(self.stage)
+        package.rmdir()
+        self.receipt["files"].append({"path": "node_modules/other/node_modules/@simple-git/argv-parser/package.json"})
+        self.write_runtime()
+        with self.assertRaisesRegex(SystemExit, "dependency inventory"):
+            verify(self.stage)
+        self.receipt["files"].pop()
+        self.write_runtime()
+
+        manifest["dependencies"]["simple-git"] = "^4.0.2"
+        (self.stage / "package.json").write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(SystemExit, "retired manifest"):
+            verify(self.stage)
+
     def test_snapshot_has_no_read_dependency_and_no_legacy_body_in_sealed_release(self):
         self.seed_snapshot()
         select = PACKAGE["declare_installed_snapshot_owner"]

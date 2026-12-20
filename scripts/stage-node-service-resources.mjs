@@ -4,7 +4,10 @@ import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSyn
 import { chmod, cp, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { linuxTypeScriptLibraries, omittedPackageResource, sevenZipRuntimeDirectory, stagePinnedNode, targetKey } from './node-runtime-utils.mjs';
+import {
+  linuxTypeScriptLibraries, omittedPackageResource, retiredGitAdmissionPath, sevenZipRuntimeDirectory,
+  stagePinnedNode, targetKey, withoutLegacyGitAdmission
+} from './node-runtime-utils.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(readFileSync(join(root, 'vendor/node-runtime/service-resources.json'), 'utf8'));
@@ -26,7 +29,10 @@ function parseArgs() {
   targetKey(platform, arch);
   const destination = args.get('destination');
   if (!destination || typeof destination !== 'string') fail('use --destination <directory>');
-  return { platform, arch, destination: resolve(destination) };
+  const dependencyProfile = args.get('dependency-profile');
+  if (dependencyProfile !== undefined && (dependencyProfile !== 'deb-release-native-git'
+      || platform !== 'linux' || arch !== 'x64')) fail('unsupported selected release dependency profile');
+  return { platform, arch, destination: resolve(destination), retireGitAdmission: dependencyProfile !== undefined };
 }
 
 function sha256(path) {
@@ -141,10 +147,9 @@ function dependencyNames(data) {
   ];
 }
 
-async function stageDependencies(destination, platform, arch) {
+async function stageDependencies(destination, platform, arch, packageRoot, retireGitAdmission) {
   const sourceRoot = join(root, 'node_modules');
   if (!existsSync(sourceRoot)) fail('node_modules is absent; install the locked root dependencies before staging');
-  const packageRoot = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   const queue = dependencyNames(packageRoot).map(item => ({ ...item, start: root }));
   const visited = new Set();
   const copied = new Set();
@@ -161,6 +166,7 @@ async function stageDependencies(destination, platform, arch) {
     }
     if (!targetNativePackage(item.name, platform, arch)) continue;
     const logicalPath = packageRelativePath(packagePath);
+    if (retireGitAdmission && retiredGitAdmissionPath(logicalPath)) fail('selected release retained legacy Git admission');
     const visitKey = `${logicalPath}:${packageManifest.version || ''}`;
     if (visited.has(visitKey)) continue;
     visited.add(visitKey);
@@ -277,7 +283,11 @@ async function stageMacWorkspaceQueue(destination) {
 }
 
 async function main() {
-  const { platform, arch, destination } = parseArgs();
+  const { platform, arch, destination, retireGitAdmission } = parseArgs();
+  const sourcePackage = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  const packageRoot = retireGitAdmission
+    ? withoutLegacyGitAdmission(sourcePackage, JSON.parse(readFileSync(join(root, manifest.dependencyLock), 'utf8')))
+    : sourcePackage;
   if (existsSync(destination) && readdirSync(destination).length) fail(`destination must be absent or empty: ${destination}`);
   await mkdir(destination, { recursive: true, ...(platform === 'darwin' && { mode: 0o700 }) });
   // Keep the manifest's cross-platform logical path while preserving the
@@ -291,7 +301,9 @@ async function main() {
   for (const file of manifest.topLevelFiles) {
     const source = join(root, file);
     if (!existsSync(source)) fail(`required service file is missing: ${file}`);
-    await copyFile(source, join(destination, file));
+    if (retireGitAdmission && file === 'package.json') {
+      await writeFile(join(destination, file), `${JSON.stringify(packageRoot, null, 2)}\n`, { flag:'wx', mode:0o644 });
+    } else await copyFile(source, join(destination, file));
   }
   const serviceSource = join(root, manifest.serviceEntry);
   await copyFile(serviceSource, join(destination, manifest.serviceEntry));
@@ -307,7 +319,7 @@ async function main() {
   for (const file of (await listFiles(treeSource)).filter(item => item.endsWith('.wasm'))) {
     await copyFile(join(treeSource, file), join(destination, manifest.vendorTreeSitter.source, file));
   }
-  await stageDependencies(destination, platform, arch);
+  await stageDependencies(destination, platform, arch, packageRoot, retireGitAdmission);
   if (platform === 'darwin' && process.env.RELAI_BUILD_MACOS_RELEASE_INPUT === '1') {
     await stageMacWorkspaceQueue(destination);
     const { LOCAL_MCP_BEARER_WASM_PATH, PUBLIC_TOOL_CATALOG_WASM_PATH } =

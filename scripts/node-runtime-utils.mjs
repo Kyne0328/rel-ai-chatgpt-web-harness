@@ -174,6 +174,54 @@ function omittedPackageResource(path, { packageName, platform, arch } = {}) {
     (prebuildPath !== targetDirectory && !prebuildPath.startsWith(`${targetDirectory}/`));
 }
 
+// Only the fully selected Linux Git admissions may drop this locked closure.
+const RETIRED_GIT_ADMISSION = new Set([
+  'simple-git', '@kwsites/file-exists', '@kwsites/promise-deferred',
+  '@simple-git/args-pathspec', '@simple-git/argv-parser'
+]);
+
+function retiredGitAdmissionPath(path) {
+  return [...RETIRED_GIT_ADMISSION].some(name => `/${path}/`.includes(`/node_modules/${name}/`));
+}
+
+function withoutLegacyGitAdmission(manifest, lock) {
+  const packages = lock.packages;
+  const roots = manifest.bundleDependencies;
+  if (!Array.isArray(roots) || !roots.includes('simple-git')
+      || manifest.dependencies?.['simple-git'] !== '^4.0.2'
+      || packages?.['']?.dependencies?.['simple-git'] !== '^4.0.2'
+      || packages['node_modules/simple-git']?.version !== '4.0.2') {
+    fail('legacy Git admission root differs from the verified lock');
+  }
+  const retiredPaths = new Set([...RETIRED_GIT_ADMISSION].map(name => `node_modules/${name}`));
+  for (const path of retiredPaths) {
+    if (!packages[path]) fail('incomplete legacy Git admission closure');
+  }
+  for (const [path, item] of Object.entries(packages)) {
+    if (retiredGitAdmissionPath(path) && !retiredPaths.has(path)) fail('unexpected nested legacy Git admission dependency');
+    for (const field of ['dependencies','optionalDependencies','peerDependencies']) {
+      for (const name of Object.keys(item[field] || {})) {
+        if (RETIRED_GIT_ADMISSION.has(name) && !retiredPaths.has(path)
+            && !(path === '' && field === 'dependencies' && name === 'simple-git')) {
+          fail('another locked package requires the legacy Git admission dependency');
+        }
+      }
+    }
+  }
+  for (const field of ['dependencies','optionalDependencies','peerDependencies','devDependencies']) {
+    if (Object.keys(manifest[field] || {}).some(name => RETIRED_GIT_ADMISSION.has(name)
+        && !(field === 'dependencies' && name === 'simple-git'))) {
+      fail('unexpected manifest root needs legacy Git admission');
+    }
+  }
+  if (roots.some(name => RETIRED_GIT_ADMISSION.has(name) && name !== 'simple-git')) {
+    fail('unexpected bundled root needs legacy Git admission');
+  }
+  const dependencies = { ...manifest.dependencies };
+  delete dependencies['simple-git'];
+  return { ...manifest, dependencies, bundleDependencies: roots.filter(name => name !== 'simple-git') };
+}
+
 function darwinNodePtySpawnHelper(arch) {
   return `node_modules/node-pty/prebuilds/darwin-${arch}/spawn-helper`;
 }
@@ -191,6 +239,8 @@ export {
   darwinNodePtySpawnHelper,
   linuxTypeScriptLibraries,
   omittedPackageResource,
+  retiredGitAdmissionPath,
+  withoutLegacyGitAdmission,
   manifestPath,
   readManifest,
   stagePinnedNode,

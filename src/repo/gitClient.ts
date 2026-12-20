@@ -1,6 +1,6 @@
 import { readGitObservation } from './gitObservation.js';
 import * as path from 'node:path';
-import { simpleGit, type SimpleGit } from 'simple-git';
+import type { simpleGit as SimpleGitFactory, SimpleGit } from 'simple-git';
 import { resolveGitExecutable } from '../gitExecutable.js';
 import { parseGitStatus, type ParsedGitStatus } from './gitStatus.ts';
 
@@ -9,7 +9,7 @@ type GitClientOptions = {
   readonly timeoutMs?: number;
 };
 
-function createGitClient(baseDir: string, options: GitClientOptions = {}): SimpleGit {
+function createGitClient(simpleGit: typeof SimpleGitFactory, baseDir: string, options: GitClientOptions): SimpleGit {
   const timeoutMs = boundedTimeout(options.timeoutMs, 30_000);
   const resolvedBinary = resolveGitExecutable();
   const pathLookup = !resolvedBinary || gitExecutableIsOnPath(resolvedBinary);
@@ -25,7 +25,9 @@ function createGitClient(baseDir: string, options: GitClientOptions = {}): Simpl
 }
 
 async function checkGitRepository(baseDir: string, options: GitClientOptions = {}): Promise<boolean> {
-  return createGitClient(baseDir, options).checkIsRepo();
+  const { simpleGit } = await import('simple-git');
+  options.signal?.throwIfAborted();
+  return createGitClient(simpleGit, baseDir, options).checkIsRepo();
 }
 
 async function readGitStatus(

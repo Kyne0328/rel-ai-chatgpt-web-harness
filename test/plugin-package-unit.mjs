@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { packPlugin } from '../scripts/pack-plugin.mjs';
+import { bundledRuntimeDependencies, packPlugin } from '../scripts/pack-plugin.mjs';
+import { retiredGitAdmissionPath, withoutLegacyGitAdmission } from '../scripts/node-runtime-utils.mjs';
 import { validatePlugin } from '../scripts/validate-plugin.mjs';
 import { getMcpToolSchemas } from '../src/tools/schema.js';
 import { startMcpClient, structuredContentOf } from './helpers/mcp-client.mjs';
@@ -58,6 +59,27 @@ try {
   assert.equal(sourceValidation.ok, true);
   assert.deepEqual(sourceValidation.skills, expectedSkills);
   const sourcePackage = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const sourceLock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+  const selectedManifest = withoutLegacyGitAdmission(sourcePackage, sourceLock);
+  assert.equal(selectedManifest.dependencies['simple-git'], undefined);
+  assert.equal(selectedManifest.bundleDependencies.includes('simple-git'), false);
+  assert.equal(sourcePackage.dependencies['simple-git'], '^4.0.2');
+  assert.ok(sourcePackage.bundleDependencies.includes('simple-git'));
+  for (const name of ['simple-git','@kwsites/file-exists','@kwsites/promise-deferred',
+    '@simple-git/args-pathspec','@simple-git/argv-parser']) {
+    assert.ok(retiredGitAdmissionPath(`package/node_modules/${name}/package.json`));
+    assert.ok(retiredGitAdmissionPath(`node_modules/other/node_modules/${name}/package.json`));
+  }
+  assert.equal(retiredGitAdmissionPath('package/node_modules/debug/package.json'), false);
+  const stockGraph = bundledRuntimeDependencies(root, sourcePackage, sourceLock);
+  const selectedGraph = bundledRuntimeDependencies(root, selectedManifest, sourceLock);
+  assert.deepEqual([...stockGraph.keys()].filter(name => !selectedGraph.has(name)).sort(),
+    ['@kwsites/file-exists','@kwsites/promise-deferred','@simple-git/args-pathspec','@simple-git/argv-parser','simple-git']);
+  assert.equal(selectedGraph.get('debug'), stockGraph.get('debug'));
+  assert.ok(selectedGraph.has('debug'));
+  sourceLock.packages['node_modules/debug'].dependencies['simple-git'] = '^4.0.2';
+  assert.throws(() => withoutLegacyGitAdmission(sourcePackage, sourceLock), /another locked package/i);
+
   const sourceListing = sourcePackage.extensions?.['com.openai']?.interface;
   assert.equal(sourceListing?.developerName, 'Kyne');
   assert.equal(sourceListing?.websiteURL, 'https://kyne0328.github.io/rel-ai-chatgpt-web-harness/');
@@ -92,6 +114,9 @@ try {
   const builtValidation = validatePlugin(builtRoot);
   assert.deepEqual(builtValidation.skills, expectedSkills);
   const builtPackage = JSON.parse(fs.readFileSync(path.join(builtRoot, 'package.json'), 'utf8'));
+  assert.equal(builtPackage.dependencies['simple-git'], '4.0.2');
+  assert.ok(builtPackage.bundleDependencies.includes('simple-git'));
+  assert.ok(fs.existsSync(path.join(builtRoot, 'node_modules/simple-git/package.json')));
   assert.equal(builtPackage.extensions?.['com.openai']?.interface?.developerName, 'Kyne');
   assert.equal(builtPackage.extensions?.['com.openai']?.interface?.websiteURL, 'https://kyne0328.github.io/rel-ai-chatgpt-web-harness/');
 

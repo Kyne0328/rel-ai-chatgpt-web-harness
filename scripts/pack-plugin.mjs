@@ -11,6 +11,7 @@ import { stagePackagedReadSidecar, verifyPackedReadSidecar } from './packaged-re
 import { compilePackagedRuntimeTypeScript } from './packaged-runtime-ts.mjs';
 import { stagePublicToolCatalog } from './packaged-public-tool-catalog.mjs';
 import { stageConfiguredLocalBearer } from './packaged-local-mcp-bearer.mjs';
+import { retiredGitAdmissionPath, withoutLegacyGitAdmission } from './node-runtime-utils.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -31,12 +32,26 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     const wasm = buildRuntimeWasm('mcp', wasmOptions);
     const queue = wasm.workspaceQueueWasm;
     const queueOwner = queue ? materializeWorkspaceQueueOwner(stagingRoot, queue) : null;
-    const publishManifest = { ...manifest };
+    const retireGitAdmission = native?.installedReadOwnership?.selected === true;
+    if (retireGitAdmission && (!native.nativeAction || ![
+      native.installedDraftPrOwnership, native.installedPushOwnership, native.installedCommitOwnership,
+      native.installedEditOwnership
+    ].every(receipt => receipt?.selected === true))) {
+      throw new Error('Legacy Git admission retirement requires all four canonical action registrations.');
+    }
+    const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+    const runtimeManifest = retireGitAdmission ? withoutLegacyGitAdmission(manifest, lock) : manifest;
+    const publishManifest = { ...runtimeManifest };
     delete publishManifest.overrides;
-    const bundledRuntime = bundledRuntimeDependencies(root, manifest);
-    publishManifest.dependencies = { ...manifest.dependencies, ...Object.fromEntries(bundledRuntime) };
+    const bundledRuntime = bundledRuntimeDependencies(root, runtimeManifest, lock);
+    if (retireGitAdmission && (!bundledRuntime.has('debug')
+        || [...bundledRuntime.keys()].some(name => retiredGitAdmissionPath('node_modules/' + name)))) {
+      throw new Error('Selected Linux npm Git admission dependency closure is inconsistent.');
+    }
+    publishManifest.dependencies = { ...runtimeManifest.dependencies, ...Object.fromEntries(bundledRuntime) };
     publishManifest.bundleDependencies = [...bundledRuntime.keys()].sort();
-    fs.writeFileSync(path.join(stagingRoot, 'package.json'), `${JSON.stringify(publishManifest, null, 2)}\n`);
+    const manifestBytes = Buffer.from(`${JSON.stringify(publishManifest, null, 2)}\n`);
+    fs.writeFileSync(path.join(stagingRoot, 'package.json'), manifestBytes);
 
     stageBundledDependencies(root, stagingRoot, bundledRuntime);
     // Use the separately compiled, actual staged SDK schema generator with
@@ -78,7 +93,11 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     }
     const stagedArtifact = path.join(artifactStage, metadata.filename);
     verifyPackedReadSidecar(stagedArtifact, native);
-    verifyPackedWasm(stagedArtifact, Object.values(wasm), [queueOwner, catalog?.owner, localBearer?.owner].filter(Boolean));
+    verifyPackedWasm(stagedArtifact, Object.values(wasm), [queueOwner, catalog?.owner, localBearer?.owner,
+      retireGitAdmission && {assetPath:'package.json', bytes:manifestBytes, label:'Selected Linux npm manifest'},
+      retireGitAdmission && {assetPath:'node_modules/debug/package.json',
+        bytes:fs.readFileSync(path.join(stagingRoot, 'node_modules/debug/package.json')), label:'Shared debug manifest'}
+    ].filter(Boolean), retireGitAdmission);
     fs.mkdirSync(outputDirectory, { recursive: true });
     const artifactPath = path.join(outputDirectory, metadata.filename);
     fs.copyFileSync(stagedArtifact, artifactPath);
@@ -119,7 +138,7 @@ function materializeWorkspaceQueueOwner(stagingRoot, receipt) {
 
 // Import-free modules were verified before packing. Bind their exact
 // archive members to those receipts without executing archive-supplied code.
-function verifyPackedWasm(archive, receipts, owners) {
+function verifyPackedWasm(archive, receipts, owners, retireGitAdmission) {
   const assets = new Map(receipts.map(receipt => {
     const file = 'package/' + receipt.assetPath;
     return [path.posix.dirname(file), { ...receipt, file, hash:createHash('sha256'), found:false, bytes:0 }];
@@ -139,9 +158,12 @@ function verifyPackedWasm(archive, receipts, owners) {
   }
   list({
     file: archive, sync: true, strict: true,
-    filter: name => retired.has(name) || Boolean(assetFor(name)),
+    filter: name => retired.has(name) || Boolean(assetFor(name)) || (retireGitAdmission && retiredGitAdmissionPath(name)),
     onReadEntry(entry) {
       if (retired.has(entry.path)) throw new Error('Retired public catalog computation reached the npm archive.');
+      if (retireGitAdmission && retiredGitAdmissionPath(entry.path)) {
+        throw new Error('Retired Git admission dependency reached the npm archive.');
+      }
       const asset = assetFor(entry.path);
       if (entry.type === 'Directory' && entry.path.replace(/\/$/u, '') === path.posix.dirname(asset.file)) return;
       if (asset.found || entry.path !== asset.file || entry.type !== 'File' ||
@@ -163,8 +185,7 @@ function verifyPackedWasm(archive, receipts, owners) {
   }
 }
 
-function bundledRuntimeDependencies(root, manifest) {
-  const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+function bundledRuntimeDependencies(root, manifest, lock) {
   const packages = lock.packages || {};
   const queue = [];
   const seen = new Set();
@@ -262,4 +283,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
 }
 
-export { packPlugin };
+export { bundledRuntimeDependencies, packPlugin };

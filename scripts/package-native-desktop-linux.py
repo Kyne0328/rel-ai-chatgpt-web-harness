@@ -1363,6 +1363,30 @@ def verify_released_desktop_bridges_absent(resources):
             "The native release archive retained an Electron desktop bridge or IPC contract.")
 
 
+RETIRED_GIT_ADMISSION = ("simple-git", "@kwsites/file-exists", "@kwsites/promise-deferred",
+                         "@simple-git/args-pathspec", "@simple-git/argv-parser")
+
+
+def verify_released_git_admission_payload(resources):
+    for verify in (verify_released_draft_pr_payload, verify_released_push_payload,
+                   verify_released_commit_payload, verify_released_edit_payload):
+        verify(resources)
+    manifest = json.loads((ROOT / "package.json").read_bytes())
+    del manifest["dependencies"]["simple-git"]
+    manifest["bundleDependencies"].remove("simple-git")
+    require(json.loads((resources / "package.json").read_bytes()) == manifest
+            and (resources / "package-lock.json").read_bytes() == (ROOT / "package-lock.json").read_bytes(),
+            "Selected Git admission requires the retired manifest and unmodified source lock.")
+    inventory = json.loads((resources / "relai-service-runtime.json").read_bytes())
+    paths = {row["path"] for row in inventory["files"]}
+    debug = resources / "node_modules/debug/package.json"
+    require("node_modules/debug/package.json" in paths and debug.is_file() and not debug.is_symlink()
+            and not any(os.path.lexists(resources / "node_modules" / name)
+                        or any(f"/node_modules/{name}/" in f"/{item}/" for item in paths)
+                        for name in RETIRED_GIT_ADMISSION),
+            "Selected Git admission dependency inventory is inconsistent.")
+
+
 def stage_service_resources(directory, resource_root, *, package_role,
                             canonical_binary=None, canonical_receipt=None):
     """The mounted AppImage and release DEB share a layout, not an action owner."""
@@ -1373,8 +1397,11 @@ def stage_service_resources(directory, resource_root, *, package_role,
     require((release_deb and canonical_binary is not None and canonical_receipt is not None)
             or (not release_deb and canonical_binary is None and canonical_receipt is None),
             "Only the release DEB requires the canonical executable and its seal.")
+    # This is still private staging. Final release must seal and verify all
+    # four canonical action registrations before using the projected graph.
+    dependency_profile = ("--dependency-profile", "deb-release-native-git") if release_deb else ()
     run("node", RESOURCE_STAGE_SCRIPT, "--destination", directory,
-        "--platform", "linux", "--arch", "x64")
+        "--platform", "linux", "--arch", "x64", *dependency_profile)
     require(not os.path.lexists(Path(directory) / WORKSPACE_QUEUE_DIRECTORY),
             "The common stage cannot supply a prebuilt workspace queue owner.")
     require(not os.path.lexists(Path(directory) / LOCAL_BEARER_DIRECTORY)
@@ -1448,6 +1475,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
         # Materialize from the actual final release registries, then retire
         # only the stock public projection and its otherwise unused compactor.
         stage_released_public_catalog(directory, resource_root, canonical_binary, canonical_receipt)
+        verify_released_git_admission_payload(Path(directory))
     run("node", RESOURCE_VERIFY_SCRIPT, "--root", directory,
         "--platform", "linux", "--arch", "x64")
     files = {}
@@ -1716,11 +1744,8 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_goal_update_payload(extracted / contract["resource_root"])
             verify_released_checks_payload(extracted / contract["resource_root"])
             verify_released_http_probe_payload(extracted / contract["resource_root"])
-            verify_released_draft_pr_payload(extracted / contract["resource_root"])
-            verify_released_push_payload(extracted / contract["resource_root"])
-            verify_released_commit_payload(extracted / contract["resource_root"])
+            verify_released_git_admission_payload(extracted / contract["resource_root"])
             verify_released_restore_payload(extracted / contract["resource_root"])
-            verify_released_edit_payload(extracted / contract["resource_root"])
             verify_released_ui_stop_payload(extracted / contract["resource_root"])
             verify_released_browser_start_payload(extracted / contract["resource_root"])
             verify_released_browser_download_payload(extracted / contract["resource_root"])
