@@ -103,9 +103,15 @@ export async function checkInstalledSnapshot(options) {
     const {work_id} = begin;
     assert.match(work_id,/^[a-f0-9-]{36}$/);
     assert.equal(begin.workspace,undefined);
-    const plan = async () => (await readInstalledWorkStatus(call,work_id,peer,'stdio',options.statusSelected)).task.plan;
+    const status = () => readInstalledWorkStatus(call,work_id,peer,'stdio',options.statusSelected);
+    const plan = async () => (await status()).task.plan;
     const initial = await plan();
-    const bound = await invoke({workspace,work_id,taskProgress:progress});
+    const tentative = {workspace,work_id,taskProgress:progress};
+    const checkCancelledBind = peer.cancelCall('relai_snapshot',tentative);
+    const unbound = (await status()).task;
+    assert.equal(Boolean(unbound.workspace),false,'a cancelled first Snapshot must not bind Work');
+    assert.deepEqual(unbound.plan,initial,'a cancelled first Snapshot must not settle inline progress');
+    const bound = await invoke(tentative);
     assert.equal(bound.files,undefined);
     assert.equal(bound.workspace,workspace);
     assert.deepEqual(await plan(),{...initial,revision:initial.revision+1,steps:[{...pending,...progress}]});
@@ -147,8 +153,19 @@ export async function checkInstalledSnapshot(options) {
     const winner = page.skills.find(item => item.name === 'late-valid');
     assert.equal(winner?.source,'project');
     assert.equal(winner.description,'x'.repeat(499)+'\ud83d');
+    const beforeCancel = peer.launches.length, completedBeforeCancel = peer.stage2Frames.length;
+    const checkCancelled = peer.cancelCall('relai_snapshot',{work_id,includeFiles:true});
+    const live = await invoke({work_id,includeFiles:true});
+    assert.deepEqual(live.files,scoped.files);
     await withheld(options.stage2Artifact.binaryPath,peer,()=>request('relai_snapshot',{workspace}));
-    return {dispatches, qualifiedSecondary:true, privateBootstrapDenied:true, selectedWorkContext:true,
+    await peer.drain();
+    checkCancelled();
+    checkCancelledBind();
+    assert.deepEqual(peer.launches.slice(beforeCancel),[true],
+      'only the uncancelled Snapshot should launch the archived owner');
+    assert.equal(peer.stage2Frames.length,completedBeforeCancel + 1,
+      'dropping a cancelled reply must not allow a second Snapshot to complete');
+    return {dispatches, sdkSnapshotCancellation:true, cancelledFirstBindUnchanged:true, qualifiedSecondary:true, privateBootstrapDenied:true, selectedWorkContext:true,
       firstBindAndInlineProgress:true, nestedCompose:true, skillPages:pages, canonicalWithheld:true};
   });
 }

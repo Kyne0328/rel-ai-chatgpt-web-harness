@@ -127,10 +127,15 @@ function registerTool(
       const { invokeRelaiTool } = await import('./mcp/toolInvocation.js');
       const input = args || {};
       const admitted = toolContext(context, options);
-      if (options.transportType === 'stdio' && definition.name === 'relai_read' && isInstalledRustBinding('relai_read')) {
+      if (options.transportType === 'stdio'
+        && (definition.name === 'relai_read' || definition.name === 'relai_snapshot')
+        && isInstalledRustBinding(definition.name)) {
         // The SDK owns cancellation for this request. Keep any host deadline too.
         const requestSignal = context?.mcpReq?.signal;
-        if (!(requestSignal instanceof AbortSignal)) throw new Error('The installed Read request signal is unavailable.');
+        if (!(requestSignal instanceof AbortSignal)) {
+          const action = definition.name === 'relai_read' ? 'Read' : 'Snapshot';
+          throw new Error(`The installed ${action} request signal is unavailable.`);
+        }
         admitted.signal = admitted.signal ? AbortSignal.any([admitted.signal, requestSignal]) : requestSignal;
       }
       return invokeRelaiTool({

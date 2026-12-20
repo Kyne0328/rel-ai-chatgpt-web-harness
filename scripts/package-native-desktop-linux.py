@@ -1338,13 +1338,15 @@ def stage_released_public_catalog(directory, resource_root, binary, receipt):
 
 
 ELECTRON_PROJECT_BRIDGE = "src/http/desktop-project-rust-bridge.js"
+ELECTRON_GIT_VERSION_BRIDGE = "src/core/desktopGitVersionProbe.js"
+ELECTRON_DESKTOP_BRIDGES = (ELECTRON_PROJECT_BRIDGE, ELECTRON_GIT_VERSION_BRIDGE)
 
 
-def verify_released_project_bridge_payload(resources):
+def verify_released_desktop_bridges_absent(resources):
     inventory = json.loads((resources / "relai-service-runtime.json").read_bytes())
-    require(not os.path.lexists(resources / ELECTRON_PROJECT_BRIDGE)
-            and all(row["path"] != ELECTRON_PROJECT_BRIDGE for row in inventory["files"]),
-            "The native release archive retained the Electron project bridge.")
+    require(not any(os.path.lexists(resources / item) for item in ELECTRON_DESKTOP_BRIDGES)
+            and all(row["path"] not in ELECTRON_DESKTOP_BRIDGES for row in inventory["files"]),
+            "The native release archive retained an Electron desktop bridge.")
 
 
 def stage_service_resources(directory, resource_root, *, package_role,
@@ -1425,10 +1427,10 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                      work_finish_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      selected_search_modules())
-        # The ordinary native dashboard uses the in-process Rust project
-        # owner. Only the Electron service-process imports its separate bridge.
+        # The native dashboard owns project access and trusted system Git
+        # diagnostics in-process. Keep the Electron-only launch adapters out.
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
-                                     {ELECTRON_PROJECT_BRIDGE: None})
+                                     dict.fromkeys(ELECTRON_DESKTOP_BRIDGES))
         # Materialize from the actual final release registries, then retire
         # only the stock public projection and its otherwise unused compactor.
         stage_released_public_catalog(directory, resource_root, canonical_binary, canonical_receipt)
@@ -1680,7 +1682,7 @@ def _build_package(args, version, sources, *, epoch, contract):
                     f"Wrong package permissions: {relative}.")
         if contract["release"]:
             verify_released_read_payload(extracted / contract["resource_root"])
-            verify_released_project_bridge_payload(extracted / contract["resource_root"])
+            verify_released_desktop_bridges_absent(extracted / contract["resource_root"])
             resource = contract["resource_root"]
             verify_released_workspace_queue_payload(extracted / resource,
                 sources[f"{resource}/{WORKSPACE_QUEUE_MODULE}"].read_bytes(),

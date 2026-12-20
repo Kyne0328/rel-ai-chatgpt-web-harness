@@ -602,7 +602,7 @@ class DebReadOwnership(unittest.TestCase):
             ],
         }
         for key in ("LOCAL_BEARER_MODULE", "LOCAL_BEARER_CORE", "PUBLIC_CATALOG_MODULE",
-                    "PUBLIC_CATALOG_RETIRED", "ELECTRON_PROJECT_BRIDGE"):
+                    "PUBLIC_CATALOG_RETIRED", "ELECTRON_PROJECT_BRIDGE", "ELECTRON_GIT_VERSION_BRIDGE"):
             relative = PACKAGE[key]
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -2080,23 +2080,32 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.write_runtime()
         return relative, file, data
 
-    def test_release_project_bridge_absence_must_match_inventory(self):
-        relative = PACKAGE["ELECTRON_PROJECT_BRIDGE"]
-        file = self.stage / relative
-        original = file.read_bytes()
-        verify = PACKAGE["verify_released_project_bridge_payload"]
-        with self.assertRaisesRegex(SystemExit, "Electron project bridge"):
+    def test_release_electron_bridges_absence_must_match_inventory(self):
+        retired = PACKAGE["ELECTRON_DESKTOP_BRIDGES"]
+        originals = {self.stage / relative: (self.stage / relative).read_bytes() for relative in retired}
+        verify = PACKAGE["verify_released_desktop_bridges_absent"]
+        with self.assertRaisesRegex(SystemExit, "Electron desktop bridge"):
             verify(self.stage)
-        file.unlink()
-        with self.assertRaisesRegex(SystemExit, "Electron project bridge"):
+        for file in originals:
+            file.unlink()
+        with self.assertRaisesRegex(SystemExit, "Electron desktop bridge"):
             verify(self.stage)
-        file.write_bytes(original)
+        for file, data in originals.items():
+            file.write_bytes(data)
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root,
-                                                self.binary, self.owner_receipt, {relative: None})
+                                                self.binary, self.owner_receipt, dict.fromkeys(retired))
         verify(self.stage)
-        file.write_bytes(original)
-        with self.assertRaisesRegex(SystemExit, "Electron project bridge"):
-            verify(self.stage)
+        for file, data in originals.items():
+            file.write_bytes(data)
+            with self.assertRaisesRegex(SystemExit, "Electron desktop bridge"):
+                verify(self.stage)
+            file.unlink()
+
+    def test_native_git_status_requires_the_complete_visible_version(self):
+        match = SMOKE["match_ui"]
+        expected = {"git version 2.43.0"}
+        self.assertEqual(match("Git CLI Passed git version 2.43.0", expected), expected)
+        self.assertEqual(match("Git CLI Passed git version 2.43.0.1", expected), set())
 
     def test_compose_registration_rejects_restored_legacy_owner(self):
         modules = PACKAGE["compose_release_modules"]()
@@ -3200,9 +3209,9 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_work_stop_payload"](self.stage)
         PACKAGE["verify_released_work_cancel_payload"](self.stage)
         PACKAGE["verify_released_compose_payload"](self.stage)
-        project_bridge = PACKAGE["ELECTRON_PROJECT_BRIDGE"]
-        self.assertNotIn(f"{self.resource_root}/{project_bridge}", files)
-        PACKAGE["verify_released_project_bridge_payload"](self.stage)
+        for retired in PACKAGE["ELECTRON_DESKTOP_BRIDGES"]:
+            self.assertNotIn(f"{self.resource_root}/{retired}", files)
+        PACKAGE["verify_released_desktop_bridges_absent"](self.stage)
         PACKAGE["verify_released_work_finish_payload"](self.stage)
 
     def test_cli_rejects_obsolete_candidate_owner_override(self):

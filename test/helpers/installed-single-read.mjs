@@ -53,7 +53,7 @@ export async function checkInstalledSingleRead(options) {
     assert.deepEqual(dispatches,[[true],[true],[true]],'one pinned Rust helper per installed single-file read');
     if (options.stage2Artifact) {
       const frames = owner.stage2Frames.length, launches = owner.launches.length;
-      const checkCancelled = owner.cancelRead({workspace,paths:[invalid],guidanceMode:'none'});
+      const checkCancelled = owner.cancelCall('relai_read',{workspace,paths:[invalid],guidanceMode:'none'});
       const control = await read(late,{guidanceMode:'none'});
       assert.equal(control.isError,false);
       assert.deepEqual(control.structuredContent.items,ended.structuredContent.items);

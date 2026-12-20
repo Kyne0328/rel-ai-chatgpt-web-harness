@@ -73,8 +73,9 @@ def supervisor_command():
 def match_ui(content, expected=EXPECTED_TEXT):
     # Accessible text may include siblings, but "11 configured projects"
     # must never satisfy the single configured project assertion.
-    return {term for term in expected
-            if re.search(r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])", content)}
+    return {term for term in expected if re.search(
+        r"(?<![A-Za-z0-9])" + re.escape(term)
+        + (r"(?![A-Za-z0-9.])" if term.startswith("git version ") else r"(?![A-Za-z0-9])"), content)}
 
 
 def require(condition, message):
@@ -6387,7 +6388,8 @@ def prepare_directory_handler(home, env):
     return receipt
 
 
-def find_accessible_button(pid, target):
+def find_accessible_control(pid, target, role=None):
+    role = Atspi.Role.PUSH_BUTTON if role is None else role
     desktop = Atspi.get_desktop(0)
     if desktop is None:
         return None
@@ -6402,7 +6404,7 @@ def find_accessible_button(pid, target):
             node = pending.pop()
             if node is None:
                 continue
-            if node.get_name() == target and node.get_role() == Atspi.Role.PUSH_BUTTON:
+            if node.get_name() == target and node.get_role() == role:
                 states = node.get_state_set()
                 if states.contains(Atspi.StateType.VISIBLE) and states.contains(Atspi.StateType.SHOWING):
                     return node
@@ -6410,34 +6412,34 @@ def find_accessible_button(pid, target):
     return None
 
 
-def wait_for_accessible_button(pid, pidfd, target, timeout):
+def wait_for_accessible_control(pid, pidfd, target, timeout, *, role=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         require(app_is_alive(pidfd), "The installed desktop exited before an action was available.")
         try:
-            button = find_accessible_button(pid, target)
-            if button is not None:
-                return button
+            control = find_accessible_control(pid, target, role)
+            if control is not None:
+                return control
         except GLib.Error:
             pass
         time.sleep(0.2)
     raise RuntimeError(f"The installed dashboard did not offer {target}.")
 
 
-def click_accessible_button(node):
+def click_accessible_control(node):
     action = node.get_action_iface()
     actions = [i for i in range(Atspi.Action.get_n_actions(action))
-               if (Atspi.Action.get_action_name(action, i) or "").lower() in ("click", "press", "activate")] if action else []
-    require(actions and Atspi.Action.do_action(action, actions[0]), "Could not activate the installed dashboard button.")
+               if (Atspi.Action.get_action_name(action, i) or "").lower() in ("click", "press", "activate", "jump")] if action else []
+    require(actions and Atspi.Action.do_action(action, actions[0]), "Could not activate the installed dashboard control.")
 
 
 def prove_project_folder(pid, pidfd, project, receipt):
     if RELEASE_INPUT:
         require(not os.path.lexists(SERVICE_ROOT / "src/http/desktop-project-rust-bridge.js"),
                 "The installed native project folder proof still has the Electron bridge.")
-    button = find_accessible_button(pid, f"Open project folder for {PROJECT_ALIAS}")
+    button = find_accessible_control(pid, f"Open project folder for {PROJECT_ALIAS}")
     require(button is not None, "Configured project folder action missing from installed WebView.")
-    click_accessible_button(button)
+    click_accessible_control(button)
     deadline = time.monotonic() + 8
     while not receipt.is_file():
         require(app_is_alive(pidfd) and time.monotonic() < deadline,
@@ -6445,6 +6447,20 @@ def prove_project_folder(pid, pidfd, project, receipt):
         time.sleep(0.05)
     require(json.loads(receipt.read_text()) == [str(project)], "File manager received another path.")
     print("RELAI_INSTALLED_DEB_PROJECT_FOLDER=selected-primary-only", flush=True)
+
+
+def prove_native_git_status(pid, pidfd):
+    require(not os.path.lexists(SERVICE_ROOT / "src/core/desktopGitVersionProbe.js"),
+            "The installed native Git proof still has the Electron bridge.")
+    stock = subprocess.run(["/usr/bin/git", "--version"], env={}, cwd="/", check=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+    require(not stock.stderr and re.fullmatch(rb"git version [0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}"
+            rb"(?:\.(?:rc)?[0-9]{1,4})?\n", stock.stdout),
+            "The disposable host did not provide a canonical system Git version.")
+    link = wait_for_accessible_control(pid, pidfd, "Troubleshooting", 10, role=Atspi.Role.LINK)
+    click_accessible_control(link)
+    wait_for_ui(pid, pidfd, {"Git CLI", "1 of 1 passed", stock.stdout.decode("ascii").rstrip("\n")}, timeout=10)
+    print("RELAI_INSTALLED_DEB_NATIVE_GIT=troubleshooting system-version no-electron-bridge", flush=True)
 
 
 def install_disposable_browser_xauthority(home, env):
@@ -6709,12 +6725,12 @@ def prove_pristine_setup(home, env):
             pidfd = os.pidfd_open(pid)
             require(process_identity(pid) == (supervisor.pid, start["start_ticks"]),
                     "The pristine desktop process did not match the test supervisor.")
-            button = wait_for_accessible_button(pid, pidfd, "Start local service", 35)
+            button = wait_for_accessible_control(pid, pidfd, "Start local service", 35)
 
             require(not any(os.path.lexists(path) for path in (config, secret_file, profile)),
                     "The pristine app wrote local setup files without a click.")
             require_service_port_closed()
-            click_accessible_button(button)
+            click_accessible_control(button)
             deadline = time.monotonic() + 20
             while not profile.is_file():
                 require(app_is_alive(pidfd) and time.monotonic() < deadline,
@@ -6733,16 +6749,16 @@ def prove_pristine_setup(home, env):
                     "Local setup did not save a private bearer and local-only configuration.")
             prove_owned_http_service(pid, match[1])
             wait_for_ui(pid, pidfd, {"Running: The native owner verified the local connection service."}, timeout=8)
-            require(find_accessible_button(pid, "Start local service") is None,
+            require(find_accessible_control(pid, "Start local service") is None,
                     "The installed dashboard still offered first-run setup while running.")
 
             # The same installed dashboard must also manage a saved connection,
             # not try the pristine initializer again or replace any setup file.
             saved = {path: digest(path) for path in (config, secret_file, profile)}
-            click_accessible_button(wait_for_accessible_button(pid, pidfd, "Stop local service", 8))
+            click_accessible_control(wait_for_accessible_control(pid, pidfd, "Stop local service", 8))
             wait_for_ui(pid, pidfd, {"Stopped: The local connection service is stopped."}, timeout=15)
             require_service_port_closed()
-            click_accessible_button(wait_for_accessible_button(pid, pidfd, "Start local service", 8))
+            click_accessible_control(wait_for_accessible_control(pid, pidfd, "Start local service", 8))
             wait_for_ui(pid, pidfd, {"Running: The native owner verified the local connection service."}, timeout=20)
             prove_owned_http_service(pid, match[1])
             require(saved == {path: digest(path) for path in saved},
@@ -6870,6 +6886,8 @@ def main():
                         restored = prove_duplicate_activation(pid, pidfd, env, home)
                         wait_for_ui(pid, pidfd)
                         print("RELAI_INSTALLED_DEB_DUPLICATE=exit0 same-window focused no-second-profile", flush=True)
+                        if args.release_input:
+                            prove_native_git_status(pid, pidfd)
                         requested_at = request_normal_close(pid, pidfd, env, restored)
                         result = supervisor.wait(timeout=CLOSE_TIMEOUT_S + DRAIN_TIMEOUT_S + 1)
                         require(result == 0, "Owned process drain failed; see its bounded diagnostic.")
