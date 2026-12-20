@@ -2002,6 +2002,11 @@ def selected_deb_read_owner(home, archive_extract):
                 "The installed Read declaration or service receipt differs from the exact release archive.")
         package_bytes.append(data)
     declared = declared_deb_read_owner(*package_bytes)
+    packager = runpy.run_path(str(Path(__file__).with_name("package-native-desktop-linux.py")))
+    archive_resources = inspected / SERVICE_ROOT.relative_to("/")
+    verify_no_electron = packager["verify_released_desktop_bridges_absent"]
+    verify_no_electron(archive_resources)
+    verify_no_electron(SERVICE_ROOT)
     probe = home / "read-selector"
     probe.mkdir(mode=0o700)
     selected = subprocess.run([
@@ -2017,9 +2022,8 @@ def selected_deb_read_owner(home, archive_extract):
     # Both hosted release-input lifecycles exercise Displays below with this
     # same service. Require the retired Node probe to be absent from the exact
     # archive and from the app-owned service's installed modules.
-    packager = runpy.run_path(str(Path(__file__).with_name("package-native-desktop-linux.py")))
     verify_displays = packager["verify_released_computer_displays_payload"]
-    verify_displays(inspected / SERVICE_ROOT.relative_to("/"))
+    verify_displays(archive_resources)
     verify_displays(SERVICE_ROOT)
 
     binary = SERVICE_ROOT.parent / "relai-mcp"

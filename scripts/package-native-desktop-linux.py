@@ -1352,14 +1352,15 @@ def stage_released_public_catalog(directory, resource_root, binary, receipt):
 
 ELECTRON_PROJECT_BRIDGE = "src/http/desktop-project-rust-bridge.js"
 ELECTRON_GIT_VERSION_BRIDGE = "src/core/desktopGitVersionProbe.js"
-ELECTRON_DESKTOP_BRIDGES = (ELECTRON_PROJECT_BRIDGE, ELECTRON_GIT_VERSION_BRIDGE)
+ELECTRON_IPC_CONTRACT = "src/contracts/desktop.ts"
+ELECTRON_DESKTOP_BRIDGES = (ELECTRON_PROJECT_BRIDGE, ELECTRON_GIT_VERSION_BRIDGE, ELECTRON_IPC_CONTRACT)
 
 
 def verify_released_desktop_bridges_absent(resources):
     inventory = json.loads((resources / "relai-service-runtime.json").read_bytes())
     require(not any(os.path.lexists(resources / item) for item in ELECTRON_DESKTOP_BRIDGES)
             and all(row["path"] not in ELECTRON_DESKTOP_BRIDGES for row in inventory["files"]),
-            "The native release archive retained an Electron desktop bridge.")
+            "The native release archive retained an Electron desktop bridge or IPC contract.")
 
 
 def stage_service_resources(directory, resource_root, *, package_role,
@@ -1440,8 +1441,8 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                      work_finish_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      selected_search_modules())
-        # The native dashboard owns project access and trusted system Git
-        # diagnostics in-process. Keep the Electron-only launch adapters out.
+        # Native dashboard commands are registered by Tauri. The Electron
+        # launch adapters and IPC channel registry have no standalone consumer.
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      dict.fromkeys(ELECTRON_DESKTOP_BRIDGES))
         # Materialize from the actual final release registries, then retire

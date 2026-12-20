@@ -602,7 +602,8 @@ class DebReadOwnership(unittest.TestCase):
             ],
         }
         for key in ("LOCAL_BEARER_MODULE", "LOCAL_BEARER_CORE", "PUBLIC_CATALOG_MODULE",
-                    "PUBLIC_CATALOG_RETIRED", "ELECTRON_PROJECT_BRIDGE", "ELECTRON_GIT_VERSION_BRIDGE"):
+                    "PUBLIC_CATALOG_RETIRED", "ELECTRON_PROJECT_BRIDGE", "ELECTRON_GIT_VERSION_BRIDGE",
+                    "ELECTRON_IPC_CONTRACT"):
             relative = PACKAGE[key]
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -1548,6 +1549,8 @@ timeout() {
         self.apply()
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                PACKAGE["computer_displays_release_modules"]())
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
+                                               dict.fromkeys(PACKAGE["ELECTRON_DESKTOP_BRIDGES"]))
         selector = self.stage / "src/mcp/installedRustActions.ts"
         display_host = self.stage / "src/mcp/installedComputerDisplays.js"
         self.binary.chmod(0o700)
@@ -1583,6 +1586,33 @@ timeout() {
                         owner(self.root, archive)
                     probe.assert_not_called()
                 copied.write_bytes(original)
+
+            relative = PACKAGE["ELECTRON_IPC_CONTRACT"]
+            contract = self.stage / relative
+            for path in (contract, archive / contract.relative_to("/")):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes((ROOT / relative).read_bytes())
+                with self.subTest(injected=str(path.relative_to(self.root))):
+                    with self.assertRaisesRegex(SystemExit, "Electron desktop bridge or IPC contract"):
+                        owner(self.root, archive)
+                    probe.assert_not_called()
+                path.unlink()
+
+            # Matching receipts are insufficient when they both claim a
+            # retired module that is absent from the filesystem.
+            original = self.runtime.read_bytes()
+            restored = json.loads(original)
+            restored["files"].append(next(row for row in self.receipt["files"] if row["path"] == relative))
+            archive_runtime = archive / self.runtime.relative_to("/")
+            try:
+                for path in (self.runtime, archive_runtime):
+                    path.write_text(json.dumps(restored))
+                with self.assertRaisesRegex(SystemExit, "Electron desktop bridge or IPC contract"):
+                    owner(self.root, archive)
+                probe.assert_not_called()
+            finally:
+                for path in (self.runtime, archive_runtime):
+                    path.write_bytes(original)
 
     def test_selected_legacy_effects_are_import_free_and_refuse(self):
         self.apply()
