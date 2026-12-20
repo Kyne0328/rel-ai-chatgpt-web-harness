@@ -3056,6 +3056,13 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             self.receipt["files"].append({"path": relative, "bytes": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
             paths[relative] = (file, data)
+        for relative in ("src/mcp/installedComputerDisplays.js", "src/mcp/installedRustActions.ts"):
+            data = (ROOT / relative).read_bytes()
+            target = self.stage / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            self.receipt["files"].append({"path": relative, "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
         self.write_runtime()
         return paths
 
@@ -3076,6 +3083,18 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             with self.assertRaises(SystemExit):
                 verify(self.stage)
             file.write_bytes(selected)
+        for relative, retired in (
+            ("src/mcp/installedComputerDisplays.js", b"await runReadOnlyProcess('/usr/bin/xrandr', ['--current']);"),
+            ("src/mcp/installedRustActions.ts", b"const oldFrame = 'computerDisplaysRequest';"),
+        ):
+            with self.subTest(relative=relative):
+                file = self.stage / relative
+                original = file.read_bytes()
+                file.write_bytes(original + b"\n" + retired)
+                with self.assertRaisesRegex(SystemExit, "superseded Node probe"):
+                    verify(self.stage)
+                file.write_bytes(original)
+        verify(self.stage)
 
     def test_pipeline_keeps_verifier_after_explicit_declaration(self):
         self.seed_history()

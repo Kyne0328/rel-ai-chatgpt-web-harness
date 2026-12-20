@@ -2014,6 +2014,14 @@ def selected_deb_read_owner(home, archive_extract):
     if not require_deb_read_selection(declared, selected.stdout):
         return None
 
+    # Both hosted release-input lifecycles exercise Displays below with this
+    # same service. Require the retired Node probe to be absent from the exact
+    # archive and from the app-owned service's installed modules.
+    packager = runpy.run_path(str(Path(__file__).with_name("package-native-desktop-linux.py")))
+    verify_displays = packager["verify_released_computer_displays_payload"]
+    verify_displays(inspected / SERVICE_ROOT.relative_to("/"))
+    verify_displays(SERVICE_ROOT)
+
     binary = SERVICE_ROOT.parent / "relai-mcp"
     manifest = binary.with_name("installed-actions.json")
     for artifact in (binary, manifest):

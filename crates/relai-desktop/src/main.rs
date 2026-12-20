@@ -153,7 +153,12 @@ async fn desktop_open_project_folder(
         let busy = Arc::clone(&backend.reading);
         tauri::async_runtime::spawn_blocking(move || {
             let _reading = busy.try_lock().map_err(|_| ())?;
-            Ok(embedded.open_project_folder(&alias))
+            let result = embedded.open_project_folder(&alias);
+            #[cfg(target_os = "macos")]
+            if result == ProjectFolderResult::Opened {
+                eprintln!("[relai-desktop] configured project folder accepted");
+            }
+            Ok(result)
         })
         .await
         .map_err(|_| ())?

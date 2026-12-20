@@ -316,7 +316,10 @@ async function verifyWindowsBuildStatus(profile, provenance) {
   const original = fs.readFileSync(receipt);
   try {
     use(resourcesRoot);
-    const { readBuildStatus } = await import('../electron/build-provenance.js');
+    // Run the byte-verified ASAR adapter from a directory with no legacy reader.
+    const adapter = path.join(profile, 'packaged-build-provenance.mjs');
+    fs.writeFileSync(adapter, extractFile(asarPath, 'build-provenance.js'), { flag:'wx' });
+    const { readBuildStatus } = await import(pathToFileURL(adapter).href);
     const recorded = readBuildStatus({ app });
     assert.deepEqual(recorded, expected, 'Packaged Rust status must match independently verified provenance.');
     assert.ok(Object.isFrozen(recorded));
@@ -577,7 +580,11 @@ async function verifyWindowsLifecycleState(profile) {
   const messages = [];
   try {
     use(resourcesRoot);
-    const { createDesktopLifecycleManager } = await import('../electron/desktop-lifecycle.js');
+    // Execute the real ASAR adapter without the retired JS state module.
+    // The ordinary ASAR inventory check already enforces its absence.
+    const adapter = path.join(profile, 'packaged-desktop-lifecycle.mjs');
+    fs.writeFileSync(adapter, extractFile(asarPath, 'desktop-lifecycle.js'), { flag:'wx', mode:0o600 });
+    const { createDesktopLifecycleManager } = await import(pathToFileURL(adapter).href);
     const session = () => createDesktopLifecycleManager({
       app, env:{}, argv:[], now:() => '2026-07-25T08:00:00.123Z',
       onLog:(line, meta) => messages.push({ line, meta })

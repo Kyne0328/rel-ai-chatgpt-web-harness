@@ -325,6 +325,9 @@ async function main() {
     // Native Settings uses desktop_git_status. The old Node bridge is only
     // imported by packaged Linux Electron, never by the standalone service.
     await unlink(join(destination, 'src/core/desktopGitVersionProbe.js'));
+    // Native Projects reads file access and opens its configured folder via
+    // embedded Rust. Only the Electron utility imports this adapter.
+    await unlink(join(destination, 'src/http/desktop-project-rust-bridge.js'));
   }
   const files = await listFiles(destination);
   await scanForElectron(destination, files);

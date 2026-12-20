@@ -84,7 +84,7 @@ function run(argv) {
   const mode = argv.length === 1 ? 'projects' : argv[1];
   const gitResult = mode === 'git-again' || mode === 'git-close';
   if (argv.length !== (gitResult ? 3 : mode === 'projects' ? 1 : 2) || !Number.isInteger(pid) || pid <= 1 ||
-      !['projects', 'git-open', 'git-again', 'git-close', 'start-ready', 'start-local', 'close-running', 'queue-close'].includes(mode) ||
+      !['projects', 'project-folder', 'git-open', 'git-again', 'git-close', 'start-ready', 'start-local', 'close-running', 'queue-close'].includes(mode) ||
       (gitResult && !/^git version [0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:\.(?:rc)?[0-9]{1,4})?$/.test(argv[2]))) {
     throw new Error('Invalid owned child PID or proof mode.');
   }
@@ -108,6 +108,16 @@ function run(argv) {
         }
       } else if (mode === 'projects') {
         if (hasProjectAndHealth(window)) return 'RELAI_MACOS_INSTALLED_PROJECTS_VERIFIED';
+      } else if (mode === 'project-folder') {
+        const button = findWebControl(window, 'AXButton', 'Open project folder for MacHostedInstallProof', pid);
+        const enabled = button ? attribute(button, 'AXEnabled') : null;
+        if (enabled !== null && ObjC.unwrap(enabled) === true && hasProjectAndHealth(window) &&
+            findWebControl(window, null, 'Access outside projects: Off', pid)) {
+          if ($.AXUIElementPerformAction(button, $('AXPress')) !== 0) {
+            throw new Error('Could not open the configured project folder from the installed app.');
+          }
+          return 'RELAI_MACOS_INSTALLED_PROJECT_FOLDER_PRESSED';
+        }
       } else if (mode === 'git-open') {
         const link = findWebControl(window, 'AXLink', 'Troubleshooting', pid);
         if (link && hasProjectAndHealth(window)) {
@@ -154,6 +164,9 @@ function run(argv) {
   }
   if (mode === 'queue-close') {
     throw new Error('Installed WKWebView did not expose the expected queue aliases, project count and health.');
+  }
+  if (mode === 'project-folder') {
+    throw new Error('Installed WKWebView did not expose the expected project folder control and file access.');
   }
   if (mode === 'git-open' || gitResult) {
     throw new Error('Installed WKWebView did not expose the expected Git check or control.');

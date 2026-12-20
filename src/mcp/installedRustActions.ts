@@ -8,6 +8,7 @@ import { INSTALLED_GOAL_RESUME_OWNER } from './installedGoalResumeOwnership.js';
 import { INSTALLED_GOAL_UPDATE_OWNER } from './installedGoalUpdateOwnership.js';
 import { INSTALLED_WORK_RESULT_OWNER } from './installedWorkResultOwnership.js';
 import { installedResultSource } from './installedResultSource.js';
+import { ownedDisplayStartupEnvironment } from './installedComputerDisplays.js';
 import { INSTALLED_WORK_STATUS_OWNER } from './installedWorkStatusOwnership.js';
 import { INSTALLED_WORK_FINISH_OWNER } from './installedWorkFinishOwnership.js';
 import { INSTALLED_WORK_STOP_OWNER } from './installedWorkStopOwnership.js';
@@ -515,13 +516,16 @@ function refusal(code = 'NATIVE_ACTION_UNAVAILABLE', method?: InstalledRequest['
 
 const OWNER_ENV = ['HOME', 'REL_AI_MCP_CONFIG', 'REL_AI_MCP_STATE_DIR', 'REL_AI_REQUEST_STATE_KEY'] as const;
 const startupDebug = Boolean(process.env.NODE_DEBUG);
-function profileEnvironment(): NodeJS.ProcessEnv {
+function profileEnvironment(withDisplay = false): NodeJS.ProcessEnv {
   // Node's spawn debugger can print envPairs. A real configured signing key
   // must not be logged, or replaced with a different on-disk key.
   if (process.env.REL_AI_REQUEST_STATE_KEY && (startupDebug || process.env.NODE_DEBUG)) throw refusal();
   // These are the same owner-selected process startup values, never fields
   // from a tool, resource URI, authorization header, or renderer operation.
-  return Object.fromEntries(OWNER_ENV.flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]]]));
+  return {
+    ...Object.fromEntries(OWNER_ENV.flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]]])),
+    ...(withDisplay && ownedDisplayStartupEnvironment())
+  };
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -1257,6 +1261,7 @@ type ObservationTurn = Readonly<{
   finish(body: Record<string, unknown>): Promise<Record<string, unknown>>;
   drain(): Promise<void>;
   checkInteraction?(): void;
+  verifyDisplay?(): void;
   checkBrowserHandoff?(): void;
   checkOpenTab?(): void;
   checkBrowserResume?(): void;
@@ -1959,6 +1964,7 @@ async function invokeInstalledAction(
   if (Boolean(automationStatus?.checkBrowserHandoff) !== browserHandoff) throw refusal();
   const computerBatch = isComputerBatch(request);
   const computerDisplays = isComputerDisplays(request);
+  if (Boolean(automationStatus?.verifyDisplay) !== computerDisplays) throw refusal();
   const computerStop = isComputerStop(request);
   const computerApp = isComputerApp(request);
   const statusFailure = uiNetwork ? 'NATIVE_UI_NETWORK_UNAVAILABLE' : uiConsole ? 'NATIVE_UI_CONSOLE_UNAVAILABLE' : uiStart ? 'NATIVE_UI_START_UNAVAILABLE' : uiInteract ? 'NATIVE_UI_INTERACT_UNAVAILABLE' : uiNavigate ? 'NATIVE_UI_NAVIGATE_UNAVAILABLE' : uiScreenshot ? 'NATIVE_UI_SCREENSHOT_UNAVAILABLE' : uiReload ? 'NATIVE_UI_RELOAD_UNAVAILABLE' : uiSnapshot ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : uiViewport ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : uiStop ? 'NATIVE_UI_STOP_UNAVAILABLE' : browserTabs ? 'NATIVE_BROWSER_TABS_UNAVAILABLE' : browserStatus ? 'NATIVE_BROWSER_STATUS_UNAVAILABLE'
@@ -2061,7 +2067,7 @@ async function invokeInstalledAction(
       // Execute the descriptor verified at startup and hashed for this
       // invocation. There is no PATH lookup, shell, or fallback child.
       const child = spawn(`/proc/${process.pid}/fd/${binary.fd}`, ['--installed-mcp-action', role], {
-        env: profileEnvironment(), shell: false, stdio: ['pipe', 'pipe', 'ignore'],
+        env: profileEnvironment(computerDisplays), shell: false, stdio: ['pipe', 'pipe', 'ignore'],
         signal: context.signal, timeout:diagnostics || checks || httpProbe || readiness || commit || uiStart || uiInteract || browserDownload || browserUpload || browserInteract || computerBatch ? 0 : timeout, killSignal: 'SIGKILL'
       });
       let closed = false;
@@ -2244,6 +2250,7 @@ async function invokeInstalledAction(
               let snapshot: ReturnType<typeof snapshotTurn> | undefined;
               let complete = false;
               let searchDeadline: ReturnType<typeof setTimeout> | undefined;
+              let displayDeadline: ReturnType<typeof setTimeout> | undefined;
               const result = new Promise<Record<string, unknown>>((done, stop) => {
                 resolveEffect = done;
                 rejectEffect = stop;
@@ -2290,6 +2297,14 @@ async function invokeInstalledAction(
                 automationStatus?.checkBrowserDownload?.();
                 automationStatus?.checkBrowserUpload?.();
                 automationStatus?.checkBrowserInteract?.();
+                automationStatus?.verifyDisplay?.();
+                if (computerDisplays) {
+                  // Xlib runs in this exact child, so cancellation/deadline
+                  // uses the ordinary kill/reap path without a subprocess.
+                  displayDeadline = setTimeout(() => fail(refusal('NATIVE_COMPUTER_DISPLAYS_UNAVAILABLE')),
+                    Math.min(30_000, Math.max(1, deadlineAtMs - Date.now())));
+                  displayDeadline.unref();
+                }
                 runAdmitted = true;
                 const permit = JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,runAdmitted:true,
                   ...(snapshot?.progress && {snapshotProgress:snapshot.progress})}) + '\n';
@@ -2313,6 +2328,7 @@ async function invokeInstalledAction(
                 throw error;
               } finally {
                 if (searchDeadline) clearTimeout(searchDeadline);
+                if (displayDeadline) clearTimeout(displayDeadline);
                 effectSignal?.removeEventListener('abort', abort);
                 // The lease covers the actual process lifetime, including
                 // abort/kill and any final native postcondition. Do not retain
@@ -2448,10 +2464,10 @@ async function invokeInstalledAction(
           return;
         }
         if (Object.hasOwn(value,'uiNetworkRequest') || Object.hasOwn(value,'uiConsoleRequest') || Object.hasOwn(value,'uiStartRequest') || Object.hasOwn(value,'uiInteractRequest') || Object.hasOwn(value,'uiNavigateRequest') || Object.hasOwn(value,'uiScreenshotRequest') || Object.hasOwn(value,'uiReloadRequest') || Object.hasOwn(value,'uiSnapshotRequest') || Object.hasOwn(value,'uiViewportRequest') || Object.hasOwn(value,'uiStopRequest') || Object.hasOwn(value,'browserStopRequest') || Object.hasOwn(value,'browserStartRequest') || Object.hasOwn(value,'browserDownloadRequest') || Object.hasOwn(value,'browserUploadRequest') || Object.hasOwn(value,'browserStatusRequest') || Object.hasOwn(value,'browserNavigateRequest') || Object.hasOwn(value,'browserHandoffRequest') || Object.hasOwn(value,'browserResumeRequest') || Object.hasOwn(value,'browserOpenTabRequest') || Object.hasOwn(value,'browserSnapshotRequest') || Object.hasOwn(value,'browserScreenshotRequest') || Object.hasOwn(value,'browserInteractRequest') || Object.hasOwn(value,'browserCloseTabRequest') || Object.hasOwn(value,'computerStatusRequest')
-          || Object.hasOwn(value,'computerBatchRequest') || Object.hasOwn(value,'computerDisplaysRequest') || Object.hasOwn(value,'computerStopRequest') || Object.hasOwn(value,'computerAppRequest')) {
+          || Object.hasOwn(value,'computerBatchRequest') || Object.hasOwn(value,'computerStopRequest') || Object.hasOwn(value,'computerAppRequest')) {
           const observationRequest = uiNetwork ? value.uiNetworkRequest : uiConsole ? value.uiConsoleRequest : uiStart ? value.uiStartRequest : uiInteract ? value.uiInteractRequest : uiNavigate ? value.uiNavigateRequest : uiScreenshot ? value.uiScreenshotRequest : uiReload ? value.uiReloadRequest : uiSnapshot ? value.uiSnapshotRequest : uiViewport ? value.uiViewportRequest : uiStop ? value.uiStopRequest : browserStart ? value.browserStartRequest : browserDownload ? value.browserDownloadRequest : browserUpload ? value.browserUploadRequest : browserStatus ? value.browserStatusRequest
             : browserNavigate ? value.browserNavigateRequest : browserHandoff ? value.browserHandoffRequest : browserResume ? value.browserResumeRequest
-            : browserOpenTab ? value.browserOpenTabRequest : browserSnapshot ? value.browserSnapshotRequest : browserScreenshot ? value.browserScreenshotRequest : browserInteract ? value.browserInteractRequest : browserStop ? value.browserStopRequest : browserCloseTab ? value.browserCloseTabRequest : computerBatch ? value.computerBatchRequest : computerDisplays ? value.computerDisplaysRequest
+            : browserOpenTab ? value.browserOpenTabRequest : browserSnapshot ? value.browserSnapshotRequest : browserScreenshot ? value.browserScreenshotRequest : browserInteract ? value.browserInteractRequest : browserStop ? value.browserStopRequest : browserCloseTab ? value.browserCloseTabRequest : computerBatch ? value.computerBatchRequest
               : computerStop ? value.computerStopRequest : computerApp ? value.computerAppRequest : value.computerStatusRequest;
           if (!automationStatus || !running || witnessed.receipt || sizeOfFrame > 1024
             || Object.keys(value).length !== 3 || !object(observationRequest)) throw refusal();
@@ -2478,8 +2494,8 @@ async function invokeInstalledAction(
               watchDiagnostics(Math.min(60_000,remaining));
             } else checkOpen();
             const message = JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,
-              [uiNetwork ? 'uiNetwork' : uiConsole ? 'uiConsole' : uiStart ? 'uiStart' : uiInteract ? 'uiInteract' : uiNavigate ? 'uiNavigate' : uiScreenshot ? 'uiScreenshot' : uiReload ? 'uiReload' : uiSnapshot ? 'uiSnapshot' : uiViewport ? 'uiViewport' : uiStop ? 'uiStop' : browserStart ? 'browserStart' : browserDownload ? 'browserDownload' : browserUpload ? 'browserUpload' : browserStatus ? 'browserStatus' : browserStop ? 'browserStop' : browserCloseTab ? 'browserCloseTab' : browserNavigate ? 'browserNavigate' : browserHandoff ? 'browserHandoff' : browserResume ? 'browserResume' : browserOpenTab ? 'browserOpenTab' : browserSnapshot ? 'browserSnapshot' : browserScreenshot ? 'browserScreenshot' : browserInteract ? 'browserInteract' : computerStop ? 'computerStop' : computerApp ? 'computerApp' : computerBatch ? 'computerBatch' : computerDisplays ? 'computerDisplays' : 'computerStatus']:observation}) + '\n';
-            if (Buffer.byteLength(message) > (uiNetwork || uiConsole || browserSnapshot || browserScreenshot || browserStatus || browserStart || browserDownload || browserStop || browserNavigate || uiStop || uiViewport || uiSnapshot || uiScreenshot || uiReload || uiInteract || uiNavigate || uiStart || computerBatch ? 4096 : browserUpload || browserInteract || browserOpenTab || browserCloseTab || browserHandoff || browserResume || computerStop || computerApp ? 1024 : computerDisplays ? 6 * 1024 * 1024 + 1024 : 1024 * 1024)) throw refusal(statusFailure);
+              [uiNetwork ? 'uiNetwork' : uiConsole ? 'uiConsole' : uiStart ? 'uiStart' : uiInteract ? 'uiInteract' : uiNavigate ? 'uiNavigate' : uiScreenshot ? 'uiScreenshot' : uiReload ? 'uiReload' : uiSnapshot ? 'uiSnapshot' : uiViewport ? 'uiViewport' : uiStop ? 'uiStop' : browserStart ? 'browserStart' : browserDownload ? 'browserDownload' : browserUpload ? 'browserUpload' : browserStatus ? 'browserStatus' : browserStop ? 'browserStop' : browserCloseTab ? 'browserCloseTab' : browserNavigate ? 'browserNavigate' : browserHandoff ? 'browserHandoff' : browserResume ? 'browserResume' : browserOpenTab ? 'browserOpenTab' : browserSnapshot ? 'browserSnapshot' : browserScreenshot ? 'browserScreenshot' : browserInteract ? 'browserInteract' : computerStop ? 'computerStop' : computerApp ? 'computerApp' : computerBatch ? 'computerBatch' : 'computerStatus']:observation}) + '\n';
+            if (Buffer.byteLength(message) > (uiNetwork || uiConsole || browserSnapshot || browserScreenshot || browserStatus || browserStart || browserDownload || browserStop || browserNavigate || uiStop || uiViewport || uiSnapshot || uiScreenshot || uiReload || uiInteract || uiNavigate || uiStart || computerBatch ? 4096 : browserUpload || browserInteract || browserOpenTab || browserCloseTab || browserHandoff || browserResume || computerStop || computerApp ? 1024 : 1024 * 1024)) throw refusal(statusFailure);
             writingHints = false;
             child.stdin.write(message);
           }).catch(() => fail(refusal(statusFailure)));

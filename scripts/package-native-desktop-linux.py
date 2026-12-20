@@ -924,6 +924,19 @@ def verify_released_computer_displays_payload(resources):
         target = resources / relative
         require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
                 "The installed Computer Displays or Batch owner must be the canonical action.")
+    # The registration alone also matched the former Rust projector, which
+    # still asked Node to run xrandr and supply stdout. Inspect the exact
+    # extracted service modules, not merely their registration.
+    for relative, retired in (
+        ("src/mcp/installedComputerDisplays.js", (b"runReadOnlyProcess", b"/usr/bin/xrandr")),
+        ("src/mcp/installedRustActions.ts", (b"computerDisplaysRequest",)),
+    ):
+        target = resources / relative
+        require(target.is_file() and not target.is_symlink(),
+                "The installed Computer Displays execution module is missing.")
+        installed = target.read_bytes()
+        require(installed == (ROOT / relative).read_bytes() and not any(token in installed for token in retired),
+                "The installed Computer Displays action retained its superseded Node probe.")
 
 
 def computer_status_release_modules():

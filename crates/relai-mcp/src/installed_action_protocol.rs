@@ -985,7 +985,7 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         if !self.started || !std::mem::take(&mut self.computer_displays) {
             return Err("NATIVE_COMPUTER_DISPLAYS_UNAVAILABLE");
         }
-        computer_status::displays(self.input, self.output, self.request_id, alias)
+        computer_status::displays(alias)
     }
     #[cfg(target_os = "linux")]
     fn computer_app(&mut self, alias: &str, approve: bool) -> ActionResult {

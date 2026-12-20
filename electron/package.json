@@ -466,7 +466,9 @@
       "category": "Development",
       "files": [
         "legacy-notification-preferences.js",
-        "legacy-diagnostic-export.js"
+        "legacy-diagnostic-export.js",
+        "legacy-desktop-lifecycle-state.js",
+        "legacy-build-provenance-reader.js"
       ],
       "synopsis": "Local ChatGPT Web development harness",
       "description": "Rel.AI is a local agency/runtime harness for ChatGPT Web, providing approved repositories, tasks, commands, validation, Git, observability, memory/skills, and opt-in computer control through a secured desktop-managed MCP connection.",
@@ -523,7 +525,9 @@
       "category": "public.app-category.developer-tools",
       "files": [
         "legacy-notification-preferences.js",
-        "legacy-diagnostic-export.js"
+        "legacy-diagnostic-export.js",
+        "legacy-desktop-lifecycle-state.js",
+        "legacy-build-provenance-reader.js"
       ],
       "identity": null,
       "extraResources": [

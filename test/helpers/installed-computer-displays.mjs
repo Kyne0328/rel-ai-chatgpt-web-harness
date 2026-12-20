@@ -102,8 +102,8 @@ export async function checkInstalledComputerDisplays({workspace,wrongWorkspace,c
     dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,frame,{transport,
       ...(args === batch && {batchFrames}),
       routedBinding:'relai_computer:displays',label:'public ' + args.action + ' display disclosure',correlations:stage2Correlations}));
-    assert.deepEqual(launches.slice(launch),args === batch ? [true,true,false] : [true,false],
-      'Direct and nested Displays must each launch only their own pinned owners and one metadata process.');
+    assert.deepEqual(launches.slice(launch),args === batch ? [true,true] : [true],
+      'Direct and nested Displays must query inside their pinned owners, without a Node metadata process.');
   }
 
   // This is a successful public coordinator result with a failed step.

@@ -391,37 +391,68 @@ def exercise_workspace_queue():
         denied()
 
 
-def exercise_desktop_git_bridge():
+def exercise_desktop_bridges():
     spec = importlib.util.spec_from_file_location(
         "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
     driver = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(driver)
-    with tempfile.TemporaryDirectory(prefix="relai-mac-git-") as name:
+    with tempfile.TemporaryDirectory(prefix="relai-mac-bridges-") as name:
         service = Path(name).resolve()
-        bridge = service / driver.DESKTOP_GIT_BRIDGE
-        write(bridge, (ROOT / driver.DESKTOP_GIT_BRIDGE).read_bytes())
-        stock = {"files": [{"path": driver.DESKTOP_GIT_BRIDGE, "bytes": bridge.stat().st_size,
-                            "sha256": digest(bridge), "executable": False}]}
+        bridges = ((driver.DESKTOP_GIT_BRIDGE, "Git"), (driver.DESKTOP_PROJECT_BRIDGE, "Projects"))
+        stock = {"files": []}
         omitted = {"files": []}
-        verify = driver.verify_desktop_git_bridge
+        for relative, _ in bridges:
+            target = service / relative
+            write(target, (ROOT / relative).read_bytes())
+            stock["files"].append({"path": relative, "bytes": target.stat().st_size,
+                                   "sha256": digest(target), "executable": False})
+        verify = driver.verify_desktop_bridges
 
-        def denied(receipt):
+        def denied(receipt, role, *, release_input=True):
             try:
-                verify(service, receipt, release_input=True)
+                verify(service, receipt, release_input=release_input)
             except SystemExit as error:
-                assert "omit the legacy desktop Git bridge" in str(error)
+                expected = (f"omit the legacy desktop {role} bridge" if release_input
+                            else f"changed the legacy desktop {role} bridge")
+                assert expected in str(error)
             else:
-                raise AssertionError("The Mac release retained a legacy Git bridge.")
+                raise AssertionError(f"The Mac package accepted invalid {role} bridge custody.")
 
         verify(service, stock, release_input=False)
-        denied(stock)
-        denied(omitted)
-        bridge.unlink()
-        denied(stock)
+        denied(stock, "Git")
+        denied(omitted, "Git")
+        for relative, _ in bridges:
+            (service / relative).unlink()
+        denied({"files": [stock["files"][0]]}, "Git")
+        denied({"files": [stock["files"][1]]}, "Projects")
         verify(service, omitted, release_input=True)
-        bridge.symlink_to(service / "not-present")
-        denied(omitted)
+        git_bridge = service / driver.DESKTOP_GIT_BRIDGE
+        write(git_bridge, (ROOT / driver.DESKTOP_GIT_BRIDGE).read_bytes())
+        denied(stock, "Projects", release_input=False)
+        git_bridge.unlink()
+        for relative, role in bridges:
+            target = service / relative
+            write(target, (ROOT / relative).read_bytes())
+            denied(omitted, role)
+            target.unlink()
+            target.symlink_to(service / "not-present")
+            denied(omitted, role)
+            target.unlink()
 
+        log = service / "app.log"
+        marker = driver.PROJECT_FOLDER_ACCEPTED
+        log.write_bytes(marker + b"\n")
+        assert driver.completed_desktop_actions(log, marker) == 1
+        log.write_bytes(marker + b"\n" + marker + b"\n")
+        assert driver.completed_desktop_actions(log, marker) == 2
+        for bad_log in (marker, b"other " + marker + b"\n", b"x" * (64 * 1024 + 1)):
+            log.write_bytes(bad_log)
+            try:
+                driver.completed_desktop_actions(log, marker)
+            except SystemExit:
+                pass
+            else:
+                raise AssertionError("The Mac verifier accepted invalid native action evidence.")
 
 def exercise_service_assembly(arch):
     """Run the normal receipt owner against inert, independently pinned inputs; never launch them."""
@@ -610,7 +641,7 @@ def exercise(arch):
 if __name__ == "__main__":
     exercise_hdiutil_failure_diagnostic()
     exercise_workspace_queue()
-    exercise_desktop_git_bridge()
+    exercise_desktop_bridges()
     for platform_arch in ("arm64", "x64"):
         exercise_native_inputs(platform_arch)
         exercise_service_assembly(platform_arch)

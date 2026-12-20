@@ -3,9 +3,9 @@
 import { execFile } from "node:child_process";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
-import * as fs from "node:fs";
-import { fileURLToPath } from "node:url";
-import { importResourceModule } from './resource-path.js';
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
 
 // Packaged Windows lifecycle state stays inside the existing async mutation
 // queue. The native owner must acknowledge the fixed profile write before a
@@ -67,13 +67,14 @@ function createDesktopLifecycleManager(options = {}) {
   // Capture the session's fixed userData directory once. Never use a
   // fallback working directory or resolve the JS store in packaged Windows.
   const profile = windows ? app.getPath('userData') : null;
-  const statePath = windows ? null : path.join(safeUserDataPath(app), 'desktop-lifecycle.json');
+  const legacy = windows ? null : require('./legacy-desktop-lifecycle-state.js').createLegacyLifecycleState({
+    app, readStateFile, writeStateFile, connectorRevision, cleanText, cleanVersion
+  });
   const loginItemIdentity = { path: execPath, args: ['--background'] };
   const startupSupport = detectStartupSupport({ app, platform, env });
   // Packaged Windows gets its revision on the same native lifecycle read.
   // Never substitute a source manifest, injected key or an empty revision.
-  let currentConnectorRevision = windows ? ''
-    : cleanText(connectorRevision === undefined ? readConnectorRevision(app) : connectorRevision, 240);
+  let currentConnectorRevision = legacy?.connectorRevision ?? '';
   const codes = {
     unsupported: errorCodes.STARTUP_SETTING_NOT_SUPPORTED || 'startup_setting_not_supported',
     failed: errorCodes.STARTUP_SETTING_FAILED || 'startup_setting_failed',
@@ -94,7 +95,7 @@ function createDesktopLifecycleManager(options = {}) {
     // Windows receives the startup decision, not the old running flag or
     // connector identity. It cannot reclassify a native recovery in JS.
     const { firstLaunch, updated, recoveredAfterUncleanShutdown, pendingConnectorRefreshRevision } =
-      windows ? previous : legacyStartupDecision(previous, currentVersion, currentConnectorRevision);
+      windows ? previous : legacy.startupDecision(previous, currentVersion);
     const connectorRefreshRequired = Boolean(pendingConnectorRefreshRevision);
     const launchAtLogin = readLaunchAtLogin();
     launchId = crypto.randomUUID();
@@ -278,10 +279,7 @@ function createDesktopLifecycleManager(options = {}) {
   }
 
   async function readState() {
-    if (!windows) {
-      const read = readStateFile ?? (await importResourceModule('src/durableState.ts')).readJsonFileAsync;
-      return read(statePath, { backup: true, fallback: {} });
-    }
+    if (!windows) return legacy.read();
     try {
       const receipt = await windowsLifecycleState(profile);
       if (receipt.version !== cleanVersion(app.getVersion())) throw new Error('Desktop release identity mismatch.');
@@ -297,10 +295,7 @@ function createDesktopLifecycleManager(options = {}) {
   async function writeState(value) {
     try {
       if (windows) await windowsLifecycleState(profile, value);
-      else {
-        const write = writeStateFile ?? (await importResourceModule('src/durableState.ts')).writeJsonAtomicAsync;
-        await write(statePath, value, { mode: 0o600, backup: true });
-      }
+      else await legacy.write(value);
       return true;
     } catch (error) {
       onLog(`Desktop lifecycle state could not be saved: ${cleanText(error?.message || error, 240)}`, {
@@ -363,31 +358,6 @@ function createDesktopLifecycleManager(options = {}) {
   };
 }
 
-// Development and non-Windows packages still own their local JSON state.
-function legacyStartupDecision(previous, currentVersion, currentConnectorRevision) {
-  const previousConnectorRevision = cleanText(previous.connectorRevision, 240);
-  const previousPendingConnectorRevision = cleanText(previous.pendingConnectorRefreshRevision, 240);
-  const hasDurableConnectorRefreshState = Object.hasOwn(previous, 'pendingConnectorRefreshRevision');
-  const updated = Boolean(previous.version && previous.version !== currentVersion);
-  const connectorChanged = Boolean(previous.version && currentConnectorRevision && (
-    previousConnectorRevision
-      ? previousConnectorRevision !== currentConnectorRevision
-      : updated
-  ));
-  const migrateUntrackedConnectorRefresh = Boolean(previous.version && currentConnectorRevision && !hasDurableConnectorRefreshState);
-  const pendingConnectorRefreshRevision = connectorChanged || migrateUntrackedConnectorRefresh
-    ? currentConnectorRevision
-    : previousPendingConnectorRevision === currentConnectorRevision
-      ? currentConnectorRevision
-      : '';
-  return {
-    firstLaunch: !previous.version,
-    updated,
-    recoveredAfterUncleanShutdown: previous.running === true && !updated,
-    pendingConnectorRefreshRevision
-  };
-}
-
 function baseStatus(app, support, connectorRevision = '') {
   return {
     currentVersion: cleanVersion(app.getVersion()),
@@ -413,32 +383,6 @@ function baseStatus(app, support, connectorRevision = '') {
   };
 }
 
-function readConnectorRevision(app) {
-  const currentVersion = cleanVersion(app?.getVersion?.());
-  const moduleRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const candidates = [];
-  if (app?.isPackaged && typeof process.resourcesPath === 'string' && process.resourcesPath) {
-    candidates.push(path.join(process.resourcesPath, 'release-manifest.json'));
-  }
-  candidates.push(path.join(moduleRoot, 'release-manifest.json'));
-  for (const manifestPath of candidates) {
-    try {
-      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-      if (cleanVersion(manifest.applicationVersion) !== currentVersion) continue;
-      const manifestHash = cleanText(manifest.manifestHash, 80);
-      if (!manifestHash) continue;
-      return [
-        cleanText(manifest.protocolVersion, 40),
-        Number(manifest.toolSurfaceVersion || 0),
-        Number(manifest.toolCount || 0),
-        manifestHash,
-        Number(manifest.schemaVersion || 0)
-      ].join(':');
-    } catch {}
-  }
-  return '';
-}
-
 function detectStartupSupport({ app, platform, env }) {
   if (!app.isPackaged) return { supported: false, reason: 'Launch at sign-in is available only in the installed Windows app.' };
   if (platform !== 'win32') return { supported: false, reason: 'Launch at sign-in is currently available only on Windows.' };
@@ -449,10 +393,6 @@ function detectStartupSupport({ app, platform, env }) {
     return { supported: false, reason: 'This build does not expose Windows startup settings.' };
   }
   return { supported: true, reason: '' };
-}
-
-function safeUserDataPath(app) {
-  try { return app.getPath('userData'); } catch { return process.cwd(); }
 }
 
 function cleanVersion(value) {

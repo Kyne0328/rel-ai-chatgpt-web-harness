@@ -42,6 +42,8 @@ MAX_PUBLIC_CATALOG_WASM = 128 * 1024
 DEVELOPER_GIT = Path("/Library/Developer/CommandLineTools/usr/bin/git")
 GIT_CHECKED = b"[relai-desktop] system Git check completed"
 DESKTOP_GIT_BRIDGE = "src/core/desktopGitVersionProbe.js"
+DESKTOP_PROJECT_BRIDGE = "src/http/desktop-project-rust-bridge.js"
+PROJECT_FOLDER_ACCEPTED = b"[relai-desktop] configured project folder accepted"
 SERVICE_STAGER = REPO / "scripts/stage-node-service-resources.mjs"
 SERVICE_VERIFIER = REPO / "scripts/verify-node-service-resources.mjs"
 NODE_ARCHES = {"arm64": "arm64", "x86_64": "x64"}
@@ -80,6 +82,8 @@ AX_ALLOWED_DIAGNOSTICS = (
     "Could not open Troubleshooting in the installed app.",
     "Could not repeat the installed Git check.",
     "Installed WKWebView did not expose the expected Git check or control.",
+    "Could not open the configured project folder from the installed app.",
+    "Installed WKWebView did not expose the expected project folder control and file access.",
     "Installed WKWebView did not expose the expected pristine local-service control or status.",
     "Installed WKWebView did not expose the expected visible Projects and health labels.",
     "Installed WKWebView did not expose the expected queue aliases, project count and health.",
@@ -247,15 +251,17 @@ def verify_public_catalog(service_root, receipt, *, release_input):
                 "The Mac public tool catalog changed the normal SDK schema registration.")
 
 
-def verify_desktop_git_bridge(service_root, receipt, *, release_input):
-    if release_input:
-        require(not os.path.lexists(service_root / DESKTOP_GIT_BRIDGE)
-                and all(row.get("path") != DESKTOP_GIT_BRIDGE for row in receipt["files"] if isinstance(row, dict)),
-                "The native Mac release must omit the legacy desktop Git bridge from the bundle and receipt.")
-    else:
-        require(measure_service_file(service_root, receipt, DESKTOP_GIT_BRIDGE, 16 * 1024)
-                == (REPO / DESKTOP_GIT_BRIDGE).read_bytes(),
-                "The unselected Mac candidate changed the legacy desktop Git bridge.")
+def verify_desktop_bridges(service_root, receipt, *, release_input):
+    for relative, role in ((DESKTOP_GIT_BRIDGE, "Git"), (DESKTOP_PROJECT_BRIDGE, "Projects")):
+        if release_input:
+            require(not os.path.lexists(service_root / relative)
+                    and all(row.get("path") != relative for row in receipt["files"] if isinstance(row, dict)),
+                    f"The native Mac release must omit the legacy desktop {role} bridge from the bundle and receipt.")
+        else:
+            require(os.path.lexists(service_root / relative)
+                    and measure_service_file(service_root, receipt, relative, 16 * 1024)
+                    == (REPO / relative).read_bytes(),
+                    f"The unselected Mac candidate changed the legacy desktop {role} bridge.")
 
 
 def service_expected_files(app, *, verify=True, release_input=False):
@@ -270,7 +276,7 @@ def service_expected_files(app, *, verify=True, release_input=False):
     verify_workspace_queue(service_root, receipt, release_input=release_input)
     verify_local_bearer(service_root, receipt, release_input=release_input)
     verify_public_catalog(service_root, receipt, release_input=release_input)
-    verify_desktop_git_bridge(service_root, receipt, release_input=release_input)
+    verify_desktop_bridges(service_root, receipt, release_input=release_input)
     expected = {SERVICE_RECEIPT}
     for item in receipt.get("files", []):
         require(isinstance(item, dict) and isinstance(item.get("path"), str),
@@ -856,14 +862,34 @@ def developer_git_identity():
         raise SystemExit("The hosted fixed developer Git is unavailable.") from None
 
 
-def completed_git_checks(log_path):
+def completed_desktop_actions(log_path, marker):
     with log_path.open("rb") as output:
         evidence = output.read(64 * 1024 + 1)
-    require(len(evidence) <= 64 * 1024, "Cannot bound installed Git check evidence.")
+    require(len(evidence) <= 64 * 1024, "Cannot bound installed native action evidence.")
     lines = evidence.split(b"\n")[:-1]
-    require(evidence.count(GIT_CHECKED) == lines.count(GIT_CHECKED),
-            "The installed app emitted ambiguous Git check evidence.")
-    return lines.count(GIT_CHECKED)
+    occurrences = lines.count(marker)
+    require(evidence.count(marker) == occurrences, "The installed app emitted ambiguous native action evidence.")
+    return occurrences
+
+
+def completed_git_checks(log_path):
+    return completed_desktop_actions(log_path, GIT_CHECKED)
+
+
+def prove_installed_project_folder(child, probe, log_path):
+    require(child.poll() is None and completed_desktop_actions(log_path, PROJECT_FOLDER_ACCEPTED) == 0,
+            "The installed app is not ready for its configured project folder check.")
+    proof = run(*probe, str(child.pid), "project-folder", timeout=55)
+    require(proof.stdout.strip() == "RELAI_MACOS_INSTALLED_PROJECT_FOLDER_PRESSED",
+            "The installed app did not supply the expected Projects AX evidence.")
+    deadline = time.monotonic() + 10
+    while True:
+        completed = completed_desktop_actions(log_path, PROJECT_FOLDER_ACCEPTED)
+        require(child.poll() is None and completed <= 1 and time.monotonic() < deadline,
+                "The native project folder opener did not accept exactly one selected project.")
+        if completed == 1:
+            return
+        time.sleep(0.1)
 
 
 def prove_installed_git_and_close(child, probe, log_path, identity):
@@ -1203,6 +1229,7 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
     roots = {root: root.lstat() for root in (state, configured)}
     config = state / "config.json"
     config.write_text(json.dumps({"version": 7, "stateDir": str(configured),
+                                  "projectAccess": {"directFilesystem": False},
                                   "workspaces": {"MacHostedInstallProof": {"path": str(project)}}}))
     config.chmod(0o600)
     config_sha = sha(config)
@@ -1305,6 +1332,8 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
             database = check_saved_service_state(roots, state, selected)
             require(owned_service_children(child.pid, service_node, service_entry, forbidden=token) == [service_pid],
                     "The installed service changed during state verification.")
+            if release_input:
+                prove_installed_project_folder(child, probe, log_path)
             prove_installed_git_and_close(child, probe, log_path, git_identity)
             require(child.wait(timeout=12) == 0, "The native Close button did not produce a clean exit.")
             wait_service_stopped(service_node, service_entry, service_pid)
@@ -1314,6 +1343,9 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
             require(sha(executable) == expected_sha, "The installed Mach-O changed while running.")
             require(completed_git_checks(log_path) == 2 and developer_git_identity() == git_identity,
                     "The installed app did not verify the same developer Git exactly twice.")
+            if release_input:
+                require(completed_desktop_actions(log_path, PROJECT_FOLDER_ACCEPTED) == 1,
+                        "The installed app did not accept one configured project folder before Close.")
             verify_service(service_root)
             require(service_binding(service_root, native_node_arch()) == mounted_binding,
                     "The installed Mac service receipt changed during use.")
@@ -1347,6 +1379,9 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
     verify_saved_profile()
     verify_installed_mcp(work, copied_app / MCP_BINARY, mcp_sha)
     if release_input:
+        print(f"RELAI_MACOS_INSTALLED_NATIVE_PROJECTS=file-access-off folder-accepted no-electron-bridge "
+              f"arch={native_node_arch()} desktop={expected_sha} "
+              f"service={sha(copied_app / SERVICE_RECEIPT)} dmg={image_sha}", flush=True)
         catalog_asset = service_root / PUBLIC_CATALOG_WASM
         print(f"RELAI_MACOS_INSTALLED_PUBLIC_TOOL_CATALOG=rust-wasm arch={native_node_arch()} "
               f"sha256={sha(catalog_asset)} wasmBytes={catalog_asset.stat().st_size} "

@@ -1,30 +1,17 @@
 import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
 import path from 'node:path';
-import { importResourceModule } from './resource-path.js';
 
 const unavailable = Object.freeze({ state: 'unavailable' });
 // Only the non-Windows shells and plain Node source tests read the old
 // resource format. An Electron Windows build never loads that reader.
 const windowsDesktop = process.platform === 'win32'
   && (process.versions.electron !== undefined || Object.hasOwn(process, 'resourcesPath'));
-const legacy = windowsDesktop ? null : await importResourceModule('src/buildProvenance.js');
+const legacy = windowsDesktop ? null : await import('./legacy-build-provenance-reader.js');
 
 function readBuildStatus({ app, resourcesPath = process.resourcesPath } = {}) {
   if (app?.isPackaged !== true) return Object.freeze({ state: 'development' });
   if (windowsDesktop) return windowsBuildStatus(app);
-  const provenance = readPackagedProvenance(resourcesPath);
-  if (!provenance || String(app?.getVersion?.() || '').trim() !== provenance.version) return unavailable;
-
-  return Object.freeze({
-    state: 'recorded',
-    version: provenance.version,
-    buildId: legacy.buildIdFromFingerprint(provenance.sourceFingerprint),
-    builtAt: provenance.builtAt,
-    sourceRevision: provenance.sourceRevision,
-    sourceFingerprint: provenance.sourceFingerprint,
-    sourceDirty: provenance.dirty
-  });
+  return legacy.readLegacyBuildStatus({ app, resourcesPath });
 }
 
 function windowsBuildStatus(app) {
@@ -50,15 +37,6 @@ function windowsBuildStatus(app) {
     return Object.freeze(status);
   } catch {
     return unavailable;
-  }
-}
-
-function readPackagedProvenance(resourcesPath) {
-  try {
-    const file = path.join(String(resourcesPath || ''), 'build-provenance.json');
-    return legacy.normalizeBuildProvenance(JSON.parse(fs.readFileSync(file, 'utf8')));
-  } catch {
-    return null;
   }
 }
 

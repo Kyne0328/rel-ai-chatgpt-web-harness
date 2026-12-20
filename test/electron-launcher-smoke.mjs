@@ -66,7 +66,8 @@ for (const target of ['win', 'linux', 'mac']) {
     const source = fs.readFileSync(path.join(root, 'electron', file), 'utf8');
     const localImports = [
       ...source.matchAll(/(?:import|export)\s+(?:.+?\s+from\s+)?['"](\.\/[^'"]+)['"]/g),
-      ...source.matchAll(/import\s*\(\s*['"](\.\/[^'"]+)['"]\s*\)/g)
+      ...source.matchAll(/import\s*\(\s*['"](\.\/[^'"]+)['"]\s*\)/g),
+      ...(file === 'desktop-lifecycle.js' ? source.matchAll(/\brequire\s*\(\s*['"](\.\/[^'"]+)['"]\s*\)/g) : [])
     ];
     for (const match of localImports) {
       const dependency = path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1]));
@@ -84,6 +85,21 @@ for (const target of ['win', 'linux', 'mac']) {
           && beforeImport.at(-1) === 'const { exportLegacyDiagnosticReport } = await',
         'Only the production Windows native export may omit the guarded legacy diagnostic writer');
         assert.ok(!packagedElectronFiles.has(dependency), 'Windows ASAR must not contain the guarded diagnostic fallback');
+        continue;
+      }
+      if (target === 'win' && file === 'desktop-lifecycle.js' && dependency === 'legacy-desktop-lifecycle-state.js') {
+        const beforeImport = source.slice(0, match.index);
+        assert.ok(beforeImport.includes("const windows = process.platform === 'win32' && app.isPackaged === true;")
+          && beforeImport.endsWith('const legacy = windows ? null : '),
+        'Only the production Windows native lifecycle route may omit the guarded JSON store');
+        assert.ok(!packagedElectronFiles.has(dependency), 'Windows ASAR must not contain the guarded lifecycle store');
+        continue;
+      }
+      if (target === 'win' && file === 'build-provenance.js' && dependency === 'legacy-build-provenance-reader.js') {
+        assert.match(source, /const windowsDesktop = process\.platform === 'win32'\s+&& \(process\.versions\.electron !== undefined \|\| Object\.hasOwn\(process, 'resourcesPath'\)\);/);
+        assert.ok(source.slice(0, match.index).endsWith('windowsDesktop ? null : await '),
+          'Only the Windows Electron runtime may omit the guarded legacy Build Status reader');
+        assert.ok(!packagedElectronFiles.has(dependency), 'Windows ASAR must not contain the guarded Build Status reader');
         continue;
       }
       assert.ok(packagedElectronFiles.has(dependency), `Electron ${target} packaging must include ${dependency}, imported by ${file}`);
