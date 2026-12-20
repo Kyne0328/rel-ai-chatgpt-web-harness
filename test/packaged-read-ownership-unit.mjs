@@ -36,7 +36,10 @@ const readBudgetSource = 'src/budgetResolver.ts';
 const removedModules = ['src/bridge/readCursor.js', 'src/bridge/readSelection.js', 'src/budgetResolver.runtime.js'];
 const removedProjection = 'bin/relai-native/read-selection/project.wasm';
 const desktopBridges = ['src/core/desktopGitVersionProbe.js', 'src/http/desktop-project-rust-bridge.js'];
-const archivedFiles = [modulePath, ...legacyEffects, ...removedModules, ...desktopBridges];
+const desktopIpcSource = 'src/contracts/desktop.ts';
+const desktopIpcRuntime = 'src/contracts/desktop.runtime.js';
+const electronOnlyModules = [...desktopBridges, desktopIpcRuntime];
+const archivedFiles = [modulePath, ...legacyEffects, ...removedModules, ...electronOnlyModules];
 
 // Start must reach the normal installed Rust receiver and its real receipt
 // validator. No browser or child is launched in this source contract.
@@ -3208,6 +3211,9 @@ try {
   const originalEffects = new Map(legacyEffects.map(name => [name, fs.readFileSync(path.join(stage, name))]));
   const originalModules = new Map(removedModules.map(name => [name, fs.readFileSync(path.join(stage, name))]));
   const originalDesktopBridges = new Map(desktopBridges.map(name => [name, fs.readFileSync(path.join(root, name))]));
+  originalDesktopBridges.set(desktopIpcRuntime,fs.readFileSync(path.join(stage,desktopIpcRuntime)));
+  const desktopValidation = path.join(stage,'src/contracts/desktopValidation.js');
+  const originalDesktopValidation = fs.readFileSync(desktopValidation);
   assert.match(originalEffects.get(legacyEffects[0]).toString(), /budgetResolver\.runtime\.js/);
   assert.equal(fs.existsSync(path.join(stage, legacyReadSource)), false);
   assert.equal(fs.readFileSync(moduleFile, 'utf8'), original, 'compilation must not infer ownership');
@@ -3688,16 +3694,25 @@ try {
   assert.deepEqual(fs.readFileSync(path.join(stage,desktopBridges[1])),originalDesktopBridges.get(desktopBridges[1]));
   fs.writeFileSync(bridge,originalDesktopBridges.get(desktopBridges[0]));
 
+  const ipcModule = path.join(stage,desktopIpcRuntime);
+  fs.appendFileSync(ipcModule,'\n// unexpected staged bytes\n');
+  assert.throws(() => stagePackagedReadOwnership({ stagingRoot:stage, installedReadOwner:'rust', nativeAction:receipts.nativeAction }),
+    /unexpected staged Electron-only desktop bridge/);
+  assert.equal(fs.readFileSync(moduleFile,'utf8'),original);
+  assert.deepEqual(fs.readFileSync(bridge),originalDesktopBridges.get(desktopBridges[0]));
+  fs.writeFileSync(ipcModule,originalDesktopBridges.get(desktopIpcRuntime));
+
   const ownership = stagePackagedReadOwnership({ stagingRoot: stage, installedReadOwner: 'rust', nativeAction: receipts.nativeAction });
   assert.equal(ownership.selected, true);
   for (const name of removedModules) {
     assert.equal(fs.existsSync(path.join(stage, name)), false, 'selected staging physically removes unused Read modules');
     archivedFiles.splice(archivedFiles.indexOf(name), 1);
   }
-  for (const name of desktopBridges) {
+  for (const name of electronOnlyModules) {
     assert.equal(fs.lstatSync(path.join(stage, name),{throwIfNoEntry:false}),undefined);
     archivedFiles.splice(archivedFiles.indexOf(name), 1);
   }
+  assert.deepEqual(fs.readFileSync(desktopValidation),originalDesktopValidation);
   assert.equal(ownership.sha256, sha(fs.readFileSync(moduleFile)));
   const execFiles = ['src/bridge/execOwner.js','src/isolatedExecution.js','src/tools/workHistoryProjection.js'];
   const oldExec = execFiles.map(name => fs.readFileSync(path.join(stage,name)));
@@ -3750,7 +3765,7 @@ try {
     await assert.rejects(artifacts.createArtifactResourceLink(), refused);
     await assert.rejects(artifacts.readArtifactResource(), refused);`);
   verifyPackedReadSidecar(archive('selected'), selected);
-  for (const [name,bytes] of originalDesktopBridges) {
+  for (const [name,bytes] of [...originalDesktopBridges,[desktopIpcSource,fs.readFileSync(path.join(root,desktopIpcSource))]]) {
     const file = path.join(stage,name);
     fs.writeFileSync(file,bytes);
     archivedFiles.push(name);

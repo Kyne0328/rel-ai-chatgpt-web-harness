@@ -180,7 +180,8 @@ if (!noNative) assert(normalProcessStopBinding, 'the normal Linux archive must s
 const stage2Artifact = detectInstalledStage2Artifact({ packageRoot, archive, archiveSha256:packageSha256,
   readBindingEnabled:normalReadBinding });
 if (stage2Artifact) {
-  for (const relative of ['src/core/desktopGitVersionProbe.js','src/http/desktop-project-rust-bridge.js']) {
+  for (const relative of ['src/core/desktopGitVersionProbe.js','src/http/desktop-project-rust-bridge.js',
+    'src/contracts/desktop.ts','src/contracts/desktop.runtime.js']) {
     assert.equal(fs.lstatSync(path.join(packageRoot,relative),{throwIfNoEntry:false}),undefined,
       'the ordinary standalone Linux install retained an Electron-only bridge: ' + relative);
   }

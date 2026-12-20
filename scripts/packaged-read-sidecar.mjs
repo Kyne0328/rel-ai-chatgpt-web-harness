@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { list } from 'tar';
@@ -71,10 +72,12 @@ const SELECTED_READ_REMOVED_MODULES = Object.freeze([
   'src/bridge/readCursor.js', 'src/bridge/readSelection.js', 'src/budgetResolver.runtime.js'
 ]);
 const SELECTED_READ_REMOVED_PROJECTION = 'bin/relai-native/read-selection';
-// The standalone npm launchers cannot register the Electron utility's
-// native Settings or Projects callbacks. Keep the adapters in Electron.
+// Standalone npm has neither the Electron utility callbacks nor the main
+// process IPC registry. Keep the source modules in Electron packages.
+const ELECTRON_IPC_SOURCE = 'src/contracts/desktop.ts';
+const ELECTRON_IPC_RUNTIME = 'src/contracts/desktop.runtime.js';
 const ELECTRON_ONLY_BRIDGES = Object.freeze([
-  'src/core/desktopGitVersionProbe.js', 'src/http/desktop-project-rust-bridge.js'
+  'src/core/desktopGitVersionProbe.js', 'src/http/desktop-project-rust-bridge.js', ELECTRON_IPC_RUNTIME
 ]);
 const SNAPSHOT_OWNER = 'src/mcp/installedSnapshotOwnership.js';
 const UNSELECTED_SNAPSHOT = "export const INSTALLED_SNAPSHOT_OWNER = 'unselected';\n";
@@ -316,11 +319,18 @@ function stagePackagedReadOwnership({ stagingRoot, installedReadOwner, nativeAct
         'selected Read requires regular legacy modules before removal');
       return target;
     });
+    requireFact(absent(path.join(root, ELECTRON_IPC_SOURCE)),
+      'selected npm requires TypeScript compilation before Electron IPC registry removal');
     const desktopBridges = ELECTRON_ONLY_BRIDGES.map(relative => {
       const target = path.join(root, relative);
       const info = fs.lstatSync(target, { throwIfNoEntry: false });
+      const ipc = relative === ELECTRON_IPC_RUNTIME;
+      const source = fs.readFileSync(new URL('../' + (ipc ? ELECTRON_IPC_SOURCE : relative), import.meta.url));
+      // The registry's imports are type-only. The package compiler strips
+      // them, so there are no remaining module edges to rewrite.
+      const expected = ipc ? Buffer.from(stripTypeScriptTypes(source.toString('utf8'), { mode: 'strip' })) : source;
       requireFact(info?.isFile() && info.nlink === 1 && !(info.mode & 0o111) && fs.realpathSync(target) === target
-        && fs.readFileSync(target).equals(fs.readFileSync(new URL('../' + relative, import.meta.url))),
+        && fs.readFileSync(target).equals(expected),
       'unexpected staged Electron-only desktop bridge');
       return target;
     });
@@ -1969,7 +1979,7 @@ function verifyPackedReadSidecar(artifact, expected) {
       .map(name => 'package/' + name));
   }
   const retiredDesktopBridges = declaration?.selected
-    ? new Set(ELECTRON_ONLY_BRIDGES.map(name => 'package/' + name)) : new Set();
+    ? new Set([...ELECTRON_ONLY_BRIDGES, ELECTRON_IPC_SOURCE].map(name => 'package/' + name)) : new Set();
   const retiredSkillDiscovery = expected && allSkillConsumersSelected(expected) ? 'package/' + SKILL_DISCOVERY : null;
   const removedPayload = name => name === retiredSkillDiscovery
     || removedPayloads.some(prefix => name === prefix || name.startsWith(prefix + '/'));
