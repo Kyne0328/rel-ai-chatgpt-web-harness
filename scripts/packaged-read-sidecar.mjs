@@ -167,6 +167,8 @@ function stagePackagedReplayOwnership({stagingRoot, nativeAction}) {
 
 const MAX_EXECUTABLE_BYTES = 32 * 1024 * 1024;
 const MAX_BUILD_LOG_BYTES = 4 * 1024 * 1024;
+// Both serial Cargo builds share the existing combined ten-minute limit.
+const NATIVE_CARGO_BUDGET_MS = 10 * 60_000;
 
 function requireFact(condition, message) {
   if (!condition) throw new Error(`Packaged Read sidecar: ${message}`);
@@ -231,10 +233,14 @@ function buildNativeMembers(root, stagingRoot, toolchainBin) {
   for (const key of ['HOME', 'CARGO_HOME', 'PATH', 'TMPDIR']) {
     if (process.env[key]) env[key] = process.env[key];
   }
-  const call = (executable, args, timeout) => {
+  const cargoBudget = `${NATIVE_CARGO_BUDGET_MS / 1000}s shared budget`;
+  const call = (executable, args, timeout, binary) => {
     const result = spawnSync(executable, args, {
       cwd: stagingRoot, env, timeout, maxBuffer: MAX_BUILD_LOG_BYTES, shell: false, encoding: 'utf8'
     });
+    if (binary && result.error?.code === 'ETIMEDOUT') {
+      throw new Error(`Read sidecar build failed: native Cargo timed out (${binary}; ${cargoBudget})`, { cause: result.error });
+    }
     if (result.error) throw new Error(`Read sidecar build failed: ${result.error.message}`, { cause: result.error });
     if (result.status !== 0) throw new Error(
       `Read sidecar build failed (${result.signal || result.status}): ${String(result.stderr).trim().slice(-3000)}`
@@ -245,11 +251,16 @@ function buildNativeMembers(root, stagingRoot, toolchainBin) {
   requireFact(version.includes('release: 1.95.0') && version.includes(`host: ${TRIPLE}`),
     'requires the native Linux x64 Rust 1.95.0 toolchain');
   const targetDir = path.join(stagingRoot, '.native-read-target');
+  const deadline = performance.now() + NATIVE_CARGO_BUDGET_MS;
   return inputs.map(({ key, manifest, binary, receipt, protocol }) => {
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) {
+      throw new Error(`Read sidecar build failed: native Cargo budget exhausted before ${binary} (${cargoBudget})`);
+    }
     call(cargo, [
       'build', '--manifest-path', manifest, '--bin', binary, '--target-dir', targetDir,
       '--target', TRIPLE, '--locked', '--offline', '--release'
-    ], 5 * 60_000);
+    ], remaining, binary);
     return { key, binary, receipt, protocol, bytes: executableBytes(path.join(targetDir, TRIPLE, 'release', binary)) };
   });
 }

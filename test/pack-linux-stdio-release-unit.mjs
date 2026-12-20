@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { mock } from 'node:test';
@@ -315,11 +316,66 @@ try {
       // Use only an inert std-only fixture; this does not install or launch the Rust artifact.
       await assert.rejects(packLinuxStdioRelease(options), /Cargo.toml|ENOENT/);
       assert.deepEqual(fs.readdirSync(destination), []);
-      for (const binary of ['relai-mcp-read', 'relai-mcp']) {
-        put(`crates/${binary}/Cargo.toml`, `[package]\nname = "${binary}"\nversion = "0.0.0"\nedition = "2024"\n`);
-        put(`crates/${binary}/Cargo.lock`, `version = 4\n\n[[package]]\nname = "${binary}"\nversion = "0.0.0"\n`);
-        put(`crates/${binary}/src/main.rs`, 'fn main() {}\n');
+    }
+    for (const binary of ['relai-mcp-read', 'relai-mcp']) {
+      put(`crates/${binary}/Cargo.toml`, `[package]\nname = "${binary}"\nversion = "0.0.0"\nedition = "2024"\n`);
+      put(`crates/${binary}/Cargo.lock`, `version = 4\n\n[[package]]\nname = "${binary}"\nversion = "0.0.0"\n`);
+      put(`crates/${binary}/src/main.rs`, 'fn main() {}\n');
+    }
+    // Stub only the subprocess result in the existing ordinary producer. The
+    // helpers are inert and no real compiler, Wasm build or npm pack runs.
+    const stubBin = path.join(temp, 'halted-toolchain');
+    fs.mkdirSync(stubBin);
+    for (const file of ['rustc', 'cargo']) fs.writeFileSync(path.join(stubBin, file), '', { mode: 0o700 });
+    for (const [mode, helperElapsed, tail, message] of [
+      ['helper-timeout', 0, [], 'native Cargo timed out (relai-mcp-read; 600s shared budget)'],
+      ['canonical-timeout', 128_000, [472_000], 'native Cargo timed out (relai-mcp; 600s shared budget)'],
+      ['exhausted', 600_000, [], 'native Cargo budget exhausted before relai-mcp (600s shared budget)'],
+      ['canonical-signal', 1_000, [599_000], '(SIGTERM): ']
+    ]) {
+      let now = 0, staging;
+      const calls = [];
+      const clock = mock.method(performance, 'now', () => now);
+      const child = mock.method(childProcess, 'spawnSync', (file, args, opts) => {
+        if (file === path.join(stubBin, 'rustc')) {
+          assert.equal(opts.timeout, 15_000);
+          now += 77; // The probe does not spend the shared Cargo budget.
+          return { status:0, stdout:'release: 1.95.0\nhost: x86_64-unknown-linux-gnu\n' };
+        }
+        assert.equal(file, path.join(stubBin, 'cargo'));
+        const binary = args[args.indexOf('--bin') + 1];
+        calls.push([binary, opts.timeout]);
+        staging = opts.cwd;
+        if (mode === 'canonical-signal' && binary === 'relai-mcp') {
+          return { status:null, signal:'SIGTERM', stderr:'' };
+        }
+        if (mode === 'helper-timeout' || binary === 'relai-mcp') {
+          return { error:Object.assign(new Error('private fixture detail'), { code:'ETIMEDOUT' }) };
+        }
+        const filePath = path.join(args[args.indexOf('--target-dir') + 1], 'x86_64-unknown-linux-gnu/release', binary);
+        const bytes = Buffer.alloc(64);
+        bytes.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
+        bytes.writeUInt16LE(2, 16); bytes.writeUInt16LE(62, 18);
+        fs.mkdirSync(path.dirname(filePath), { recursive:true });
+        fs.writeFileSync(filePath, bytes);
+        now += helperElapsed;
+        return { status:0, stdout:'' };
+      });
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(packLinuxStdioRelease({ ...options, nativeReadToolchainBin:stubBin }),
+          { message:'Read sidecar build failed' + (mode === 'canonical-signal' ? ' ' : ': ') + message });
+        assert.deepEqual(calls, [['relai-mcp-read', 600_000], ...tail.map(ms => ['relai-mcp', ms])]);
+        assert.deepEqual(fs.readdirSync(destination), []);
+        assert.equal(fs.existsSync(staging), false);
+      } finally {
+        child.mock.restore();
+        clock.mock.restore();
+        syncBuiltinESMExports();
       }
+    }
+    console.log('Shared native Cargo budget and fail-closed output verified without compiling.');
+    if (toolchain) {
       const receipt = await packLinuxStdioRelease(options);
       assert.equal(receipt.artifactPath, finalPath);
       assert.equal(receipt.filename, path.basename(finalPath));
