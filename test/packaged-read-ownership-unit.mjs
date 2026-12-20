@@ -35,7 +35,8 @@ const legacyEffects = ['src/bridge/legacyRead.runtime.js', 'src/artifactResource
 const readBudgetSource = 'src/budgetResolver.ts';
 const removedModules = ['src/bridge/readCursor.js', 'src/bridge/readSelection.js', 'src/budgetResolver.runtime.js'];
 const removedProjection = 'bin/relai-native/read-selection/project.wasm';
-const archivedFiles = [modulePath, ...legacyEffects, ...removedModules];
+const desktopBridges = ['src/core/desktopGitVersionProbe.js', 'src/http/desktop-project-rust-bridge.js'];
+const archivedFiles = [modulePath, ...legacyEffects, ...removedModules, ...desktopBridges];
 
 // Start must reach the normal installed Rust receiver and its real receipt
 // validator. No browser or child is launched in this source contract.
@@ -3203,6 +3204,7 @@ try {
   compilePackagedRuntimeTypeScript(stage);
   const originalEffects = new Map(legacyEffects.map(name => [name, fs.readFileSync(path.join(stage, name))]));
   const originalModules = new Map(removedModules.map(name => [name, fs.readFileSync(path.join(stage, name))]));
+  const originalDesktopBridges = new Map(desktopBridges.map(name => [name, fs.readFileSync(path.join(root, name))]));
   assert.match(originalEffects.get(legacyEffects[0]).toString(), /budgetResolver\.runtime\.js/);
   assert.equal(fs.existsSync(path.join(stage, legacyReadSource)), false);
   assert.equal(fs.readFileSync(moduleFile, 'utf8'), original, 'compilation must not infer ownership');
@@ -3229,7 +3231,7 @@ try {
   }
   const unselected = stagePackagedReadOwnership({ stagingRoot: stage, nativeAction: receipts.nativeAction });
   assert.equal(unselected.selected, false, 'mere canonical binary presence cannot select Rust');
-  for (const [name, bytes] of [...originalEffects, ...originalModules]) assert.deepEqual(fs.readFileSync(path.join(stage, name)), bytes,
+  for (const [name, bytes] of [...originalEffects, ...originalModules, ...originalDesktopBridges]) assert.deepEqual(fs.readFileSync(path.join(stage, name)), bytes,
     'unselected staging must preserve the original legacy effects and modules');
   verifyPackedReadSidecar(archive('unselected'), { ...receipts, installedReadOwnership: unselected });
   probe(`import assert from 'node:assert/strict';
@@ -3675,10 +3677,22 @@ try {
     /source ownership declaration must be regular and unselected/);
   fs.writeFileSync(moduleFile, original);
 
+  const bridge = path.join(stage, desktopBridges[0]);
+  fs.appendFileSync(bridge, '\n// unexpected staged bytes\n');
+  assert.throws(() => stagePackagedReadOwnership({ stagingRoot: stage, installedReadOwner: 'rust', nativeAction: receipts.nativeAction }),
+    /unexpected staged Electron-only desktop bridge/);
+  assert.equal(fs.readFileSync(moduleFile,'utf8'),original);
+  assert.deepEqual(fs.readFileSync(path.join(stage,desktopBridges[1])),originalDesktopBridges.get(desktopBridges[1]));
+  fs.writeFileSync(bridge,originalDesktopBridges.get(desktopBridges[0]));
+
   const ownership = stagePackagedReadOwnership({ stagingRoot: stage, installedReadOwner: 'rust', nativeAction: receipts.nativeAction });
   assert.equal(ownership.selected, true);
   for (const name of removedModules) {
     assert.equal(fs.existsSync(path.join(stage, name)), false, 'selected staging physically removes unused Read modules');
+    archivedFiles.splice(archivedFiles.indexOf(name), 1);
+  }
+  for (const name of desktopBridges) {
+    assert.equal(fs.lstatSync(path.join(stage, name),{throwIfNoEntry:false}),undefined);
     archivedFiles.splice(archivedFiles.indexOf(name), 1);
   }
   assert.equal(ownership.sha256, sha(fs.readFileSync(moduleFile)));
@@ -3733,6 +3747,18 @@ try {
     await assert.rejects(artifacts.createArtifactResourceLink(), refused);
     await assert.rejects(artifacts.readArtifactResource(), refused);`);
   verifyPackedReadSidecar(archive('selected'), selected);
+  for (const [name,bytes] of originalDesktopBridges) {
+    const file = path.join(stage,name);
+    fs.writeFileSync(file,bytes);
+    archivedFiles.push(name);
+    try {
+      assert.throws(() => verifyPackedReadSidecar(archive('restored-' + path.basename(name)),selected),
+        /retained an Electron-only desktop bridge/);
+    } finally {
+      archivedFiles.pop();
+      fs.unlinkSync(file);
+    }
+  }
   fs.writeFileSync(path.join(stage,workStatusMarker),stockStatusDeclaration);
   fs.writeFileSync(workStatusLegacyFile,statusLegacyBytes);
   fs.writeFileSync(workSummaryFile,originalWorkSummaryBytes);

@@ -71,6 +71,11 @@ const SELECTED_READ_REMOVED_MODULES = Object.freeze([
   'src/bridge/readCursor.js', 'src/bridge/readSelection.js', 'src/budgetResolver.runtime.js'
 ]);
 const SELECTED_READ_REMOVED_PROJECTION = 'bin/relai-native/read-selection';
+// The standalone npm launchers cannot register the Electron utility's
+// native Settings or Projects callbacks. Keep the adapters in Electron.
+const ELECTRON_ONLY_BRIDGES = Object.freeze([
+  'src/core/desktopGitVersionProbe.js', 'src/http/desktop-project-rust-bridge.js'
+]);
 const SNAPSHOT_OWNER = 'src/mcp/installedSnapshotOwnership.js';
 const UNSELECTED_SNAPSHOT = "export const INSTALLED_SNAPSHOT_OWNER = 'unselected';\n";
 const SELECTED_SNAPSHOT = "export const INSTALLED_SNAPSHOT_OWNER = 'linux-x64-npm-rust';\n";
@@ -300,8 +305,16 @@ function stagePackagedReadOwnership({ stagingRoot, installedReadOwner, nativeAct
         'selected Read requires regular legacy modules before removal');
       return target;
     });
+    const desktopBridges = ELECTRON_ONLY_BRIDGES.map(relative => {
+      const target = path.join(root, relative);
+      const info = fs.lstatSync(target, { throwIfNoEntry: false });
+      requireFact(info?.isFile() && info.nlink === 1 && !(info.mode & 0o111) && fs.realpathSync(target) === target
+        && fs.readFileSync(target).equals(fs.readFileSync(new URL('../' + relative, import.meta.url))),
+      'unexpected staged Electron-only desktop bridge');
+      return target;
+    });
     for (const [target, contents] of effects) fs.writeFileSync(target, contents);
-    for (const target of removedModules) fs.unlinkSync(target);
+    for (const target of [...removedModules, ...desktopBridges]) fs.unlinkSync(target);
     fs.writeFileSync(file, SELECTED_READ_OWNER);
   }
   const bytes = Buffer.from(selected ? SELECTED_READ_OWNER : UNSELECTED_READ_OWNER);
@@ -1944,6 +1957,8 @@ function verifyPackedReadSidecar(artifact, expected) {
     removedPayloads.push(...[...SELECTED_SEARCH_REMOVED_BRIDGES,SELECTED_SEARCH_REMOVED_PROJECTION]
       .map(name => 'package/' + name));
   }
+  const retiredDesktopBridges = declaration?.selected
+    ? new Set(ELECTRON_ONLY_BRIDGES.map(name => 'package/' + name)) : new Set();
   const retiredSkillDiscovery = expected && allSkillConsumersSelected(expected) ? 'package/' + SKILL_DISCOVERY : null;
   const removedPayload = name => name === retiredSkillDiscovery
     || removedPayloads.some(prefix => name === prefix || name.startsWith(prefix + '/'));
@@ -2010,9 +2025,10 @@ function verifyPackedReadSidecar(artifact, expected) {
     sync: true,
     strict: true,
     filter: name => name === workCancelPath || name === workFinishPath || name === workStopPath || name === workContextPath || name === processWritePath || name === processStartPath || name === processStopPath || name === workBeginPath || name === workPlanPath || name === workStatusPath || name === resultPath || name === replayPath || name === processReadPath || name === processListPath || name === historyPath || name === goalStatusPath || name === goalPausePath || name === goalStopPath || name === goalResumePath || name === goalUpdatePath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
-      || name === directory || name.startsWith(`${directory}/`),
+      || retiredDesktopBridges.has(name) || name === directory || name.startsWith(`${directory}/`),
     onReadEntry(entry) {
       const name = entry.path;
+      requireFact(!retiredDesktopBridges.has(name), 'selected npm archive retained an Electron-only desktop bridge');
       requireFact(name !== retiredSkillDiscovery, 'selected npm archive retained legacy skill discovery');
       requireFact(!removedSources.has(name), 'selected npm archive retained a legacy Read TypeScript body');
       requireFact(!snapshot || name !== 'package/' + SNAPSHOT_MANIFESTS,
