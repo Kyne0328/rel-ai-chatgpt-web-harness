@@ -3276,6 +3276,21 @@ def prove_selected_deb_goal_pause(call, node_pid, owner):
         print("RELAI_INSTALLED_DEB_GOAL_STOP_OWNER_LOSS=same-app authenticated denied unchanged restored", flush=True)
 
 
+def push_uses_worktree_unit(request_id, method, params, *, canonical, admitted, refusal):
+    if request_id != 490:
+        return False
+    args = params.get("arguments") if isinstance(params, dict) else None
+    require(canonical and admitted and refusal is None and method == "tools/call"
+            and isinstance(args, dict) and params.get("name") == "relai_publish" and args.get("action") == "push",
+            "Invalid authenticated Push worktree witness assignment.")
+    return True
+
+
+def require_action_unit_witness(observed, units, canonical, message):
+    require(list(units.values()) == ([True] if canonical else [])
+            and not ({pid for pid, _ in units} & {pid for pid, _ in observed}), message)
+
+
 def validation_uses_check_unit(params):
     # Mirror the catalog's two process-backed actions, not a second router.
     # Omitted action + nonempty route is HTTP. All other omitted-action
@@ -5385,7 +5400,11 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         observed = {}
         owner_fds = {} if request_id in (26, 73, 180, 220, 260, 270, 274, 290, 310, 370, 380, 390, 410, 420, 430) and canonical else None
         deadline = time.monotonic() + 5 if owner_fds is not None else None
-        diagnostic_units = {} if validation_uses_check_unit(params) else None
+        push_unit = push_uses_worktree_unit(request_id, method, params,
+                                            canonical=canonical, admitted=admitted, refusal=refusal)
+        # This exec-stdio sibling is not a public Exec or a second Push
+        # coordinator. Give it the same independent proc witness as Checks.
+        diagnostic_units = {} if push_unit or validation_uses_check_unit(params) else None
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
         budget_seen = False
         credential = token if admitted else None
@@ -5504,9 +5523,10 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             require_action_child_witnesses(observed, expected_owners, request_id,
                                            status=status, response=response)
             if diagnostic_units is not None:
-                require(list(diagnostic_units.values()) == ([True] if canonical else [])
-                        and not ({pid for pid, _ in diagnostic_units} & {pid for pid, _ in observed}),
-                        "Validation did not have exactly one separate pinned check process.")
+                require_action_unit_witness(
+                    observed, diagnostic_units, canonical,
+                    "Push did not have exactly one separate pinned worktree guest." if push_unit else
+                    "Validation did not have exactly one separate pinned check process.")
         else:
             status, response = local_service_request("POST", "/mcp", token=credential, payload=payload,
                                                      **observation)

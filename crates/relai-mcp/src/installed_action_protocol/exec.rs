@@ -28,6 +28,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod push_worktree;
+
 const DENIED: &str = "NATIVE_EXEC_UNAVAILABLE";
 const INVALID: &str = "INVALID_TOOL_ARGUMENTS";
 const MAX_CONTROL: u64 = 32 * 1024 * 1024;
@@ -285,6 +287,7 @@ impl Request {
     fn launch(
         &self,
         config: &Value,
+        admission: Option<&push_worktree::Admission>,
         started: &mut dyn FnMut() -> Result<(), &'static str>,
     ) -> Result<Value, &'static str> {
         let selected = workspace::resolve(config, &self.workspace).map_err(|_| DENIED)?;
@@ -330,6 +333,9 @@ impl Request {
             return Err("TIMEOUT");
         }
         started()?;
+        if let Some(admission) = admission {
+            return admission.observe(command, self, &selected.root);
+        }
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(_) => {
@@ -345,7 +351,13 @@ impl Request {
 }
 
 fn prepare(request: InstalledRequest) -> Result<InstalledAction, &'static str> {
+    let mut admission = None;
     let exec = match request {
+        InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. } => {
+            let (exec, probe) = push_worktree::admit(Value::Object(arguments))?;
+            admission = Some(probe);
+            exec
+        }
         InstalledRequest::Call { tool: InstalledTool::Exec, arguments, .. } => {
             let exec: Request = serde_json::from_value(Value::Object(arguments)).map_err(|_| INVALID)?;
             exec.check()?;
@@ -382,11 +394,12 @@ fn prepare(request: InstalledRequest) -> Result<InstalledAction, &'static str> {
             // Never repeat a command after a failed post-effect profile check.
             let mut observed = None;
             let result = profile.with_verified_state(|_, _, config| {
-                observed = Some(exec.launch(config, &mut || started.started())?);
+                observed = Some(exec.launch(config, admission.as_ref(), &mut || started.started())?);
                 Ok(())
             });
             match (observed, result) {
                 (Some(value), Ok(())) => Ok(value),
+                (Some(_), Err(_)) if admission.is_some() => Err("NATIVE_PROFILE_CHANGED"),
                 (Some(mut value), Err(_)) => {
                     value["ok"] = json!(false);
                     value["errorCode"] = json!("NATIVE_PROFILE_CHANGED");

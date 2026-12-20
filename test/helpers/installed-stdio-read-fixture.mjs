@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { mcpBody } from './http-mcp.mjs';
+import { makeInstalledPushLaunchWitness } from './installed-push-spawn-witness.mjs';
 import { observeInstalledExecutableDescriptors, waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 
 // A headed Start launches the installed owner's Chrome driver. Keep the
@@ -15,7 +16,7 @@ export function headedBrowserLaunch(program) {
 }
 
 const sha = b => createHash('sha256').update(b).digest('hex');
-export async function withInstalledReadFixture({install, root, helperSha, stage2Artifact, observeCheckpointGit = false, browserDisplay}, workspace, run) {
+export async function withInstalledReadFixture({install, root, helperSha, stage2Artifact, observeCheckpointGit = false, observePushSpawns = false, browserDisplay}, workspace, run) {
   const modules = path.join(install, 'node_modules'), pkg = path.join(modules, 'rel-ai-mcp');
   const entry = path.join(modules, '.bin', 'rel-ai-mcp');
   assert.equal(fs.realpathSync(entry), path.join(pkg, 'bin', 'rel-ai-mcp.js'));
@@ -35,7 +36,8 @@ export async function withInstalledReadFixture({install, root, helperSha, stage2
     ...(stage2Artifact ? {REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH:'1'} : {})};
   const peers = [], stage2Correlations = new Set();
   function open() {
-    const child = spawn(entry, [], {cwd:home, env, stdio:['pipe','pipe','pipe']});
+    const witness = observePushSpawns ? makeInstalledPushLaunchWitness(home,stage2Artifact,'stdio',entry) : null;
+    const child = spawn(entry, [], {cwd:home, env:witness ? {...env,...witness.env} : env, stdio:['pipe','pipe','pipe']});
     child.stdin.on('error', () => {});
     const origin = peers.length === 0 ? 'primary' : 'peer';
     let childError = false, timedOut = false, shutdownUnconfirmed = false;
@@ -119,7 +121,8 @@ export async function withInstalledReadFixture({install, root, helperSha, stage2
         }
       }
     };
-    return {call, cancelCall, launches, stage2Frames, stage2Correlations, pid:child.pid, drain};
+    return {call, cancelCall, launches, stage2Frames, stage2Correlations, pid:child.pid, drain,
+      ...(witness && {pushLaunches:witness.bind(child.pid)})};
   }
   const failures = [];
   let result;

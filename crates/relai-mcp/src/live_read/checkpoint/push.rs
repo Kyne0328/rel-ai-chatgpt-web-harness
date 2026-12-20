@@ -10,10 +10,26 @@ const UNAVAILABLE: &str = "PUBLISH_PUSH_UNAVAILABLE";
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Input {
+    admission: Admission,
     remote: Option<String>,
     branch: Option<String>,
     dry_run: bool,
     set_upstream: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Admission {
+    coordinator: String,
+    root_identity: [String; 2],
+    worktree: Worktree,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Worktree {
+    Inside,
+    NotInside,
 }
 
 #[derive(Deserialize)]
@@ -99,15 +115,28 @@ pub(super) fn run(
     alias: &str,
     root: &str,
     work: Option<&str>,
+    coordinator: &str,
+    clear_revision: Option<u64>,
     verify: &mut dyn FnMut() -> Result<(), &'static str>,
 ) -> ActionResult {
     let input: Input = probe(
         channel,
         verify,
         json!({
-            "step":"pushOpen","alias":alias,"root":root,"workId":work
+            "step":"pushOpen","alias":alias,"root":root,"workId":work,
+            "coordinator":coordinator,"clearRevision":clear_revision
         }),
     )?;
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(root).map_err(|_| UNAVAILABLE)?;
+    if input.admission.coordinator != coordinator
+        || input.admission.root_identity != [meta.dev().to_string(), meta.ino().to_string()]
+    {
+        return Err(UNAVAILABLE);
+    }
+    if matches!(input.admission.worktree, Worktree::NotInside) {
+        return Err("PUBLISH_PUSH_NOT_WORKTREE");
+    }
     let remote = input.remote.as_deref().unwrap_or("origin");
     if !safe_remote(remote) {
         return Err("PUBLISH_PUSH_REMOTE_INVALID");
@@ -169,6 +198,52 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admission_is_mandatory_and_bound_to_the_current_push_and_workspace() {
+        use std::os::unix::fs::MetadataExt;
+        struct Host(Value);
+        impl EffectChannel for Host {
+            fn started(&mut self) -> Result<(), &'static str> {
+                unreachable!()
+            }
+            fn commit_probe(&mut self, probe: Value) -> ActionResult {
+                assert_eq!(probe["step"], "pushOpen");
+                assert_eq!(probe["coordinator"], "current");
+                assert_eq!(probe["clearRevision"], 7);
+                Ok(json!({"admission":self.0,"dryRun":true,"setUpstream":false}))
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_str().unwrap();
+        let meta = temp.path().metadata().unwrap();
+        let id = [meta.dev().to_string(), meta.ino().to_string()];
+        let check = |proof| {
+            run(
+                &mut Host(proof),
+                "p",
+                root,
+                Some("work"),
+                "current",
+                Some(7),
+                &mut || Ok(()),
+            )
+            .unwrap_err()
+        };
+        assert_eq!(
+            check(json!({"coordinator":"current","rootIdentity":id,"worktree":"not-inside"})),
+            "PUBLISH_PUSH_NOT_WORKTREE"
+        );
+        for mismatch in [
+            Value::Null,
+            json!(true),
+            json!({"coordinator":"earlier","rootIdentity":id,"worktree":"inside"}),
+            json!({"coordinator":"current","rootIdentity":["0","0"],"worktree":"inside"}),
+            json!({"coordinator":"current","rootIdentity":id,"worktree":"unknown"}),
+        ] {
+            assert_eq!(check(mismatch), UNAVAILABLE);
+        }
+    }
 
     #[test]
     fn accepts_only_the_stock_scope_and_ref_form() {

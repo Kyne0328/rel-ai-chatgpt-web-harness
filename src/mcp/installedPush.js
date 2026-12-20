@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import { redactCommandSecrets } from '../commandDisplay.js';
 import { runProcess, runReadOnlyProcess, summarizeCommand } from '../process.js';
+import { executePushWorktree } from './installedExec.js';
 import { invokeInstalledPush } from './installedRustActions.ts';
 
 function check(condition) {
@@ -32,7 +33,7 @@ export async function pushBranch(project, config, args, context, ops) {
 }
 
 function pushTurn(project, config, args, context, ops, workId, authorize) {
-  const {ensureGitRepo,currentGitBranch,configuredRemoteNames,gitOperationOptions,
+  const {currentGitBranch,configuredRemoteNames,gitOperationOptions,
     completeGitCommand,resolveCommitHead,clampNumber} = ops;
   const alias = project.alias;
   const normalized = value => String(value).trim();
@@ -48,6 +49,9 @@ function pushTurn(project, config, args, context, ops, workId, authorize) {
       && root === fs.realpathSync.native(project.path));
   };
   function failure(error) {
+    if (!attempted && error?.code === 'PUBLISH_PUSH_NOT_WORKTREE') {
+      return new Error(`Workspace '${alias}' is not a git work tree.`);
+    }
     if (!attempted || dryRun || push?.executed === false) return error;
     return Object.assign(new Error('Git push outcome could not be finalized. Inspect the configured remote and any upstream change before retrying.'),
       {code:'PUBLISH_PUSH_OUTCOME_UNKNOWN',retryable:false,mutationEffect:'unknown'});
@@ -56,7 +60,7 @@ function pushTurn(project, config, args, context, ops, workId, authorize) {
     check(query && typeof query === 'object' && !Array.isArray(query));
     const keys = Object.keys(query).length;
     if (phase === 'open') {
-      check(keys === 4 && query.step === 'pushOpen' && query.alias === alias && query.workId === workId);
+      check(keys === 6 && query.step === 'pushOpen' && query.alias === alias && query.workId === workId);
       root = query.root;
       pin = fs.statSync(project.path,{bigint:true});
     }
@@ -70,10 +74,13 @@ function pushTurn(project, config, args, context, ops, workId, authorize) {
     };
     const remote = inputRemote ?? 'origin';
     if (phase === 'open') {
-      await ensureGitRepo(project,config,ctx);
+      const admission = await executePushWorktree({
+        workspace:project,config,context:ctx,options:gitOperationOptions(ctx,30000),
+        coordinator:query.coordinator,clearRevision:query.clearRevision,rootIdentity:[String(pin.dev),String(pin.ino)]
+      });
       verify(signal);
       phase = 'configured';
-      return {remote:inputRemote?.toWellFormed() ?? null,branch:inputBranch?.toWellFormed() ?? null,dryRun,setUpstream};
+      return {admission,remote:inputRemote?.toWellFormed() ?? null,branch:inputBranch?.toWellFormed() ?? null,dryRun,setUpstream};
     }
     if (phase === 'configured') {
       check(keys === 2 && query.step === 'pushConfigured' && query.remote === remote

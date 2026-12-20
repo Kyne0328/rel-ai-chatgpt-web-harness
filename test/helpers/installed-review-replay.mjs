@@ -793,7 +793,7 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
 }
 
 export async function checkInstalledStdioReplay(options) {
-  return withInstalledReadFixture({...options,observeCheckpointGit:true},'review-replay',async ({project,workspace,open}) => {
+  return withInstalledReadFixture({...options,observeCheckpointGit:true,observePushSpawns:true},'review-replay',async ({project,workspace,open}) => {
     const peer = open();
     assert((await peer.call('server/discover')).result?.capabilities?.tools);
     const request = async (name,args) => (await peer.call('tools/call',{name,arguments:args})).result;

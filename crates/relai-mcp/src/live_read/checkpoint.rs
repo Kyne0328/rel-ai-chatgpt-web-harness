@@ -273,7 +273,8 @@ impl LiveReadProfile {
                             };
                         }
                         if args.get("action").and_then(Value::as_str) == Some("push") {
-                            return push::run(channel, effect.workspace(), root, effect.work_id(), &mut verify);
+                            return push::run(channel, effect.workspace(), root, effect.work_id(),
+                                request_id, effect.clear_revision(), &mut verify);
                         }
                         if args.get("action").and_then(Value::as_str) == Some("commit") {
                             return commit::run(channel, effect.workspace(), root, effect.work_id(), &mut verify);

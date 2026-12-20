@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import http from 'node:http';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { makeInstalledPushLaunchWitness } from './installed-push-spawn-witness.mjs';
 import { HTTP_SHUTDOWN_OWNER_STEPS, HTTP_SHUTDOWN_PROGRESS, HTTP_SHUTDOWN_RESOURCE_KINDS } from '../../src/http/close-server.js';
 
 const DEFAULT_HOST = '127.0.0.1';
@@ -23,10 +24,12 @@ async function reserveHttpTestPort() {
   return port;
 }
 
-async function startHttpTestServer({ root, configPath, token, stateDir, env = {}, port: requestedPort = 0, onStderrLine }) {
+async function startHttpTestServer({ root, configPath, token, stateDir, env = {}, port: requestedPort = 0, onStderrLine, pushArtifact }) {
   const host = DEFAULT_HOST;
+  const entry = path.join(root, 'bin', 'rel-ai-mcp-http.js');
+  const witness = pushArtifact ? makeInstalledPushLaunchWitness(path.dirname(configPath),pushArtifact,'authenticated-http',entry) : null;
   const child = spawn(process.execPath, [
-    path.join(root, 'bin', 'rel-ai-mcp-http.js'),
+    entry,
     '--host', host,
     '--port', String(requestedPort),
     '--no-profile-write'
@@ -36,6 +39,7 @@ async function startHttpTestServer({ root, configPath, token, stateDir, env = {}
     env: {
       ...process.env,
       ...env,
+      ...witness?.env,
       REL_AI_MCP_CONFIG: configPath,
       REL_AI_MCP_TOKEN: token,
       REL_AI_MCP_STATE_DIR: stateDir
@@ -51,7 +55,7 @@ async function startHttpTestServer({ root, configPath, token, stateDir, env = {}
     const port = await waitForListeningPort(child, getStderr, host);
     const base = `http://${host}:${port}`;
     await waitForHealth(child, base, getStderr);
-    return { child, base, port, getStderr };
+    return { child, base, port, getStderr, ...(witness && {pushLaunches:witness.bind(child.pid)}) };
   } catch (error) {
     await stopHttpTestServer(child);
     throw error;
@@ -306,7 +310,8 @@ function assertInstalledStage2Artifact({ packageRoot, archive, archiveSha256 }) 
   // The generic Node launcher and a shared sidecar may remain for bindings
   // not yet switched. The public dispatch and canonical-loss negative below
   // prove that relai_read itself does not use either as a fallback.
-  return Object.freeze({ binaryPath, serviceSha256, archiveSha256 });
+  const archiveServiceSha256 = createHash('sha256').update(packed.stdout).digest('hex');
+  return Object.freeze({ binaryPath, serviceSha256:archiveServiceSha256, archiveSha256 });
 }
 
 // Do not use a controller flag or sidecar absence to choose the Rust route.

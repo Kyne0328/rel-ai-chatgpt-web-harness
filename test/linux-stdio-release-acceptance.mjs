@@ -113,7 +113,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     binaryPath:canonical, sha256:canonicalSha, kind:'canonical'
   }]);
   const start = async () => startHttpTestServer({root:packageRoot, configPath, stateDir, token,
-    port:await reserveHttpTestPort(),
+    pushArtifact:stage2Artifact ?? snapshotArtifact ?? searchArtifact, port:await reserveHttpTestPort(),
     onStderrLine:observe ? (line,pid) => {
       if (line.startsWith('REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=')) stage2Frames.push(line);
       const provider = typeScript(line);
@@ -244,7 +244,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     await verifyWorkRead(call,args);
     await checkSettledPlan();
     let reviewReplay;
-    const peer = {launches,stage2Frames,stage2Correlations};
+    const peer = {launches,stage2Frames,stage2Correlations,pushLaunches:server.pushLaunches};
     const {verifyLoss,...processList} = await checkHttpProcessList({session,workspace,work_id,records,peer});
     const {verifyLoss:verifyReadLoss,...processRead} = await checkInstalledProcessRead({
       peer,workspace,work_id,records,transport:'streamable-http',request:async args => {

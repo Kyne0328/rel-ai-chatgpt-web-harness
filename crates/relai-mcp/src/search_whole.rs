@@ -893,11 +893,8 @@ fn git_output(
     deadline: Instant,
     limit: usize,
 ) -> Result<std::process::Output, &'static str> {
-    use std::process::{Output, Stdio};
-    if Instant::now() >= deadline {
-        return Err(BACKEND_UNAVAILABLE);
-    }
-    let mut child = Command::new("/usr/bin/git")
+    let mut command = Command::new("/usr/bin/git");
+    command
         .current_dir(root_command_path(root))
         .env_clear()
         .args([
@@ -911,7 +908,22 @@ fn git_output(
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", "/usr/bin:/bin");
+    bounded_git_output(command, deadline, limit)
+}
+
+// Same bounded two-pipe drain for the private installed Push worktree unit.
+// Executable, argv, directory and configuration policy remain caller-specific.
+pub(crate) fn bounded_git_output(
+    mut command: Command,
+    deadline: Instant,
+    limit: usize,
+) -> Result<std::process::Output, &'static str> {
+    use std::process::{Output, Stdio};
+    if Instant::now() >= deadline {
+        return Err(BACKEND_UNAVAILABLE);
+    }
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -958,7 +970,14 @@ fn git_work_tree(root: &File, deadline: Instant) -> Result<bool, &'static str> {
     if result.status.success() && result.stdout == b"true\n" {
         return Ok(true);
     }
-    if result.status.code() == Some(128)
+    if git_not_repository(&result) {
+        return Ok(false);
+    }
+    Err(BACKEND_UNAVAILABLE)
+}
+
+pub(crate) fn git_not_repository(result: &std::process::Output) -> bool {
+    result.status.code() == Some(128)
         && result.stdout.is_empty()
         && (result.stderr
             == b"fatal: not a git repository (or any of the parent directories): .git\n"
@@ -968,10 +987,6 @@ fn git_work_tree(root: &File, deadline: Instant) -> Result<bool, &'static str> {
                 && result.stderr.ends_with(
                     b"Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n",
                 )))
-    {
-        return Ok(false);
-    }
-    Err(BACKEND_UNAVAILABLE)
 }
 
 fn git_paths(source: &LocalSource, deadline: Instant) -> Result<Listing, &'static str> {

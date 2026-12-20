@@ -65,6 +65,15 @@ function connect(socket, frame, scope, state, live, started) {
       state.receipt = receipt;
     } else if (fields(reply,['version','requestId','ok','value']) && reply.ok === true && state.started) {
       const result = reply.value;
+      if (state.push) {
+        if (!fields(result,['coordinator','rootIdentity','worktree'])
+          || result.coordinator !== state.push.coordinator
+          || !Array.isArray(result.rootIdentity) || result.rootIdentity.length !== 2
+          || !result.rootIdentity.every((value,i) => value === state.push.rootIdentity[i])
+          || !['inside','not-inside'].includes(result.worktree)) return fail();
+        state.final = result;
+        return;
+      }
       const completed = fields(result, ['ok','executed','commandSucceeded','exitCode','signal'])
         && result.ok === true && result.executed === true && typeof result.commandSucceeded === 'boolean'
         && Number.isInteger(result.exitCode) && result.exitCode >= -1 && result.exitCode <= 255
@@ -185,6 +194,27 @@ export async function executeCheckUnit({workspace,config,context,command,options
     && !result.timedOut && !result.cancelled && result.terminationConfirmed === true };
 }
 
+// Node's bigint stat can expose the signed view of a kernel u64.
+// Retain all identity bits in the decimal spelling expected by Rust.
+export function pushGitDescriptorIdentity(stat) {
+  return [stat.dev,stat.ino].map(value => BigInt.asUintN(64,value).toString());
+}
+
+// A Push worktree probe is a private unit, never a public Exec request.
+// Rust selects its only command and emits its verdict solely on fd 3.
+export async function executePushWorktree({workspace,config,context,options,coordinator,clearRevision,rootIdentity}) {
+  const { pushBranch } = await import('./installedPush.js');
+  const registration = await import('../repo/publicPush.js');
+  if (registration.pushBranch !== pushBranch || context.isolatedExecution
+    || typeof coordinator !== 'string' || !coordinator) throw unavailable();
+  const { signal, timeout } = options;
+  const deadlineAtMs = Math.min(context.deadlineAtMs > 0 ? context.deadlineAtMs : Infinity, Date.now() + timeout);
+  return runAdmittedCommand({workspace,config,context,args:{},invocation:{executable:'git'},
+    cwd:{absolutePath:workspace.path,relativePath:'.'},
+    options:{signal,timeout,deadlineAtMs,maxOutputBytes:4096,resourceOwner:workspace.alias}
+  }, {clearRevision,rootIdentity,coordinator});
+}
+
 async function runAdmittedCommand({ workspace, config, args, context, invocation, cwd, options }, unit) {
   // A private source import cannot claim a production dispatch. Installed
   // packaging replaces exactly the owner module, not the admission policy.
@@ -199,7 +229,7 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
     throw unavailable('ISOLATION_UNSUPPORTED_INPUT');
   }
   const {openInstalledActionOwner} = await import('../nativeOrdinaryRead.js');
-  const {runProcess} = await import('../process.js');
+  const {runProcess,runReadOnlyProcess} = await import('../process.js');
   const {resolveGitExecutable} = await import('../gitExecutable.js');
   const {observeTaskHistoryClearRevision} = await import('../taskHistoryStorage.ts');
   const revision = () => workId ? Number(observeTaskHistoryClearRevision(config)) : null;
@@ -213,7 +243,8 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
   if (unit && (unit.clearRevision !== clearRevision
     || rootIdentity.some((value, i) => value !== unit.rootIdentity[i]))) throw unavailable('TASK_HISTORY_UNAVAILABLE');
   const observe = !unit && process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1' && role !== 'developer-loopback-http';
-  const state = { observe, admitted:false, started:false, invalid:false, complete:false };
+  const push = unit?.coordinator ? unit : null;
+  const state = { observe, push, admitted:false, started:false, invalid:false, complete:false };
   const binary = await openInstalledActionOwner(config).catch(() => { throw unavailable(); });
   const file = '/proc/' + process.pid + '/fd/' + binary.fd;
   const ownerArgs = Object.freeze(['--installed-mcp-action',role,'--exec-stdio']);
@@ -222,18 +253,30 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
   try {
     const owner = Object.freeze({
       file, args:ownerArgs,
-      environment:Object.freeze(Object.fromEntries(['HOME','REL_AI_MCP_CONFIG','REL_AI_MCP_STATE_DIR']
+      environment:Object.freeze(Object.fromEntries(['HOME','REL_AI_MCP_CONFIG','REL_AI_MCP_STATE_DIR',
+        ...(push ? ['PATH','XDG_CONFIG_HOME'] : [])]
         .flatMap(key => process.env[key] === undefined ? [] : [[key,process.env[key]]]))),
       connect(socket,environment,hooksPath,started,childPid) {
         if (observe && INSTALLED_READ_OWNER === 'linux-x64-deb-rust'
           && process.env.REL_AI_MCP_PARENT_CONTROL === '1' && role === 'authenticated-http'
           && Number.isSafeInteger(childPid) && childPid > 0) state.childPid = childPid;
-        const host = {workspaceAlias:workspace.alias,workId,clearRevision,rootIdentity,cwdIdentity,environment,
+        const host = {workspaceAlias:workspace.alias,workId,clearRevision,rootIdentity,cwdIdentity,
+          environment:push ? {} : environment,
           ...(invocation.command ? {shell:invocation.processExecutable} : {}),
           ...(!isolated && invocation.executable === 'git' ? {git:{executable:resolveGitExecutable() || 'git',hooksPath}} : {}),
           ...(isolated ? {volume:isolated.volume} : {}),
           ...(options.deadlineAtMs > 0 ? {deadlineAtMs:Math.floor(options.deadlineAtMs)} : {})};
-        const frame = installedActionEnvelope(context.principal, unit?.checks ? {
+        let gitIdentity;
+        if (push) {
+          if (!path.isAbsolute(host.git.executable)) throw unavailable();
+          const stat = fs.statSync(host.git.executable,{bigint:true});
+          if (!stat.isFile()) throw unavailable();
+          gitIdentity = pushGitDescriptorIdentity(stat);
+        }
+        const frame = installedActionEnvelope(context.principal, push ? {
+          method:'tools/call',tool:'relai_publish',arguments:{action:'push-worktree',
+            workspace:workspace.alias,workId,host,coordinator:push.coordinator,gitIdentity}
+        } : unit?.checks ? {
           method:'tools/call',tool:'relai_validate',arguments:{action:'checks-unit',
             workspace:workspace.alias,workId,cwd:cwd.relativePath,host,...unit.checks}
         } : {method:'tools/call',tool:'relai_exec',arguments:{
@@ -248,7 +291,20 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
     });
     leases.set(owned,owner);
     if (isolated) isolated.started = true;
-    const result = await runProcess(file,ownerArgs,owned,config);
+    // The fixed Push observation must not acquire/clear a mutation journal.
+    // Keep the exact leased options object and the supervised process group.
+    const launch = push ? runReadOnlyProcess : runProcess;
+    const result = await launch(file,ownerArgs,owned,config);
+    if (push) {
+      options.signal?.throwIfAborted();
+      if (!live() || !state.complete || state.invalid || !state.started || !state.final?.worktree
+        || !result.executed || result.exitCode !== 0 || result.signal || result.timedOut || result.cancelled
+        || result.terminationConfirmed !== true || result.forcedTermination || result.outputFinalizationTimedOut
+        || result.mutationOwnershipPersistenceError || result.stdoutBytes || result.stderrBytes) {
+        throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
+      }
+      return state.final;
+    }
     return observedOutcome(state,result,isolated);
   } finally {
     leases.delete(owned);

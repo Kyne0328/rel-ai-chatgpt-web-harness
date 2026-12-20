@@ -3419,6 +3419,33 @@ class DebReadDispatch(unittest.TestCase):
                 rows[i] = (number, method, (outer, pid))
                 lines[i] += f"RELAI_DEB_COMPOSE_DISPATCH={outer} {method} 00000000-0000-4000-8000-{number + 1000:012d}\n".encode()
 
+    def test_push_worktree_unit_only_for_the_authenticated_positive_probe(self):
+        uses_unit = SMOKE["push_uses_worktree_unit"]
+        params = {"name": "relai_publish", "arguments": {"action": "push"}}
+        allowed = {"canonical": True, "admitted": True, "refusal": None}
+        self.assertTrue(uses_unit(490, "tools/call", params, **allowed))
+        for probe, change in ((496, {"admitted": False}), (497, {"refusal": "push"}), (489, {})):
+            self.assertFalse(uses_unit(probe, "tools/call", params, **{**allowed, "canonical": False, **change}))
+        for change in ({"canonical": False}, {"admitted": False}, {"refusal": "push"}):
+            with self.assertRaisesRegex(RuntimeError, "Push worktree witness assignment"):
+                uses_unit(490, "tools/call", params, **{**allowed, **change})
+        for method, candidate in (("resources/read", params), ("tools/call", {"name": "relai_publish"}),
+                                  ("tools/call", {"name": "relai_exec", "arguments": {"action": "push"}}),
+                                  ("tools/call", {"name": "relai_publish", "arguments": {"action": "commit"}})):
+            with self.assertRaisesRegex(RuntimeError, "Push worktree witness assignment"):
+                uses_unit(490, method, candidate, **allowed)
+
+    def test_push_unit_witness_rejects_missing_wrong_extra_or_public_pid(self):
+        check = SMOKE["require_action_unit_witness"]
+        public = {(71, 99): True}
+        check(public, {(72, 100): True}, True, "Push unit witness")
+        for units in ({}, {(72, 100): False}, {(72, 100): True, (73, 101): True}, {(71, 100): True}):
+            with self.assertRaisesRegex(RuntimeError, "Push unit witness"):
+                check(public, units, True, "Push unit witness")
+        check({}, {}, False, "Push unit witness")
+        with self.assertRaisesRegex(RuntimeError, "Push unit witness"):
+            check({}, {(72, 100): True}, False, "Push unit witness")
+
     def test_validation_unit_observer_distinguishes_implicit_diagnostics_and_http(self):
         uses_unit = SMOKE["validation_uses_check_unit"]
 
@@ -4469,6 +4496,9 @@ class DebReadDispatch(unittest.TestCase):
                 (expected, receipt["read_frames"]),
                 ([*expected[:index], (490, "tools/call", pid - 1), *expected[index + 1:]], frames),
                 (expected, [*frames[:frame_index], [*marker[0][:3], "relai_publish:commit"], *frames[frame_index + 1:]]),
+                # Push has two separately pinned children, never two public dispatches.
+                (expected, [*frames[:frame_index + 1], [pid - 1, "tools/call",
+                            "00000000-0000-4000-8000-000000099490", "relai_exec:default"], *frames[frame_index + 1:]]),
             ):
                 with self.assertRaises(RuntimeError):
                     verify(bad_rows, bad_frames, withheld=True, pending_start=pending)
@@ -7023,13 +7053,14 @@ class DebReadDispatch(unittest.TestCase):
                 for probe, argv_rows, expected, shape in (
                     (43, [argv], 1, None), (432, [argv], 1, None), (250, [argv], 1, None),
                     (121, [argv, [*argv, "--exec-stdio"]], 1, None),
+                    (490, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (432, [], 1, "zero"), (432, [[*argv, "--wrong-turn"]], 1, "wrong"),
                     (432, [argv, argv], 1, "extra"), (432, [argv, argv], 2, None),
                     (432, [argv], 0, "extra"), (432, [], 0, None),
                 ):
                     with self.subTest(probe=probe, launches=len(argv_rows), expected=expected, shape=shape):
                         witnessed = {}
-                        diagnostic_units = {} if probe == 121 else None
+                        diagnostic_units = {} if probe in (121, 490) else None
                         pending_exec = old_identity if probe == 250 else None
                         ready = Event()
                         success = (200, json.dumps({"id": probe, "result": {
@@ -7070,8 +7101,7 @@ class DebReadDispatch(unittest.TestCase):
                         self.assertEqual((status, response), success)
                         self.assertNotIn(old_identity, witnessed)
                         if diagnostic_units is not None:
-                            self.assertEqual(list(diagnostic_units.values()), [True])
-                            self.assertFalse({pid for pid, _ in diagnostic_units} & {pid for pid, _ in witnessed})
+                            SMOKE["require_action_unit_witness"](witnessed, diagnostic_units, True, "Wrong live unit witness")
                         if shape is None:
                             require_witness(witnessed, expected, probe, status=status, response=response)
                         else:

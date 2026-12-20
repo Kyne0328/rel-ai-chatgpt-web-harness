@@ -1930,7 +1930,10 @@ fn serve_frame(
         .filter(|frame| {
             let unit = matches!(&frame.request,
                 InstalledRequest::Call { tool: InstalledTool::Validate, arguments, .. }
-                if arguments.get("action").and_then(Value::as_str) == Some("checks-unit"));
+                if arguments.get("action").and_then(Value::as_str) == Some("checks-unit"))
+                || matches!(&frame.request,
+                    InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. }
+                    if arguments.get("action").and_then(Value::as_str) == Some("push-worktree"));
             let exec = matches!(frame.request, InstalledRequest::Call { tool: InstalledTool::Exec, .. });
             // A local dashboard command is not an MCP principal or a general
             // tool transport. Each role selects only its admitted command.
@@ -2422,6 +2425,28 @@ mod tests {
         assert!(Frame::parse(&input).is_none());
         input["traceDispatch"] = json!(true);
         assert!(Frame::parse(&input).is_none());
+    }
+
+    #[test]
+    fn push_worktree_has_no_public_route_or_dispatch_frame() {
+        for (stream, trace) in [(false, false), (false, true), (true, true)] {
+            let mut frame = request();
+            frame["request"]["tool"] = json!("relai_publish");
+            frame["request"]["arguments"] = json!({"action":"push-worktree"});
+            frame["traceDispatch"] = json!(trace);
+            let mut output = Vec::new();
+            serve_frame(
+                &mut Cursor::new(Vec::new()),
+                &mut output,
+                InstalledTransport::Stdio,
+                |_, _, _| panic!("a private Push guest cannot be a public dispatch"),
+                serde_json::to_vec(&frame).unwrap(),
+                stream,
+            )
+            .unwrap();
+            let refusal: Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(refusal["errorCode"], "INVALID_NATIVE_ACTION_FRAME");
+        }
     }
 
     #[test]

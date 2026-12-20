@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { waitForInstalledStage2Dispatch } from './http-test-server.mjs';
+import { assertExactNativeLaunchSlice } from './installed-push-spawn-witness.mjs';
 
 const remote = 'origin';
 const branch = 'installed-publish-fixture';
@@ -53,29 +54,35 @@ export async function withLocalPublishRemote(project, run) {
 }
 
 export async function verifyInstalledPublishPush({project,workspace,work_id,request,peer,transport,foreign}) {
-  const {launches,stage2Frames,stage2Correlations} = peer;
+  const {pushLaunches,stage2Frames,stage2Correlations} = peer;
+  assert.equal(typeof pushLaunches,'function','Push requires the installed launcher spawn witness');
   const stdio = transport === 'stdio', dispatches = [], composeDispatches = [], composeCoordinatorDispatches = [];
   const scoped = {action:'push',work_id,remote,branch,setUpstream:true};
-  const count = () => launches.filter(name => name !== 'git-observation').length;
+  // The fixture serializes these call slices. The live witness has already
+  // matched the launch FD and real child executable; NODE_DEBUG may arrive
+  // after the short-lived private unit's launch FD closes.
+  const assertOwners = (before,compose = false) => assertExactNativeLaunchSlice(pushLaunches(),before,
+    compose ? ['public','public','private-exec-stdio'] : ['public','private-exec-stdio']);
   await withLocalPublishRemote(project,async fixture => {
     if (foreign) {
-      const start = foreign.launches.length;
+      const start = foreign.pushLaunches().length;
       const denied = await foreign.call('tools/call',{name:'relai_publish',arguments:scoped});
       assert.equal(denied.result?.isError,true);
       assert.equal(denied.result?.structuredContent?.push,undefined);
-      assert.equal(foreign.launches.length,start);
+      assertExactNativeLaunchSlice(foreign.pushLaunches(),start,[],{allowGit:false});
       assert.deepEqual(foreign.stage2Frames,[]);
       fixture.unpushed();
     }
     for (const args of [{...scoped,branch:':'+branch},{...scoped,remote:'not-configured'}]) {
-      const start = stage2Frames.length;
+      const start = stage2Frames.length, n = pushLaunches().length;
       const denied = await request('relai_publish',args);
       assert.equal(denied?.isError,true);
       assert.equal(denied.structuredContent?.push,undefined);
       assert.equal(stage2Frames.length,start);
+      if (args.remote === 'not-configured') assertOwners(n);
       fixture.unpushed();
     }
-    const start = stage2Frames.length, n = count();
+    const start = stage2Frames.length, n = pushLaunches().length;
     const composed = await request('relai_compose',{workspace,work_id,
       code:"const value = await tools.relai_publish({action:'push',dryRun:true}); text(value);"});
     const bundle = composed?.structuredContent;
@@ -88,10 +95,10 @@ export async function verifyInstalledPublishPush({project,workspace,work_id,requ
     composeDispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
       transport,label:'nested Git Push',routedBinding:'relai_publish:push',correlations:stage2Correlations,composeFrames:composeCoordinatorDispatches
     }));
-    assert.equal(count(),n+2);
+    assertOwners(n,true);
     fixture.unpushed();
     for (const dryRun of [true,false]) {
-      const start = stage2Frames.length, n = count();
+      const start = stage2Frames.length, n = pushLaunches().length;
       // The dry run independently checks the stock defaults; the publish
       // checks explicit names with exactly the same configured authority.
       const args = dryRun ? {action:'push',work_id,dryRun,setUpstream:true} : {...scoped,dryRun};
@@ -101,8 +108,7 @@ export async function verifyInstalledPublishPush({project,workspace,work_id,requ
       dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
         transport,label:'public Git Push',routedBinding:'relai_publish:push',correlations:stage2Correlations
       }));
-      assert.equal(count(),n+1);
-      assert.equal(launches.filter(name => name !== 'git-observation').at(-1),stdio ? true : 'canonical');
+      assertOwners(n);
       assert.deepEqual([value.ok,value.workspace,value.push?.exitCode],[true,workspace,0]);
       if (stdio) assert.deepEqual([value.remote,value.branch,value.dryRun,value.setUpstream,value.work_id],
         [remote,dryRun ? 'main' : branch,dryRun,true,work_id]);
@@ -123,12 +129,13 @@ export async function verifyInstalledPublishPush({project,workspace,work_id,requ
     exactUpstream:true,refspecDenied:true,unknownRemoteDenied:true,ownerWithheld:false,
     ...(foreign ? {foreignPrincipalDenied:true} : {})};
   return {receipt,assertWithheld:async () => withLocalPublishRemote(project,async fixture => {
-    const start = stage2Frames.length, n = launches.length;
+    const start = stage2Frames.length, n = pushLaunches().length;
     const denied = await request('relai_publish',{workspace,action:'push',remote,branch,setUpstream:true});
     assert.equal(denied?.isError,true);
     assert.equal(denied.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
     assert.equal(denied.structuredContent?.push,undefined);
-    assert.deepEqual([stage2Frames.length,launches.length],[start,n]);
+    assert.equal(stage2Frames.length,start);
+    assertExactNativeLaunchSlice(pushLaunches(),n,[],{allowGit:false});
     fixture.unpushed();
     receipt.ownerWithheld = true;
   })};

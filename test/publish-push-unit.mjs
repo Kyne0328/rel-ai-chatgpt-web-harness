@@ -6,7 +6,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { relaiGitPush } from '../src/repo/gitOps.ts';
+import { pushGitDescriptorIdentity } from '../src/mcp/installedExec.js';
 import { withLocalPublishRemote } from './helpers/installed-publish-push.mjs';
+
+// Git identity on the installed private wire is unsigned, like Linux Rust
+// MetadataExt. Exercise both encodings even when the host has only low inodes.
+{
+  const normal = {dev: 37n, ino: 999n};
+  assert.deepEqual(pushGitDescriptorIdentity(normal), [String(normal.dev),String(normal.ino)]);
+  const nativeInode = (1n << 63n) + 37n;
+  const signed = {dev: 37n, ino: BigInt.asIntN(64,nativeInode)};
+  assert(signed.ino < 0n);
+  const native = ['37',String(nativeInode)];
+  assert.notDeepEqual([String(signed.dev),String(signed.ino)],native);
+  assert.deepEqual(pushGitDescriptorIdentity(signed),native);
+  assert.notDeepEqual(pushGitDescriptorIdentity(signed),['37',String(nativeInode + 1n)]);
+}
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(),'relai-push-source-'));
 const project = path.join(home,'project'), stateDir = path.join(home,'state');
