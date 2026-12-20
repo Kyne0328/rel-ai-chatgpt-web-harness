@@ -63,7 +63,7 @@ try {
   const selectedManifest = withoutLegacyGitAdmission(sourcePackage, sourceLock);
   assert.equal(selectedManifest.dependencies['simple-git'], undefined);
   assert.equal(selectedManifest.bundleDependencies.includes('simple-git'), false);
-  assert.equal(sourcePackage.dependencies['simple-git'], '^4.0.2');
+  assert.equal(sourcePackage.dependencies['simple-git'], sourceLock.packages[''].dependencies['simple-git']);
   assert.ok(sourcePackage.bundleDependencies.includes('simple-git'));
   for (const name of ['simple-git','@kwsites/file-exists','@kwsites/promise-deferred',
     '@simple-git/args-pathspec','@simple-git/argv-parser']) {
@@ -77,8 +77,10 @@ try {
     ['@kwsites/file-exists','@kwsites/promise-deferred','@simple-git/args-pathspec','@simple-git/argv-parser','simple-git']);
   assert.equal(selectedGraph.get('debug'), stockGraph.get('debug'));
   assert.ok(selectedGraph.has('debug'));
-  sourceLock.packages['node_modules/debug'].dependencies['simple-git'] = '^4.0.2';
-  assert.throws(() => withoutLegacyGitAdmission(sourcePackage, sourceLock), /another locked package/i);
+  assert.equal(selectedGraph.get('debug'), sourceLock.packages['node_modules/debug'].version);
+  const sharedGitLock = structuredClone(sourceLock);
+  sharedGitLock.packages['node_modules/debug'].dependencies['simple-git'] = sourcePackage.dependencies['simple-git'];
+  assert.throws(() => withoutLegacyGitAdmission(sourcePackage, sharedGitLock), /another locked package/i);
 
   const sourceListing = sourcePackage.extensions?.['com.openai']?.interface;
   assert.equal(sourceListing?.developerName, 'Kyne');
@@ -114,9 +116,12 @@ try {
   const builtValidation = validatePlugin(builtRoot);
   assert.deepEqual(builtValidation.skills, expectedSkills);
   const builtPackage = JSON.parse(fs.readFileSync(path.join(builtRoot, 'package.json'), 'utf8'));
-  assert.equal(builtPackage.dependencies['simple-git'], '4.0.2');
+  const lockedGitVersion = sourceLock.packages['node_modules/simple-git'].version;
+  assert.equal(builtPackage.dependencies['simple-git'], lockedGitVersion);
   assert.ok(builtPackage.bundleDependencies.includes('simple-git'));
-  assert.ok(fs.existsSync(path.join(builtRoot, 'node_modules/simple-git/package.json')));
+  const bundledGit = JSON.parse(fs.readFileSync(path.join(builtRoot, 'node_modules/simple-git/package.json'), 'utf8'));
+  assert.equal(bundledGit.name, 'simple-git');
+  assert.equal(bundledGit.version, lockedGitVersion);
   assert.equal(builtPackage.extensions?.['com.openai']?.interface?.developerName, 'Kyne');
   assert.equal(builtPackage.extensions?.['com.openai']?.interface?.websiteURL, 'https://kyne0328.github.io/rel-ai-chatgpt-web-harness/');
 
