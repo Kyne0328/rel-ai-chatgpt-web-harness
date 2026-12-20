@@ -113,14 +113,28 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
       assert.equal(desktopResources.length, 1, 'Expected one exact installed Windows desktop resource proof.');
       assert.ok(desktopResources[0].startsWith(`RELAI_WINDOWS_INSTALLED_DESKTOP_RESOURCE_PARITY installer=${bootstrapInstallerSha} `),
         'Installed Windows desktop resource proof names a different installer.');
+      const backendSha = / backend=([0-9a-f]{64}) /.exec(desktopResources[0])[1];
+      const updateTiming = requireWindowsUpdateTimingProof(result.stdout, bootstrapInstallerSha, backendSha);
       console.log(catalogs[0]);
       console.log(bearers[0]);
       console.log(desktopResources[0]);
+      console.log(updateTiming);
       console.log(matches[0]);
     }
   } finally {
     if (fs.existsSync(context.testRoot)) removeOwnedTestRoot(context.testRoot, context.runId);
   }
+}
+
+function requireWindowsUpdateTimingProof(stdout, installerSha, backendSha) {
+  const receipts = stdout.split(/\r?\n/).filter(line => /^\s*RELAI_WINDOWS_INSTALLED_UPDATE_TIMING\b/i.test(line));
+  assert.equal(receipts.length, 1, 'Expected one installed Windows update timing proof.');
+  const receipt = receipts[0];
+  const identity = /^RELAI_WINDOWS_INSTALLED_UPDATE_TIMING=rust installer=([0-9a-f]{64}) backend=([0-9a-f]{64}) updated-launch ordered-phases normal-close$/.exec(receipt);
+  assert.ok(identity, 'Invalid installed Windows update timing proof.');
+  assert.ok(identity[1] === installerSha && identity[2] === backendSha,
+    'Installed Windows update timing proof names a different installer or native backend.');
+  return receipt;
 }
 
 async function validateLinuxLifecycle({ currentArtifact, currentVersion, previous }) {
@@ -419,5 +433,6 @@ export {
   findPreviousReleaseAsset,
   isSecureLinuxSandboxConfiguration,
   parseStableVersion,
+  requireWindowsUpdateTimingProof,
   verifyDownloadedAssetBytes
 };

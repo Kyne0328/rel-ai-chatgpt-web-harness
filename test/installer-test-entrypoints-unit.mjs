@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { isSecureLinuxSandboxConfiguration } from '../scripts/validate-installed-release.mjs';
+import { isSecureLinuxSandboxConfiguration, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
 import { assertElectronRuntimeCoverage } from '../scripts/packaged-runtime-parity.mjs';
 import { omittedPackageResource, sevenZipRuntimeDirectory } from '../scripts/node-runtime-utils.mjs';
 
@@ -145,6 +145,23 @@ assert.match(installedReleaseValidation, /createInstallerTestContext/,
   'Windows production-identity validation must retain the installer safety guard');
 assert.match(installedReleaseValidation, /resources[',\s]+['"]package-type/,
   'Linux release validation must keep the electron-updater DEB package-type marker check');
+
+const installerSha = '1'.repeat(64);
+const backendSha = '2'.repeat(64);
+const timingReceipt = `RELAI_WINDOWS_INSTALLED_UPDATE_TIMING=rust installer=${installerSha} backend=${backendSha} updated-launch ordered-phases normal-close`;
+const unrelatedChildLine = 'Private diagnostic fixture sentinel';
+const timing = stdout => requireWindowsUpdateTimingProof(stdout, installerSha, backendSha);
+assert.equal(timing(`${unrelatedChildLine}\r\n${timingReceipt}\r\n`), timingReceipt);
+assert.throws(() => timing(unrelatedChildLine), /Expected one installed Windows update timing proof/);
+assert.throws(() => timing(`${timingReceipt}\n${timingReceipt}`), /Expected one installed Windows update timing proof/);
+assert.throws(() => timing(`${timingReceipt}\n ${timingReceipt} ${unrelatedChildLine}`),
+  /Expected one installed Windows update timing proof/);
+assert.throws(() => timing(`${timingReceipt} ${unrelatedChildLine}`),
+  { message:'Invalid installed Windows update timing proof.' });
+for (const expectedSha of [installerSha, backendSha]) {
+  assert.throws(() => timing(timingReceipt.replace(expectedSha, '3'.repeat(64))),
+    /different installer or native backend/);
+}
 
 const runtimeOptions = { electronRoot: path.join(root, 'electron'), electronPackage };
 const linuxRuntime = assertElectronRuntimeCoverage({ ...runtimeOptions, platform: 'linux' });
