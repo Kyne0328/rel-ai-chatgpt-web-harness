@@ -496,7 +496,7 @@ async function relaiGitPush(workspace: RepoWorkspace, config: RepoConfig, args: 
 }
 
 async function relaiGitDraftPr(workspace: RepoWorkspace, config: RepoConfig, args: RepoArgs = {}, context: RepoArgs = {}) {
-  return draftPr(workspace, config, args, context, {ensureGitRepo,currentGitBranch,completeGitCommand,configuredRemoteNames});
+  return draftPr(workspace, config, args, context, {ensureGitRepo,currentGitBranch,completeGitCommand,configuredRemoteNames,gitOperationOptions});
 }
 
 async function assertWorkspaceRepositoryRoot(workspace: RepoWorkspace, config: RepoConfig, context: RepoArgs = {}) {

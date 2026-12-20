@@ -286,11 +286,10 @@ impl LiveReadProfile {
                             return restore::run(channel, effect.workspace(), root, effect.work_id(), &mut verify);
                         }
                         if args.get("action").and_then(Value::as_str) == Some("draft_pr") {
-                            let body = draft_pr::run(
+                            return draft_pr::run(
                                 channel, effect.workspace(), root, effect.work_id(),
-                            )?;
-                            verify()?;
-                            return Ok(body);
+                                request_id, effect.clear_revision(), &mut verify,
+                            );
                         }
                         if args.get("action").and_then(Value::as_str) == Some("diff") {
                             let body = super::diff::run(

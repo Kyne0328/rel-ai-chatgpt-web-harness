@@ -3,6 +3,7 @@
 // pair, parses NUL-delimited paths, and owns the complete draft decision.
 import fs from 'node:fs';
 import { runReadOnlyProcess, summarizeCommand } from '../process.js';
+import { executeDraftPrWorktree, pushGitDescriptorIdentity } from './installedExec.js';
 import { invokeInstalledDraftPr } from './installedRustActions.ts';
 
 function requireProbe(ok) {
@@ -22,12 +23,19 @@ const decode = value => {
 export async function draftPr(project,config,args,context,ops) {
   const registration = await import('../repo/publicDraftPr.js');
   requireProbe(registration.draftPr === draftPr);
-  return invokeInstalledDraftPr(config,project,args,context,(workId,authorize) =>
-    draftObservations(project,config,args,workId,authorize,ops));
+  try {
+    return await invokeInstalledDraftPr(config,project,args,context,(workId,authorize) =>
+      draftObservations(project,config,args,context,workId,authorize,ops));
+  } catch (error) {
+    if (error?.code === 'DRAFT_PR_NOT_WORKTREE') {
+      throw new Error("Workspace '" + project.alias + "' is not a git work tree.", {cause:error});
+    }
+    throw error;
+  }
 }
 
-function draftObservations(project,config,args,workId,authorize,ops) {
-  const {ensureGitRepo,currentGitBranch,configuredRemoteNames,completeGitCommand} = ops;
+function draftObservations(project,config,args,context,workId,authorize,ops) {
+  const {gitOperationOptions,currentGitBranch,configuredRemoteNames,completeGitCommand} = ops;
   const text = key => String(args[key] || '').trim();
   const title = text('title'), body = text('body');
   const summary = {};
@@ -46,11 +54,15 @@ function draftObservations(project,config,args,workId,authorize,ops) {
     const complete = result => completeGitCommand(result) && !result.stdoutTruncated && !result.stdoutSpillTruncated;
     const keys = count => requireProbe(Object.keys(input).length === count);
     if (input.step === 'draftOpen') {
-      keys(4);
+      keys(6);
       requireProbe(step === 'open' && input.alias === project.alias && input.workId === workId);
-      await ensureGitRepo(project,config,{signal});
+      const admitted = {...context,signal};
+      const admission = await executeDraftPrWorktree({
+        workspace:project,config,context:admitted,options:gitOperationOptions(admitted,30000),
+        coordinator:input.coordinator,clearRevision:input.clearRevision,rootIdentity:pushGitDescriptorIdentity(pin)
+      });
       step = 'refs';
-      return {base:args.base ? label(text('base')) : null,head:args.head ? label(text('head')) : null,
+      return {admission,base:args.base ? label(text('base')) : null,head:args.head ? label(text('head')) : null,
         titleSupplied:Boolean(title),bodySupplied:Boolean(body)};
     }
     if (input.step === 'draftHead' || input.step === 'draftBase') {

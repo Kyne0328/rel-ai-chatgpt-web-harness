@@ -332,31 +332,38 @@ async function verifyPublicTidyPlan({workspace,project,state,work_id,request,pee
 // no credential, external host, push, or publication endpoint is involved.
 async function verifyDraftPr({project,workspace,work_id,file,request,peer,transport,foreign}) {
   const stdio = transport === 'stdio';
-  const {launches,stage2Frames,stage2Correlations} = peer;
+  const {launches,pushLaunches,stage2Frames,stage2Correlations} = peer;
+  assert.equal(typeof pushLaunches,'function','Draft PR requires the installed launcher spawn witness');
   const explicit = {workspace,action:'draft_pr',base:'HEAD~1',head:'HEAD'};
   const inferred = {work_id,base:'HEAD~1',title:'  Local draft  ',body:'  Local text only.  '};
   const inventory = () => ['.git/HEAD','.git/refs/heads/main','.git/config',file]
     .map(name => sha256(fs.readFileSync(path.join(project,name))));
   const before = inventory();
   if (foreign) {
-    const n = foreign.launches.length;
+    const n = foreign.launches.length, witnessStart = foreign.pushLaunches().length;
     const denied = await foreign.call('tools/call',{name:'relai_publish',arguments:inferred});
     assert.equal(denied.result?.isError,true);
     assert.equal(denied.result?.structuredContent?.diff,undefined);
     assert.equal(foreign.launches.length,n);
+    assertExactNativeLaunchSlice(foreign.pushLaunches(),witnessStart,[],{allowGit:false});
     assert.deepEqual(foreign.stage2Frames,[]);
   }
   const dispatches = [];
   for (const args of [explicit,inferred]) {
-    const start = stage2Frames.length, n = launches.length;
+    const start = stage2Frames.length, witnessStart = pushLaunches().length;
     const result = await request('relai_publish',args);
     const value = result?.structuredContent;
     assert.equal(result?.isError,false,value?.error);
     dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
       transport,label:'public local PR draft',routedBinding:'relai_publish:draft_pr',correlations:stage2Correlations
     }));
-    // Repository check, optional HEAD, resolution, patch, and name-only list.
-    assert.deepEqual(launches.slice(n),[stdio ? true : 'canonical',...Array(args === explicit ? 4 : 5).fill('git-observation')]);
+    // The worktree probe is a separate pinned guest, not a public Exec
+    // frame or another stock Git process. Remaining Git observations are
+    // optional HEAD, resolution, patch and the NUL-delimited name list.
+    const seen = pushLaunches();
+    assertExactNativeLaunchSlice(seen,witnessStart,['public','private-exec-stdio']);
+    assert.equal(seen.slice(witnessStart).filter(row => row.label === 'git-observation').length,
+      args === explicit ? 3 : 4);
     assert.deepEqual([value.ok,value.workspace,value.draftOnly,value.remoteChanged,value.emptyDiff,
       value.changedFileCount,value.changedFiles,value.diff?.exitCode],[true,workspace,true,false,false,1,[file],0]);
     assert(value.diff.stdout.includes('+Review baseline.'));
@@ -368,10 +375,10 @@ async function verifyDraftPr({project,workspace,work_id,file,request,peer,transp
     assert.equal(value.work_id,stdio ? args.work_id : undefined);
     assert.deepEqual(inventory(),before);
   }
-  const receipt = {dispatches,explicit:true,inferredFromWork:true,draftOnly:true,canonicalWithheld:false,
+  const receipt = {dispatches,explicit:true,inferredFromWork:true,draftOnly:true,privateWorktreeGuest:true,canonicalWithheld:false,
     ...(foreign ? {foreignPrincipalDenied:true} : {})};
   return {receipt,assertWithheld:async headDigest => {
-    const n = launches.length, start = stage2Frames.length;
+    const n = launches.length, start = stage2Frames.length, witnessStart = pushLaunches().length;
     const denied = await request('relai_publish',{...explicit,title:'Unused private draft'});
     assert.equal(denied?.isError,true);
     assert.equal(denied.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
@@ -379,6 +386,7 @@ async function verifyDraftPr({project,workspace,work_id,file,request,peer,transp
       assert(!Object.hasOwn(denied.structuredContent,key));
     assert(!JSON.stringify(denied).includes('Review baseline.'));
     assert.deepEqual([launches.length,stage2Frames.length],[n,start]);
+    assertExactNativeLaunchSlice(pushLaunches(),witnessStart,[],{allowGit:false});
     assert.deepEqual(inventory(),[before[0],headDigest,before[2],before[3]]);
     receipt.canonicalWithheld = true;
   }};

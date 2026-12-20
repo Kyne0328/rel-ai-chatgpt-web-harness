@@ -3452,6 +3452,28 @@ class DebReadDispatch(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Commit worktree witness assignment"):
                 uses_unit(probe, method, params, **allowed)
 
+    def test_draft_worktree_unit_binds_exact_authenticated_independent_and_inferred_probes(self):
+        uses_unit = SMOKE["draft_uses_worktree_unit"]
+        independent = {"name": "relai_publish", "arguments": {
+            "workspace": SMOKE["PROJECT_ALIAS"], "action": "draft_pr", "base": "HEAD~1", "head": "HEAD",
+        }}
+        inferred = {"name": "relai_publish", "arguments": {
+            "work_id": "fixture", "base": "HEAD~1", "title": "  Local draft  ", "body": "  Local text only.  ",
+        }}
+        allowed = {"canonical": True, "admitted": True, "refusal": None}
+        self.assertTrue(uses_unit(330, "tools/call", independent, **allowed))
+        self.assertTrue(uses_unit(331, "tools/call", inferred, **allowed))
+        for probe in (338, 339, 480, 490):
+            self.assertFalse(uses_unit(probe, "tools/call", inferred, **{**allowed, "canonical": False}))
+        for change in ({"canonical": False}, {"admitted": False}, {"refusal": "draft-pr"}):
+            with self.assertRaisesRegex(RuntimeError, "Draft PR worktree witness assignment"):
+                uses_unit(330, "tools/call", independent, **{**allowed, **change})
+        for probe, method, params in ((331, "tools/call", independent), (330, "tools/call", inferred),
+                                      (330, "resources/read", independent), (331, "tools/call", {"name": "relai_exec"}),
+                                      (331, "tools/call", {**inferred, "arguments": {**inferred["arguments"], "work_id": ""}})):
+            with self.assertRaisesRegex(RuntimeError, "Draft PR worktree witness assignment"):
+                uses_unit(probe, method, params, **allowed)
+
     def test_push_unit_witness_rejects_missing_wrong_extra_or_public_pid(self):
         check = SMOKE["require_action_unit_witness"]
         public = {(71, 99): True}
@@ -7070,6 +7092,8 @@ class DebReadDispatch(unittest.TestCase):
                 for probe, argv_rows, expected, shape in (
                     (43, [argv], 1, None), (432, [argv], 1, None), (250, [argv], 1, None),
                     (121, [argv, [*argv, "--exec-stdio"]], 1, None),
+                    (330, [argv, [*argv, "--exec-stdio"]], 1, None),
+                    (331, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (480, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (481, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (490, [argv, [*argv, "--exec-stdio"]], 1, None),
@@ -7079,7 +7103,7 @@ class DebReadDispatch(unittest.TestCase):
                 ):
                     with self.subTest(probe=probe, launches=len(argv_rows), expected=expected, shape=shape):
                         witnessed = {}
-                        diagnostic_units = {} if probe in (121, 480, 481, 490) else None
+                        diagnostic_units = {} if probe in (121, 330, 331, 480, 481, 490) else None
                         pending_exec = old_identity if probe == 250 else None
                         ready = Event()
                         success = (200, json.dumps({"id": probe, "result": {

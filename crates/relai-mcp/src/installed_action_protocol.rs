@@ -1933,7 +1933,7 @@ fn serve_frame(
                 if arguments.get("action").and_then(Value::as_str) == Some("checks-unit"))
                 || matches!(&frame.request,
                     InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. }
-                    if matches!(arguments.get("action").and_then(Value::as_str), Some("push-worktree" | "commit-worktree")));
+                    if matches!(arguments.get("action").and_then(Value::as_str), Some("push-worktree" | "commit-worktree" | "draft-pr-worktree")));
             let exec = matches!(frame.request, InstalledRequest::Call { tool: InstalledTool::Exec, .. });
             // A local dashboard command is not an MCP principal or a general
             // tool transport. Each role selects only its admitted command.
@@ -2429,7 +2429,7 @@ mod tests {
 
     #[test]
     fn publish_worktree_has_no_public_route_or_dispatch_frame() {
-        for action in ["push-worktree", "commit-worktree"] {
+        for action in ["push-worktree", "commit-worktree", "draft-pr-worktree"] {
             for (stream, trace) in [(false, false), (false, true), (true, true)] {
                 let mut frame = request();
                 frame["request"]["tool"] = json!("relai_publish");

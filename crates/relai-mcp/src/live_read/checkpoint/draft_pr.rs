@@ -3,7 +3,7 @@
 use crate::installed_action_protocol::{ActionResult, EffectChannel};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::{collections::HashSet, os::unix::fs::MetadataExt};
 
 const FAIL: &str = "DRAFT_PR_UNAVAILABLE";
 const LOCAL_ONLY: &str = "No cached remote default branch was identified; using the local base only. No remote was contacted.";
@@ -11,6 +11,7 @@ const LOCAL_ONLY: &str = "No cached remote default branch was identified; using 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Open {
+    admission: Value,
     base: Option<String>,
     head: Option<String>,
     title_supplied: bool,
@@ -149,11 +150,31 @@ pub(super) fn run(
     alias: &str,
     root: &str,
     work: Option<&str>,
+    coordinator: &str,
+    clear_revision: Option<u64>,
+    verify: &mut dyn FnMut() -> Result<(), &'static str>,
 ) -> ActionResult {
+    verify()?;
     let open: Open = probe(
         channel,
-        json!({"step":"draftOpen","alias":alias,"root":root,"workId":work}),
+        json!({"step":"draftOpen","alias":alias,"root":root,"workId":work,
+            "coordinator":coordinator,"clearRevision":clear_revision}),
     )?;
+    verify()?;
+    let meta = std::fs::metadata(root).map_err(|_| FAIL)?;
+    if !meta.is_dir() {
+        return Err(FAIL);
+    }
+    let receipt = |worktree| {
+        json!({"coordinator":coordinator,
+        "rootIdentity":[meta.dev().to_string(),meta.ino().to_string()],"worktree":worktree})
+    };
+    if open.admission == receipt("not-inside") {
+        return Err("DRAFT_PR_NOT_WORKTREE");
+    }
+    if open.admission != receipt("inside") {
+        return Err(FAIL);
+    }
     let head: String = match open.head {
         Some(label) => label,
         None => probe(channel, json!({"step":"draftHead"}))?,
@@ -220,6 +241,7 @@ pub(super) fn run(
     if !probe::<bool>(channel, json!({"step":"summaries"}))? {
         return Err(FAIL);
     }
+    verify()?;
     Ok(json!({"ok":true,"draft":draft}))
 }
 
@@ -239,24 +261,95 @@ mod tests {
             Ok(value)
         }
     }
+    const REQUEST: &str = "01234567-89ab-cdef-0123-456789abcdef";
     fn open(base: Value, head: Value) -> Value {
         json!({"base":base,"head":head,"titleSupplied":false,"bodySupplied":false})
+    }
+    fn admission(root: &str, worktree: &str) -> Value {
+        let meta = std::fs::metadata(root).unwrap();
+        json!({"coordinator":REQUEST,"rootIdentity":[meta.dev().to_string(),meta.ino().to_string()],
+            "worktree":worktree})
     }
     fn pair() -> Value {
         json!({"complete":true,"commits":["1".repeat(40),"e".repeat(64)]})
     }
     fn finish(mock: &mut Mock) -> Value {
         mock.0.push_back(("summaries", json!(true)));
-        let outcome = run(mock, "fixture", "/project", Some("work")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        mock.0[0].1["admission"] = admission(root, "inside");
+        let outcome = run(
+            mock,
+            "fixture",
+            root,
+            Some("work"),
+            REQUEST,
+            Some(4),
+            &mut || Ok(()),
+        )
+        .unwrap();
         assert!(mock.0.is_empty());
         assert_eq!(
             mock.1[0],
-            json!({"step":"draftOpen","alias":"fixture","root":"/project","workId":"work"})
+            json!({"step":"draftOpen","alias":"fixture","root":root,"workId":"work",
+                "coordinator":REQUEST,"clearRevision":4})
         );
         assert_eq!(outcome["draft"]["draftOnly"], true);
         assert_eq!(outcome["draft"]["remoteChanged"], false);
         outcome["draft"].clone()
     }
+    #[test]
+    fn independent_draft_requires_exact_worktree_receipt_before_any_ref_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        for (key, value, expected) in [
+            ("worktree", json!("not-inside"), "DRAFT_PR_NOT_WORKTREE"),
+            ("worktree", json!(true), FAIL),
+            ("coordinator", json!("another-request"), FAIL),
+            ("rootIdentity", json!(["0", "0"]), FAIL),
+        ] {
+            let mut options = open(Value::Null, Value::Null);
+            options["admission"] = admission(root, "inside");
+            options["admission"][key] = value;
+            let mut mock = Mock(VecDeque::from([("draftOpen", options)]), Vec::new());
+            assert_eq!(
+                run(&mut mock, "fixture", root, None, REQUEST, None, &mut || Ok(
+                    ()
+                )),
+                Err(expected)
+            );
+            assert_eq!(
+                mock.1,
+                [json!({"step":"draftOpen","alias":"fixture","root":root,
+                "workId":null,"coordinator":REQUEST,"clearRevision":null})]
+            );
+        }
+    }
+
+    #[test]
+    fn a_bound_draft_rechecks_the_work_fence_after_the_guest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let mut options = open(Value::Null, Value::Null);
+        options["admission"] = admission(root, "inside");
+        let mut mock = Mock(VecDeque::from([("draftOpen", options)]), Vec::new());
+        let mut rechecks = [Ok(()), Err("TASK_HISTORY_UNAVAILABLE")].into_iter();
+        let effect = run(
+            &mut mock,
+            "fixture",
+            root,
+            Some("work"),
+            REQUEST,
+            Some(4),
+            &mut || rechecks.next().expect("unexpected Work fence check"),
+        );
+        assert_eq!(effect, Err("TASK_HISTORY_UNAVAILABLE"));
+        assert_eq!(mock.1.len(), 1);
+        assert_eq!(mock.1[0]["coordinator"], REQUEST);
+        assert_eq!(mock.1[0]["workId"], "work");
+        assert_eq!(mock.1[0]["clearRevision"], 4);
+    }
+
     #[test]
     fn cached_origin_wins_and_preserves_snapshot_and_path_bytes() {
         let mut mock = Mock(

@@ -43,7 +43,7 @@ fn stamp(meta: &fs::Metadata) -> (u64, u64, i64, i64) {
 
 pub(super) fn admit(arguments: Value) -> Result<(Request, Admission), &'static str> {
     let mut unit: Unit = serde_json::from_value(arguments).map_err(|_| INVALID)?;
-    if !matches!(unit.action.as_str(), "push-worktree" | "commit-worktree")
+    if !matches!(unit.action.as_str(), "push-worktree" | "commit-worktree" | "draft-pr-worktree")
         || !super::super::uuid(&unit.coordinator)
         || unit.host.root_identity != unit.host.cwd_identity
         || !unit.host.environment.is_empty()
@@ -246,7 +246,7 @@ mod tests {
             format!("gitdir: {}\n", admin.display()),
         )
         .unwrap();
-        for action in ["push-worktree", "commit-worktree"] {
+        for action in ["push-worktree", "commit-worktree", "draft-pr-worktree"] {
             for (path, result) in [
                 (repo.as_path(), "inside"),
                 (&nested, "inside"),
@@ -262,7 +262,7 @@ mod tests {
             }
         }
         fs::write(repo.join(".git/config"), "[broken config").unwrap();
-        for action in ["push-worktree", "commit-worktree"] {
+        for action in ["push-worktree", "commit-worktree", "draft-pr-worktree"] {
             let mut input = unit(&repo);
             input["action"] = json!(action);
             assert!(launch(&repo, input).is_err());
