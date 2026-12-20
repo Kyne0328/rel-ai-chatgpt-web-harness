@@ -560,6 +560,97 @@ async function verifyLocalCommit({project,workspace,work_id,fixture,request,peer
   }};
 }
 
+// Keep the known unified bytes inside the normal authenticated Edit path. A
+// stage start only stores bytes; its commit must admit and apply those bytes.
+async function verifyInstalledUnifiedEdit({project,work_id,request,peer,transport,foreign}) {
+  const {pushLaunches,stage2Frames,stage2Correlations} = peer;
+  const stdio = transport === 'stdio';
+  assert(stdio || transport === 'streamable-http');
+  const file = 'installed-unified-edit.txt', body = 'Local installed unified Edit.';
+  const patch = name => `--- /dev/null\n+++ b/${name}\n@@ -0,0 +1 @@\n+${body}\n`;
+  const options = {work_id,runChecks:false,returnDiff:false};
+  const params = {...options,updateText:patch(file)};
+  const target = name => path.join(project,name);
+  const dispatches = [];
+  assert(!fs.existsSync(target(file)));
+  if (foreign) {
+    const n = foreign.pushLaunches().length, start = foreign.stage2Frames.length;
+    const denied = await foreign.call('tools/call',{name:'relai_edit',arguments:params});
+    assert.equal(denied.result?.isError,true);
+    assert.equal(denied.result?.structuredContent?.changedFiles,undefined);
+    assert.equal(foreign.stage2Frames.length,start);
+    assertExactNativeLaunchSlice(foreign.pushLaunches(),n,[],{allowGit:false});
+    assert(!fs.existsSync(target(file)));
+  }
+  const call = async (args,needsGuest) => {
+    const n = pushLaunches().length, start = stage2Frames.length;
+    const reply = await request('relai_edit',args);
+    const value = reply?.structuredContent;
+    assert.equal(reply?.isError,false,value?.error);
+    dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
+      transport,label:'public patch-shaped Edit',routedBinding:'relai_edit:default',correlations:stage2Correlations
+    }));
+    assertExactNativeLaunchSlice(pushLaunches(),n,needsGuest ? ['public','private-exec-stdio'] : ['public']);
+    assert.equal(value.ok,true);
+    return value;
+  };
+  // Public HTTP returns the ordinary compact connector result, not the
+  // internal format, patch details or transport-only staging handles.
+  const compact = (value,operation,effect) => {
+    assert.deepEqual([value.operation,value.plannerPath,value.mutationEffect],[operation,'apply-update',effect]);
+    for (const key of ['sourceFormat','touchedPaths','writeId','check','patchBytes','dryRun'])
+      assert.equal(Object.hasOwn(value,key),false,key);
+  };
+  const dry = await call({...params,dryRun:true},true);
+  if (stdio) {
+    assert.equal(dry.sourceFormat,'unified-diff');
+    assert.equal(dry.mutationEffect,'none');
+    assert.deepEqual(dry.touchedPaths,[file]);
+  } else {
+    compact(dry,'applyPatch:dryRun','none');
+    assert.equal(Object.hasOwn(dry,'changedFiles'),false);
+  }
+  assert(!fs.existsSync(target(file)));
+  const structured = await call({...options,dryRun:true,updateText:`*** Begin Patch\n*** Add File: ${file}\n+${body}\n*** End Patch\n`},false);
+  if (stdio) assert.equal(structured.sourceFormat,'openai-patch');
+  else {
+    compact(structured,'applyPatch:dryRun','none');
+    assert.deepEqual(structured.plannedChangedFiles,[file]);
+    assert.equal(Object.hasOwn(structured,'changedFiles'),false);
+  }
+  assert(!fs.existsSync(target(file)));
+  if (stdio) {
+    const start = await call({...params,stage:'start'},false);
+    assert.equal(typeof start.writeId,'string');
+    assert(!fs.existsSync(target(file)));
+    const applied = await call({...options,stage:'commit',writeId:start.writeId},true);
+    assert.deepEqual([applied.operation,applied.sourceFormat,applied.mutationEffect,applied.changedFiles],
+      ['stagedPatch:commit','unified-diff','applied',[file]]);
+  } else {
+    const applied = await call(params,true);
+    compact(applied,'applyPatch','applied');
+    assert.deepEqual(applied.changedFiles,[file]);
+  }
+  assert.equal(fs.readFileSync(target(file),'utf8'),body+'\n');
+  const receipt = {dispatches,unifiedDryRun:true,structuredGuestFree:true,
+    ...(stdio ? {stagedUnifiedApplied:true} : {directUnifiedApplied:true}),
+    canonicalWithheld:false,...(foreign ? {foreignPrincipalDenied:true} : {})};
+  return {receipt,assertWithheld:async () => {
+    const withheld = 'installed-unified-edit-withheld.txt';
+    assert(!fs.existsSync(target(withheld)));
+    const n = pushLaunches().length, block = stage2Frames.length;
+    const denied = await request('relai_edit',{...options,updateText:patch(withheld)});
+    assert.equal(denied?.isError,true);
+    assert.equal(denied.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    assert.equal(denied.structuredContent?.changedFiles,undefined);
+    assert.equal(stage2Frames.length,block);
+    assertExactNativeLaunchSlice(pushLaunches(),n,[],{allowGit:false});
+    assert(!fs.existsSync(target(withheld)));
+    assert.equal(fs.readFileSync(target(file),'utf8'),body+'\n');
+    receipt.canonicalWithheld = true;
+  }};
+}
+
 export async function verifyPublicReviewReplay({workspace,project,state,work_id,request,peer,transport,open,statusSelected}) {
   const fixture = prepareTrackedReview(project);
   const {file,target,saved,current,stage} = fixture;
@@ -776,8 +867,9 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
   const local = await verifyLocalCommit({project,workspace,work_id,fixture,request,peer,transport,foreign});
   assert.deepEqual(inventory(),immutable);
   const push = await verifyInstalledPublishPush({project,workspace,work_id,request,peer,transport,foreign});
+  const unified = await verifyInstalledUnifiedEdit({project,work_id,request,peer,transport,foreign});
   assert.deepEqual(inventory(),immutable);
-  const receipt = {dispatches,checkpointDispatches,diffDispatches,commit:local.receipt,push:push.receipt,restore:restore.receipt,draftPr:draft.receipt,tidyPlan:tidy.receipt,tidyRun:tidy.runReceipt,edit:tidy.editReceipt,diffWithheld:false,checkpointWithheld:false,taskScopeBounded:true,publicCheckpoint:true,explicit:true,inferredFromWork:true,unknownWorkspaceDenied:true,
+  const receipt = {dispatches,checkpointDispatches,diffDispatches,commit:local.receipt,push:push.receipt,restore:restore.receipt,draftPr:draft.receipt,tidyPlan:tidy.receipt,tidyRun:tidy.runReceipt,edit:tidy.editReceipt,unifiedEdit:unified.receipt,diffWithheld:false,checkpointWithheld:false,taskScopeBounded:true,publicCheckpoint:true,explicit:true,inferredFromWork:true,unknownWorkspaceDenied:true,
     sameSavedBytes:true,tamperDenied:true,canonicalWithheld:false,...(stdio ? {foreignPrincipalDenied:true} : {})};
   const assertWithheld = async () => {
     const start = launches.length;
@@ -795,6 +887,7 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
     await draft.assertWithheld(local.headDigest);
     await local.assertWithheld();
     await push.assertWithheld();
+    await unified.assertWithheld();
     await restore.assertWithheld();
     await tidy.assertWithheld();
     assert.equal(launches.length,start);

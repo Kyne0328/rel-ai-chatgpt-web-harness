@@ -2724,6 +2724,10 @@ def prove_deb_restore(call, tool, project, work, file, current, staged, git, nod
         print("RELAI_INSTALLED_DEB_RESTORE_OWNER_LOSS=same-app authenticated denied restored index-preserved", flush=True)
 
 
+COMMIT_FIXTURE_UNIFIED_PATCH = ("--- /dev/null\n+++ b/commit-owned.txt\n"
+                                "@@ -0,0 +1 @@\n+Single local fixture change.\n")
+
+
 def prove_deb_commit(call, tool, project, work, file, current, staged, git, node_pid, owner):
     # Only the new local repository from issue_deb_review, with no remotes,
     # user identity, hooks, signing key, or network dependency from the host.
@@ -2733,11 +2737,25 @@ def prove_deb_commit(call, tool, project, work, file, current, staged, git, node
     git("remote", expected=b"")
     old_head = git("rev-parse", "HEAD")
     content = b"Single local fixture change.\n"
-    # This public setup write has its own Rust child, just like Tidy's #162.
-    edited = call(485, "tools/call", tool("relai_edit", {
-        "work_id": work, "path": target.name, "content": content.decode(), "runChecks": False,
-    }), canonical=True)["structuredContent"]
-    require_work_edit(edited, work, target)
+    # The ordinary EDIT setup still acquires precisely the one Work-owned
+    # file. Its unified form separately observes the pinned Git worktree.
+    edit = tool("relai_edit", {
+        "work_id": work, "updateText": COMMIT_FIXTURE_UNIFIED_PATCH, "runChecks": False, "returnDiff": False,
+    })
+    call(486, "tools/call", edit, admitted=False)
+    require(not os.path.lexists(target), "Unauthenticated unified Edit changed its target.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        with withheld_deb_owner(node_pid, owner):
+            call(487, "tools/call", edit, refusal="edit")
+        require(not os.path.lexists(target), "Withheld unified Edit changed its target.")
+    edited = call(485, "tools/call", edit, canonical=True)["structuredContent"]
+    require(edited.get("ok") is True and edited.get("workspace") == PROJECT_ALIAS
+            and edited.get("work_id") == work and edited.get("operation") == "applyPatch"
+            and edited.get("plannerPath") == "apply-update" and edited.get("mutationEffect") == "applied"
+            and edited.get("changedFiles") == [target.name]
+            and not any(key in edited for key in ("sourceFormat", "touchedPaths", "writeId",
+                                                   "updateText", "editWorktree", "coordinator", "rootIdentity")),
+            "The installed unified Edit did not produce exactly its Work-owned target.")
 
     def inventory():
         return [digest(project / name) for name in
@@ -3311,6 +3329,20 @@ def draft_uses_worktree_unit(request_id, method, params, *, canonical, admitted,
                         and args["base"] == "HEAD~1" and args["title"] == "  Local draft  "
                         and args["body"] == "  Local text only.  ")),
             "Invalid authenticated Draft PR worktree witness assignment.")
+    return True
+
+
+def unified_edit_uses_worktree_unit(request_id, method, params, *, canonical, admitted, refusal):
+    if request_id != 485:
+        return False
+    args = params.get("arguments") if isinstance(params, dict) else None
+    require(canonical and admitted and refusal is None and method == "tools/call"
+            and isinstance(args, dict) and params.get("name") == "relai_edit"
+            and set(args) == {"workspace", "work_id", "updateText", "runChecks", "returnDiff"}
+            and args["workspace"] == PROJECT_ALIAS and isinstance(args["work_id"], str) and bool(args["work_id"].strip())
+            and args["updateText"] == COMMIT_FIXTURE_UNIFIED_PATCH
+            and args["runChecks"] is False and args["returnDiff"] is False,
+            "Invalid authenticated unified Edit worktree witness assignment.")
     return True
 
 
@@ -5436,7 +5468,9 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         # coordinator. Give it the same independent proc witness as Checks.
         draft_unit = draft_uses_worktree_unit(request_id, method, params,
                                               canonical=canonical, admitted=admitted, refusal=refusal)
-        diagnostic_units = {} if commit_unit or push_unit or draft_unit or validation_uses_check_unit(params) else None
+        edit_unit = unified_edit_uses_worktree_unit(request_id, method, params,
+                                                    canonical=canonical, admitted=admitted, refusal=refusal)
+        diagnostic_units = {} if commit_unit or push_unit or draft_unit or edit_unit or validation_uses_check_unit(params) else None
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
         budget_seen = False
         credential = token if admitted else None
@@ -5510,7 +5544,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 or request_id in BROWSER_SNAPSHOT_DENIALS or request_id in BROWSER_RESUME_DENIALS
                 or request_id in BROWSER_SCREENSHOT_DENIALS or request_id in BROWSER_UPLOAD_DENIALS
                 or request_id in BROWSER_INTERACT_DENIALS
-                or request_id in (339, 489, 497, 534, 535, 558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611,
+                or request_id in (339, 487, 489, 497, 534, 535, 558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611,
                                   628, 629, 636, 637, 638, 639, 647, 648, 663, 664, 665, 688, 689, 709, 778, 779)):
             expected_owners = (2 if request_id in COORDINATED_PROBES else 1) if canonical else 0
             # A denied call still admits no witness. The finite Exec / Stop
@@ -5560,6 +5594,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     "Commit did not have exactly one separate pinned worktree guest." if commit_unit else
                     "Push did not have exactly one separate pinned worktree guest." if push_unit else
                     "Draft PR did not have exactly one separate pinned worktree guest." if draft_unit else
+                    "Unified Edit did not have exactly one separate pinned worktree guest." if edit_unit else
                     "Validation did not have exactly one separate pinned check process.")
         else:
             status, response = local_service_request("POST", "/mcp", token=credential, payload=payload,

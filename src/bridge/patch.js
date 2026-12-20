@@ -12,9 +12,27 @@ import { beginStructuredPatchTransaction, completeStructuredPatchTransaction, re
 
 const DEFAULT_MAX_DIFF_BYTES = 1024 * 1024;
 
-async function relaiApplyPatch(workspace, config, args = {}, context = {}) {
+// Only the installed Edit recipe uses this private handle. It owns the exact
+// checked text and normalized Git input, not a caller-supplied admission bit.
+const installedPatchInputs = new WeakMap();
+
+function capturePatchInput(workspace,config,args,rawPatch) {
+  assertPatchUpdateSafe(workspace,config,args,rawPatch);
+  return /^\*\*\* Begin Patch\b/m.test(rawPatch)
+    ? {format:'openai-patch',rawPatch}
+    : {format:'unified-diff',rawPatch,patch:normalizeUnifiedDiffText(rawPatch)};
+}
+
+function prepareInstalledEditPatch(workspace,config,args,rawPatch) {
+  const input = capturePatchInput(workspace,config,args,rawPatch);
+  const handle = Object.freeze({format:input.format});
+  installedPatchInputs.set(handle,{workspace,input});
+  return handle;
+}
+
+async function relaiApplyPatch(workspace, config, args = {}, context = {}, installedPatch = undefined, authorizeWorktree = undefined) {
   const mutationFacts = { mutationEffect: 'none', changedFiles: [] };
-  try { return await applyPatchResult(workspace, config, args, { ...context, mutationFacts }); }
+  try { return await applyPatchResult(workspace, config, args, { ...context, mutationFacts }, installedPatch, authorizeWorktree); }
   catch (error) {
     if (mutationFacts.mutationEffect !== 'none') {
       throw Object.assign(error instanceof Error ? error : new Error(String(error)), { handlerResult: { ok: false, workspace: workspace.alias, ...mutationFacts, error: 'Patch processing failed after mutation began. Reconcile the recorded effects before retrying.' } });
@@ -23,15 +41,29 @@ async function relaiApplyPatch(workspace, config, args = {}, context = {}) {
   }
 }
 
-async function applyPatchResult(workspace, config, args = {}, context = {}) {
+async function applyPatchResult(workspace, config, args, context, installedPatch, authorizeWorktree) {
   const rawPatch = String(args.patch || args.diff || args.updateText || "");
-  assertPatchUpdateSafe(workspace, config, args, rawPatch);
-  if (/^\*\*\* Begin Patch\b/m.test(rawPatch)) {
-    return applyStructuredOpenAIPatch(workspace, config, args, rawPatch, context);
+  let input;
+  if (installedPatch !== undefined) {
+    const captured = installedPatchInputs.get(installedPatch);
+    installedPatchInputs.delete(installedPatch);
+    if (!captured || captured.workspace !== workspace || captured.input.rawPatch !== rawPatch)
+      throw new Error('The prepared Edit patch changed before application.');
+    input = captured.input;
+  } else {
+    input = capturePatchInput(workspace,config,args,rawPatch);
   }
-  const patch = normalizeUnifiedDiffText(rawPatch);
+  if (input.format === 'openai-patch') {
+    return applyStructuredOpenAIPatch(workspace, config, args, input.rawPatch, context);
+  }
+  const {patch} = input;
   const patchBytes = Buffer.byteLength(patch, "utf8");
-  await ensureGitRepo(workspace, config, context);
+  if (installedPatch !== undefined) {
+    if (typeof authorizeWorktree !== 'function') throw new Error('Installed Edit worktree admission unavailable.');
+    authorizeWorktree();
+  } else {
+    await ensureGitRepo(workspace, config, context);
+  }
   const timeoutMs = clampNumber(args.timeoutMs, 1000, 86400000, 120000);
   const inspection = await inspectPatchPaths(workspace, config, patch, timeoutMs, context);
   const touchedPaths = inspection.touchedPaths;
@@ -490,4 +522,4 @@ function diagnosePatchFailure(stderrText, patch, touchedPaths) {
   return { touchedPaths, diagnostics, raw: text.trim() };
 }
 
-export { relaiApplyPatch, normalizeOpenAIPatchFormat };
+export { relaiApplyPatch, prepareInstalledEditPatch, normalizeOpenAIPatchFormat };

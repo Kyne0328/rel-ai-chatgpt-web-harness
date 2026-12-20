@@ -1,4 +1,5 @@
 import { executeEdit } from './bridge/editOwner.js';
+import { prepareInstalledEditPatch } from './bridge/patch.js';
 import { beginStructuredPatchTransaction, prepareStructuredPatchEntry, completeStructuredPatchTransaction, recoverStructuredPatchTransaction } from './structuredPatchTransaction.js';
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -22,6 +23,8 @@ type PlannerConfig = PlannerRecord;
 type PlannerArgs = PlannerRecord;
 type PlannerResult = PlannerRecord;
 type PlannerEdit = PlannerRecord & { path: string };
+type InstalledPatch = ReturnType<typeof prepareInstalledEditPatch>;
+type WorktreeAdmission = () => void;
 
 interface PlannerWorkspace extends PlannerRecord {
   alias: string;
@@ -363,7 +366,8 @@ function attachPost(result: PlannerResult, post: PlannerRecord): PlannerResult {
 // through the same bounded payload store without exposing separate write tools.
 
 async function handleStagedEdit(workspace: PlannerWorkspace, config: PlannerConfig, args: PlannerArgs, context: PlannerContext,
-  stage:string, patchPayload:boolean, preparedId?:string): Promise<PlannerResult> {
+  stage:string, patchPayload:boolean, preparedId?:string, installedPatch?:InstalledPatch,
+  authorizeWorktree?:WorktreeAdmission): Promise<PlannerResult> {
   const hasPatchChunk = typeof args.updateText === 'string';
   const hasContentChunk = typeof args.content === 'string';
   if (args.dryRun && ['start', 'append', 'abort'].includes(stage)) {
@@ -421,7 +425,8 @@ async function handleStagedEdit(workspace: PlannerWorkspace, config: PlannerConf
     if (Buffer.byteLength(patch, 'utf8') !== payload.bytes) {
       throw new Error(`Staged patch payload size mismatch for writeId ${writeId}. Abort it and start again.`);
     }
-    const result = await relaiApplyPatch(workspace, config, { ...args, patch, returnDiff: false }, { signal:context.signal });
+    const result = await relaiApplyPatch(workspace, config, { ...args, patch, returnDiff: false },
+      { signal:context.signal }, installedPatch, authorizeWorktree);
     const out = { ...result, operation: 'stagedPatch:commit', writeId, plannerPath: 'apply-update:staged' };
     if (!args.dryRun) {
       try { clearStagedPayload(config, workspace, writeId, args.work_id); }
@@ -612,8 +617,10 @@ function singlePlannerReason(hasReplacement: boolean, plannerPath: unknown): str
   return 'content provided — routing to direct full-file write';
 }
 
-async function _handleUpdateTextEdit(workspace: PlannerWorkspace, config: PlannerConfig, args: PlannerArgs, context: PlannerContext): Promise<PlannerResult> {
-  const result = await relaiApplyPatch(workspace, config, { ...args, patch: args.updateText, returnDiff: false }, { signal:context.signal });
+async function _handleUpdateTextEdit(workspace: PlannerWorkspace, config: PlannerConfig, args: PlannerArgs, context: PlannerContext,
+  installedPatch?:InstalledPatch, authorizeWorktree?:WorktreeAdmission): Promise<PlannerResult> {
+  const result = await relaiApplyPatch(workspace, config, { ...args, patch: args.updateText, returnDiff: false },
+    { signal:context.signal }, installedPatch, authorizeWorktree);
   const out = { ...result, plannerPath: 'apply-update', plannerReason: 'updateText provided — routing to patch-shaped apply-update' };
   return out;
 }
@@ -705,6 +712,7 @@ function entryFacts(entry: PlannerArgs | undefined) {
 async function planEdit(workspace: PlannerWorkspace, config: PlannerConfig, args: PlannerArgs, context: PlannerContext = {}): Promise<PlannerResult> {
   let form = '', phase = '', consumed = false, proposal: PlannerRecord | undefined, payload: PlannerRecord | undefined;
   let result: PlannerResult | undefined;
+  let installed = false, installedPatch: InstalledPatch | undefined;
   let rows: ReturnType<typeof entryFacts>[] = [];
   const stage = typeof args.stage === 'string' ? args.stage.trim().toLowerCase() : '';
   const fields = EDIT_FIELDS.filter(field => Object.hasOwn(args,field));
@@ -719,8 +727,9 @@ async function planEdit(workspace: PlannerWorkspace, config: PlannerConfig, args
   function requirePlan(value: unknown): asserts value {
     if (!value) throw Object.assign(new Error('Edit owner unavailable.'), {code:'EDIT_OWNER_UNAVAILABLE',retryable:false});
   }
-  async function prepare(mode:string, step:string | null) {
+  async function prepare(mode:string, step:string | null, selectedInstalled = false) {
     requirePlan(!form && mode && step === facts.stage);
+    installed = selectedInstalled === true;
     form = mode;
     phase = step || '';
     if (form === 'semantic') {
@@ -729,7 +738,19 @@ async function planEdit(workspace: PlannerWorkspace, config: PlannerConfig, args
     }
     if (form === 'stage' && phase !== 'start') {
       const id = resolveStagedWriteId(config, workspace, args.writeId, args.path, args.work_id);
-      payload = {id, patch:readStagedPayload(config, workspace, id, args.work_id).kind === 'patch'};
+      const metadata = readStagedPayload(config, workspace, id, args.work_id);
+      payload = {id, patch:metadata.kind === 'patch'};
+      if (installed && phase === 'commit' && payload.patch) {
+        const raw = readStagedContent(config, workspace, id, args.work_id);
+        if (Buffer.byteLength(raw,'utf8') !== metadata.bytes)
+          throw new Error(`Staged patch payload size mismatch for writeId ${id}. Abort it and start again.`);
+        installedPatch = prepareInstalledEditPatch(workspace,config,args,raw);
+      }
+    } else if (installed && form === 'patch') {
+      if (typeof args.updateText !== 'string' || !args.updateText.length) {
+        throw new Error('relai_edit: must provide one of: (1) oldText+newText or replacements:[...] for exact replacement, (2) content for full-file write, (3) updateText for patch-shaped update, (4) edits:[...] for a batch');
+      }
+      installedPatch = prepareInstalledEditPatch(workspace,config,args,args.updateText);
     }
     const entries = proposal?.edits ?? args.edits;
     let inputBytes = 0;
@@ -740,9 +761,10 @@ async function planEdit(workspace: PlannerWorkspace, config: PlannerConfig, args
         rows = entries.map(entryFacts);
       }
     } else if (form === 'content' || form === 'exact') rows = [entryFacts(args)];
-    return {rows,inputBytes,payloadPatch:payload?.patch ?? null};
+    return {rows,inputBytes,payloadPatch:payload?.patch ?? null,
+      ...(installed && {patchFormat:installedPatch?.format ?? null})};
   }
-  async function perform(plan:PlannerRecord):Promise<PlannerRecord> {
+  async function perform(plan:PlannerRecord, authorizeWorktree?:WorktreeAdmission):Promise<PlannerRecord> {
     requirePlan(!consumed && form === plan.form && plan.stage === facts.stage && typeof plan.patch === 'boolean'
       && plan.dryRun === facts.dryRun && Array.isArray(plan.recipes) && plan.recipes.length === rows.length
       && Object.keys(plan).length === 5);
@@ -763,7 +785,8 @@ async function planEdit(workspace: PlannerWorkspace, config: PlannerConfig, args
         result = runEnvOperation(workspace, config, args); break;
       case 'stage':
         requirePlan(phase && (payload ? payload.patch === plan.patch : fields.includes('updateText') === plan.patch));
-        result = await handleStagedEdit(workspace,config,args,context,phase,plan.patch,payload?.id); break;
+        if (installed && phase === 'commit' && plan.patch) requirePlan(installedPatch);
+        result = await handleStagedEdit(workspace,config,args,context,phase,plan.patch,payload?.id,installedPatch,authorizeWorktree); break;
       case 'semantic':
         requirePlan(proposal);
         result = await applyBatch(workspace,config,{...args,semantic:undefined,edits:proposal.edits},context,plan.recipes); break;
@@ -777,7 +800,8 @@ async function planEdit(workspace: PlannerWorkspace, config: PlannerConfig, args
         if (typeof args.updateText !== 'string' || !args.updateText.length) {
           throw new Error('relai_edit: must provide one of: (1) oldText+newText or replacements:[...] for exact replacement, (2) content for full-file write, (3) updateText for patch-shaped update, (4) edits:[...] for a batch');
         }
-        result = await _handleUpdateTextEdit(workspace,config,args,context); break;
+        if (installed) requirePlan(installedPatch);
+        result = await _handleUpdateTextEdit(workspace,config,args,context,installedPatch,authorizeWorktree); break;
       case 'exact': case 'content':
         requirePlan((form === 'content' && fields.includes('content')) || (form === 'exact' && !fields.includes('content')));
         result = await _handleSingleEdit(workspace,config,args,plan.recipes[0]); break;

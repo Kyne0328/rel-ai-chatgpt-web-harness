@@ -1911,6 +1911,11 @@ mod exec;
 #[cfg(target_os = "linux")]
 pub use exec::serve as serve_installed_exec;
 
+fn edit_worktree_unit(request: &InstalledRequest) -> bool {
+    matches!(request, InstalledRequest::Call { tool: InstalledTool::Edit, arguments, .. }
+        if arguments.get("action").and_then(Value::as_str) == Some("edit-worktree"))
+}
+
 // Exec uses the same lease, request correlation and evidence as other actions.
 // Its parent reserves the three standard streams for the physical command.
 // Never accept a command on a generic action pipe, or a generic request on
@@ -1933,7 +1938,8 @@ fn serve_frame(
                 if arguments.get("action").and_then(Value::as_str) == Some("checks-unit"))
                 || matches!(&frame.request,
                     InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. }
-                    if matches!(arguments.get("action").and_then(Value::as_str), Some("push-worktree" | "commit-worktree" | "draft-pr-worktree")));
+                    if matches!(arguments.get("action").and_then(Value::as_str), Some("push-worktree" | "commit-worktree" | "draft-pr-worktree")))
+                || edit_worktree_unit(&frame.request);
             let exec = matches!(frame.request, InstalledRequest::Call { tool: InstalledTool::Exec, .. });
             // A local dashboard command is not an MCP principal or a general
             // tool transport. Each role selects only its admitted command.
@@ -1965,7 +1971,8 @@ fn serve_frame(
         None
     };
     #[cfg(target_os = "linux")]
-    let diff = matches!(&frame.request, InstalledRequest::Call { tool: InstalledTool::Edit, .. })
+    let diff = (matches!(&frame.request, InstalledRequest::Call { tool: InstalledTool::Edit, .. })
+        && !edit_worktree_unit(&frame.request))
         || matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Changes, arguments, ..
     } if matches!(arguments.get("action").and_then(Value::as_str), Some("diff" | "restore")))
@@ -2428,11 +2435,16 @@ mod tests {
     }
 
     #[test]
-    fn publish_worktree_has_no_public_route_or_dispatch_frame() {
-        for action in ["push-worktree", "commit-worktree", "draft-pr-worktree"] {
+    fn worktree_unit_has_no_public_route_or_dispatch_frame() {
+        for (tool, action) in [
+            ("relai_publish", "push-worktree"),
+            ("relai_publish", "commit-worktree"),
+            ("relai_publish", "draft-pr-worktree"),
+            ("relai_edit", "edit-worktree"),
+        ] {
             for (stream, trace) in [(false, false), (false, true), (true, true)] {
                 let mut frame = request();
-                frame["request"]["tool"] = json!("relai_publish");
+                frame["request"]["tool"] = json!(tool);
                 frame["request"]["arguments"] = json!({"action":action});
                 frame["traceDispatch"] = json!(trace);
                 let mut output = Vec::new();
@@ -2440,7 +2452,7 @@ mod tests {
                     &mut Cursor::new(Vec::new()),
                     &mut output,
                     InstalledTransport::Stdio,
-                    |_, _, _| panic!("a private Publish guest cannot be a public dispatch"),
+                    |_, _, _| panic!("a private worktree guest cannot be a public dispatch"),
                     serde_json::to_vec(&frame).unwrap(),
                     stream,
                 )

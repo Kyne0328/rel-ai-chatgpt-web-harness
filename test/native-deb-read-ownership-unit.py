@@ -3474,6 +3474,23 @@ class DebReadDispatch(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Draft PR worktree witness assignment"):
                 uses_unit(probe, method, params, **allowed)
 
+    def test_unified_edit_worktree_unit_binds_the_exact_edit_not_the_publish_id(self):
+        uses_unit = SMOKE["unified_edit_uses_worktree_unit"]
+        request = {"name": "relai_edit", "arguments": {
+            "workspace": SMOKE["PROJECT_ALIAS"], "work_id": "fixture",
+            "updateText": SMOKE["COMMIT_FIXTURE_UNIFIED_PATCH"], "runChecks": False, "returnDiff": False,
+        }}
+        allowed = {"canonical": True, "admitted": True, "refusal": None}
+        self.assertTrue(uses_unit(485, "tools/call", request, **allowed))
+        for probe in (162, 480, 486, 487, 490):
+            self.assertFalse(uses_unit(probe, "tools/call", request, **allowed))
+        for change in ({"canonical": False}, {"admitted": False}, {"refusal": "edit"}):
+            with self.assertRaisesRegex(RuntimeError, "unified Edit worktree witness assignment"):
+                uses_unit(485, "tools/call", request, **{**allowed, **change})
+        for change in ({"updateText": "*** Begin Patch"}, {"runChecks": True}, {"work_id": ""}, {"path": "other.txt"}):
+            with self.assertRaisesRegex(RuntimeError, "unified Edit worktree witness assignment"):
+                uses_unit(485, "tools/call", {**request, "arguments": {**request["arguments"], **change}}, **allowed)
+
     def test_push_unit_witness_rejects_missing_wrong_extra_or_public_pid(self):
         check = SMOKE["require_action_unit_witness"]
         public = {(71, 99): True}
@@ -7096,6 +7113,7 @@ class DebReadDispatch(unittest.TestCase):
                     (331, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (480, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (481, [argv, [*argv, "--exec-stdio"]], 1, None),
+                    (485, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (490, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (432, [], 1, "zero"), (432, [[*argv, "--wrong-turn"]], 1, "wrong"),
                     (432, [argv, argv], 1, "extra"), (432, [argv, argv], 2, None),
@@ -7103,7 +7121,7 @@ class DebReadDispatch(unittest.TestCase):
                 ):
                     with self.subTest(probe=probe, launches=len(argv_rows), expected=expected, shape=shape):
                         witnessed = {}
-                        diagnostic_units = {} if probe in (121, 330, 331, 480, 481, 490) else None
+                        diagnostic_units = {} if probe in (121, 330, 331, 480, 481, 485, 490) else None
                         pending_exec = old_identity if probe == 250 else None
                         ready = Event()
                         success = (200, json.dumps({"id": probe, "result": {

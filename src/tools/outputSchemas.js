@@ -519,6 +519,28 @@ const FIELD_SCHEMAS = Object.freeze({
   task: OBJECT
 });
 
+// Edit's check is the summarized read-only Git inspection, not a check name.
+// Match summarizeCommand's required fields and optional execution outcome facts.
+const EDIT_CHECK_SUMMARY = {
+  type: 'object',
+  properties: {
+    ...Object.fromEntries([
+      'ok', 'executed', 'commandSucceeded', 'exitCode', 'durationMs',
+      'admissionBlocked', 'queueWaitMs', 'queueTimedOut', 'errorCode', 'blockedResource', 'resourceReason',
+      'retryable', 'resourcePressure', 'timedOut', 'cancelled', 'rootExitConfirmed', 'terminationConfirmed',
+      'forcedTermination', 'mutationUnknown', 'outputFinalizationTimedOut', 'outputFinalizationError',
+      'mutationOwnershipPersistenceError', 'stdoutBytes', 'stderrBytes', 'stdoutTruncated', 'stderrTruncated',
+      'stdoutOutputRef', 'stderrOutputRef', 'stdoutSpillTruncated', 'stderrSpillTruncated'
+    ].map(field => [field, FIELD_SCHEMAS[field]])),
+    stdout: STRING,
+    stderr: STRING,
+    error: STRING,
+    signal: STRING
+  },
+  required: ['ok', 'exitCode'],
+  additionalProperties: false
+};
+
 const TOOL_FIELDS = Object.freeze({
   [OP.COMPOSE]: ['ok', 'workspace', 'work_id', 'compositionId', 'compositionOutputRef', 'outputs', 'calls', 'unsettledCalls', 'durationMs', 'summary', 'error', 'errorCode', 'nextAction'],
   [OP.WORK_CONTEXT]: ['ok', 'workspace', 'work_id', 'status', 'identity', 'title', 'objective', 'intent', 'workspaceBinding', 'activeRelatedWork', 'bootstrap', 'nextAction'],
@@ -589,7 +611,9 @@ function outputSchemaFor(name) {
     ...(TOOL_FIELDS[name] || ['ok', 'workspace', 'work_id', 'message', 'error', 'errorCode', 'nextAction']),
     ...COMPACT_RESULT_FIELDS
   ])];
-  const properties = Object.fromEntries(fields.map(field => [field, FIELD_SCHEMAS[field] || OBJECT]));
+  const properties = Object.fromEntries(fields.map(field => [
+    field, name === OP.EDIT && field === 'check' ? EDIT_CHECK_SUMMARY : FIELD_SCHEMAS[field] || OBJECT
+  ]));
   const successRequired = ['ok', ...(SUCCESS_REQUIRED_FIELDS[name] || [])];
   const failureRequired = NON_EXCEPTION_FAILURE_TOOLS.has(name) ? ['ok'] : ['ok', 'error'];
   const successBranches = [

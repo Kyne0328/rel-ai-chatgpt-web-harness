@@ -206,24 +206,31 @@ export async function executePushWorktree(options) {
   const { pushBranch } = await import('./installedPush.js');
   const registration = await import('../repo/publicPush.js');
   if (registration.pushBranch !== pushBranch) throw unavailable();
-  return executePublishWorktree('push-worktree',options);
+  return executeGitWorktree('push-worktree',options);
 }
 
 export async function executeCommitWorktree(options) {
   const { commit } = await import('./installedCommit.js');
   const registration = await import('../repo/publicCommit.js');
   if (registration.commit !== commit) throw unavailable();
-  return executePublishWorktree('commit-worktree',options);
+  return executeGitWorktree('commit-worktree',options);
 }
 
 export async function executeDraftPrWorktree(options) {
   const { draftPr } = await import('./installedDraftPr.js');
   const registration = await import('../repo/publicDraftPr.js');
   if (registration.draftPr !== draftPr) throw unavailable();
-  return executePublishWorktree('draft-pr-worktree',options);
+  return executeGitWorktree('draft-pr-worktree',options);
 }
 
-function executePublishWorktree(worktreeAction,{workspace,config,context,options,coordinator,clearRevision,rootIdentity}) {
+export async function executeEditWorktree(options) {
+  const { executeEdit } = await import('./installedEdit.js');
+  const registration = await import('../bridge/editOwner.js');
+  if (registration.executeEdit !== executeEdit || options.workspace.directFilesystem === true) throw unavailable();
+  return executeGitWorktree('edit-worktree',options);
+}
+
+function executeGitWorktree(worktreeAction,{workspace,config,context,options,coordinator,clearRevision,rootIdentity}) {
   if (context.isolatedExecution || typeof coordinator !== 'string' || !coordinator) throw unavailable();
   const { signal, timeout } = options;
   const deadlineAtMs = Math.min(context.deadlineAtMs > 0 ? context.deadlineAtMs : Infinity, Date.now() + timeout);
@@ -258,7 +265,7 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
     && clearRevision === revision() && installedActionTransport(context.principal) === role;
   if (!live()) throw unavailable();
   const worktree = unit?.worktreeAction ? unit : null;
-  const unsigned = ['commit-worktree','draft-pr-worktree'].includes(worktree?.worktreeAction);
+  const unsigned = ['commit-worktree','draft-pr-worktree','edit-worktree'].includes(worktree?.worktreeAction);
   const rootIdentity = identity(workspace.path,unsigned), cwdIdentity = identity(cwd.absolutePath,unsigned);
   if (unit && (unit.clearRevision !== clearRevision
     || rootIdentity.some((value, i) => value !== unit.rootIdentity[i]))) throw unavailable('TASK_HISTORY_UNAVAILABLE');
@@ -293,7 +300,8 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
           gitIdentity = pushGitDescriptorIdentity(stat);
         }
         const frame = installedActionEnvelope(context.principal, worktree ? {
-          method:'tools/call',tool:'relai_publish',arguments:{action:worktree.worktreeAction,
+          method:'tools/call',tool:worktree.worktreeAction === 'edit-worktree' ? 'relai_edit' : 'relai_publish',
+          arguments:{action:worktree.worktreeAction,
             workspace:workspace.alias,workId,host,coordinator:worktree.coordinator,gitIdentity}
         } : unit?.checks ? {
           method:'tools/call',tool:'relai_validate',arguments:{action:'checks-unit',
@@ -320,8 +328,9 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
         || !result.executed || result.exitCode !== 0 || result.signal || result.timedOut || result.cancelled
         || result.terminationConfirmed !== true || result.forcedTermination || result.outputFinalizationTimedOut
         || result.mutationOwnershipPersistenceError || result.stdoutBytes || result.stderrBytes) {
-        const code = worktree.worktreeAction === 'draft-pr-worktree' ? 'DRAFT_PR_UNAVAILABLE'
-          : worktree.worktreeAction === 'commit-worktree' ? 'PUBLISH_COMMIT_UNAVAILABLE' : 'PUBLISH_PUSH_UNAVAILABLE';
+        const code = worktree.worktreeAction === 'edit-worktree' ? 'EDIT_OWNER_UNAVAILABLE'
+          : worktree.worktreeAction === 'draft-pr-worktree' ? 'DRAFT_PR_UNAVAILABLE'
+            : worktree.worktreeAction === 'commit-worktree' ? 'PUBLISH_COMMIT_UNAVAILABLE' : 'PUBLISH_PUSH_UNAVAILABLE';
         throw unavailable(code);
       }
       return state.final;

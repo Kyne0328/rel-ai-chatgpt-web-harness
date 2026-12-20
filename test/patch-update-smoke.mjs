@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { relaiApplyPatch, normalizeOpenAIPatchFormat } from "../src/localRepoBridge.js";
+import { prepareInstalledEditPatch } from "../src/bridge/patch.js";
+import { validateToolOutput } from '../src/tools/outputValidation.js';
 import { GIT_EXECUTABLE } from './helpers/git-executable.mjs';
 
 function git(args, options = {}) {
@@ -32,6 +34,49 @@ try {
   fs.writeFileSync(path.join(workspacePath, 'hello.txt'), 'Hello, updated world!\n');
   const diff = git(['diff', 'hello.txt'], { cwd: workspacePath }).toString('utf8');
   git(['checkout', '--', 'hello.txt'], { cwd: workspacePath });
+
+  // Model what staged commit hands from prepare to perform: an already
+  // admitted patch followed by different, equally long synthetic text.
+  const changedText = diff.replace('updated world', 'altered world');
+  assert.notEqual(changedText, diff);
+  assert.equal(Buffer.byteLength(changedText), Buffer.byteLength(diff));
+  const prepared = prepareInstalledEditPatch(workspace, config, { patch: diff }, diff);
+  assert.equal(prepared.format, 'unified-diff');
+  const fixture = path.join(workspacePath, 'hello.txt');
+  const index = path.join(workspacePath, '.git', 'index');
+  const before = [fs.readFileSync(fixture), fs.readFileSync(index), fs.readdirSync(stateDir).sort()];
+  let permitCalls = 0;
+  await assert.rejects(
+    () => relaiApplyPatch(workspace, config, { patch: changedText, returnDiff: false }, {}, prepared, () => { permitCalls++; }),
+    /prepared Edit patch changed before application/
+  );
+  // The private permit precedes both Git inspection and application.
+  assert.equal(permitCalls, 0);
+  assert.deepEqual([fs.readFileSync(fixture), fs.readFileSync(index), fs.readdirSync(stateDir).sort()], before);
+
+  // Validate the real checked command summary from the prepared Edit dry run.
+  // A successful Git admission does not count if the public DTO rejects its check.
+  const dryArgs = { updateText: diff, dryRun: true, returnDiff: false };
+  const dryPrepared = prepareInstalledEditPatch(workspace, config, dryArgs, diff);
+  const dry = await relaiApplyPatch(workspace, config, dryArgs, {}, dryPrepared, () => { permitCalls++; });
+  assert.equal(permitCalls, 1);
+  assert.equal(dry.operation, 'applyPatch:dryRun');
+  assert.equal(dry.check.ok, true);
+  assert.equal(dry.check.exitCode, 0);
+  assert.deepEqual(dry.touchedPaths, ['hello.txt']);
+  assert.deepEqual([fs.readFileSync(fixture), fs.readFileSync(index), fs.readdirSync(stateDir).sort()], before);
+  const output = { ...dry, mutationEffect: 'none' };
+  await validateToolOutput(config, 'relai_edit', dryArgs, output);
+  for (const check of ['not a command summary', { ok: true },
+    { ...dry.check, stdout: {} }, { ...dry.check, unexpected: true }]) {
+    await assert.rejects(() => validateToolOutput(config, 'relai_edit', dryArgs, { ...output, check }),
+      /Output validation error for relai_edit/);
+  }
+  const probe = { action: 'http', workspace: workspace.alias, route: '/health' };
+  await validateToolOutput(config, 'relai_validate', probe, { ok: true, check: 'fixture-check-name' });
+  await assert.rejects(() => validateToolOutput(config, 'relai_validate', probe, { ok: true, check: dry.check }),
+    /Output validation error for relai_validate/);
+
   const applied = await relaiApplyPatch(workspace, { ...config, patch: { backup: false, requireCleanGit: true, maxUpdateBytes: 10 } }, { patch: diff, returnDiff: false });
   assert.equal(applied.ok, true);
   assert.match(fs.readFileSync(path.join(workspacePath, 'hello.txt'), 'utf8'), /updated world/);

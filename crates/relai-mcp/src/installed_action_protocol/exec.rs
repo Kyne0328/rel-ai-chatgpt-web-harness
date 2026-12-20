@@ -358,6 +358,13 @@ fn prepare(request: InstalledRequest) -> Result<InstalledAction, &'static str> {
             admission = Some(probe);
             exec
         }
+        InstalledRequest::Call { tool: InstalledTool::Edit, arguments, .. }
+            if arguments.get("action").and_then(Value::as_str) == Some("edit-worktree") =>
+        {
+            let (exec, probe) = push_worktree::admit_edit(Value::Object(arguments))?;
+            admission = Some(probe);
+            exec
+        }
         InstalledRequest::Call { tool: InstalledTool::Exec, arguments, .. } => {
             let exec: Request = serde_json::from_value(Value::Object(arguments)).map_err(|_| INVALID)?;
             exec.check()?;

@@ -1,4 +1,4 @@
-//! The private, one-shot worktree observation of an already admitted Publish operation.
+//! The private, one-shot worktree observation of an already admitted Git-dependent operation.
 //! No tool argv, shell, path selector, Git environment or public Exec receipt.
 //! The surrounding command lease owns cancellation and process-group drain.
 use super::{DENIED, Grant, INVALID, Request, identity};
@@ -42,8 +42,22 @@ fn stamp(meta: &fs::Metadata) -> (u64, u64, i64, i64) {
 }
 
 pub(super) fn admit(arguments: Value) -> Result<(Request, Admission), &'static str> {
+    admit_unit(arguments, false)
+}
+
+pub(super) fn admit_edit(arguments: Value) -> Result<(Request, Admission), &'static str> {
+    admit_unit(arguments, true)
+}
+
+fn admit_unit(arguments: Value, edit: bool) -> Result<(Request, Admission), &'static str> {
     let mut unit: Unit = serde_json::from_value(arguments).map_err(|_| INVALID)?;
-    if !matches!(unit.action.as_str(), "push-worktree" | "commit-worktree" | "draft-pr-worktree")
+    let action = unit.action.as_str();
+    let allowed = if edit {
+        action == "edit-worktree"
+    } else {
+        matches!(action, "push-worktree" | "commit-worktree" | "draft-pr-worktree")
+    };
+    if !allowed
         || !super::super::uuid(&unit.coordinator)
         || unit.host.root_identity != unit.host.cwd_identity
         || !unit.host.environment.is_empty()
@@ -164,9 +178,26 @@ mod tests {
     }
 
     fn launch(root: &Path, value: Value) -> Result<Value, &'static str> {
-        let (request, admission) = admit(value)?;
+        let (request, admission) = if value["action"] == "edit-worktree" {
+            admit_edit(value)?
+        } else {
+            admit(value)?
+        };
         let config = json!({"workspaces":{"p":{"path":root}}});
         request.launch(&config, Some(&admission), &mut || Ok(()))
+    }
+
+    #[test]
+    fn edit_worktree_cannot_enter_the_publish_unit() {
+        let temp = tempfile::tempdir().unwrap();
+        let publish = unit(temp.path());
+        let mut edit = publish.clone();
+        edit["action"] = json!("edit-worktree");
+        assert!(admit(edit.clone()).is_err());
+        assert!(admit_edit(publish).is_err());
+        assert!(admit_edit(edit.clone()).is_ok());
+        edit["argv"] = json!(["status"]);
+        assert!(admit_edit(edit).is_err());
     }
 
     #[test]
@@ -246,7 +277,7 @@ mod tests {
             format!("gitdir: {}\n", admin.display()),
         )
         .unwrap();
-        for action in ["push-worktree", "commit-worktree", "draft-pr-worktree"] {
+        for action in ["push-worktree", "commit-worktree", "draft-pr-worktree", "edit-worktree"] {
             for (path, result) in [
                 (repo.as_path(), "inside"),
                 (&nested, "inside"),
@@ -262,7 +293,7 @@ mod tests {
             }
         }
         fs::write(repo.join(".git/config"), "[broken config").unwrap();
-        for action in ["push-worktree", "commit-worktree", "draft-pr-worktree"] {
+        for action in ["push-worktree", "commit-worktree", "draft-pr-worktree", "edit-worktree"] {
             let mut input = unit(&repo);
             input["action"] = json!(action);
             assert!(launch(&repo, input).is_err());

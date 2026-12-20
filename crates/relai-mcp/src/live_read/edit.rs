@@ -10,7 +10,7 @@ use crate::installed_action_protocol::{
 use relai_read_action::profile_is_exclusive_to_service;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, os::unix::fs::MetadataExt};
 
 const FAILED: &str = "EDIT_OWNER_UNAVAILABLE";
 const INVALID: &str = "INVALID_TOOL_ARGUMENTS";
@@ -218,12 +218,21 @@ impl Entry {
     }
 }
 
+#[derive(Deserialize, PartialEq, Eq)]
+enum PatchFormat {
+    #[serde(rename = "unified-diff")]
+    Unified,
+    #[serde(rename = "openai-patch")]
+    Structured,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Prepared {
     rows: Vec<Entry>,
     input_bytes: u64,
     payload_patch: Option<bool>,
+    patch_format: Option<PatchFormat>,
 }
 
 impl Prepared {
@@ -290,11 +299,14 @@ fn run(
     root: &str,
     work_id: Option<&str>,
     direct: bool,
+    coordinator: &str,
+    clear_revision: Option<u64>,
     verify: &mut dyn FnMut() -> Result<(), &'static str>,
 ) -> ActionResult {
-    let shape: Shape = serde_json::from_value(channel.diff_probe(
-        json!({"step":"editOpen","alias":alias,"root":root,"workId":work_id,"direct":direct}),
-    )?)
+    let shape: Shape = serde_json::from_value(channel.diff_probe(json!({
+        "step":"editOpen","alias":alias,"root":root,"workId":work_id,"direct":direct,
+        "coordinator":coordinator,"clearRevision":clear_revision
+    }))?)
     .map_err(|_| FAILED)?;
     let form = match shape.select(direct) {
         Ok(form) => form,
@@ -308,6 +320,24 @@ fn run(
         Ok(plan) => plan,
         Err(error) => return reject(channel, error),
     };
+    let patch_effect = form == "patch"
+        || (form == "stage" && shape.stage.as_deref() == Some("commit") && prepared.payload_patch == Some(true));
+    if prepared.patch_format.is_some() != patch_effect || (direct && patch_effect) {
+        return Err(FAILED);
+    }
+    if prepared.patch_format == Some(PatchFormat::Unified) {
+        verify()?;
+        let admission = channel.diff_probe(json!({"step":"editWorktree"}))?;
+        verify()?;
+        let meta = std::fs::metadata(root).map_err(|_| FAILED)?;
+        if !meta.is_dir() { return Err(FAILED); }
+        let receipt = |worktree| json!({
+            "coordinator":coordinator,"rootIdentity":[meta.dev().to_string(),meta.ino().to_string()],
+            "worktree":worktree
+        });
+        if admission == receipt("not-inside") { return Err("EDIT_NOT_WORKTREE"); }
+        if admission != receipt("inside") { return Err(FAILED); }
+    }
     verify()?;
     let reply = channel.diff_probe(json!({"step":"summaries","plan":plan}))?;
     verify()?;
@@ -409,6 +439,8 @@ impl LiveReadProfile {
                             &root,
                             effect.work_id(),
                             direct,
+                            request_id,
+                            effect.clear_revision(),
                             &mut verify,
                         )
                     },
@@ -559,6 +591,73 @@ mod tests {
     }
 
     #[test]
+    fn only_a_matching_unified_worktree_receipt_can_issue_the_patch_recipe() {
+        use std::collections::VecDeque;
+
+        struct PatchHost {
+            input: Value,
+            facts: Value,
+            receipt: Value,
+            stages: Vec<String>,
+        }
+        impl EffectChannel for PatchHost {
+            fn started(&mut self) -> Result<(), &'static str> {
+                panic!("already admitted")
+            }
+            fn diff_probe(&mut self, probe: Value) -> ActionResult {
+                let step = probe["step"].as_str().unwrap();
+                self.stages.push(step.to_owned());
+                match step {
+                    "editOpen" => Ok(self.input.clone()),
+                    "editPrepare" => Ok(self.facts.clone()),
+                    "editWorktree" => {
+                        assert_eq!(probe, json!({"step":"editWorktree"}));
+                        Ok(self.receipt.clone())
+                    }
+                    "summaries" => Ok(json!({"ok":true,"mutationEffect":null,"changed":true})),
+                    _ => panic!("unexpected Edit turn"),
+                }
+            }
+        }
+        let request = "01234567-89ab-cdef-0123-456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let meta = std::fs::metadata(root).unwrap();
+        let receipt = json!({"coordinator":request,"rootIdentity":[meta.dev().to_string(),meta.ino().to_string()],
+            "worktree":"inside"});
+        for staged in [false, true] {
+            for scenario in ["inside","foreign","outside","stale","structured","missing-format"] {
+                let mut input = if staged { fields(&["stage","writeId"]) } else { fields(&["updateText"]) };
+                if staged { input["stage"] = json!("commit"); }
+                let mut host = PatchHost {
+                    input, facts: json!({"rows":[],"inputBytes":0,"payloadPatch":staged.then_some(true),
+                        "patchFormat":match scenario {
+                            "structured" => Some("openai-patch"), "missing-format" => None, _ => Some("unified-diff")
+                        }}),
+                    receipt: receipt.clone(), stages: Vec::new(),
+                };
+                if scenario == "foreign" { host.receipt["coordinator"] = json!("different"); }
+                if scenario == "outside" { host.receipt["worktree"] = json!("not-inside"); }
+                let mut verify = if scenario == "stale" {
+                    VecDeque::from([Ok(()), Err("TASK_HISTORY_UNAVAILABLE")])
+                } else { VecDeque::new() };
+                let result = run(&mut host,"project",root,Some("work"),false,request,Some(4),
+                    &mut ||verify.pop_front().unwrap_or(Ok(())));
+                let needs_guest = !matches!(scenario,"structured" | "missing-format");
+                let succeeds = matches!(scenario,"inside" | "structured");
+                assert_eq!(host.stages.iter().any(|v| v=="editWorktree"), needs_guest);
+                assert_eq!(host.stages.iter().any(|v| v=="summaries"), succeeds);
+                match scenario {
+                    "outside" => assert_eq!(result,Err("EDIT_NOT_WORKTREE")),
+                    "foreign" | "missing-format" => assert_eq!(result,Err(FAILED)),
+                    "stale" => assert_eq!(result,Err("TASK_HISTORY_UNAVAILABLE")),
+                    _ => assert_eq!(result.unwrap()["edit"]["form"],if staged { "stage" } else { "patch" }),
+                }
+            }
+        }
+    }
+
+    #[test]
     fn stale_work_and_lost_ack_never_retry_or_disclose() {
         for fail in 0..4 {
             let mut host = Host {
@@ -574,6 +673,8 @@ mod tests {
                 "/inert",
                 Some("work"),
                 false,
+                "01234567-89ab-cdef-0123-456789abcdef",
+                Some(4),
                 &mut || {
                     current += 1;
                     if current == fail {
@@ -605,9 +706,9 @@ mod tests {
             drop_ack: false,
         };
         assert_eq!(
-            run(&mut host, "project", "/inert", None, false, &mut || panic!(
-                "no effect"
-            ))
+            run(&mut host, "project", "/inert", None, false,
+                "01234567-89ab-cdef-0123-456789abcdef", None,
+                &mut || panic!("no effect"))
             .unwrap_err(),
             INVALID
         );
