@@ -328,6 +328,8 @@ async function main() {
     // Native Projects reads file access and opens its configured folder via
     // embedded Rust. Only the Electron utility imports this adapter.
     await unlink(join(destination, 'src/http/desktop-project-rust-bridge.js'));
+    // Only the Electron main process registers channels from this registry.
+    await unlink(join(destination, 'src/contracts/desktop.ts'));
   }
   const files = await listFiles(destination);
   await scanForElectron(destination, files);

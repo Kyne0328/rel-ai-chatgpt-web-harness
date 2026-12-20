@@ -43,6 +43,7 @@ DEVELOPER_GIT = Path("/Library/Developer/CommandLineTools/usr/bin/git")
 GIT_CHECKED = b"[relai-desktop] system Git check completed"
 DESKTOP_GIT_BRIDGE = "src/core/desktopGitVersionProbe.js"
 DESKTOP_PROJECT_BRIDGE = "src/http/desktop-project-rust-bridge.js"
+ELECTRON_IPC_CONTRACT = "src/contracts/desktop.ts"
 PROJECT_FOLDER_ACCEPTED = b"[relai-desktop] configured project folder accepted"
 SERVICE_STAGER = REPO / "scripts/stage-node-service-resources.mjs"
 SERVICE_VERIFIER = REPO / "scripts/verify-node-service-resources.mjs"
@@ -252,16 +253,20 @@ def verify_public_catalog(service_root, receipt, *, release_input):
 
 
 def verify_desktop_bridges(service_root, receipt, *, release_input):
-    for relative, role in ((DESKTOP_GIT_BRIDGE, "Git"), (DESKTOP_PROJECT_BRIDGE, "Projects")):
+    for relative, role, limit in (
+        (DESKTOP_GIT_BRIDGE, "Git bridge", 16 * 1024),
+        (DESKTOP_PROJECT_BRIDGE, "Projects bridge", 16 * 1024),
+        (ELECTRON_IPC_CONTRACT, "IPC registry", 32 * 1024),
+    ):
         if release_input:
             require(not os.path.lexists(service_root / relative)
                     and all(row.get("path") != relative for row in receipt["files"] if isinstance(row, dict)),
-                    f"The native Mac release must omit the legacy desktop {role} bridge from the bundle and receipt.")
+                    f"The native Mac release must omit the legacy desktop {role} from the bundle and receipt.")
         else:
             require(os.path.lexists(service_root / relative)
-                    and measure_service_file(service_root, receipt, relative, 16 * 1024)
+                    and measure_service_file(service_root, receipt, relative, limit)
                     == (REPO / relative).read_bytes(),
-                    f"The unselected Mac candidate changed the legacy desktop {role} bridge.")
+                    f"The unselected Mac candidate changed the legacy desktop {role}.")
 
 
 def service_expected_files(app, *, verify=True, release_input=False):
@@ -1382,6 +1387,8 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
         print(f"RELAI_MACOS_INSTALLED_NATIVE_PROJECTS=file-access-off folder-accepted no-electron-bridge "
               f"arch={native_node_arch()} desktop={expected_sha} "
               f"service={sha(copied_app / SERVICE_RECEIPT)} dmg={image_sha}", flush=True)
+        print(f"RELAI_MACOS_INSTALLED_ELECTRON_IPC_REGISTRY=absent-from-bundle-and-receipt "
+              f"arch={native_node_arch()} service={sha(copied_app / SERVICE_RECEIPT)} dmg={image_sha}", flush=True)
         catalog_asset = service_root / PUBLIC_CATALOG_WASM
         print(f"RELAI_MACOS_INSTALLED_PUBLIC_TOOL_CATALOG=rust-wasm arch={native_node_arch()} "
               f"sha256={sha(catalog_asset)} wasmBytes={catalog_asset.stat().st_size} "

@@ -398,7 +398,11 @@ def exercise_desktop_bridges():
     spec.loader.exec_module(driver)
     with tempfile.TemporaryDirectory(prefix="relai-mac-bridges-") as name:
         service = Path(name).resolve()
-        bridges = ((driver.DESKTOP_GIT_BRIDGE, "Git"), (driver.DESKTOP_PROJECT_BRIDGE, "Projects"))
+        bridges = (
+            (driver.DESKTOP_GIT_BRIDGE, "Git bridge"),
+            (driver.DESKTOP_PROJECT_BRIDGE, "Projects bridge"),
+            (driver.ELECTRON_IPC_CONTRACT, "IPC registry"),
+        )
         stock = {"files": []}
         omitted = {"files": []}
         for relative, _ in bridges:
@@ -412,23 +416,27 @@ def exercise_desktop_bridges():
             try:
                 verify(service, receipt, release_input=release_input)
             except SystemExit as error:
-                expected = (f"omit the legacy desktop {role} bridge" if release_input
-                            else f"changed the legacy desktop {role} bridge")
+                expected = (f"omit the legacy desktop {role}" if release_input
+                            else f"changed the legacy desktop {role}")
                 assert expected in str(error)
             else:
                 raise AssertionError(f"The Mac package accepted invalid {role} bridge custody.")
 
         verify(service, stock, release_input=False)
-        denied(stock, "Git")
-        denied(omitted, "Git")
+        registry = service / driver.ELECTRON_IPC_CONTRACT
+        registry.unlink()
+        denied(stock, "IPC registry", release_input=False)
+        write(registry, (ROOT / driver.ELECTRON_IPC_CONTRACT).read_bytes())
+        denied(stock, "Git bridge")
+        denied(omitted, "Git bridge")
         for relative, _ in bridges:
             (service / relative).unlink()
-        denied({"files": [stock["files"][0]]}, "Git")
-        denied({"files": [stock["files"][1]]}, "Projects")
+        for (_, role), row in zip(bridges, stock["files"], strict=True):
+            denied({"files": [row]}, role)
         verify(service, omitted, release_input=True)
         git_bridge = service / driver.DESKTOP_GIT_BRIDGE
         write(git_bridge, (ROOT / driver.DESKTOP_GIT_BRIDGE).read_bytes())
-        denied(stock, "Projects", release_input=False)
+        denied(stock, "Projects bridge", release_input=False)
         git_bridge.unlink()
         for relative, role in bridges:
             target = service / relative
