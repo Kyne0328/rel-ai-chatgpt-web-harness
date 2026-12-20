@@ -53,6 +53,9 @@ enum Request {
         phase: String,
         message: String,
     },
+    Complete {
+        previous: TimingHistory,
+    },
     Guard {
         updated: bool,
     },
@@ -168,6 +171,80 @@ fn millis(s: &str) -> Option<u64> {
         + day
         - 1;
     Some((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + ms)
+}
+
+const TIMED_PHASES: [(&str, &str); 6] = [
+    ("preparing", "preparingMs"),
+    ("stopping", "stoppingMs"),
+    ("closing", "closingMs"),
+    ("installing", "installingMs"),
+    ("starting", "startingMs"),
+    ("complete", "completeMs"),
+];
+
+/// The original Rust guard's observation may supply timing only when the
+/// marker disappeared. It cannot establish a path, phase write, or clock.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TimingHistory {
+    phase: String,
+    started_at: String,
+    events: BTreeMap<String, String>,
+}
+
+impl TimingHistory {
+    fn verify(&self) -> io::Result<()> {
+        if !PHASES.contains(&self.phase.as_str())
+            || (!self.started_at.is_empty() && millis(&self.started_at).is_none())
+            || self
+                .events
+                .iter()
+                .any(|(phase, at)| !PHASES.contains(&phase.as_str()) || millis(at).is_none())
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+fn install_timing(
+    phase: &str,
+    started_at: &str,
+    events: &BTreeMap<String, String>,
+    now: u64,
+) -> BTreeMap<&'static str, u64> {
+    let started = millis(started_at);
+    let event_ms = |key: &str| {
+        events.get(key).and_then(|value| millis(value)).or_else(|| {
+            if key == "preparing" || key == phase {
+                started
+            } else {
+                None
+            }
+        })
+    };
+    let completed = event_ms("complete");
+    let mut timing = BTreeMap::from([(
+        "totalMs",
+        started
+            .or_else(|| event_ms("preparing"))
+            .and_then(|start| completed.unwrap_or(now).checked_sub(start))
+            .unwrap_or(0),
+    )]);
+    let ordered: Vec<_> = TIMED_PHASES
+        .iter()
+        .filter_map(|&(key, label)| event_ms(key).map(|at| (label, at)))
+        .collect();
+    for (index, &(label, at)) in ordered.iter().enumerate() {
+        let end = ordered
+            .get(index + 1)
+            .map(|&(_, next)| next)
+            .unwrap_or(if phase == "complete" { at } else { now });
+        if let Some(duration) = end.checked_sub(at) {
+            timing.insert(label, duration);
+        }
+    }
+    timing
 }
 
 fn timestamp(value: &Value) -> Option<String> {
@@ -462,6 +539,20 @@ fn check_time(profile: &Path, save: Option<u64>, staged: impl FnOnce()) -> io::R
     Ok(json!({"lastCheckAt":time}))
 }
 
+fn mark(
+    path: &Path,
+    phase: &str,
+    message: &str,
+    staged: impl FnOnce(),
+) -> io::Result<Option<Marker>> {
+    let Some(mut marker) = read(path)? else {
+        return Ok(None);
+    };
+    marker.mark(phase, message)?;
+    publish(path, &marker, staged)?;
+    Ok(Some(marker))
+}
+
 fn handle(profile: &Path, request: Request, staged: impl FnOnce()) -> io::Result<Value> {
     let meta = fs::symlink_metadata(profile)?;
     if !meta.is_dir() {
@@ -497,13 +588,26 @@ fn handle(profile: &Path, request: Request, staged: impl FnOnce()) -> io::Result
             publish(&path, &marker, staged)?;
             Ok(json!(marker))
         }
-        Request::Mark { phase, message } => {
-            let Some(mut marker) = read(&path)? else {
-                return Ok(Value::Null);
+        Request::Mark { phase, message } => Ok(json!(mark(&path, &phase, &message, staged)?)),
+        Request::Complete { previous } => {
+            previous.verify()?;
+            // One ordered pipe turn and one existing atomic mark; no re-read
+            // or second clock/file authority is needed after publication.
+            let marker = mark(&path, "complete", "", staged)?;
+            let (target, timing) = if let Some(marker) = marker {
+                let now = millis(&marker.updated_at).ok_or_else(invalid)?;
+                let timing = install_timing(&marker.phase, &marker.started_at, &marker.events, now);
+                (Some(marker.target_version), timing)
+            } else {
+                let timing = install_timing(
+                    &previous.phase,
+                    &previous.started_at,
+                    &previous.events,
+                    relai_config_domain::epoch_millis()?,
+                );
+                (None, timing)
             };
-            marker.mark(&phase, &message)?;
-            publish(&path, &marker, staged)?;
-            Ok(json!(marker))
+            Ok(json!({"targetVersion":target,"timing":timing}))
         }
         Request::Guard { updated } => {
             let Some(mut marker) = read(&path)? else {
@@ -544,6 +648,38 @@ pub(super) fn serve() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_completion_timing_preserves_sparse_and_clock_reversed_phases() {
+        let started = "2026-09-24T12:00:00.000Z";
+        let now = millis(started).unwrap();
+        let events = BTreeMap::from([
+            ("stopping".into(), "2026-09-24T12:00:05.000Z".into()),
+            ("complete".into(), "2026-09-24T12:00:12.000Z".into()),
+        ]);
+        assert_eq!(
+            json!(install_timing("complete", started, &events, now + 15_000)),
+            json!({"totalMs":12000,"preparingMs":5000,"stoppingMs":7000,"completeMs":0})
+        );
+        let empty = BTreeMap::new();
+        assert_eq!(
+            json!(install_timing("preparing", started, &empty, now + 42)),
+            json!({"totalMs":42,"preparingMs":42})
+        );
+        assert_eq!(
+            json!(install_timing("preparing", started, &empty, now - 1)),
+            json!({"totalMs":0})
+        );
+        assert_eq!(
+            json!(install_timing("complete", "", &empty, now)),
+            json!({"totalMs":0})
+        );
+        let legacy = BTreeMap::from([("preparing".into(), started.to_owned())]);
+        assert_eq!(
+            json!(install_timing("complete", "", &legacy, now + 42)),
+            json!({"totalMs":42,"preparingMs":0})
+        );
+    }
 
     #[test]
     fn check_time_recovers_only_corruption_and_publishes_backup_first() {

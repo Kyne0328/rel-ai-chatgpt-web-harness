@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createUpdateStateStore } from '../electron/app-updater-state.js';
 
 import {
   AUTO_CHECK_DELAY_MS,
@@ -128,6 +129,22 @@ function createHarness({ currentVersion = '0.20.7', packaged = true, env = {}, p
     installRecovery: () => installRecovery
   };
 }
+
+// The legacy non-Windows/development store loads through ESM. Two queued
+// checks must persist their own timestamps, not both observe the newest cache.
+const legacyChecks = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-legacy-updater-checks-'));
+roots.push(legacyChecks);
+const legacyState = path.join(legacyChecks, 'update-state.json');
+const legacyStore = createUpdateStateStore({
+  app: { isPackaged: false, getPath(key) { assert.equal(key, 'userData'); return legacyChecks; } },
+  onLog: line => assert.fail(line)
+});
+const firstLegacyCheck = Date.parse('2026-07-24T23:59:00.000Z');
+const secondLegacyCheck = firstLegacyCheck + 1000;
+await Promise.all([legacyStore.writeLastCheck(firstLegacyCheck), legacyStore.writeLastCheck(secondLegacyCheck)]);
+assert.equal(await legacyStore.readLastCheck(), secondLegacyCheck);
+assert.deepEqual(JSON.parse(fs.readFileSync(legacyState, 'utf8')), { lastCheckAt: secondLegacyCheck });
+assert.deepEqual(JSON.parse(fs.readFileSync(legacyState + '.bak', 'utf8')), { lastCheckAt: firstLegacyCheck });
 
 const supportApp = {
   isPackaged: true,

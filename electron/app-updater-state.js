@@ -2,7 +2,6 @@
 
 import fs from 'node:fs';
 import * as path from "node:path";
-import { importResourceModule } from './resource-path.js';
 import { cleanText } from './app-updater-status.js';
 import { updateCheckTime } from './update-install-marker.js';
 
@@ -12,11 +11,16 @@ const AUTO_CHECK_DELAY_MS = 15 * 1000;
 function createUpdateStateStore({ app, onLog = () => {} }) {
   const windows = process.platform === 'win32' && app.isPackaged === true;
   // Packaged Windows never resolves the JS state file or a fallback cwd.
-  const statePath = windows ? null : path.join(safeUserDataPath(app), 'update-state.json');
-  const durable = windows ? null : importResourceModule('src/durableState.ts');
+  let statePath;
+  if (!windows) {
+    let profile;
+    try { profile = app.getPath('userData'); } catch { profile = process.cwd(); }
+    statePath = path.join(profile, 'update-state.json');
+  }
+  const legacy = windows ? null : import('./legacy-update-check-store.js')
+    .then(({ createLegacyUpdateCheckStore }) => createLegacyUpdateCheckStore(statePath));
   let lastCheckAt = 0;
-  const hydrated = (windows ? updateCheckTime(app) : durable.then(({ readJsonFileAsync }) =>
-    readJsonFileAsync(statePath, { backup: true, fallback: {} })))
+  const hydrated = (windows ? updateCheckTime(app) : legacy.then(store => store.read()))
     .then(value => { lastCheckAt = Number(value.lastCheckAt || 0); })
     .catch(error => logStateError('read', error));
 
@@ -31,9 +35,9 @@ function createUpdateStateStore({ app, onLog = () => {} }) {
     try {
       if (windows) await updateCheckTime(app, lastCheckAt);
       else {
-        const state = { lastCheckAt };
-        const { writeJsonAtomicAsync } = await durable;
-        await writeJsonAtomicAsync(statePath, state, { mode: 0o600, backup: true });
+        // Capture this caller's value before loading the legacy store.
+        const next = lastCheckAt;
+        await legacy.then(store => store.write(next));
       }
     } catch (error) {
       logStateError('save', error);
@@ -71,14 +75,6 @@ function readLinuxPackageType(resourcesPath) {
     return fs.readFileSync(path.join(String(resourcesPath || ''), 'package-type'), 'utf8').trim().toLowerCase();
   } catch {
     return '';
-  }
-}
-
-function safeUserDataPath(app) {
-  try {
-    return app.getPath('userData');
-  } catch {
-    return process.cwd();
   }
 }
 

@@ -26,7 +26,7 @@ import { createServiceProcessClient } from './service-process-client.js';
 import { createSetupWindowManager } from './setup-window.js';
 import { createStartupSplashManager } from './startup-splash.js';
 import { createShutdownCoordinator } from './shutdown-coordinator.js';
-import { clearUpdateInstallMarker, createUpdateInstallMarker, markUpdateInstallPhase, updateInstallTiming } from './update-install-marker.js';
+import { clearUpdateInstallMarker, completeUpdateInstallMarker, createUpdateInstallMarker, markUpdateInstallPhase } from './update-install-marker.js';
 import { launchUpdateStatusHelper } from './update-status-helper.js';
 import { createTaskCodeIdeLauncher } from './task-code-ide.js';
 import { createTaskbarCompletionBadge } from './taskbar-completion-badge.js';
@@ -1368,10 +1368,8 @@ async function createDesktopHost(options = {}) {
 
   async function completeApplicationUpdate(marker) {
     if (process.platform !== 'win32' || !marker) return { ok: true, skipped: true };
-    const completed = await markUpdateInstallPhase(app, 'complete');
-    const effectiveMarker = completed || marker;
-    const timing = updateInstallTiming(effectiveMarker);
-    const version = effectiveMarker.targetVersion || app.getVersion();
+    const { targetVersion, timing } = await completeUpdateInstallMarker(app, marker);
+    const version = (targetVersion ?? marker.targetVersion) || app.getVersion();
     runtimeLogs.append(`Application update ${version || 'completed'} finished in ${Math.round(timing.totalMs / 100) / 10}s.`, {
       source: 'updater',
       details: { targetVersion: version, updateTiming: timing }

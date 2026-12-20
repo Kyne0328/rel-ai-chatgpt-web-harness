@@ -5,15 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import {
-  clearUpdateInstallMarker, clearUpdateInstallMarkerSync, createUpdateInstallMarker,
+  clearUpdateInstallMarker, clearUpdateInstallMarkerSync, completeUpdateInstallMarker, createUpdateInstallMarker,
   markUpdateInstallPhase, readUpdateInstallMarker, updateInstallLaunchGuard,
-  updateCheckTime, updateInstallMarkerPath, updateInstallTiming
+  updateCheckTime, updateInstallMarkerPath
 } from '../electron/update-install-marker.js';
 
 // The existing package verifier supplies its already-checked resources and
 // disposable profile. The standalone source suite builds the same private
 // feature into a temporary test payload, never the Linux or macOS package.
-export async function verifyUpdateHandoff(resources, profile) {
+export async function verifyUpdateHandoff(resources, profile, loadUpdateState = () => import('../electron/app-updater-state.js')) {
   assert.equal(process.versions.electron, undefined);
   const previous = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
   Object.defineProperty(process, 'resourcesPath', { value:resources, configurable:true });
@@ -116,13 +116,47 @@ export async function verifyUpdateHandoff(resources, profile) {
     assert.equal(updated.marker.phase, 'starting');
     assert.deepEqual(readUpdateInstallMarker(app), updated.marker);
     assert.equal(launch().blocked, true);
-    const complete = await markUpdateInstallPhase(app, 'complete');
-    for (const phase of ['preparing', 'stopping', 'closing', 'installing', 'starting', 'complete']) {
-      assert(Number.isFinite(Date.parse(complete.events[phase])), phase);
+    const seenMarker = fs.readFileSync(file);
+    const { phase:previousPhase, startedAt:previousStart, events:previousEvents } = updated.marker;
+    const malformed = direct({
+      op:'complete', previous:{ phase:previousPhase, startedAt:previousStart, events:previousEvents, clock:1000 }
+    });
+    assert.equal(malformed.status, 1, 'completion only accepts the prior timing observation');
+    assert.deepEqual(fs.readFileSync(file), seenMarker);
+    Object.defineProperty(process, 'resourcesPath', { value:path.join(profile, 'missing-resources'), configurable:true });
+    try {
+      await assert.rejects(completeUpdateInstallMarker(app, updated.marker), /Windows update handoff is unavailable/);
+      assert.deepEqual(fs.readFileSync(file), seenMarker, 'the missing Rust owner cannot complete or project elapsed timing in JS');
+    } finally {
+      Object.defineProperty(process, 'resourcesPath', { value:resources, configurable:true });
     }
-    assert.equal(updateInstallTiming(complete).totalMs, Date.parse(complete.updatedAt) - Date.parse(created.startedAt));
+    const completed = await completeUpdateInstallMarker(app, updated.marker);
+    const complete = readUpdateInstallMarker(app);
+    const phases = ['preparing', 'stopping', 'closing', 'installing', 'starting', 'complete'];
+    assert.equal(complete.phase, 'complete');
+    assert.equal(completed.targetVersion, created.targetVersion);
+    for (let i = 0; i < phases.length; i += 1) {
+      const phase = phases[i], start = Date.parse(complete.events[phase]);
+      assert(Number.isFinite(start), phase);
+      const end = Date.parse(complete.events[phases[i + 1] || 'complete']);
+      assert.equal(completed.timing[phase + 'Ms'], end - start);
+    }
+    assert.equal(completed.timing.totalMs, Date.parse(complete.updatedAt) - Date.parse(created.startedAt));
     assert.equal(launch('--updated').reason, 'terminal_complete');
     assert.equal(fs.existsSync(file), false);
+
+    // The owner admitted this observation at Guard; after the marker is gone
+    // it can supply elapsed timing but must never recreate the marker.
+    const beforeLost = Date.now();
+    const lost = await completeUpdateInstallMarker(app, updated.marker);
+    const afterLost = Date.now();
+    const beganAt = Date.parse(created.startedAt), startingAt = Date.parse(updated.marker.events.starting);
+    assert.equal(lost.targetVersion, null);
+    assert.equal(lost.timing.completeMs, undefined);
+    assert(lost.timing.totalMs >= beforeLost - beganAt && lost.timing.totalMs <= afterLost - beganAt);
+    assert.equal(lost.timing.startingMs, lost.timing.totalMs - (startingAt - beganAt));
+    for (const phase of phases.slice(0, 4)) assert.equal(lost.timing[phase + 'Ms'], completed.timing[phase + 'Ms']);
+    assert.equal(fs.existsSync(file), false, 'a lost marker stays absent');
 
     // A stock v1 marker can outlive its original launcher. The source PID
     // disappears before installer ownership; afterward only the long TTL wins.
@@ -157,7 +191,7 @@ export async function verifyUpdateHandoff(resources, profile) {
     assert.equal(await clearUpdateInstallMarker(app), true);
     assert.equal(await clearUpdateInstallMarker(app), false);
     assert.deepEqual(fs.readdirSync(profile), before, 'no extra state or temporary files');
-    await verifyCheckTime(resources, profile, direct);
+    await verifyCheckTime(resources, profile, direct, loadUpdateState);
     assert.deepEqual(fs.readdirSync(profile), before, 'check-time persistence did not clean its fixture');
   } finally {
     if (previous) Object.defineProperty(process, 'resourcesPath', previous);
@@ -165,7 +199,7 @@ export async function verifyUpdateHandoff(resources, profile) {
   }
 }
 
-async function verifyCheckTime(resources, profile, direct) {
+async function verifyCheckTime(resources, profile, direct, loadUpdateState) {
   const dir = path.join(profile, 'Update check Ω');
   fs.mkdirSync(dir, { mode:0o700 });
   const app = { isPackaged:true, getPath(key) { assert.equal(key, 'userData'); return dir; } };
@@ -203,7 +237,7 @@ async function verifyCheckTime(resources, profile, direct) {
     fs.unlinkSync(unrelated);
     if (process.platform === 'win32') {
       // Same ASAR-verified store used by startup, explicit checks and events.
-      const { createUpdateStateStore } = await import('../electron/app-updater-state.js');
+      const { createUpdateStateStore } = await loadUpdateState();
       const warnings = [];
       const open = () => createUpdateStateStore({ app, onLog:(line, options) => warnings.push({ line, options }) });
       const state = open();

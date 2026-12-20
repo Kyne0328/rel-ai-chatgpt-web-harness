@@ -99,46 +99,22 @@ function updateInstallLaunchGuard(app, options = {}) {
   return { ...result, marker:withPath(app, result.marker) };
 }
 
-function updateInstallTiming(marker, nowMs = Date.now()) {
-  const source = marker && typeof marker === 'object' ? marker : {};
-  const events = normalizeEvents(source.events, source.startedAt, source.phase);
-  const ordered = ['preparing', 'stopping', 'closing', 'installing', 'starting', 'complete'];
-  const timestamps = ordered
-    .map(phase => ({ phase, ms: Date.parse(events[phase] || '') }))
-    .filter(entry => Number.isFinite(entry.ms));
-  const durations = {};
-  for (let index = 0; index < timestamps.length; index += 1) {
-    const current = timestamps[index];
-    const next = timestamps[index + 1];
-    const end = next?.ms ?? (source.phase === 'complete' ? current.ms : Number(nowMs));
-    if (Number.isFinite(end) && end >= current.ms) durations[`${current.phase}Ms`] = end - current.ms;
-  }
-  const started = Date.parse(source.startedAt || events.preparing || '');
-  const completed = Date.parse(events.complete || '');
-  const end = Number.isFinite(completed) ? completed : Number(nowMs);
-  return {
-    totalMs: Number.isFinite(started) && Number.isFinite(end) && end >= started ? end - started : 0,
-    ...durations
-  };
-}
+const timingFields = new Set([
+  'totalMs', 'preparingMs', 'stoppingMs', 'closingMs', 'installingMs', 'startingMs', 'completeMs'
+]);
 
-function normalizeEvents(value, startedAt, phase) {
-  const source = value && typeof value === 'object' ? value : {};
-  const events = {};
-  for (const candidate of ['preparing', 'stopping', 'closing', 'installing', 'starting', 'complete', 'failed']) {
-    const timestamp = cleanTimestamp(source[candidate]);
-    if (timestamp) events[candidate] = timestamp;
+async function completeUpdateInstallMarker(app, { phase, startedAt, events }) {
+  const result = await write(app, { op:'complete', previous:{ phase, startedAt, events } });
+  const timing = result?.timing;
+  if (!result || Object.keys(result).length !== 2
+    || (result.targetVersion !== null && typeof result.targetVersion !== 'string')
+    || !timing || typeof timing !== 'object' || Array.isArray(timing) || !Object.hasOwn(timing, 'totalMs')
+    || Object.entries(timing).some(([field, ms]) => !timingFields.has(field) || !Number.isSafeInteger(ms) || ms < 0)) {
+    throw unavailable();
   }
-  if (!events.preparing && startedAt) events.preparing = startedAt;
-  if (!events[phase] && startedAt) events[phase] = startedAt;
-  return events;
-}
-
-function cleanTimestamp(value) {
-  const text = String(value || '').trim();
-  return Number.isFinite(Date.parse(text)) ? new Date(text).toISOString() : '';
+  return result;
 }
 
 export {
-  clearUpdateInstallMarker, clearUpdateInstallMarkerSync, createUpdateInstallMarker, markUpdateInstallPhase, readUpdateInstallMarker, updateCheckTime, updateInstallLaunchGuard, updateInstallMarkerPath, updateInstallTiming
+  clearUpdateInstallMarker, clearUpdateInstallMarkerSync, createUpdateInstallMarker, markUpdateInstallPhase, readUpdateInstallMarker, updateCheckTime, updateInstallLaunchGuard, updateInstallMarkerPath, completeUpdateInstallMarker
 };

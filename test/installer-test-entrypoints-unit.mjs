@@ -212,6 +212,19 @@ assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:
   /Packaged ASAR is missing Electron runtime source: legacy-build-provenance-reader\.js/);
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32',
   asarEntries:new Set([...windowsRuntime, legacyBuildStatus]) }), /Windows ASAR contains its retired Node build status reader owner/);
+const legacyUpdateCheck = 'legacy-update-check-store.js';
+assert.ok(linuxRuntime.includes(legacyUpdateCheck));
+assert.ok(assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'darwin' }).includes(legacyUpdateCheck));
+assert.ok(!windowsRuntime.includes(legacyUpdateCheck));
+assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere(null, legacyUpdateCheck)),
+  /shared Electron files allowlist must not select the retired Windows update-check state store owner/);
+assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere('win', '!' + legacyUpdateCheck)),
+  /separate Windows exclusion matcher for the retired update-check state store owner/);
+assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'darwin',
+  asarEntries:new Set(linuxRuntime.filter(file => file !== legacyUpdateCheck)) }),
+  /Packaged ASAR is missing Electron runtime source: legacy-update-check-store\.js/);
+assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32',
+  asarEntries:new Set([...windowsRuntime, legacyUpdateCheck]) }), /Windows ASAR contains its retired Node update-check state store owner/);
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform: 'win32',
   asarEntries: new Set(windowsRuntime.filter(file => file !== 'build/update-status-helper.ps1')) }),
 /Packaged ASAR is missing Electron runtime source: build\/update-status-helper\.ps1/);

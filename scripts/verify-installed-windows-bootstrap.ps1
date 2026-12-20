@@ -276,9 +276,72 @@ try {
     return $catalogReceipt
 }
 
+function New-UpdateTimingFixture {
+    # The existing disposable userData is owned and the prior app has drained.
+    # Seed only a journal, not an installer, download, or updater connection.
+    $seeded = [DateTimeOffset]::UtcNow
+    $started = $seeded.AddSeconds(-20)
+    $at = { param([int] $seconds) $started.AddSeconds($seconds).ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture) }
+    $record = @{ schemaVersion = 2; targetVersion = $version; phase = 'installing';
+        sourcePid = $PID; startedAt = (& $at 0); updatedAt = (& $at 9); message = '';
+        events = @{ preparing = (& $at 0); stopping = (& $at 2); closing = (& $at 5); installing = (& $at 9) } }
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($record | ConvertTo-Json -Depth 4 -Compress))
+    $file = [IO.File]::Open((Join-Path $profile 'update-installing.json'), [IO.FileMode]::CreateNew,
+        [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $file.Write($bytes, 0, $bytes.Length) } finally { $file.Dispose() }
+    return $seeded
+}
+
+function Assert-OwnedUpdateTiming([Diagnostics.Process] $Runtime, [DateTimeOffset] $Seeded) {
+    $log = Join-Path $profile 'diagnostics\service.log'
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($Runtime.HasExited -or $Runtime.MainModule.FileName -ine $electron) {
+            throw 'The verified installed updater host exited before its timing observation.'
+        }
+        $info = Get-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
+        if ($info) {
+            if ($info.PSIsContainer -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $info.Length -gt 262144) {
+                throw 'Cannot bound the installed update timing diagnostic.'
+            }
+            $completionEntries = @(Get-Content -LiteralPath $log -Tail 40 | ForEach-Object {
+                try { $entry = $_ | ConvertFrom-Json -AsHashtable } catch { return }
+                if ($entry['source'] -ceq 'updater' -and $entry['details'] -and
+                    $entry['details']['targetVersion'] -ceq $version -and $entry['details']['updateTiming'] -and
+                    [DateTimeOffset]$entry['ts'] -ge $Seeded) {
+                    $entry
+                }
+            })
+            if ($completionEntries.Count -gt 1) { throw 'The installed update completion diagnostic was duplicated.' }
+            if ($completionEntries.Count -eq 1) {
+                $timing = $completionEntries[0]['details']['updateTiming']
+                $ordered = @('preparingMs', 'stoppingMs', 'closingMs', 'installingMs', 'startingMs', 'completeMs')
+                if ($timing.Count -ne 7) { throw 'The installed native update timing has unexpected fields.' }
+                foreach ($field in ($ordered + 'totalMs')) {
+                    $value = $timing[$field]
+                    if (($value -isnot [int64] -and $value -isnot [int32]) -or $value -lt 0) {
+                        throw 'The installed native update timing is not a bounded millisecond count.'
+                    }
+                }
+                $sum = ($ordered | ForEach-Object { $timing[$_] } | Measure-Object -Sum).Sum
+                if ($timing['preparingMs'] -ne 2000 -or $timing['stoppingMs'] -ne 3000 -or
+                    $timing['closingMs'] -ne 4000 -or $timing['installingMs'] -lt 11000 -or
+                    $timing['completeMs'] -ne 0 -or $timing['totalMs'] -ne $sum -or
+                    $timing['totalMs'] -lt 20000 -or $timing['totalMs'] -gt 120000) {
+                    throw 'The installed native update timing did not observe the exact fixture phases.'
+                }
+                return
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    } while ($deadline.Elapsed.TotalSeconds -lt 8)
+    throw 'The actual installed updated launch did not report its completion timing.'
+}
+
 function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $IsBackground) {
     $turn = if ($IsBackground) { 'background-reopen' } elseif ($Role -ceq '--updated') { 'updated' } else { 'foreground-shortcut' }
     Assert-PortClosed "$turn before launch"
+    $updateSeeded = if ($turn -ceq 'updated') { New-UpdateTimingFixture } else { $null }
     $start = [Diagnostics.ProcessStartInfo]::new($Entry, $Role)
     $start.WorkingDirectory = $TestRoot
     $start.UseShellExecute = $Entry.EndsWith('.lnk', [StringComparison]::OrdinalIgnoreCase)
@@ -377,6 +440,7 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
                 Start-Sleep -Milliseconds 150
             } while ($deadline.Elapsed.TotalSeconds -lt 40)
             if (-not $windowReady) { throw "Installed $turn dashboard did not become ready for normal close." }
+            if ($null -ne $updateSeeded) { Assert-OwnedUpdateTiming $runtime $updateSeeded }
             $lifecycleFile = Join-Path $profile 'desktop-lifecycle.json'
             $before = Get-Content -LiteralPath $lifecycleFile -Raw | ConvertFrom-Json
             if ($before.running -ne $true -or $before.keepRunningOnClose -ne $false -or -not $before.launchId) {
@@ -486,5 +550,6 @@ foreach ($files in @($catalogFiles, $bearerFiles, $desktopFiles)) {
 }
 foreach ($relative in $desktopFiles.Keys) { Assert-SameFile (Join-Path $Unpacked $relative) $desktopFiles[$relative] }
 Write-Host "RELAI_WINDOWS_INSTALLED_DESKTOP_RESOURCE_PARITY installer=$($artifactInput.Sha) asar=$($desktopFiles[$desktopAsarRelative].Sha) backend=$($desktopFiles[$desktopBackendRelative].Sha) exact-verified-unpacked"
+Write-Host "RELAI_WINDOWS_INSTALLED_UPDATE_TIMING=rust installer=$($artifactInput.Sha) backend=$($desktopFiles[$desktopBackendRelative].Sha) updated-launch ordered-phases normal-close"
 Write-Host "RELAI_WINDOWS_INSTALLED_LOCAL_MCP_BEARER=rust-wasm sha256=$($bearerFiles[$bearerRelative].Sha) app-owned-http correct-wrong-absent configured-peer-relaunch unconfigured-denied owner-loss-no-listener"
 Write-Host "RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=$($artifactInput.Sha) launcher=$($launcherInput.Sha) electron=$($electronInput.Sha) shortcuts foreground background reopen drained refused=4"

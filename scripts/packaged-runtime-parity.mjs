@@ -218,7 +218,8 @@ function assertElectronRuntimeCoverage({ electronRoot, electronPackage, asarEntr
     ['legacy-notification-preferences.js', ['notification preference', 'notification']],
     ['legacy-diagnostic-export.js', ['diagnostic export', 'diagnostic export']],
     ['legacy-desktop-lifecycle-state.js', ['lifecycle state', 'lifecycle state']],
-    ['legacy-build-provenance-reader.js', ['build status reader', 'build status reader']]
+    ['legacy-build-provenance-reader.js', ['build status reader', 'build status reader']],
+    ['legacy-update-check-store.js', ['update-check state store', 'update-check state store']]
   ]);
   // Electron Builder normalizes the shared allowlist into a separate
   // FileSet. A Windows-only negative matcher cannot subtract from it.

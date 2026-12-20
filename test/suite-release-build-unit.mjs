@@ -1626,17 +1626,17 @@ async function case_update_available_modal_unit() {
 }
 await case_update_available_modal_unit();
 
-// Presentation-only calculations; the full lifecycle runs against the native
+// The exact completion and missing-owner behavior run against the native
 // owner in update-install-marker-race-unit.mjs and the Windows packaged gate.
 async function case_update_install_marker_unit() {
   const { default:assert } = await import('node:assert/strict');
-  const { updateInstallTiming } = await import('../electron/update-install-marker.js');
-  const startedAt = '2026-09-24T12:00:00.000Z';
-  const events = { preparing:startedAt, stopping:'2026-09-24T12:00:05.000Z', complete:'2026-09-24T12:00:12.000Z' };
-  assert.deepEqual(updateInstallTiming({ phase:'complete', startedAt, events }),
-    { totalMs:12_000, preparingMs:5000, stoppingMs:7000, completeMs:0 });
-  assert.deepEqual(updateInstallTiming({ phase:'preparing', startedAt }, Date.parse(startedAt) + 42),
-    { totalMs:42, preparingMs:42 });
+  const { readFileSync } = await import('node:fs');
+  const adapter = readFileSync(new URL('../electron/update-install-marker.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../electron/desktop-host.js', import.meta.url), 'utf8');
+  assert.match(adapter, /op:'complete', previous:\{ phase, startedAt, events \}/);
+  assert.match(host, /const \{ targetVersion, timing \} = await completeUpdateInstallMarker\(app, marker\)/);
+  assert.doesNotMatch(adapter, /updateInstallTiming|normalizeEvents|Date\.parse\(|Date\.now\(/);
+  assert.doesNotMatch(host, /updateInstallTiming|markUpdateInstallPhase\(app, 'complete'\)/);
 }
 await case_update_install_marker_unit();
 

@@ -182,14 +182,27 @@ if (platform === process.platform && targetArch === process.arch) {
       // Exercise the exact ASAR adapter and the already-verified Windows
       // backend. No installer, updater network, or user profile is involved.
       for (const entry of ['main.js', 'update-install-marker.js', 'desktop-host.js', 'build-provenance.js',
-        'app-updater.js', 'app-updater-state.js', 'app-updater-events.js',
+        'app-updater.js', 'app-updater-state.js', 'app-updater-status.js', 'app-updater-events.js',
         'desktop-notifications.js', 'desktop-lifecycle.js',
         'diagnostic-files.js', 'ipc-security.js', 'ipc-handlers.js', 'ipc-handlers-dashboard.js']) {
         assert.deepEqual(extractFile(asarPath, entry), fs.readFileSync(path.join(root, 'electron', entry)));
       }
       const { verifyUpdateHandoff } = await import('../test/update-install-marker-race-unit.mjs');
       const unchanged = fs.readFileSync(config);
-      await verifyUpdateHandoff(resourcesRoot, profile);
+      // Import the audited ASAR check-time adapter with only its live dependencies.
+      const checkAdapter = path.join(profile, 'packaged-update-check', 'app');
+      fs.mkdirSync(checkAdapter, { recursive:true });
+      const adapterRoot = path.dirname(checkAdapter);
+      fs.writeFileSync(path.join(adapterRoot, 'package.json'), '{"type":"module"}', { flag:'wx' });
+      const adapterSrc = path.join(adapterRoot, 'src');
+      fs.mkdirSync(adapterSrc);
+      fs.copyFileSync(path.join(resourcesRoot, 'src', 'runtimeLifecycle.js'),
+        path.join(adapterSrc, 'runtimeLifecycle.js'), fs.constants.COPYFILE_EXCL);
+      for (const entry of ['app-updater-state.js', 'app-updater-status.js', 'update-install-marker.js']) {
+        fs.writeFileSync(path.join(checkAdapter, entry), extractFile(asarPath, entry), { flag:'wx' });
+      }
+      await verifyUpdateHandoff(resourcesRoot, profile,
+        () => import(pathToFileURL(path.join(checkAdapter, 'app-updater-state.js')).href));
       await verifyWindowsBuildStatus(profile, packagedBuildProvenance);
       await verifyWindowsDiagnosticExport(profile);
       await verifyWindowsNotificationPreferences(profile);
