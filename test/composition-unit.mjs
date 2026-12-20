@@ -12,6 +12,7 @@ import { invokeRelaiTool } from '../src/mcp/toolInvocation.js';
 import { validateToolOutput } from '../src/tools/outputValidation.js';
 import { createConsentPolicy } from '../src/mcp/authorizationPolicy.ts';
 import { observeTaskHistoryClearRevision, readCommittedTaskHistoryAuthority, resetTaskHistoryCaches } from '../src/taskHistoryStorage.ts';
+import { flushTaskHistoryPersistence } from '../src/taskHistoryStore.ts';
 import { onToolActivity } from '../src/toolActivity.js';
 import { fallbackExecutionStatus, resetFallbackExecutions, startFallbackExecution } from '../src/mcp/fallbackExecutions.js';
 import { outputSpillOwner, readOutputSpill } from '../src/outputSpill.js';
@@ -117,6 +118,9 @@ test('first project and inline plan settle before the real nested Read begins', 
     action: 'begin', mode: 'normal', bootstrap: 'none',
     steps: [{ id: 'read', title: 'Read the first workspace', status: 'pending' }]
   }, context);
+  // The setup and preceding case share a WAL with deferred activity/prune
+  // workers. Join that work before taking this fixture's zero-wait snapshot.
+  assert.deepEqual(await flushTaskHistoryPersistence(), { ok: true, failed: 0, pending: 0 });
   const epoch = observeTaskHistoryClearRevision(config);
   const starting = readCommittedTaskHistoryAuthority(config, task.work_id, epoch);
   assert.equal(starting?.workspace || '', '', 'this goal must start without a project');

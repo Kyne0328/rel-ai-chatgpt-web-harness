@@ -40,6 +40,8 @@ on:
       - 'test/desktop-project-folder-integration.mjs'
       - 'test/service-process-client-unit.mjs'
       - 'test/everyday-manifest.js'
+      - 'test/composition-unit.mjs'
+      - 'test/installed-push-spawn-witness-unit.mjs'
       - 'test/code-intelligence-unit.mjs'
       - 'test/lsp-client-*.mjs'
       - 'test/read-issuer-admission-*.mjs'

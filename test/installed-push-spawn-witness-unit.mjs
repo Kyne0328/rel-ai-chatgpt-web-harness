@@ -11,7 +11,17 @@ if (process.platform !== 'linux') {
   process.exit(0);
 }
 
-const cat='/usr/bin/cat',sort='/usr/bin/sort',env={PATH:path.dirname(process.execPath)+':/usr/bin:/bin',LC_ALL:'C'};
+const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'relai-push-live-witness-unit-'));
+process.once('exit',()=>fs.rmSync(tmp,{recursive:true,force:true}));
+function copyExecutable(name) {
+  // A runner's system command can be a symlink or writable by its group.
+  // Copy its real program bytes into a regular, owner-only fixture file.
+  const executable=path.join(tmp,name);
+  fs.copyFileSync('/usr/bin/'+name,executable,fs.constants.COPYFILE_EXCL);
+  fs.chmodSync(executable,0o500);
+  return executable;
+}
+const cat=copyExecutable('cat'),sort=copyExecutable('sort'),env={PATH:path.dirname(process.execPath)+':/usr/bin:/bin',LC_ALL:'C'};
 const sha=createHash('sha256').update(fs.readFileSync(cat)).digest('hex');
 const key=fd=>'/proc/'+process.pid+'/fd/'+fd;
 assert.equal(nativeLaunchLabel(key(19),['--installed-mcp-action','stdio'],'stdio'),'public');
@@ -22,6 +32,11 @@ assert.equal(nativeLaunchLabel(cat,[], 'stdio'),null);
 const observe=(records,delegate=spawn)=>makeLiveSpawnObserver({
   spawn:delegate,canonicalPath:cat,expectedSha256:sha,classify:()=> 'public',onRecord:value=>records.push(value)
 });
+// The fixture copy does not waive the witness's real permission check.
+fs.chmodSync(cat,0o770);
+try { assert.throws(()=>observe([]),{code:'ERR_ASSERTION'}); }
+finally { fs.chmodSync(cat,0o500); }
+
 function closed(child) {
   return new Promise(resolve=>{
     let error=null;
@@ -32,7 +47,8 @@ function closed(child) {
 async function held(file,run,opts={}) {
   const fd=fs.openSync(file,'r');
   try{
-    const child=run(key(fd),[],{stdio:['pipe','pipe','pipe'],env,...opts});
+    // Keep argv0 identical and valid even if the runner uses multicall coreutils.
+    const child=run(key(fd),[],{argv0:'cat',stdio:['pipe','pipe','pipe'],env,...opts});
     const complete=closed(child);
     child.stdin.on('error',()=>{});
     child.stdout.resume();
@@ -99,8 +115,7 @@ assert(reused && wrongChild,'test never observed actual wrong executable after f
 assert.deepEqual(completeLaunchWitnessRecords(reuse),[{label:'public',sequence:1,hashMatch:false}]);
 assert.throws(()=>assertExactNativeLaunchSlice(completeLaunchWitnessRecords(reuse),0,['public']));
 
-const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'relai-push-live-witness-unit-'));
-try {
+async function checkConventionalEntry() {
   const entry=path.join(tmp,'synthetic-launcher.mjs');
   const binDir=path.join(tmp,'node_modules','.bin');
   fs.mkdirSync(binDir,{recursive:true});
@@ -120,7 +135,6 @@ try {
   assert.throws(()=>witness.bind(child.pid+1)());
   assertExactNativeLaunchSlice(records,0,[]);
   assert.throws(()=>assertExactNativeLaunchSlice(records,0,[],{allowGit:false}));
-} finally {
-  fs.rmSync(tmp,{recursive:true,force:true});
 }
+await checkConventionalEntry();
 console.log('Live canonical child: normal .bin preload and valid match; pending, missing, duplicate, wrong binary, failed spawn and real descriptor reuse refused.');
