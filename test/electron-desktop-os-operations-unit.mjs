@@ -6,6 +6,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { createDesktopOsOperations } from '../electron/desktop-os-operations.js';
+import { configureDesktopNativeBridge, runDesktopAction } from '../src/desktopManager.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-desktop-os-'));
 const file = path.join(root, 'proposal.docx');
@@ -27,7 +28,7 @@ const shell = {
 };
 let clipboardText = 'local clipboard';
 const clipboard = {
-  readText() { return clipboardText; },
+  async readText() { return clipboardText; },
   writeText(value) { clipboardText = value; }
 };
 const spawnCalls = [];
@@ -98,6 +99,65 @@ try {
     /64 KiB/i
   );
 
+  let reads = 0;
+  let readFailure;
+  const linuxClipboard = createDesktopOsOperations({
+    shell,
+    clipboard: {
+      ...clipboard,
+      async readText() {
+        reads++;
+        if (readFailure) throw readFailure;
+        return clipboardText;
+      }
+    },
+    platform: 'linux'
+  });
+  configureDesktopNativeBridge(payload => linuxClipboard.run(payload));
+  const workspace = { alias: 'fixture', path: root };
+  const enabled = { computerControl: { enabled: true } };
+  const readArgs = { action: 'clipboard_read' };
+  await assert.rejects(runDesktopAction(workspace, {}, readArgs), { code: 'COMPUTER_CONTROL_DISABLED' });
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await assert.rejects(runDesktopAction(workspace, enabled, readArgs, { signal: preAborted.signal }), {
+    name: 'AbortError'
+  });
+  assert.equal(reads, 0);
+
+  const read = () => runDesktopAction(workspace, enabled, readArgs);
+  for (const text of ['Clipboard é 📎', '', 'é'.repeat(32 * 1024)]) {
+    clipboardText = text;
+    assert.deepEqual(await read(), {
+      ok: true, workspace: 'fixture', action: 'clipboard_read', platform: 'linux', text, textLength: text.length
+    });
+  }
+  clipboardText += 'x';
+  await assert.rejects(read, /64 KiB/i);
+  readFailure = new Error('Fixture clipboard provider rejected the read.');
+  await assert.rejects(read, error => error === readFailure);
+
+  const entered = Promise.withResolvers();
+  const observation = Promise.withResolvers();
+  const delayedClipboard = createDesktopOsOperations({
+    shell,
+    clipboard: {
+      ...clipboard,
+      async readText() {
+        entered.resolve();
+        return observation.promise;
+      }
+    },
+    platform: 'linux'
+  });
+  configureDesktopNativeBridge(payload => delayedClipboard.run(payload));
+  const inFlight = new AbortController();
+  const pendingRead = runDesktopAction(workspace, enabled, readArgs, { signal: inFlight.signal });
+  await entered.promise;
+  inFlight.abort();
+  observation.resolve('Synthetic clipboard observation after cancellation.');
+  await assert.rejects(pendingRead, { name: 'AbortError' });
+
   const linuxMissingLauncher = createDesktopOsOperations({
     shell,
     clipboard,
@@ -145,6 +205,7 @@ try {
     /not supported on platform/i
   );
 } finally {
+  configureDesktopNativeBridge(null);
   fs.rmSync(root, { recursive: true, force: true });
 }
 

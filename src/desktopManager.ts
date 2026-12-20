@@ -87,10 +87,12 @@ async function runDesktopAction(
 
   const native = objectValue(await bridge(request));
   // Native desktop operations are not cancellable once dispatched. Do not report
-  // cancellation after a bridge side effect may already have completed.
+  // cancellation for a bridge side effect that may already have completed.
   const platform = String(native.platform || '').trim();
 
   if (action === 'clipboard_read') {
+    // Do not disclose a read observation after the request was cancelled.
+    context.signal?.throwIfAborted?.();
     const text = String(native.text ?? '');
     assertDesktopClipboardSize(text);
     return { ...base, ...(platform ? { platform } : {}), text, textLength: text.length };

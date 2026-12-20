@@ -47,7 +47,7 @@ function createDesktopOsOperations(options = {}) {
         return { ok: true, platform };
       }
       case 'clipboard_read': {
-        const text = String(clipboard.readText() || '');
+        const text = String((await clipboard.readText()) || '');
         assertClipboardSize(text);
         return { ok: true, platform, text };
       }
