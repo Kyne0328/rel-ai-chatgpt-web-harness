@@ -157,6 +157,19 @@ const legacyNotifications = 'legacy-notification-preferences.js';
 assert.ok(linuxRuntime.includes(legacyNotifications));
 assert.ok(assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'darwin' }).includes(legacyNotifications));
 assert.ok(!windowsRuntime.includes(legacyNotifications));
+const withLegacyAnywhere = (key, member) => {
+  const manifest = structuredClone(electronPackage);
+  const target = key ? manifest.build[key] : manifest.build;
+  target.files = [...(target.files || []), member];
+  return { ...runtimeOptions, electronPackage:manifest, platform:'win32' };
+};
+assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere(null, legacyNotifications)),
+  /shared Electron files allowlist must not select the retired Windows notification owner/);
+assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere('win', '!' + legacyNotifications)),
+  /separate Windows exclusion matcher for the retired notification owner/);
+assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'darwin',
+  asarEntries:new Set(linuxRuntime.filter(file => file !== legacyNotifications)) }),
+/Packaged ASAR is missing Electron runtime source: legacy-notification-preferences\.js/);
 assert.doesNotThrow(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32', asarEntries:new Set(windowsRuntime) }));
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32',
   asarEntries: new Set([...windowsRuntime, legacyNotifications]) }), /Windows ASAR contains its retired Node notification preference owner/);

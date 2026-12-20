@@ -215,11 +215,20 @@ function assertElectronRuntimeCoverage({ electronRoot, electronPackage, asarEntr
     .filter(file => !file.endsWith('.map'))
     .map(file => `renderer/${file}`);
   const legacyNotifications = 'legacy-notification-preferences.js';
-  assert.ok(modules.includes(legacyNotifications) && literalEntries.has(legacyNotifications),
-    'Keep the legacy notification preference store in development and non-Windows packages.');
+  // Electron Builder normalizes the shared allowlist into a separate
+  // FileSet. A Windows-only negative matcher cannot subtract from it.
+  assert.ok(modules.includes(legacyNotifications),
+    'Keep the legacy notification preference store in development.');
+  assert.ok(!literalEntries.has(legacyNotifications),
+    'The shared Electron files allowlist must not select the retired Windows notification owner.');
+  const winFiles = electronPackage.build?.win?.files || [];
+  assert.ok(!winFiles.includes(legacyNotifications) && !winFiles.includes('!' + legacyNotifications),
+    'Do not select or apply a separate Windows exclusion matcher for the retired notification owner.');
+  for (const target of ['linux', 'mac']) {
+    assert.ok(electronPackage.build?.[target]?.files?.includes(legacyNotifications),
+      `Keep the legacy notification preference store in the ${target} package.`);
+  }
   if (platform === 'win32') {
-    assert.ok(electronPackage.build?.win?.files?.includes('!' + legacyNotifications),
-      'Windows must explicitly exclude its retired Node notification preference owner.');
     assert.ok(!asarEntries?.has(legacyNotifications),
       'Packaged Windows ASAR contains its retired Node notification preference owner.');
   }
@@ -228,7 +237,9 @@ function assertElectronRuntimeCoverage({ electronRoot, electronPackage, asarEntr
   const selectedModules = platform === 'win32' ? modules.filter(file => file !== legacyNotifications) : modules;
   const runtimeFiles = [...selectedModules, ...renderer, ...(platform === 'win32' ? ['build/update-status-helper.ps1'] : [])];
   for (const file of runtimeFiles) {
-    const included = file.startsWith('renderer/') ? fileEntries.includes('renderer/**') : literalEntries.has(file);
+    const included = file === legacyNotifications
+      ? electronPackage.build?.[PLATFORM_KEYS[platform]]?.files?.includes(file)
+      : file.startsWith('renderer/') ? fileEntries.includes('renderer/**') : literalEntries.has(file);
     assert.ok(included, `Electron files allowlist omits runtime source: ${file}`);
     if (asarEntries) assert.ok(asarEntries.has(file), `Packaged ASAR is missing Electron runtime source: ${file}`);
   }

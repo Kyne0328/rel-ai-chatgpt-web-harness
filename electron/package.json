@@ -101,7 +101,6 @@
       "desktop-settings.js",
       "desktop-local-data.js",
       "desktop-notifications.js",
-      "legacy-notification-preferences.js",
       "desktop-lifecycle.js",
       "desktop-smoke-readiness.js",
       "shutdown-coordinator.js",
@@ -428,9 +427,6 @@
         "portable"
       ],
       "icon": "build/icon.png",
-      "files": [
-        "!legacy-notification-preferences.js"
-      ],
       "extraResources": [
         {
           "from": "../vendor/tunnel-client",
@@ -468,6 +464,9 @@
       ],
       "icon": "build/icon.png",
       "category": "Development",
+      "files": [
+        "legacy-notification-preferences.js"
+      ],
       "synopsis": "Local ChatGPT Web development harness",
       "description": "Rel.AI is a local agency/runtime harness for ChatGPT Web, providing approved repositories, tasks, commands, validation, Git, observability, memory/skills, and opt-in computer control through a secured desktop-managed MCP connection.",
       "vendor": "Kyne",
@@ -521,6 +520,9 @@
       ],
       "icon": "build/icon.png",
       "category": "public.app-category.developer-tools",
+      "files": [
+        "legacy-notification-preferences.js"
+      ],
       "identity": null,
       "extraResources": [
         {

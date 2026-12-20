@@ -1447,6 +1447,28 @@ def report_ax_error(error):
         if message in (error.stderr or ""):
             print(message, file=sys.stderr)
 
+def hdiutil_failure_message(error, mode):
+    # Never include argv paths or raw subprocess output. An incomplete or
+    # ambiguous capture cannot identify a create-failure reason.
+    phase = error.cmd[1] if len(error.cmd) > 1 else None
+    if phase not in ("create", "verify", "attach", "detach"):
+        phase = "unknown"
+    detail = ""
+    if phase == "create":
+        reason = "unknown"
+        stderr = error.stderr
+        if isinstance(stderr, str) and len(stderr) <= 4096 and stderr.isascii() and stderr.endswith("\n"):
+            lines = [line for line in stderr.split("\n") if "hdiutil: create failed" in line]
+            if len(lines) == 1:
+                reason = {
+                    "hdiutil: create failed - Resource busy": "resource-busy",
+                    "hdiutil: create failed - No child processes": "no-child-processes",
+                    "hdiutil: create failed - No space left on device": "no-space",
+                }.get(lines[0], "unknown")
+        detail = f", reason={reason}"
+    return f"macOS candidate tool hdiutil failed (mode={mode}, phase={phase}, exit {error.returncode}{detail})."
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("package", "installed-smoke", "release-input"))
@@ -1543,13 +1565,7 @@ def main():
             (package if args.mode == "package" else installed_smoke)(work, binary, mcp)
     except subprocess.CalledProcessError as error:
         if error.cmd[0] == "/usr/bin/hdiutil":
-            # Only report the fixed subcommand. Paths and subprocess output
-            # may describe private mounts, profiles, or artifacts.
-            phase = error.cmd[1] if len(error.cmd) > 1 else None
-            if phase not in ("create", "verify", "attach", "detach"):
-                phase = "unknown"
-            raise SystemExit(f"macOS candidate tool hdiutil failed "
-                             f"(mode={args.mode}, phase={phase}, exit {error.returncode}).") from None
+            raise SystemExit(hdiutil_failure_message(error, args.mode)) from None
         tool = Path(error.cmd[0]).name
         raise SystemExit(f"macOS candidate tool {tool} failed (exit {error.returncode}).") from None
     except subprocess.TimeoutExpired:

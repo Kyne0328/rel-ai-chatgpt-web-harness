@@ -235,6 +235,39 @@ def exercise_playwright_icon(app, dmg, output, arch):
     denied("unrecorded")
 
 
+def exercise_hdiutil_failure_diagnostic():
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    tool = "/usr/bin/hdiutil"
+    secret = "/private/tmp/must-not-appear.dmg"
+    expected = "macOS candidate tool hdiutil failed (mode=package, phase=create, exit 1, reason={})."
+    busy = "hdiutil: create failed - Resource busy\n"
+    for message, reason in (
+        (busy, "resource-busy"),
+        ("hdiutil: create: returning 49168\n" + busy, "resource-busy"),
+        ("hdiutil: create failed - No child processes\n", "no-child-processes"),
+        ("hdiutil: create failed - No space left on device\n", "no-space"),
+        (busy[:-1], "unknown"),
+        (busy + "incomplete", "unknown"),
+        (busy.replace("\n", "\r\n"), "unknown"),
+        (busy + busy, "unknown"),
+        (busy + f"hdiutil: create failed - {secret}\n", "unknown"),
+        (f"hdiutil: create failed - {secret}\n", "unknown"),
+        (f"'{busy[:-1]}'\n", "unknown"),
+        (busy + secret + " " * 4096 + "\n", "unknown"),
+        ("invalid \N{BLACK STAR}\n" + busy, "unknown"),
+        (None, "unknown"),
+    ):
+        error = driver.subprocess.CalledProcessError(1, [tool, "create", secret], stderr=message)
+        assert driver.hdiutil_failure_message(error, "package") == expected.format(reason)
+    for arg, phase in (("verify", "verify"), ("attach", "attach"), ("detach", "detach"), (secret, "unknown")):
+        error = driver.subprocess.CalledProcessError(1, [tool, arg, secret], stderr=busy + secret + "\n")
+        assert driver.hdiutil_failure_message(error, "installed-smoke") == (
+            f"macOS candidate tool hdiutil failed (mode=installed-smoke, phase={phase}, exit 1).")
+
+
 def exercise_native_inputs(arch):
     # Execute the same pre-seal driver used by both ordinary and candidate
     # packages. These minimal Mach-O headers are data only, never executed.
@@ -575,6 +608,7 @@ def exercise(arch):
 
 
 if __name__ == "__main__":
+    exercise_hdiutil_failure_diagnostic()
     exercise_workspace_queue()
     exercise_desktop_git_bridge()
     for platform_arch in ("arm64", "x64"):

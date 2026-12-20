@@ -58,17 +58,26 @@ for (const file of [
   'window-security.js'
 ]) assert.ok(electronPkg.build.files.includes(file), `Electron packaging must include ${file}`);
 
-const packagedElectronFiles = new Set(electronPkg.build.files.filter(file => typeof file === 'string' && !file.startsWith('!')));
-for (const file of packagedElectronFiles) {
-  if (file.includes('*') || !/\.(?:cjs|mjs|js)$/.test(file)) continue;
-  const source = fs.readFileSync(path.join(root, 'electron', file), 'utf8');
-  const localImports = [
-    ...source.matchAll(/(?:import|export)\s+(?:.+?\s+from\s+)?['"](\.\/[^'"]+)['"]/g),
-    ...source.matchAll(/import\s*\(\s*['"](\.\/[^'"]+)['"]\s*\)/g)
-  ];
-  for (const match of localImports) {
-    const dependency = path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1]));
-    assert.ok(packagedElectronFiles.has(dependency), `Electron packaging must include ${dependency}, imported by ${file}`);
+for (const target of ['win', 'linux', 'mac']) {
+  const packagedElectronFiles = new Set([...electronPkg.build.files, ...(electronPkg.build[target].files || [])]
+    .filter(file => typeof file === 'string' && !file.startsWith('!')));
+  for (const file of packagedElectronFiles) {
+    if (file.includes('*') || !/\.(?:cjs|mjs|js)$/.test(file)) continue;
+    const source = fs.readFileSync(path.join(root, 'electron', file), 'utf8');
+    const localImports = [
+      ...source.matchAll(/(?:import|export)\s+(?:.+?\s+from\s+)?['"](\.\/[^'"]+)['"]/g),
+      ...source.matchAll(/import\s*\(\s*['"](\.\/[^'"]+)['"]\s*\)/g)
+    ];
+    for (const match of localImports) {
+      const dependency = path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1]));
+      if (target === 'win' && file === 'desktop-notifications.js'
+        && dependency === 'legacy-notification-preferences.js'
+        && source.slice(0, match.index).endsWith('windowsPackage ? null : await ')) {
+        assert.ok(!packagedElectronFiles.has(dependency), 'Windows ASAR must not contain the guarded notification fallback');
+        continue;
+      }
+      assert.ok(packagedElectronFiles.has(dependency), `Electron ${target} packaging must include ${dependency}, imported by ${file}`);
+    }
   }
 }
 
