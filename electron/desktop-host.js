@@ -181,7 +181,7 @@ async function createDesktopHost(options = {}) {
     onLog: entry => publicConnectionLog('openai-tunnel', entry),
     onStatus: status => setStatus({ additionalTunnelStatuses: status.connections })
   });
-  const desktopLifecycle = createDesktopLifecycleManager({
+  const desktopLifecycle = await createDesktopLifecycleManager({
     app,
     onLog: (message, logOptions) => runtimeLogs.append(message, logOptions),
     errorCodes: ERROR_CODES

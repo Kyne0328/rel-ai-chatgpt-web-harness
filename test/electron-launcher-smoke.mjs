@@ -66,8 +66,7 @@ for (const target of ['win', 'linux', 'mac']) {
     const source = fs.readFileSync(path.join(root, 'electron', file), 'utf8');
     const localImports = [
       ...source.matchAll(/(?:import|export)\s+(?:.+?\s+from\s+)?['"](\.\/[^'"]+)['"]/g),
-      ...source.matchAll(/import\s*\(\s*['"](\.\/[^'"]+)['"]\s*\)/g),
-      ...(file === 'desktop-lifecycle.js' ? source.matchAll(/\brequire\s*\(\s*['"](\.\/[^'"]+)['"]\s*\)/g) : [])
+      ...source.matchAll(/import\s*\(\s*['"](\.\/[^'"]+)['"]\s*\)/g)
     ];
     for (const match of localImports) {
       const dependency = path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1]));
@@ -90,7 +89,7 @@ for (const target of ['win', 'linux', 'mac']) {
       if (target === 'win' && file === 'desktop-lifecycle.js' && dependency === 'legacy-desktop-lifecycle-state.js') {
         const beforeImport = source.slice(0, match.index);
         assert.ok(beforeImport.includes("const windows = process.platform === 'win32' && app.isPackaged === true;")
-          && beforeImport.endsWith('const legacy = windows ? null : '),
+          && beforeImport.endsWith('const legacy = windows ? null : (await '),
         'Only the production Windows native lifecycle route may omit the guarded JSON store');
         assert.ok(!packagedElectronFiles.has(dependency), 'Windows ASAR must not contain the guarded lifecycle store');
         continue;

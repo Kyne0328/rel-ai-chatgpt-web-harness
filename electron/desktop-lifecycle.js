@@ -3,9 +3,6 @@
 import { execFile } from "node:child_process";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
-import { createRequire } from "node:module";
-
-const require = createRequire(import.meta.url);
 
 // Packaged Windows lifecycle state stays inside the existing async mutation
 // queue. The native owner must acknowledge the fixed profile write before a
@@ -48,7 +45,7 @@ async function windowsLifecycleState(profile, state) {
   return receipt;
 }
 
-function createDesktopLifecycleManager(options = {}) {
+async function createDesktopLifecycleManager(options = {}) {
   const {
     app,
     platform = process.platform,
@@ -67,7 +64,7 @@ function createDesktopLifecycleManager(options = {}) {
   // Capture the session's fixed userData directory once. Never use a
   // fallback working directory or resolve the JS store in packaged Windows.
   const profile = windows ? app.getPath('userData') : null;
-  const legacy = windows ? null : require('./legacy-desktop-lifecycle-state.js').createLegacyLifecycleState({
+  const legacy = windows ? null : (await import('./legacy-desktop-lifecycle-state.js')).createLegacyLifecycleState({
     app, readStateFile, writeStateFile, connectorRevision, cleanText, cleanVersion
   });
   const loginItemIdentity = { path: execPath, args: ['--background'] };

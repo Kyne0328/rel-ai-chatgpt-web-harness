@@ -589,7 +589,7 @@ async function verifyWindowsLifecycleState(profile) {
       app, env:{}, argv:[], now:() => '2026-07-25T08:00:00.123Z',
       onLog:(line, meta) => messages.push({ line, meta })
     });
-    const first = session();
+    const first = await session();
     assert.equal((await first.start()).firstLaunch, true);
     const launched = read();
     assert.equal(launched.running, true);
@@ -617,7 +617,7 @@ async function verifyWindowsLifecycleState(profile) {
     // The installed identity remains untouched. Simulate only the durable
     // pre-upgrade state, including an unchanged app version.
     fs.writeFileSync(file, JSON.stringify({ ...read(), connectorRevision:'prior' }));
-    const second = session();
+    const second = await session();
     const restarted = await second.start();
     assert.equal(restarted.recoveredAfterUncleanShutdown, true);
     assert.equal(restarted.pendingConnectorRefreshRevision, revision);
@@ -637,7 +637,7 @@ async function verifyWindowsLifecycleState(profile) {
     const detachedRelease = path.join(detached, release);
     for (const change of [null, { applicationVersion:'0.0.1' }, { manifestHash:'changed' }]) {
       if (change) fs.writeFileSync(detachedRelease, JSON.stringify({ ...manifest, ...change }, null, 2) + '\n');
-      await assert.rejects(session().start(), { code:'lifecycle_state_failed' });
+      await assert.rejects(async () => (await session()).start(), { code:'lifecycle_state_failed' });
       assert.equal((await second.acknowledgeConnectorRefresh()).ok, false);
       assert.equal(second.getStatus().pendingConnectorRefreshRevision, revision);
       assert.deepEqual(fs.readFileSync(file), before);
@@ -661,7 +661,7 @@ async function verifyWindowsLifecycleState(profile) {
     assert.deepEqual(fs.readFileSync(file), before);
     assert.deepEqual(fs.readFileSync(backup), beforeBackup);
     use(path.join(profile, 'withheld-lifecycle-owner'));
-    await assert.rejects(session().start(), { code:'lifecycle_state_failed' });
+    await assert.rejects(async () => (await session()).start(), { code:'lifecycle_state_failed' });
     assert.equal((await second.acknowledgeConnectorRefresh()).ok, false);
     assert.equal(second.getStatus().connectorRefreshRequired, true);
     assert.equal((await second.setPreferences({ pulseEnabled:true })).ok, false);
@@ -690,7 +690,7 @@ async function verifyWindowsLifecycleState(profile) {
     delete legacy.pendingConnectorRefreshRevision;
     fs.writeFileSync(backup, JSON.stringify(legacy, null, 2) + '\n');
     fs.writeFileSync(file, '{');
-    const third = session();
+    const third = await session();
     const migrated = await third.start();
     assert.equal(migrated.launchCount, 3);
     assert.equal(migrated.recoveredAfterUncleanShutdown, false);
@@ -699,13 +699,13 @@ async function verifyWindowsLifecycleState(profile) {
     await third.markCleanShutdown();
 
     // The notice must survive a normal close until it is acknowledged.
-    const pending = session();
+    const pending = await session();
     const cleanRestart = await pending.start();
     assert.equal(cleanRestart.connectorRefreshRequired, true);
     assert.equal(cleanRestart.recoveredAfterUncleanShutdown, false);
     assert.equal((await pending.acknowledgeConnectorRefresh()).ok, true);
     await pending.markCleanShutdown();
-    const acknowledged = session();
+    const acknowledged = await session();
     assert.equal((await acknowledged.start()).connectorRefreshRequired, false);
     await acknowledged.markCleanShutdown();
 
@@ -714,7 +714,7 @@ async function verifyWindowsLifecycleState(profile) {
     const prior = { ...read(), version:'0.20.7', running:true };
     delete prior.connectorRevision;
     fs.writeFileSync(file, JSON.stringify(prior));
-    const upgrade = session();
+    const upgrade = await session();
     const updated = await upgrade.start();
     assert.equal(updated.firstLaunch, false);
     assert.equal(updated.updated, true);
