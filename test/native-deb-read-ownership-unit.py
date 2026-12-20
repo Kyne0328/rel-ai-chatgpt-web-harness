@@ -601,7 +601,8 @@ class DebReadOwnership(unittest.TestCase):
                  "executable": False},
             ],
         }
-        for key in ("LOCAL_BEARER_MODULE", "LOCAL_BEARER_CORE", "PUBLIC_CATALOG_MODULE", "PUBLIC_CATALOG_RETIRED"):
+        for key in ("LOCAL_BEARER_MODULE", "LOCAL_BEARER_CORE", "PUBLIC_CATALOG_MODULE",
+                    "PUBLIC_CATALOG_RETIRED", "ELECTRON_PROJECT_BRIDGE"):
             relative = PACKAGE[key]
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -2079,6 +2080,24 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.write_runtime()
         return relative, file, data
 
+    def test_release_project_bridge_absence_must_match_inventory(self):
+        relative = PACKAGE["ELECTRON_PROJECT_BRIDGE"]
+        file = self.stage / relative
+        original = file.read_bytes()
+        verify = PACKAGE["verify_released_project_bridge_payload"]
+        with self.assertRaisesRegex(SystemExit, "Electron project bridge"):
+            verify(self.stage)
+        file.unlink()
+        with self.assertRaisesRegex(SystemExit, "Electron project bridge"):
+            verify(self.stage)
+        file.write_bytes(original)
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root,
+                                                self.binary, self.owner_receipt, {relative: None})
+        verify(self.stage)
+        file.write_bytes(original)
+        with self.assertRaisesRegex(SystemExit, "Electron project bridge"):
+            verify(self.stage)
+
     def test_compose_registration_rejects_restored_legacy_owner(self):
         modules = PACKAGE["compose_release_modules"]()
         relative, file, data = self.seed_compose()
@@ -2549,6 +2568,11 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         run = mock.Mock()
         with mock.patch.dict(STAGE.__globals__, run=run):
             STAGE(self.stage, self.resource_root, package_role="appimage")
+            self.assertEqual(inventory(), before)
+            self.assertEqual([call.args[1] for call in run.call_args_list],
+                             [PACKAGE["RESOURCE_STAGE_SCRIPT"], PACKAGE["RESOURCE_VERIFY_SCRIPT"]])
+            run.reset_mock()
+            STAGE(self.stage, PACKAGE["candidate_contract"]()["resource_root"], package_role="deb-candidate")
             self.assertEqual(inventory(), before)
             self.assertEqual([call.args[1] for call in run.call_args_list],
                              [PACKAGE["RESOURCE_STAGE_SCRIPT"], PACKAGE["RESOURCE_VERIFY_SCRIPT"]])
@@ -3176,6 +3200,9 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_work_stop_payload"](self.stage)
         PACKAGE["verify_released_work_cancel_payload"](self.stage)
         PACKAGE["verify_released_compose_payload"](self.stage)
+        project_bridge = PACKAGE["ELECTRON_PROJECT_BRIDGE"]
+        self.assertNotIn(f"{self.resource_root}/{project_bridge}", files)
+        PACKAGE["verify_released_project_bridge_payload"](self.stage)
         PACKAGE["verify_released_work_finish_payload"](self.stage)
 
     def test_cli_rejects_obsolete_candidate_owner_override(self):

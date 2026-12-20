@@ -6432,6 +6432,9 @@ def click_accessible_button(node):
 
 
 def prove_project_folder(pid, pidfd, project, receipt):
+    if RELEASE_INPUT:
+        require(not os.path.lexists(SERVICE_ROOT / "src/http/desktop-project-rust-bridge.js"),
+                "The installed native project folder proof still has the Electron bridge.")
     button = find_accessible_button(pid, f"Open project folder for {PROJECT_ALIAS}")
     require(button is not None, "Configured project folder action missing from installed WebView.")
     click_accessible_button(button)

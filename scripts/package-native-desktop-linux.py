@@ -1337,6 +1337,16 @@ def stage_released_public_catalog(directory, resource_root, binary, receipt):
     verify_released_public_catalog_payload(root, owner, artifact.read_bytes())
 
 
+ELECTRON_PROJECT_BRIDGE = "src/http/desktop-project-rust-bridge.js"
+
+
+def verify_released_project_bridge_payload(resources):
+    inventory = json.loads((resources / "relai-service-runtime.json").read_bytes())
+    require(not os.path.lexists(resources / ELECTRON_PROJECT_BRIDGE)
+            and all(row["path"] != ELECTRON_PROJECT_BRIDGE for row in inventory["files"]),
+            "The native release archive retained the Electron project bridge.")
+
+
 def stage_service_resources(directory, resource_root, *, package_role,
                             canonical_binary=None, canonical_receipt=None):
     """The mounted AppImage and release DEB share a layout, not an action owner."""
@@ -1415,6 +1425,10 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                      work_finish_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      selected_search_modules())
+        # The ordinary native dashboard uses the in-process Rust project
+        # owner. Only the Electron service-process imports its separate bridge.
+        apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
+                                     {ELECTRON_PROJECT_BRIDGE: None})
         # Materialize from the actual final release registries, then retire
         # only the stock public projection and its otherwise unused compactor.
         stage_released_public_catalog(directory, resource_root, canonical_binary, canonical_receipt)
@@ -1666,6 +1680,7 @@ def _build_package(args, version, sources, *, epoch, contract):
                     f"Wrong package permissions: {relative}.")
         if contract["release"]:
             verify_released_read_payload(extracted / contract["resource_root"])
+            verify_released_project_bridge_payload(extracted / contract["resource_root"])
             resource = contract["resource_root"]
             verify_released_workspace_queue_payload(extracted / resource,
                 sources[f"{resource}/{WORKSPACE_QUEUE_MODULE}"].read_bytes(),
