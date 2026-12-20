@@ -1691,6 +1691,23 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
         self.write_runtime()
 
+    def seed_git_dependency_projection(self):
+        manifest = json.loads((ROOT / "package.json").read_bytes())
+        del manifest["dependencies"]["simple-git"]
+        manifest["bundleDependencies"].remove("simple-git")
+        for relative, data in (
+            ("package.json", json.dumps(manifest).encode("utf-8")),
+            ("package-lock.json", (ROOT / "package-lock.json").read_bytes()),
+            ("node_modules/debug/package.json", b"{}"),
+        ):
+            target = self.stage / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            self.receipt["files"].append({"path": relative, "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+        return manifest
+
     def test_selected_git_admission_dependency_inventory_is_fail_closed(self):
         verify = PACKAGE["verify_released_git_admission_payload"]
         for action in ("draft_pr", "push", "commit", "edit"):
@@ -1698,16 +1715,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 target = self.stage / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
-        manifest = json.loads((ROOT / "package.json").read_bytes())
-        del manifest["dependencies"]["simple-git"]
-        manifest["bundleDependencies"].remove("simple-git")
-        (self.stage / "package.json").write_text(json.dumps(manifest))
-        (self.stage / "package-lock.json").write_bytes((ROOT / "package-lock.json").read_bytes())
-        debug = self.stage / "node_modules/debug/package.json"
-        debug.parent.mkdir(parents=True)
-        debug.write_bytes(b"{}")
-        self.receipt["files"].append({"path": "node_modules/debug/package.json"})
-        self.write_runtime()
+        manifest = self.seed_git_dependency_projection()
         verify(self.stage)
 
         edit = self.stage / "src/bridge/editOwner.js"
@@ -3226,7 +3234,12 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             events.append(str(argv[1]))
             expected = UNSELECTED if len(events) == 1 else SELECTED
             self.assertEqual(self.module.read_bytes(), expected)
-            if len(events) > 1:
+            if len(events) == 1:
+                self.assertEqual(argv, ("node", PACKAGE["RESOURCE_STAGE_SCRIPT"], "--destination", self.stage,
+                                        "--platform", "linux", "--arch", "x64",
+                                        "--dependency-profile", "deb-release-native-git"))
+                self.seed_git_dependency_projection()
+            else:
                 self.assertEqual(queue_owner.read_bytes(), queue_declaration)
                 self.assertEqual(queue_asset.read_bytes(), queue_payload)
                 self.assertEqual(bearer_owner.read_bytes(), bearer_declaration)
