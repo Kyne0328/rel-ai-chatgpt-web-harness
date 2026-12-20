@@ -651,7 +651,7 @@ async function checkInstalledDrains() {
       facts,
       async prepare(form,stage) {
         assert.deepEqual([form,stage],['content',null]);
-        return {rows:[{bytes:20,lines:1,old:false,scalar:false,replacements:null}],inputBytes:0,payloadPatch:null};
+        return {rows:[{bytes:20,lines:1,old:false,scalar:false,replacements:null}],inputBytes:0,payloadPatch:null,patchFormat:null};
       },
       async perform(plan) {
         assert.equal(plan.form,'content');
@@ -671,13 +671,16 @@ async function checkInstalledDrains() {
     await tick();
     assert.deepEqual(JSON.parse(child.stdin.read().toString()),{version,requestId,runAdmitted:true});
     send({running:true});
-    send({sequence:1,diffProbe:{step:'editOpen',alias:project.alias,root:project.path,workId:null,direct:false}});
+    // Every Edit form receives the same outer request scope, even though
+    // this independent content operation needs no private Git worktree unit.
+    send({sequence:1,diffProbe:{step:'editOpen',alias:project.alias,root:project.path,workId:null,direct:false,
+      coordinator:requestId,clearRevision:null}});
     await tick();
     assert.deepEqual(JSON.parse(child.stdin.read().toString()).diffFacts,facts);
     send({sequence:2,diffProbe:{step:'editPrepare',form:'content',stage:null}});
     await tick();
     assert.deepEqual(JSON.parse(child.stdin.read().toString()).diffFacts,
-      {rows:[{bytes:20,lines:1,old:false,scalar:false,replacements:null}],inputBytes:0,payloadPatch:null});
+      {rows:[{bytes:20,lines:1,old:false,scalar:false,replacements:null}],inputBytes:0,payloadPatch:null,patchFormat:null});
     assert.deepEqual([writes,completed],[0,0]);
     send({sequence:3,diffProbe:{step:'summaries',plan:{form:'content',recipes:['write'],stage:null,patch:false,dryRun:false}}});
     await tick();
