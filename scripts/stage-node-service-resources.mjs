@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { chmod, cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { linuxTypeScriptLibraries, omittedPackageResource, sevenZipRuntimeDirectory, stagePinnedNode, targetKey } from './node-runtime-utils.mjs';
@@ -322,6 +322,9 @@ async function main() {
     }
     stageConfiguredLocalBearer(destination, { rootDir: root });
     stagePublicToolCatalog(destination, { rootDir: root });
+    // Native Settings uses desktop_git_status. The old Node bridge is only
+    // imported by packaged Linux Electron, never by the standalone service.
+    await unlink(join(destination, 'src/core/desktopGitVersionProbe.js'));
   }
   const files = await listFiles(destination);
   await scanForElectron(destination, files);

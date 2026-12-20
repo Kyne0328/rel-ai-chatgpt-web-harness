@@ -1,8 +1,8 @@
 // Source/unselected public discovery projection. Selected packaging replaces
 // this entire module with its sealed Rust catalog reader.
 import { compactPublicInputSchema } from './publicSchema.js';
-import { LOCAL_DEVELOPER_SECURITY_SCHEMES } from '../mcp/localDeveloperMode.js';
 
+const LOCAL_DEVELOPER_SECURITY_SCHEMES = Object.freeze([Object.freeze({ type: 'noauth' })]);
 const PUBLIC_DISCOVERY_OUTPUT_FIELDS = Object.freeze(['ok']);
 const TOOL_INVOCATION_STATUS = Object.freeze({
   relai_compose: ['Composing Rel.AI tools…', 'Composition finished'],

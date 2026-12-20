@@ -41,6 +41,7 @@ MAX_PUBLIC_CATALOG_JSON = 64 * 1024
 MAX_PUBLIC_CATALOG_WASM = 128 * 1024
 DEVELOPER_GIT = Path("/Library/Developer/CommandLineTools/usr/bin/git")
 GIT_CHECKED = b"[relai-desktop] system Git check completed"
+DESKTOP_GIT_BRIDGE = "src/core/desktopGitVersionProbe.js"
 SERVICE_STAGER = REPO / "scripts/stage-node-service-resources.mjs"
 SERVICE_VERIFIER = REPO / "scripts/verify-node-service-resources.mjs"
 NODE_ARCHES = {"arm64": "arm64", "x86_64": "x64"}
@@ -246,6 +247,17 @@ def verify_public_catalog(service_root, receipt, *, release_input):
                 "The Mac public tool catalog changed the normal SDK schema registration.")
 
 
+def verify_desktop_git_bridge(service_root, receipt, *, release_input):
+    if release_input:
+        require(not os.path.lexists(service_root / DESKTOP_GIT_BRIDGE)
+                and all(row.get("path") != DESKTOP_GIT_BRIDGE for row in receipt["files"] if isinstance(row, dict)),
+                "The native Mac release must omit the legacy desktop Git bridge from the bundle and receipt.")
+    else:
+        require(measure_service_file(service_root, receipt, DESKTOP_GIT_BRIDGE, 16 * 1024)
+                == (REPO / DESKTOP_GIT_BRIDGE).read_bytes(),
+                "The unselected Mac candidate changed the legacy desktop Git bridge.")
+
+
 def service_expected_files(app, *, verify=True, release_input=False):
     service_root = app / SERVICE_ROOT
     if verify:
@@ -258,6 +270,7 @@ def service_expected_files(app, *, verify=True, release_input=False):
     verify_workspace_queue(service_root, receipt, release_input=release_input)
     verify_local_bearer(service_root, receipt, release_input=release_input)
     verify_public_catalog(service_root, receipt, release_input=release_input)
+    verify_desktop_git_bridge(service_root, receipt, release_input=release_input)
     expected = {SERVICE_RECEIPT}
     for item in receipt.get("files", []):
         require(isinstance(item, dict) and isinstance(item.get("path"), str),

@@ -358,6 +358,38 @@ def exercise_workspace_queue():
         denied()
 
 
+def exercise_desktop_git_bridge():
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    with tempfile.TemporaryDirectory(prefix="relai-mac-git-") as name:
+        service = Path(name).resolve()
+        bridge = service / driver.DESKTOP_GIT_BRIDGE
+        write(bridge, (ROOT / driver.DESKTOP_GIT_BRIDGE).read_bytes())
+        stock = {"files": [{"path": driver.DESKTOP_GIT_BRIDGE, "bytes": bridge.stat().st_size,
+                            "sha256": digest(bridge), "executable": False}]}
+        omitted = {"files": []}
+        verify = driver.verify_desktop_git_bridge
+
+        def denied(receipt):
+            try:
+                verify(service, receipt, release_input=True)
+            except SystemExit as error:
+                assert "omit the legacy desktop Git bridge" in str(error)
+            else:
+                raise AssertionError("The Mac release retained a legacy Git bridge.")
+
+        verify(service, stock, release_input=False)
+        denied(stock)
+        denied(omitted)
+        bridge.unlink()
+        denied(stock)
+        verify(service, omitted, release_input=True)
+        bridge.symlink_to(service / "not-present")
+        denied(omitted)
+
+
 def exercise_service_assembly(arch):
     """Run the normal receipt owner against inert, independently pinned inputs; never launch them."""
     spec = importlib.util.spec_from_file_location(
@@ -544,6 +576,7 @@ def exercise(arch):
 
 if __name__ == "__main__":
     exercise_workspace_queue()
+    exercise_desktop_git_bridge()
     for platform_arch in ("arm64", "x64"):
         exercise_native_inputs(platform_arch)
         exercise_service_assembly(platform_arch)

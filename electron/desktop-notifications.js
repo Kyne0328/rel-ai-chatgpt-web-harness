@@ -2,7 +2,11 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { importResourceModule } from './resource-path.js';
 
-const { readJsonFile, writeJsonAtomic } = await importResourceModule('src/durableState.ts');
+// Windows packages omit the former notification preference writer. Ordinary
+// Electron development and the other desktop packages keep the same store.
+const windowsPackage = process.platform === 'win32' && process.versions.electron !== undefined
+  && (await import('electron')).app.isPackaged === true;
+const legacyPreferences = windowsPackage ? null : await import('./legacy-notification-preferences.js');
 const { errorGuidance } = await importResourceModule('src/contracts/errors.ts');
 
 const DEFAULT_NOTIFICATION_PREFERENCES = Object.freeze({
@@ -76,7 +80,7 @@ function createDesktopNotifications(options = {}) {
   } = options;
   if (!app || typeof app.getPath !== 'function') throw new TypeError('Electron app is required.');
 
-  const windows = process.platform === 'win32' && app.isPackaged === true;
+  const windows = windowsPackage || (process.platform === 'win32' && app.isPackaged === true);
   const statePath = windows ? null : path.join(safeUserDataPath(app), 'desktop-notifications.json');
   const notifiedKeys = new Set();
   let ownerUnavailable = false;
@@ -100,9 +104,9 @@ function createDesktopNotifications(options = {}) {
         ownerUnavailable = false;
         return normalizeNotificationPreferences(receipt.preferences);
       }
-      return normalizeNotificationPreferences(readJsonFile(statePath, {
-        backup: true, fallback: DEFAULT_NOTIFICATION_PREFERENCES, onRecovery
-      }));
+      return normalizeNotificationPreferences(legacyPreferences.readNotificationPreferences(
+        statePath, DEFAULT_NOTIFICATION_PREFERENCES, onRecovery
+      ));
     } catch (error) {
       onLog(`Desktop notification preferences could not be read: ${cleanText(error?.message || error, 240)}`, {
         source: 'desktop-notifications',
@@ -132,7 +136,7 @@ function createDesktopNotifications(options = {}) {
     try {
       if (ownerUnavailable) throw new Error('Desktop notification preferences unavailable.');
       if (windows) dashboardNotificationPreferences(app.getPath('userData'), next);
-      else writeJsonAtomic(statePath, next, { mode: 0o600, backup: true });
+      else legacyPreferences.writeNotificationPreferences(statePath, next);
       preferences = next;
       return { ok: true, preferences: getPreferences() };
     } catch (error) {

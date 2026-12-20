@@ -214,9 +214,19 @@ function assertElectronRuntimeCoverage({ electronRoot, electronPackage, asarEntr
   const renderer = collectTree(path.join(electronRoot, 'renderer'))
     .filter(file => !file.endsWith('.map'))
     .map(file => `renderer/${file}`);
+  const legacyNotifications = 'legacy-notification-preferences.js';
+  assert.ok(modules.includes(legacyNotifications) && literalEntries.has(legacyNotifications),
+    'Keep the legacy notification preference store in development and non-Windows packages.');
+  if (platform === 'win32') {
+    assert.ok(electronPackage.build?.win?.files?.includes('!' + legacyNotifications),
+      'Windows must explicitly exclude its retired Node notification preference owner.');
+    assert.ok(!asarEntries?.has(legacyNotifications),
+      'Packaged Windows ASAR contains its retired Node notification preference owner.');
+  }
   // The icon is installed as a filesystem-backed extraResource, not loaded from ASAR.
   // The updater helper is a Windows-only runtime dependency.
-  const runtimeFiles = [...modules, ...renderer, ...(platform === 'win32' ? ['build/update-status-helper.ps1'] : [])];
+  const selectedModules = platform === 'win32' ? modules.filter(file => file !== legacyNotifications) : modules;
+  const runtimeFiles = [...selectedModules, ...renderer, ...(platform === 'win32' ? ['build/update-status-helper.ps1'] : [])];
   for (const file of runtimeFiles) {
     const included = file.startsWith('renderer/') ? fileEntries.includes('renderer/**') : literalEntries.has(file);
     assert.ok(included, `Electron files allowlist omits runtime source: ${file}`);

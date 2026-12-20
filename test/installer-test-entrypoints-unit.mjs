@@ -153,6 +153,13 @@ assert.ok(!linuxRuntime.includes('build/update-status-helper.ps1'), 'Linux must 
 assert.doesNotThrow(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform: 'linux', asarEntries: new Set(linuxRuntime) }));
 const windowsRuntime = assertElectronRuntimeCoverage({ ...runtimeOptions, platform: 'win32' });
 assert.ok(windowsRuntime.includes('build/update-status-helper.ps1'), 'Windows updater helper must remain packaged');
+const legacyNotifications = 'legacy-notification-preferences.js';
+assert.ok(linuxRuntime.includes(legacyNotifications));
+assert.ok(assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'darwin' }).includes(legacyNotifications));
+assert.ok(!windowsRuntime.includes(legacyNotifications));
+assert.doesNotThrow(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32', asarEntries:new Set(windowsRuntime) }));
+assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32',
+  asarEntries: new Set([...windowsRuntime, legacyNotifications]) }), /Windows ASAR contains its retired Node notification preference owner/);
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform: 'win32',
   asarEntries: new Set(windowsRuntime.filter(file => file !== 'build/update-status-helper.ps1')) }),
 /Packaged ASAR is missing Electron runtime source: build\/update-status-helper\.ps1/);

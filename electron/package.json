@@ -101,6 +101,7 @@
       "desktop-settings.js",
       "desktop-local-data.js",
       "desktop-notifications.js",
+      "legacy-notification-preferences.js",
       "desktop-lifecycle.js",
       "desktop-smoke-readiness.js",
       "shutdown-coordinator.js",
@@ -427,6 +428,9 @@
         "portable"
       ],
       "icon": "build/icon.png",
+      "files": [
+        "!legacy-notification-preferences.js"
+      ],
       "extraResources": [
         {
           "from": "../vendor/tunnel-client",

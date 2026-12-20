@@ -775,9 +775,6 @@ async function case_mcp_tool_presentation_unit() {
     const __m3 = await import("../src/mcp/context.js");
     const { openAiConversationId, toolContext } = __m3;
   
-    const __m4 = await import("../src/mcp/localDeveloperMode.js");
-    const { LOCAL_DEVELOPER_SECURITY_SCHEMES } = __m4;
-  
     const __m5 = await import("../src/mcp/serverInstructions.js");
     const { PUBLIC_MCP_SERVER_INSTRUCTIONS } = __m5;
   
@@ -818,7 +815,7 @@ async function case_mcp_tool_presentation_unit() {
     assert.deepEqual(schema.annotations, canonicalAnnotations, `${schema.name} discovery must preserve canonical behavior hints`);
     assert.equal(schema.annotations?.readOnlyHint, ['relai_snapshot', 'relai_read', 'relai_search', 'relai_inspect'].includes(schema.name), `${schema.name} read-only hint must reflect all exposed actions`);
     assert.equal(schema.annotations?.destructiveHint, !['relai_snapshot', 'relai_read', 'relai_search', 'relai_inspect', 'relai_publish'].includes(schema.name), `${schema.name} destructive hint must cover potentially destructive actions`);
-    assert.deepEqual(schema._meta?.securitySchemes, LOCAL_DEVELOPER_SECURITY_SCHEMES, `${schema.name} must advertise noauth compatibility metadata`);
+    assert.deepEqual(schema._meta?.securitySchemes, [{ type: 'noauth' }], `${schema.name} must advertise noauth compatibility metadata`);
     const expected = invocationLabels.get(schema.name);
     assert.deepEqual([
       schema._meta?.['openai/toolInvocation/invoking'],
