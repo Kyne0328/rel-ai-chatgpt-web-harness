@@ -6,6 +6,11 @@ import os from 'node:os';
 import {createHash} from 'node:crypto';
 import {makeLiveSpawnObserver,nativeLaunchLabel,assertExactNativeLaunchSlice,completeLaunchWitnessRecords,makeInstalledPushLaunchWitness} from './helpers/installed-push-spawn-witness.mjs';
 
+if (process.platform !== 'linux') {
+  console.log('Skipping installed Push spawn witness: requires Linux procfs.');
+  process.exit(0);
+}
+
 const cat='/usr/bin/cat',sort='/usr/bin/sort',env={PATH:path.dirname(process.execPath)+':/usr/bin:/bin',LC_ALL:'C'};
 const sha=createHash('sha256').update(fs.readFileSync(cat)).digest('hex');
 const key=fd=>'/proc/'+process.pid+'/fd/'+fd;
