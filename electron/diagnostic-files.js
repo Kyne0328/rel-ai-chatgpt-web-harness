@@ -8,10 +8,15 @@ const { sanitizeDiagnosticValue } = await importResourceModule('src/diagnostics.
 const EXPORT_LIMIT = 2 * 1024 * 1024;
 const EXPORT_TOO_LARGE = 'Diagnostic export exceeds the 2 MiB safety limit.';
 
-async function exportWindowsReport(profile, sanitized) {
-  const text = JSON.stringify(sanitized, null, 2);
-  // Bound the outgoing pipe. Only Rust assembles and checks the final bytes.
+function encodeDiagnosticPayload(payload) {
+  const text = JSON.stringify(payload, null, 2);
   if (Buffer.byteLength(text, 'utf8') > EXPORT_LIMIT) throw new Error(EXPORT_TOO_LARGE);
+  return text;
+}
+
+async function exportWindowsReport(profile, sanitized) {
+  // Bound the outgoing pipe. Only Rust assembles and checks the final bytes.
+  const text = encodeDiagnosticPayload(sanitized);
   const unavailable = () => new Error('Desktop diagnostic export unavailable.');
   if (typeof profile !== 'string' || !path.isAbsolute(profile)
     || typeof process.resourcesPath !== 'string' || !path.isAbsolute(process.resourcesPath)) throw unavailable();
@@ -88,18 +93,12 @@ function createDiagnosticFiles({ app, shell, now = () => new Date() } = {}) {
       desktopCrashDumps: listCrashDumps()
     });
     if (windows) return exportWindowsReport(app.getPath('userData'), sanitized);
-    const payload = {
-      schemaVersion: 1,
-      exportedAt: exportedAt.toISOString(),
-      report: sanitized
-    };
-    const text = JSON.stringify(payload, null, 2);
-    if (Buffer.byteLength(text, 'utf8') > EXPORT_LIMIT) throw new Error(EXPORT_TOO_LARGE);
-    const targetDirectory = await ensureDirectory();
-    const filename = `relai-diagnostic-state-${fileTimestamp(exportedAt)}.json`;
-    const target = path.join(targetDirectory, filename);
-    await fs.promises.writeFile(target, text, { encoding: 'utf8', mode: 0o600 });
-    return { ok: true, path: target, directory: targetDirectory, filename };
+    // Packaged Windows omits this writer. Keep the source and other desktop
+    // layouts on the existing export format without a Windows fallback.
+    const { exportLegacyDiagnosticReport } = await import('./legacy-diagnostic-export.js');
+    return exportLegacyDiagnosticReport({
+      sanitized, exportedAt, ensureDirectory, encodeDiagnosticPayload, fileTimestamp
+    });
   }
 
   async function ensureDirectory() {

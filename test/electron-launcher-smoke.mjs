@@ -76,6 +76,16 @@ for (const target of ['win', 'linux', 'mac']) {
         assert.ok(!packagedElectronFiles.has(dependency), 'Windows ASAR must not contain the guarded notification fallback');
         continue;
       }
+      if (target === 'win' && file === 'diagnostic-files.js' && dependency === 'legacy-diagnostic-export.js') {
+        const beforeImport = source.slice(0, match.index).split('\n')
+          .map(line => line.trim()).filter(line => line && !line.startsWith('//'));
+        assert.ok(beforeImport.includes("const windows = process.platform === 'win32' && app.isPackaged === true;")
+          && beforeImport.at(-2) === "if (windows) return exportWindowsReport(app.getPath('userData'), sanitized);"
+          && beforeImport.at(-1) === 'const { exportLegacyDiagnosticReport } = await',
+        'Only the production Windows native export may omit the guarded legacy diagnostic writer');
+        assert.ok(!packagedElectronFiles.has(dependency), 'Windows ASAR must not contain the guarded diagnostic fallback');
+        continue;
+      }
       assert.ok(packagedElectronFiles.has(dependency), `Electron ${target} packaging must include ${dependency}, imported by ${file}`);
     }
   }

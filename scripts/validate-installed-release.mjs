@@ -108,8 +108,14 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
       const bearers = result.stdout.split(/\r?\n/).filter(line =>
         /^RELAI_WINDOWS_INSTALLED_LOCAL_MCP_BEARER=rust-wasm sha256=[0-9a-f]{64} app-owned-http correct-wrong-absent configured-peer-relaunch unconfigured-denied owner-loss-no-listener$/.test(line));
       assert.equal(bearers.length, 1, 'Expected one app-owned installed Windows local bearer proof.');
+      const desktopResources = result.stdout.split(/\r?\n/).filter(line =>
+        /^RELAI_WINDOWS_INSTALLED_DESKTOP_RESOURCE_PARITY installer=[0-9a-f]{64} asar=[0-9a-f]{64} backend=[0-9a-f]{64} exact-verified-unpacked$/.test(line));
+      assert.equal(desktopResources.length, 1, 'Expected one exact installed Windows desktop resource proof.');
+      assert.ok(desktopResources[0].startsWith(`RELAI_WINDOWS_INSTALLED_DESKTOP_RESOURCE_PARITY installer=${bootstrapInstallerSha} `),
+        'Installed Windows desktop resource proof names a different installer.');
       console.log(catalogs[0]);
       console.log(bearers[0]);
+      console.log(desktopResources[0]);
       console.log(matches[0]);
     }
   } finally {

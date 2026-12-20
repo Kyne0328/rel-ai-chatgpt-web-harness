@@ -67,13 +67,31 @@ $catalogFiles = @{
     'resources\bin\relai-native\public-tool-catalog\project.wasm' = $null
     'resources\src\tools\publicToolCatalog.js' = $null
 }
+# Join the ordinary package verifier's exact ASAR and backend inputs to the
+# two actual NSIS-installed files. No installer phase rewrites either member.
+$desktopAsarRelative = 'resources\app.asar'
+$desktopBackendRelative = 'resources\bin\relai-native\desktop-backend\relai-mcp.exe'
+$desktopFiles = @{
+    $desktopAsarRelative = $null
+    $desktopBackendRelative = $null
+}
+foreach ($resourceRoot in @($Install, $Unpacked)) {
+    $directory = $resourceRoot
+    foreach ($part in @('resources', 'bin', 'relai-native', 'desktop-backend')) {
+        $directory = Join-Path $directory $part
+        $item = Get-Item -LiteralPath $directory -Force
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Expected ordinary directories for the verified desktop package resources.'
+        }
+    }
+}
 $bearerRelative = 'resources\bin\relai-native\local-mcp-bearer\project.wasm'
 $bearerFiles = @{
     $bearerRelative = $null
     'resources\src\http\configuredLocalBearerOwner.js' = $null
     'resources\src\core\nativeConfiguredLocalBearer.js' = $null
 }
-foreach ($files in @($catalogFiles, $bearerFiles)) {
+foreach ($files in @($catalogFiles, $bearerFiles, $desktopFiles)) {
     foreach ($relative in @($files.Keys)) {
         $files[$relative] = Get-ExactFile (Join-Path $Unpacked $relative)
         Assert-SameFile (Join-Path $Install $relative) $files[$relative]
@@ -463,8 +481,10 @@ Assert-SameFile $launcher $launcherInput
 Assert-SameFile $electron $electronInput
 Assert-SameFile $Artifact $artifactInput
 Assert-SameFile $stampPath $stampInput
-foreach ($files in @($catalogFiles, $bearerFiles)) {
+foreach ($files in @($catalogFiles, $bearerFiles, $desktopFiles)) {
     foreach ($relative in $files.Keys) { Assert-SameFile (Join-Path $Install $relative) $files[$relative] }
 }
+foreach ($relative in $desktopFiles.Keys) { Assert-SameFile (Join-Path $Unpacked $relative) $desktopFiles[$relative] }
+Write-Host "RELAI_WINDOWS_INSTALLED_DESKTOP_RESOURCE_PARITY installer=$($artifactInput.Sha) asar=$($desktopFiles[$desktopAsarRelative].Sha) backend=$($desktopFiles[$desktopBackendRelative].Sha) exact-verified-unpacked"
 Write-Host "RELAI_WINDOWS_INSTALLED_LOCAL_MCP_BEARER=rust-wasm sha256=$($bearerFiles[$bearerRelative].Sha) app-owned-http correct-wrong-absent configured-peer-relaunch unconfigured-denied owner-loss-no-listener"
 Write-Host "RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=$($artifactInput.Sha) launcher=$($launcherInput.Sha) electron=$($electronInput.Sha) shortcuts foreground background reopen drained refused=4"

@@ -214,30 +214,34 @@ function assertElectronRuntimeCoverage({ electronRoot, electronPackage, asarEntr
   const renderer = collectTree(path.join(electronRoot, 'renderer'))
     .filter(file => !file.endsWith('.map'))
     .map(file => `renderer/${file}`);
-  const legacyNotifications = 'legacy-notification-preferences.js';
+  const nonWindowsOwners = new Map([
+    ['legacy-notification-preferences.js', ['notification preference', 'notification']],
+    ['legacy-diagnostic-export.js', ['diagnostic export', 'diagnostic export']]
+  ]);
   // Electron Builder normalizes the shared allowlist into a separate
   // FileSet. A Windows-only negative matcher cannot subtract from it.
-  assert.ok(modules.includes(legacyNotifications),
-    'Keep the legacy notification preference store in development.');
-  assert.ok(!literalEntries.has(legacyNotifications),
-    'The shared Electron files allowlist must not select the retired Windows notification owner.');
   const winFiles = electronPackage.build?.win?.files || [];
-  assert.ok(!winFiles.includes(legacyNotifications) && !winFiles.includes('!' + legacyNotifications),
-    'Do not select or apply a separate Windows exclusion matcher for the retired notification owner.');
-  for (const target of ['linux', 'mac']) {
-    assert.ok(electronPackage.build?.[target]?.files?.includes(legacyNotifications),
-      `Keep the legacy notification preference store in the ${target} package.`);
-  }
-  if (platform === 'win32') {
-    assert.ok(!asarEntries?.has(legacyNotifications),
-      'Packaged Windows ASAR contains its retired Node notification preference owner.');
+  for (const [file, [owner, allowlistOwner]] of nonWindowsOwners) {
+    assert.ok(modules.includes(file), `Keep the legacy ${owner} owner in development.`);
+    assert.ok(!literalEntries.has(file),
+      `The shared Electron files allowlist must not select the retired Windows ${allowlistOwner} owner.`);
+    assert.ok(!winFiles.includes(file) && !winFiles.includes('!' + file),
+      `Do not select or apply a separate Windows exclusion matcher for the retired ${allowlistOwner} owner.`);
+    for (const target of ['linux', 'mac']) {
+      assert.ok(electronPackage.build?.[target]?.files?.includes(file),
+        `Keep the legacy ${owner} owner in the ${target} package.`);
+    }
+    if (platform === 'win32') {
+      assert.ok(!asarEntries?.has(file),
+        `Packaged Windows ASAR contains its retired Node ${owner} owner.`);
+    }
   }
   // The icon is installed as a filesystem-backed extraResource, not loaded from ASAR.
   // The updater helper is a Windows-only runtime dependency.
-  const selectedModules = platform === 'win32' ? modules.filter(file => file !== legacyNotifications) : modules;
+  const selectedModules = platform === 'win32' ? modules.filter(file => !nonWindowsOwners.has(file)) : modules;
   const runtimeFiles = [...selectedModules, ...renderer, ...(platform === 'win32' ? ['build/update-status-helper.ps1'] : [])];
   for (const file of runtimeFiles) {
-    const included = file === legacyNotifications
+    const included = nonWindowsOwners.has(file)
       ? electronPackage.build?.[PLATFORM_KEYS[platform]]?.files?.includes(file)
       : file.startsWith('renderer/') ? fileEntries.includes('renderer/**') : literalEntries.has(file);
     assert.ok(included, `Electron files allowlist omits runtime source: ${file}`);

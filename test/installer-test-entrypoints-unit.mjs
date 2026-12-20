@@ -173,6 +173,19 @@ assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:
 assert.doesNotThrow(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32', asarEntries:new Set(windowsRuntime) }));
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32',
   asarEntries: new Set([...windowsRuntime, legacyNotifications]) }), /Windows ASAR contains its retired Node notification preference owner/);
+const legacyDiagnostics = 'legacy-diagnostic-export.js';
+assert.ok(linuxRuntime.includes(legacyDiagnostics));
+assert.ok(assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'darwin' }).includes(legacyDiagnostics));
+assert.ok(!windowsRuntime.includes(legacyDiagnostics));
+assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere(null, legacyDiagnostics)),
+  /shared Electron files allowlist must not select the retired Windows diagnostic export owner/);
+assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere('win', '!' + legacyDiagnostics)),
+  /separate Windows exclusion matcher for the retired diagnostic export owner/);
+assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'darwin',
+  asarEntries:new Set(linuxRuntime.filter(file => file !== legacyDiagnostics)) }),
+/Packaged ASAR is missing Electron runtime source: legacy-diagnostic-export\.js/);
+assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32',
+  asarEntries:new Set([...windowsRuntime, legacyDiagnostics]) }), /Windows ASAR contains its retired Node diagnostic export owner/);
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform: 'win32',
   asarEntries: new Set(windowsRuntime.filter(file => file !== 'build/update-status-helper.ps1')) }),
 /Packaged ASAR is missing Electron runtime source: build\/update-status-helper\.ps1/);
