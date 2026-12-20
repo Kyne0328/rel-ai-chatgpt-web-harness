@@ -51,7 +51,20 @@ export async function checkInstalledSingleRead(options) {
       undefined,undefined,expectedError]);
     for (const [name,bytes] of rows) assert.deepEqual(fs.readFileSync(path.join(project,name)),bytes);
     assert.deepEqual(dispatches,[[true],[true],[true]],'one pinned Rust helper per installed single-file read');
-    return {verifiedHelperDispatches:3,invalidUtf8ExpandedBytes:full.structuredContent.items[0].returnedBytes,
+    if (options.stage2Artifact) {
+      const frames = owner.stage2Frames.length, launches = owner.launches.length;
+      const checkCancelled = owner.cancelRead({workspace,paths:[invalid],guidanceMode:'none'});
+      const control = await read(late,{guidanceMode:'none'});
+      assert.equal(control.isError,false);
+      assert.deepEqual(control.structuredContent.items,ended.structuredContent.items);
+      await owner.drain();
+      checkCancelled();
+      assert.deepEqual(owner.launches.slice(launches),[true],'only the live request should spawn a Read owner');
+      assert.equal(owner.stage2Frames.length,frames + 1,
+        'only the follow-up Read may complete; hiding the cancelled reply is not enough');
+    }
+    return {verifiedHelperDispatches:dispatches.length,sdkReadCancellation:Boolean(options.stage2Artifact),
+      invalidUtf8ExpandedBytes:full.structuredContent.items[0].returnedBytes,
       rawSha256Verified:true,defaultFullGuidance:true,earlyBinarySkipped:true,lateNulPreserved:true};
   });
 }

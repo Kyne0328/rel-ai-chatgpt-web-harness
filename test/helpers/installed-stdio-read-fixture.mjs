@@ -67,8 +67,27 @@ export async function withInstalledReadFixture({install, root, helperSha, stage2
         ? 'git-observation' : (browserDisplay ? headedBrowserLaunch(launch[1]) : null)
           ?? (observe(line,child.pid) === expectedOwner));
     });
-    const lines = readline.createInterface({input:child.stdout})[Symbol.asyncIterator]();
+    const output = readline.createInterface({input:child.stdout});
+    const lines = output[Symbol.asyncIterator]();
     let id = 0;
+    const cancelRead = args => {
+      // One write, both SDK frames: cancel the matched request before the
+      // native child can finish its asynchronous Ready/Go exchange.
+      const requestId = ++id;
+      let replied = false;
+      const observe = line => {
+        if (!line.trim()) return;
+        try { if (JSON.parse(line).id === requestId) replied = true; }
+        catch { replied = true; }
+      };
+      output.on('line',observe);
+      child.stdin.write(mcpBody(requestId,'tools/call',{name:'relai_read',arguments:args}) + '\n'
+        + mcpBody(null,'notifications/cancelled',{requestId}) + '\n');
+      return () => {
+        output.off('line',observe);
+        assert.equal(replied,false,'cancelled SDK Read must not return a response');
+      };
+    };
     const call = async (method, params = {}) => {
       const dispatchStart = stage2Frames.length, launchStart = launches.length;
       child.stdin.write(mcpBody(++id, method, params) + '\n');
@@ -100,7 +119,7 @@ export async function withInstalledReadFixture({install, root, helperSha, stage2
         }
       }
     };
-    return {call, launches, stage2Frames, stage2Correlations, pid:child.pid, drain};
+    return {call, cancelRead, launches, stage2Frames, stage2Correlations, pid:child.pid, drain};
   }
   const failures = [];
   let result;
