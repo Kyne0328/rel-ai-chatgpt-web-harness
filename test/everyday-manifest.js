@@ -111,7 +111,7 @@ export const EVERYDAY_TEST_FILES = [
   "prune-stale-tests-unit.mjs",
   // Real bare-local Git push must isolate configuration, credentials, and process lifecycle.
   "publish-push-unit.mjs",
-  // Linux procfs executable checks and a child-process preload need their own process.
+  // Live Linux executable identity, descriptor reuse, and preload checks need an isolated process.
   "installed-push-spawn-witness-unit.mjs",
   "read-issuer-admission-unit.mjs",
   "real-root-cache-unit.mjs",

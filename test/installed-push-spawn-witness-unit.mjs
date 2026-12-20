@@ -13,16 +13,29 @@ if (process.platform !== 'linux') {
 
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'relai-push-live-witness-unit-'));
 process.once('exit',()=>fs.rmSync(tmp,{recursive:true,force:true}));
-function copyExecutable(name) {
-  // A runner's system command can be a symlink or writable by its group.
-  // Copy its real program bytes into a regular, owner-only fixture file.
-  const executable=path.join(tmp,name);
-  fs.copyFileSync('/usr/bin/'+name,executable,fs.constants.COPYFILE_EXCL);
+const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
+const catProgram=fs.readFileSync('/usr/bin/cat');
+assert.deepEqual(catProgram.subarray(0,4),Buffer.from([0x7f,0x45,0x4c,0x46]),'fixture needs a real ELF cat');
+function copyExecutable(label,bytes) {
+  // Keep the valid applet basename and argv identical on both launches.
+  // Do not assume an unrelated system utility accepts this argv or stdin.
+  const directory=path.join(tmp,label);
+  fs.mkdirSync(directory,{mode:0o700});
+  const executable=path.join(directory,'cat');
+  fs.writeFileSync(executable,bytes,{flag:'wx',mode:0o500});
   fs.chmodSync(executable,0o500);
   return executable;
 }
-const cat=copyExecutable('cat'),sort=copyExecutable('sort'),env={PATH:path.dirname(process.execPath)+':/usr/bin:/bin',LC_ALL:'C'};
-const sha=createHash('sha256').update(fs.readFileSync(cat)).digest('hex');
+const cat=copyExecutable('canonical',catProgram);
+// An inert trailing byte is outside the ELF load segments: the alternate
+// still really execs cat, but is a different executable inode and digest.
+const alternateProgram=Buffer.concat([catProgram,Buffer.from([0x01])]);
+const alternate=copyExecutable('alternate',alternateProgram);
+const sha=sha256(catProgram), alternateSha=sha256(alternateProgram);
+assert.notEqual(alternateSha,sha);
+const canonicalFile=fs.statSync(cat,{bigint:true}), alternateFile=fs.statSync(alternate,{bigint:true});
+assert.notEqual(canonicalFile.ino,alternateFile.ino);
+const env={PATH:path.dirname(process.execPath)+':/usr/bin:/bin',LC_ALL:'C'};
 const key=fd=>'/proc/'+process.pid+'/fd/'+fd;
 assert.equal(nativeLaunchLabel(key(19),['--installed-mcp-action','stdio'],'stdio'),'public');
 assert.equal(nativeLaunchLabel(key(19),['--installed-mcp-action','authenticated-http','--exec-stdio'],'authenticated-http'),'private-exec-stdio');
@@ -71,8 +84,24 @@ assert.deepEqual(await held(cat,observe(successful,checkedSpawn)),{status:0,sign
 assert.equal(seenBeforeSpawn,true);
 const [good]=completeLaunchWitnessRecords(successful);
 assertExactNativeLaunchSlice([good],0,['public']);
+let alternateLaunches=0;
+const spawnAlternate=(...args)=>{
+  const child=spawn(...args);
+  child.once('spawn',()=>{
+    // This is independent of the pinned-canonical witness reporting false.
+    const fd=fs.openSync('/proc/'+child.pid+'/exe','r');
+    try {
+      const actual=fs.fstatSync(fd,{bigint:true});
+      assert.deepEqual([actual.dev,actual.ino],[alternateFile.dev,alternateFile.ino]);
+      assert.equal(sha256(fs.readFileSync(fd)),alternateSha);
+      alternateLaunches++;
+    } finally { fs.closeSync(fd); }
+  });
+  return child;
+};
 const wrong=[];
-assert.deepEqual(await held(sort,observe(wrong)),{status:0,signal:null,error:null});
+assert.deepEqual(await held(alternate,observe(wrong,spawnAlternate)),{status:0,signal:null,error:null});
+assert.equal(alternateLaunches,1);
 const [unverified]=completeLaunchWitnessRecords(wrong);
 assert.deepEqual(unverified,{label:'public',sequence:1,hashMatch:false});
 assert.throws(()=>assertExactNativeLaunchSlice([unverified],0,['public']));
@@ -95,23 +124,17 @@ assert.deepEqual(completeLaunchWitnessRecords(failing),[{label:'public',sequence
 assert.throws(()=>assertExactNativeLaunchSlice(completeLaunchWitnessRecords(failing),0,['public']));
 
 const reuse=[];
-let reused=false,wrongChild=false;
+let reused=false;
 const recycled=(file,args,opts)=>{
   const oldFile=Number(file.slice(file.lastIndexOf('/')+1));
   fs.closeSync(oldFile);
-  const newFile=fs.openSync(sort,'r');
+  const newFile=fs.openSync(alternate,'r');
   assert.equal(newFile,oldFile,'fixture must really reuse the exact original fd');
   reused=true;
-  const child=spawn(file,args,opts);
-  child.once('spawn',()=>{
-    const actual=fs.statSync('/proc/'+child.pid+'/exe',{bigint:true});
-    const wrong=fs.statSync(sort,{bigint:true});
-    wrongChild=actual.dev===wrong.dev&&actual.ino===wrong.ino;
-  });
-  return child;
+  return spawnAlternate(file,args,opts);
 };
 assert.deepEqual(await held(cat,observe(reuse,recycled)),{status:0,signal:null,error:null});
-assert(reused && wrongChild,'test never observed actual wrong executable after fd reuse');
+assert(reused && alternateLaunches===2,'test never observed the alternate executable after fd reuse');
 assert.deepEqual(completeLaunchWitnessRecords(reuse),[{label:'public',sequence:1,hashMatch:false}]);
 assert.throws(()=>assertExactNativeLaunchSlice(completeLaunchWitnessRecords(reuse),0,['public']));
 
