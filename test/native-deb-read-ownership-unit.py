@@ -1544,12 +1544,16 @@ timeout() {
                     DECLARED(declaration, json.dumps(receipt).encode())
 
     def test_installed_gate_compares_exact_archive_before_selector_probe(self):
+        displays = self.seed_computer_displays()
         self.apply()
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
+                                               PACKAGE["computer_displays_release_modules"]())
         selector = self.stage / "src/mcp/installedRustActions.ts"
-        selector.write_bytes(b"inert selector fixture, never executed")
+        display_host = self.stage / "src/mcp/installedComputerDisplays.js"
         self.binary.chmod(0o700)
         archive = self.root / "archive"
-        for file in (selector, self.module, self.runtime, self.binary, self.owner_receipt):
+        for file in (selector, display_host, *(file for file, _ in displays.values()),
+                     self.module, self.runtime, self.binary, self.owner_receipt):
             copied = archive / file.relative_to("/")
             copied.parent.mkdir(parents=True, exist_ok=True)
             copied.write_bytes(file.read_bytes())
@@ -1570,7 +1574,7 @@ timeout() {
             self.assertEqual(actual_sha, hashlib.sha256(self.binary.read_bytes()).hexdigest())
             self.assertEqual(probe.call_count, 1)
             probe.reset_mock()
-            for file in (self.module, self.runtime):
+            for file in (selector, self.module, self.runtime):
                 copied = archive / file.relative_to("/")
                 original = copied.read_bytes()
                 copied.write_bytes(original + b"\n")
