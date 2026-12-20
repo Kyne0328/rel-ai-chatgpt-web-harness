@@ -1,6 +1,10 @@
 use super::*;
 
+const COORDINATOR: &str = "01234567-89ab-cdef-0123-456789abcdef";
+const REVISION: u64 = 7;
+
 struct Fake {
+    root: tempfile::TempDir,
     calls: Vec<String>,
     info: Value,
     answers: Value,
@@ -10,10 +14,15 @@ struct Fake {
 
 impl Fake {
     fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let meta = std::fs::metadata(root.path()).unwrap();
         Self {
+            root,
             calls: vec![],
             info: json!({"observed":true,"opaque":false,"task":true,"dryRun":false,
-                "explicit":true,"addAll":false,"flags":"031"}),
+                "explicit":true,"addAll":false,"flags":"031","admission":{
+                    "coordinator":COORDINATOR,"rootIdentity":[meta.dev().to_string(),meta.ino().to_string()],
+                    "worktree":"inside"}}),
             answers: json!({
                 "select":true,"add":true,
                 "staged":{"complete":true,"unauthorized":false,"unchanged":true},
@@ -26,7 +35,12 @@ impl Fake {
     }
 
     fn execute(&mut self) -> ActionResult {
-        run(self, "app", "/fixture", Some("work"), &mut || Ok(()))
+        self.execute_verified(&mut || Ok(()))
+    }
+
+    fn execute_verified(&mut self, verify: &mut dyn FnMut() -> Result<(), &'static str>) -> ActionResult {
+        let root = self.root.path().to_str().unwrap().to_owned();
+        run(self, "app", &root, Some("work"), COORDINATOR, Some(REVISION), verify)
     }
 }
 
@@ -43,7 +57,8 @@ impl EffectChannel for Fake {
         }
         match name {
             "open" => {
-                assert_eq!(probe, json!({"step":"open","alias":"app","root":"/fixture","workId":"work"}));
+                assert_eq!(probe, json!({"step":"open","alias":"app","root":self.root.path(),"workId":"work",
+                    "coordinator":COORDINATOR,"clearRevision":REVISION}));
                 return Ok(self.info.clone());
             }
             "select" => {
@@ -55,6 +70,30 @@ impl EffectChannel for Fake {
         }
         Ok(self.answers.get(name).unwrap().clone())
     }
+}
+
+#[test]
+fn admission_is_bound_to_the_current_commit_before_any_index_effect() {
+    for (field, value) in [
+        ("coordinator", json!("previous")),
+        ("rootIdentity", json!(["0", "0"])),
+        ("worktree", json!("unexpected")),
+        ("argv", json!([])),
+    ] {
+        let mut host = Fake::new();
+        host.info["admission"][field] = value;
+        assert_eq!(host.execute(), Err(FAIL));
+        assert_eq!(host.calls, ["open"]);
+    }
+    let mut host = Fake::new();
+    host.info["admission"] = Value::Null;
+    assert_eq!(host.execute(), Err(FAIL));
+    assert_eq!(host.calls, ["open"]);
+
+    let mut host = Fake::new();
+    host.info["admission"]["worktree"] = json!("not-inside");
+    assert_eq!(host.execute(), Err("PUBLISH_COMMIT_NOT_WORKTREE"));
+    assert_eq!(host.calls, ["open"]);
 }
 
 #[test]
@@ -161,14 +200,14 @@ fn failure_after_record_is_not_retried_or_misreported_as_no_effect() {
 
 #[test]
 fn revalidates_work_before_commit_and_after_acknowledged_close() {
-    for stop in [5,11] {
+    for stop in [2,6,12] {
         let mut host = Fake::new();
         let mut n = 0;
-        let outcome = run(&mut host, "app", "/fixture", Some("work"), &mut || {
+        let outcome = host.execute_verified(&mut || {
             n += 1;
             if n == stop { Err("STALE") } else { Ok(()) }
         });
         assert_eq!(outcome, Err("STALE"));
-        assert_eq!(host.calls.last().unwrap(), if stop == 5 { "staged" } else { "close" });
+        assert_eq!(host.calls.last().unwrap(), match stop { 2 => "open", 6 => "staged", _ => "close" });
     }
 }

@@ -3286,6 +3286,18 @@ def push_uses_worktree_unit(request_id, method, params, *, canonical, admitted, 
     return True
 
 
+def commit_uses_worktree_unit(request_id, method, params, *, canonical, admitted, refusal):
+    if request_id not in (480, 481):
+        return False
+    args = params.get("arguments") if isinstance(params, dict) else None
+    require(canonical and admitted and refusal is None and method == "tools/call"
+            and isinstance(args, dict) and params.get("name") == "relai_publish"
+            and ((request_id == 480 and args.get("action") == "commit" and args.get("dryRun") is True)
+                 or (request_id == 481 and "action" not in args and "dryRun" not in args)),
+            "Invalid authenticated Commit worktree witness assignment.")
+    return True
+
+
 def require_action_unit_witness(observed, units, canonical, message):
     require(list(units.values()) == ([True] if canonical else [])
             and not ({pid for pid, _ in units} & {pid for pid, _ in observed}), message)
@@ -5402,9 +5414,11 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         deadline = time.monotonic() + 5 if owner_fds is not None else None
         push_unit = push_uses_worktree_unit(request_id, method, params,
                                             canonical=canonical, admitted=admitted, refusal=refusal)
-        # This exec-stdio sibling is not a public Exec or a second Push
+        commit_unit = commit_uses_worktree_unit(request_id, method, params,
+                                                canonical=canonical, admitted=admitted, refusal=refusal)
+        # This exec-stdio sibling is not a public Exec or a second Publish
         # coordinator. Give it the same independent proc witness as Checks.
-        diagnostic_units = {} if push_unit or validation_uses_check_unit(params) else None
+        diagnostic_units = {} if commit_unit or push_unit or validation_uses_check_unit(params) else None
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
         budget_seen = False
         credential = token if admitted else None
@@ -5478,7 +5492,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 or request_id in BROWSER_SNAPSHOT_DENIALS or request_id in BROWSER_RESUME_DENIALS
                 or request_id in BROWSER_SCREENSHOT_DENIALS or request_id in BROWSER_UPLOAD_DENIALS
                 or request_id in BROWSER_INTERACT_DENIALS
-                or request_id in (497, 534, 535, 558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611,
+                or request_id in (489, 497, 534, 535, 558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611,
                                   628, 629, 636, 637, 638, 639, 647, 648, 663, 664, 665, 688, 689, 709, 778, 779)):
             expected_owners = (2 if request_id in COORDINATED_PROBES else 1) if canonical else 0
             # A denied call still admits no witness. The finite Exec / Stop
@@ -5525,6 +5539,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             if diagnostic_units is not None:
                 require_action_unit_witness(
                     observed, diagnostic_units, canonical,
+                    "Commit did not have exactly one separate pinned worktree guest." if commit_unit else
                     "Push did not have exactly one separate pinned worktree guest." if push_unit else
                     "Validation did not have exactly one separate pinned check process.")
         else:

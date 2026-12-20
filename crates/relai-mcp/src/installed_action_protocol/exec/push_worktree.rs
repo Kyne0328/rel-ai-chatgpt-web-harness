@@ -1,4 +1,4 @@
-//! The private, one-shot worktree observation of an already admitted Push.
+//! The private, one-shot worktree observation of an already admitted Publish operation.
 //! No tool argv, shell, path selector, Git environment or public Exec receipt.
 //! The surrounding command lease owns cancellation and process-group drain.
 use super::{DENIED, Grant, INVALID, Request, identity};
@@ -43,7 +43,7 @@ fn stamp(meta: &fs::Metadata) -> (u64, u64, i64, i64) {
 
 pub(super) fn admit(arguments: Value) -> Result<(Request, Admission), &'static str> {
     let mut unit: Unit = serde_json::from_value(arguments).map_err(|_| INVALID)?;
-    if unit.action != "push-worktree"
+    if !matches!(unit.action.as_str(), "push-worktree" | "commit-worktree")
         || !super::super::uuid(&unit.coordinator)
         || unit.host.root_identity != unit.host.cwd_identity
         || !unit.host.environment.is_empty()
@@ -246,18 +246,26 @@ mod tests {
             format!("gitdir: {}\n", admin.display()),
         )
         .unwrap();
-        for (path, result) in [
-            (repo.as_path(), "inside"),
-            (&nested, "inside"),
-            (&linked, "inside"),
-            (&bare, "not-inside"),
-            (root, "not-inside"),
-        ] {
-            let verdict = launch(path, unit(path)).unwrap();
-            assert_eq!(verdict["worktree"], result);
-            assert_eq!(verdict["coordinator"], COORDINATOR);
+        for action in ["push-worktree", "commit-worktree"] {
+            for (path, result) in [
+                (repo.as_path(), "inside"),
+                (&nested, "inside"),
+                (&linked, "inside"),
+                (&bare, "not-inside"),
+                (root, "not-inside"),
+            ] {
+                let mut input = unit(path);
+                input["action"] = json!(action);
+                let verdict = launch(path, input).unwrap();
+                assert_eq!(verdict["worktree"], result);
+                assert_eq!(verdict["coordinator"], COORDINATOR);
+            }
         }
         fs::write(repo.join(".git/config"), "[broken config").unwrap();
-        assert!(launch(&repo, unit(&repo)).is_err());
+        for action in ["push-worktree", "commit-worktree"] {
+            let mut input = unit(&repo);
+            input["action"] = json!(action);
+            assert!(launch(&repo, input).is_err());
+        }
     }
 }

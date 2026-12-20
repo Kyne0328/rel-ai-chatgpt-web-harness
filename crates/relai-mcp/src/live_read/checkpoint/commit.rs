@@ -5,6 +5,7 @@
 use crate::installed_action_protocol::{ActionResult, EffectChannel};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use std::os::unix::fs::MetadataExt;
 
 #[cfg(test)]
 mod tests;
@@ -14,6 +15,7 @@ const FAIL: &str = "PUBLISH_COMMIT_UNAVAILABLE";
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Inventory {
+    admission: Value,
     observed: bool,
     opaque: bool,
     add_all: bool,
@@ -55,16 +57,30 @@ fn decision(
     alias: &str,
     root: &str,
     work: Option<&str>,
+    coordinator: &str,
+    clear_revision: Option<u64>,
 ) -> ActionResult {
     let info: Inventory = exchange(
         channel,
         verify,
-        json!({"step":"open","alias":alias,"root":root,"workId":work}),
+        json!({"step":"open","alias":alias,"root":root,"workId":work,
+            "coordinator":coordinator,"clearRevision":clear_revision}),
     )?;
-    if info.task != work.is_some()
+    verify()?;
+    let meta = std::fs::metadata(root).map_err(|_| FAIL)?;
+    let identity = [meta.dev().to_string(), meta.ino().to_string()];
+    if !meta.is_dir()
+        || info.task != work.is_some()
         || !info.flags.bytes().all(|v| matches!(v, b'0'..=b'3'))
         || !info.task && !info.explicit && !info.flags.is_empty()
     {
+        return Err(FAIL);
+    }
+    let receipt = |worktree| json!({"coordinator":coordinator,"rootIdentity":identity,"worktree":worktree});
+    if info.admission == receipt("not-inside") {
+        return Err("PUBLISH_COMMIT_NOT_WORKTREE");
+    }
+    if info.admission != receipt("inside") {
         return Err(FAIL);
     }
     let mut body = json!({"ok":false,"workspace":alias,"message":null,
@@ -181,9 +197,11 @@ pub(super) fn run(
     alias: &str,
     root: &str,
     work: Option<&str>,
+    coordinator: &str,
+    clear_revision: Option<u64>,
     verify: &mut dyn FnMut() -> Result<(), &'static str>,
 ) -> ActionResult {
-    let mut body = decision(channel, verify, alias, root, work)?;
+    let mut body = decision(channel, verify, alias, root, work, coordinator, clear_revision)?;
     let preserved: Option<bool> = exchange(channel, verify, json!({"step":"close"}))?;
     if let Some(unchanged) = preserved {
         if body["committed"] == true || body["ok"] == true {

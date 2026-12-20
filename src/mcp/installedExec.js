@@ -17,10 +17,10 @@ function unavailable(code = 'NATIVE_ACTION_OWNER_UNAVAILABLE') {
   });
 }
 
-function identity(path) {
+function identity(path, unsigned = false) {
   const stat = fs.statSync(path, {bigint:true});
   if (!stat.isDirectory()) throw unavailable();
-  return [String(stat.dev),String(stat.ino)];
+  return unsigned ? pushGitDescriptorIdentity(stat) : [String(stat.dev),String(stat.ino)];
 }
 
 function fields(value, keys) {
@@ -65,11 +65,11 @@ function connect(socket, frame, scope, state, live, started) {
       state.receipt = receipt;
     } else if (fields(reply,['version','requestId','ok','value']) && reply.ok === true && state.started) {
       const result = reply.value;
-      if (state.push) {
+      if (state.worktree) {
         if (!fields(result,['coordinator','rootIdentity','worktree'])
-          || result.coordinator !== state.push.coordinator
+          || result.coordinator !== state.worktree.coordinator
           || !Array.isArray(result.rootIdentity) || result.rootIdentity.length !== 2
-          || !result.rootIdentity.every((value,i) => value === state.push.rootIdentity[i])
+          || !result.rootIdentity.every((value,i) => value === state.worktree.rootIdentity[i])
           || !['inside','not-inside'].includes(result.worktree)) return fail();
         state.final = result;
         return;
@@ -200,19 +200,30 @@ export function pushGitDescriptorIdentity(stat) {
   return [stat.dev,stat.ino].map(value => BigInt.asUintN(64,value).toString());
 }
 
-// A Push worktree probe is a private unit, never a public Exec request.
-// Rust selects its only command and emits its verdict solely on fd 3.
-export async function executePushWorktree({workspace,config,context,options,coordinator,clearRevision,rootIdentity}) {
+// Publish worktree probes are private units, never public Exec requests.
+// Only the corresponding live installed registration can ask for one.
+export async function executePushWorktree(options) {
   const { pushBranch } = await import('./installedPush.js');
   const registration = await import('../repo/publicPush.js');
-  if (registration.pushBranch !== pushBranch || context.isolatedExecution
-    || typeof coordinator !== 'string' || !coordinator) throw unavailable();
+  if (registration.pushBranch !== pushBranch) throw unavailable();
+  return executePublishWorktree('push-worktree',options);
+}
+
+export async function executeCommitWorktree(options) {
+  const { commit } = await import('./installedCommit.js');
+  const registration = await import('../repo/publicCommit.js');
+  if (registration.commit !== commit) throw unavailable();
+  return executePublishWorktree('commit-worktree',options);
+}
+
+function executePublishWorktree(worktreeAction,{workspace,config,context,options,coordinator,clearRevision,rootIdentity}) {
+  if (context.isolatedExecution || typeof coordinator !== 'string' || !coordinator) throw unavailable();
   const { signal, timeout } = options;
   const deadlineAtMs = Math.min(context.deadlineAtMs > 0 ? context.deadlineAtMs : Infinity, Date.now() + timeout);
   return runAdmittedCommand({workspace,config,context,args:{},invocation:{executable:'git'},
     cwd:{absolutePath:workspace.path,relativePath:'.'},
     options:{signal,timeout,deadlineAtMs,maxOutputBytes:4096,resourceOwner:workspace.alias}
-  }, {clearRevision,rootIdentity,coordinator});
+  }, {clearRevision,rootIdentity,coordinator,worktreeAction});
 }
 
 async function runAdmittedCommand({ workspace, config, args, context, invocation, cwd, options }, unit) {
@@ -239,12 +250,13 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
   const live = () => !options.signal?.aborted && !(options.deadlineAtMs > 0 && Date.now() >= options.deadlineAtMs)
     && clearRevision === revision() && installedActionTransport(context.principal) === role;
   if (!live()) throw unavailable();
-  const rootIdentity = identity(workspace.path), cwdIdentity = identity(cwd.absolutePath);
+  const worktree = unit?.worktreeAction ? unit : null;
+  const unsigned = worktree?.worktreeAction === 'commit-worktree';
+  const rootIdentity = identity(workspace.path,unsigned), cwdIdentity = identity(cwd.absolutePath,unsigned);
   if (unit && (unit.clearRevision !== clearRevision
     || rootIdentity.some((value, i) => value !== unit.rootIdentity[i]))) throw unavailable('TASK_HISTORY_UNAVAILABLE');
   const observe = !unit && process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1' && role !== 'developer-loopback-http';
-  const push = unit?.coordinator ? unit : null;
-  const state = { observe, push, admitted:false, started:false, invalid:false, complete:false };
+  const state = { observe, worktree, admitted:false, started:false, invalid:false, complete:false };
   const binary = await openInstalledActionOwner(config).catch(() => { throw unavailable(); });
   const file = '/proc/' + process.pid + '/fd/' + binary.fd;
   const ownerArgs = Object.freeze(['--installed-mcp-action',role,'--exec-stdio']);
@@ -254,28 +266,28 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
     const owner = Object.freeze({
       file, args:ownerArgs,
       environment:Object.freeze(Object.fromEntries(['HOME','REL_AI_MCP_CONFIG','REL_AI_MCP_STATE_DIR',
-        ...(push ? ['PATH','XDG_CONFIG_HOME'] : [])]
+        ...(worktree ? ['PATH','XDG_CONFIG_HOME'] : [])]
         .flatMap(key => process.env[key] === undefined ? [] : [[key,process.env[key]]]))),
       connect(socket,environment,hooksPath,started,childPid) {
         if (observe && INSTALLED_READ_OWNER === 'linux-x64-deb-rust'
           && process.env.REL_AI_MCP_PARENT_CONTROL === '1' && role === 'authenticated-http'
           && Number.isSafeInteger(childPid) && childPid > 0) state.childPid = childPid;
         const host = {workspaceAlias:workspace.alias,workId,clearRevision,rootIdentity,cwdIdentity,
-          environment:push ? {} : environment,
+          environment:worktree ? {} : environment,
           ...(invocation.command ? {shell:invocation.processExecutable} : {}),
           ...(!isolated && invocation.executable === 'git' ? {git:{executable:resolveGitExecutable() || 'git',hooksPath}} : {}),
           ...(isolated ? {volume:isolated.volume} : {}),
           ...(options.deadlineAtMs > 0 ? {deadlineAtMs:Math.floor(options.deadlineAtMs)} : {})};
         let gitIdentity;
-        if (push) {
+        if (worktree) {
           if (!path.isAbsolute(host.git.executable)) throw unavailable();
           const stat = fs.statSync(host.git.executable,{bigint:true});
           if (!stat.isFile()) throw unavailable();
           gitIdentity = pushGitDescriptorIdentity(stat);
         }
-        const frame = installedActionEnvelope(context.principal, push ? {
-          method:'tools/call',tool:'relai_publish',arguments:{action:'push-worktree',
-            workspace:workspace.alias,workId,host,coordinator:push.coordinator,gitIdentity}
+        const frame = installedActionEnvelope(context.principal, worktree ? {
+          method:'tools/call',tool:'relai_publish',arguments:{action:worktree.worktreeAction,
+            workspace:workspace.alias,workId,host,coordinator:worktree.coordinator,gitIdentity}
         } : unit?.checks ? {
           method:'tools/call',tool:'relai_validate',arguments:{action:'checks-unit',
             workspace:workspace.alias,workId,cwd:cwd.relativePath,host,...unit.checks}
@@ -291,17 +303,18 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
     });
     leases.set(owned,owner);
     if (isolated) isolated.started = true;
-    // The fixed Push observation must not acquire/clear a mutation journal.
+    // The fixed observation must not acquire/clear a mutation journal.
     // Keep the exact leased options object and the supervised process group.
-    const launch = push ? runReadOnlyProcess : runProcess;
+    const launch = worktree ? runReadOnlyProcess : runProcess;
     const result = await launch(file,ownerArgs,owned,config);
-    if (push) {
+    if (worktree) {
       options.signal?.throwIfAborted();
       if (!live() || !state.complete || state.invalid || !state.started || !state.final?.worktree
         || !result.executed || result.exitCode !== 0 || result.signal || result.timedOut || result.cancelled
         || result.terminationConfirmed !== true || result.forcedTermination || result.outputFinalizationTimedOut
         || result.mutationOwnershipPersistenceError || result.stdoutBytes || result.stderrBytes) {
-        throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
+        throw unavailable(worktree.worktreeAction === 'commit-worktree'
+          ? 'PUBLISH_COMMIT_UNAVAILABLE' : 'PUBLISH_PUSH_UNAVAILABLE');
       }
       return state.final;
     }

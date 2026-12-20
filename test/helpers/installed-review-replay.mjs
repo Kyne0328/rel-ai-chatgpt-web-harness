@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { withInstalledReadFixture } from './installed-stdio-read-fixture.mjs';
 import { verifyInstalledPublishPush } from './installed-publish-push.mjs';
+import { assertExactNativeLaunchSlice } from './installed-push-spawn-witness.mjs';
 import { readInstalledWorkStatus, waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -457,7 +458,8 @@ async function verifyRestore({project,workspace,work_id,fixture,request,peer,tra
 // and its different working copy across both the dry run and publication.
 async function verifyLocalCommit({project,workspace,work_id,fixture,request,peer,transport,foreign}) {
   const {git,assertStaged,target,current} = fixture;
-  const {launches,stage2Frames,stage2Correlations} = peer;
+  const {launches,pushLaunches,stage2Frames,stage2Correlations} = peer;
+  assert.equal(typeof pushLaunches,'function','Commit requires the installed launcher spawn witness');
   const stdio = transport === 'stdio', dispatches = [];
   const file = 'commit-owned.txt', text = 'Single local fixture change.\n';
   const owned = path.join(project,file);
@@ -479,25 +481,26 @@ async function verifyLocalCommit({project,workspace,work_id,fixture,request,peer
   const before = inventory(), message = 'One bounded local change';
   const actual = {work_id,paths:[file,file],message};
   if (foreign) {
-    const n = foreign.launches.length;
+    const n = foreign.launches.length, witnessStart = foreign.pushLaunches().length;
     const denied = await foreign.call('tools/call',{name:'relai_publish',arguments:actual});
     assert.equal(denied.result?.isError,true);
     assert.equal(denied.result?.structuredContent?.committed,undefined);
     assert.equal(foreign.launches.length,n);
+    assertExactNativeLaunchSlice(foreign.pushLaunches(),witnessStart,[],{allowGit:false});
     assert.deepEqual(foreign.stage2Frames,[]);
     assert.deepEqual(inventory(),before);
   }
   for (const args of [{workspace,action:'commit',...actual,dryRun:true},actual]) {
-    const start = stage2Frames.length, n = launches.length;
+    const start = stage2Frames.length, n = pushLaunches().length;
     const result = await request('relai_publish',args);
     const value = result?.structuredContent;
     assert.equal(result?.isError,false,value?.error);
     dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
       transport,label:'public local Commit',routedBinding:'relai_publish:commit',correlations:stage2Correlations
     }));
-    const seen = launches.slice(n);
-    assert.deepEqual(seen.filter(item => item !== 'git-observation'),[stdio ? true : 'canonical']);
-    assert(seen.some(item => item === 'git-observation'));
+    const seen = pushLaunches();
+    assertExactNativeLaunchSlice(seen,n,['public','private-exec-stdio']);
+    assert(seen.slice(n).some(row => row.label === 'git-observation'));
     assert.deepEqual([value.ok,value.workspace,value.paths],[true,workspace,[file]]);
     // Successful HTTP results prune matching arguments. Check the actual
     // committed subject in Git below, independently of the public echo.
@@ -531,10 +534,10 @@ async function verifyLocalCommit({project,workspace,work_id,fixture,request,peer
   // Do not mistake a no-op against the already committed bytes for denial.
   fs.writeFileSync(owned,text+'Separate unpublished change.\n');
   const pending = inventory();
-  const receipt = {dispatches,dryRunUnchanged:true,oneScopedCommit:true,unrelatedIndexPreserved:true,
+  const receipt = {dispatches,dryRunUnchanged:true,oneScopedCommit:true,unrelatedIndexPreserved:true,privateWorktreeGuest:true,
     canonicalWithheld:false,...(foreign ? {foreignPrincipalDenied:true} : {})};
   return {receipt,headDigest:pending[1],assertWithheld:async () => {
-    const start = stage2Frames.length, n = launches.length;
+    const start = stage2Frames.length, n = launches.length, witnessStart = pushLaunches().length;
     const denied = await request('relai_publish',{workspace,action:'commit',independent:true,
       paths:[file],message:'Not authorized without the installed owner'});
     assert.equal(denied?.isError,true);
@@ -542,6 +545,7 @@ async function verifyLocalCommit({project,workspace,work_id,fixture,request,peer
     for (const key of ['committed','commit','head','statusAfter','indexReconciled'])
       assert.equal(denied.structuredContent?.[key],undefined);
     assert.deepEqual([launches.length,stage2Frames.length],[n,start]);
+    assertExactNativeLaunchSlice(pushLaunches(),witnessStart,[],{allowGit:false});
     assert.deepEqual(inventory(),pending);
     unrelated();
     receipt.canonicalWithheld = true;

@@ -7,6 +7,7 @@ import { INTERNAL_STATUS_MAX_BYTES } from '../repo/gitStatus.js';
 import { runProcess, runReadOnlyProcess, summarizeCommand } from '../process.js';
 import { isSecretPath } from '../safety.js';
 import { invokeInstalledCommit } from './installedRustActions.ts';
+import { executeCommitWorktree, pushGitDescriptorIdentity } from './installedExec.js';
 
 function check(condition) {
   if (!condition) throw Object.assign(new Error('Local commit unavailable.'),
@@ -48,6 +49,9 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
       && root === fs.realpathSync.native(project.path));
   };
   function failure(error) {
+    if (!attempted && error?.code === 'PUBLISH_COMMIT_NOT_WORKTREE') {
+      return new Error("Workspace '" + alias + "' is not a git work tree.");
+    }
     if (!attempted) return error;
     const cause = Object.assign(new Error(applied
       ? 'Commit succeeded, but its receipt could not be finalized. Reconcile the index and HEAD; do not retry.'
@@ -73,11 +77,14 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
     check(query && typeof query === 'object' && !Array.isArray(query));
     const keys = Object.keys(query).length;
     if (query.step === 'open') {
-      check(keys === 4 && phase === 'open' && query.alias === alias && query.workId === workId);
+      check(keys === 6 && phase === 'open' && query.alias === alias && query.workId === workId);
       root = query.root;
       pin = fs.statSync(project.path,{bigint:true});
       verify(signal);
-      input = await commitInput(project,config,args,{...context,signal});
+      input = await commitInput(project,config,args,{...context,signal},ctx => executeCommitWorktree({
+        workspace:project,config,context:ctx,options:gitOperationOptions(ctx,30000),
+        coordinator:query.coordinator,clearRevision:query.clearRevision,rootIdentity:pushGitDescriptorIdentity(pin)
+      }));
       verify(signal);
       check(input.hasTaskOwnedScope === Boolean(workId) && (!workId || args._taskId === workId));
       const {statusBefore,hasTaskOwnedScope,explicitPaths,addAll,dryRun} = input;
@@ -86,7 +93,8 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
       dirty = new Set(statusBefore.changedFiles || []);
       mixed = new Set((Array.isArray(args._taskConflictingPaths) ? args._taskConflictingPaths : []).map(normalizeGitPath).filter(Boolean));
       phase = 'select';
-      return {observed:statusBefore.ok === true,opaque:statusBefore.statusEntries?.some(row => row.opaqueDirectory) === true,
+      return {admission:input.repositoryAdmission,observed:statusBefore.ok === true,
+        opaque:statusBefore.statusEntries?.some(row => row.opaqueDirectory) === true,
         task:hasTaskOwnedScope,explicit:explicitPaths,addAll,dryRun,
         flags:requested.map(name => (dirty.has(name) ? 1 : 0) + (mixed.has(name) ? 2 : 0)).join('')};
     }

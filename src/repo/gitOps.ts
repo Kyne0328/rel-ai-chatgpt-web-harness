@@ -352,7 +352,10 @@ async function workspaceGitStatus(workspace: RepoWorkspace, config: RepoConfig, 
   });
 }
 
-async function commitInput(workspace: RepoWorkspace, config: RepoConfig, args: RepoArgs = {}, context: RepoArgs = {}) {
+async function commitInput(
+  workspace: RepoWorkspace, config: RepoConfig, args: RepoArgs = {}, context: RepoArgs = {},
+  observeRepository: (admittedContext: RepoArgs) => Promise<unknown> = admitted => ensureGitRepo(workspace, config, admitted)
+) {
   context = { ...args, ...context };
   args = { ...args, signal: context.signal, deadlineAtMs: context.deadlineAtMs };
   const message = String(args.message || "").trim();
@@ -374,13 +377,14 @@ async function commitInput(workspace: RepoWorkspace, config: RepoConfig, args: R
   // The independent probes still overlap. Drain both before releasing the
   // caller's Work lease, even if one of the supervised observations fails.
   const [repository, observed] = await Promise.allSettled([
-    ensureGitRepo(workspace, config, context),
+    observeRepository(context),
     workspaceGitStatus(workspace, config, { maxBytes: args.maxBytes, _taskOwnedPaths: paths, signal: context.signal, deadlineAtMs: context.deadlineAtMs })
   ] as const);
   if (repository.status === 'rejected') throw repository.reason;
   if (observed.status === 'rejected') throw observed.reason;
   const statusBefore = observed.value;
-  return {message, dryRun, authorization, hasTaskOwnedScope, explicitPaths, addAll, statusBefore, paths, context};
+  return {message, dryRun, authorization, hasTaskOwnedScope, explicitPaths, addAll, statusBefore, paths, context,
+    repositoryAdmission:repository.value};
 }
 
 async function relaiGitCommit(workspace: RepoWorkspace, config: RepoConfig, args: RepoArgs = {}, context: RepoArgs = {}): Promise<Record<string, any>> {
