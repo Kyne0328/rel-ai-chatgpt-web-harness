@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
@@ -104,6 +105,44 @@ if (process.platform === 'linux') {
     encoding: 'utf8',
   });
   assert.equal(parserProbe.status, 0, parserProbe.stderr);
+
+  // Inert archive-tool fixture: the exact packager must append the map
+  // before it asks unsquashfs to verify the final bytes.
+  const archive = spawnSync('python3', ['-c', [
+    'import hashlib, runpy, shutil, sys, tempfile',
+    'from pathlib import Path',
+    'write = runpy.run_path(sys.argv[1])["write_image"]',
+    'with tempfile.TemporaryDirectory() as temp:',
+    '    root = Path(temp); stage = root / "stage"; stage.mkdir()',
+    '    (stage / "inert").write_bytes(b"fixture")',
+    '    runtime = b"synthetic-runtime"; squashfs = b"\\xa5" * 65537',
+    '    image = root / "fixture.AppImage"',
+    '    def archive_tool(command, *args):',
+    '        if command == "env":',
+    '            (root / "payload.squashfs").write_bytes(squashfs)',
+    '        else:',
+    '            assert command == "unsquashfs" and args[:2] == ("-offset", str(len(runtime)))',
+    '            assert len(image.read_bytes()) > len(runtime) + len(squashfs) + 4',
+    '            shutil.copytree(stage, args[-2])',
+    '    write(stage, image, runtime, root, archive_tool,',
+    '          lambda p: hashlib.sha256(p.read_bytes()).hexdigest(), epoch="0")',
+    '    sys.stdout.buffer.write(image.read_bytes())',
+  ].join('\n'), path.join(root, 'scripts/package-native-desktop-appimage.py')]);
+  assert.equal(archive.status, 0, archive.stderr.toString());
+  const bytes = archive.stdout;
+  const blockMapSize = bytes.readUInt32BE(bytes.length - 4);
+  assert(blockMapSize > 0 && blockMapSize <= 4 * 1024 * 1024);
+  const mapOffset = bytes.length - blockMapSize - 4;
+  assert.deepEqual(bytes.subarray(0, mapOffset), Buffer.concat([
+    Buffer.from('synthetic-runtime'), Buffer.alloc(65_537, 0xa5),
+  ]));
+  const map = JSON.parse(inflateRawSync(bytes.subarray(mapOffset, bytes.length - 4)).toString());
+  // Reference BLAKE2b-144 digests from the locked stock blockmap library.
+  assert.deepEqual(map, { version: '2', files: [{
+    name: 'file', offset: 0, sizes: [32_768, 32_768, 18],
+    checksums: ['IATPpSLZ/rGtM19y/taXiZ6e', 'm2K4X2wttLNx2unqp4nP/PQS', '6W7NmxOnzWFQZYcm731b2x3p'],
+  }] });
+
 }
 assert.match(smoke, /request_normal_close/);
 assert.match(smoke, /not os\.path\.ismount\(mount\)/);

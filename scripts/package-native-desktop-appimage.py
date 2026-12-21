@@ -6,6 +6,7 @@ WebKitGTK and other libraries remain runtime prerequisites; this does not
 bundle a second operating-system runtime. The build tool runs offline.
 """
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ import stat
 import struct
 import sys
 import tempfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_TAG = "20251108"
@@ -23,6 +25,9 @@ RUNTIME_SHA = "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
 RUNTIME_URL = f"https://github.com/AppImage/type2-runtime/releases/download/{RUNTIME_TAG}/runtime-x86_64"
 RUNTIME_BYTES = 944632
 RUNTIME_LICENSE_SHA = "aa154fc9070614bbe7921f89db11efd1dba7a1f3a41685958110e2230f9c0ca1"
+BLOCKMAP_CHUNK = 32 * 1024
+MAX_BLOCKMAP = 4 * 1024 * 1024
+MAX_BLOCKMAP_JSON = 16 * 1024 * 1024
 APP_RUN = """#!/bin/sh
 set -eu
 case "$0" in
@@ -59,13 +64,41 @@ def image_files(root):
     return files
 
 
+def append_blockmap(image):
+    """Append the stock reader's embedded v2 map to the private image."""
+    # The v2 reader uses each block's declared size and checksum. Use fixed
+    # chunks without adding an Electron build dependency or copying its chunker.
+    remaining = image.tell()
+    if not 20 < remaining <= BLOCKMAP_CHUNK * (MAX_BLOCKMAP_JSON // 24):
+        raise SystemExit("AppImage body exceeds the embedded block map bounds.")
+    image.seek(0)
+    sizes, checksums = [], []
+    while remaining:
+        chunk = image.read(min(remaining, BLOCKMAP_CHUNK))
+        if not chunk:
+            raise SystemExit("AppImage body changed while building the embedded block map.")
+        remaining -= len(chunk)
+        sizes.append(len(chunk))
+        checksums.append(base64.b64encode(hashlib.blake2b(chunk, digest_size=18).digest()).decode("ascii"))
+    entry = {"name": "file", "offset": 0, "checksums": checksums, "sizes": sizes}
+    document = json.dumps({"version": "2", "files": [entry]}, separators=(",", ":")).encode("ascii")
+    if len(document) > MAX_BLOCKMAP_JSON:
+        raise SystemExit("AppImage embedded block map exceeds the decoded size limit.")
+    compressor = zlib.compressobj(level=9, wbits=-zlib.MAX_WBITS)
+    encoded = compressor.compress(document) + compressor.flush()
+    if not 0 < len(encoded) <= MAX_BLOCKMAP:
+        raise SystemExit("AppImage embedded block map exceeds the compressed size limit.")
+    image.write(encoded + struct.pack(">I", len(encoded)))
+
+
 def write_image(stage, candidate, runtime, work, run, sha256, *, epoch):
     squashfs = work / "payload.squashfs"
     run("env", "-u", "SOURCE_DATE_EPOCH", "mksquashfs", stage, squashfs, "-noappend", "-all-root", "-no-xattrs",
         "-mkfs-time", epoch, "-all-time", epoch, "-comp", "zstd", "-processors", "2", "-no-progress")
-    with candidate.open("xb") as out, squashfs.open("rb") as contents:
+    with candidate.open("x+b") as out, squashfs.open("rb") as contents:
         out.write(runtime)
         shutil.copyfileobj(contents, out)
+        append_blockmap(out)
     candidate.chmod(0o755)
     # Inspect data, not executable callbacks. Extract by the pinned runtime's
     # exact byte length rather than discovering the image offset via execution.
