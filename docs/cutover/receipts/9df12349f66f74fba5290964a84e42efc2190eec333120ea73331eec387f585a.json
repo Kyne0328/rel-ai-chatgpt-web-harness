@@ -1,0 +1,56 @@
+{
+  "binding": "relai_ui:screenshot",
+  "candidateCommit": "fd93a933e2de3b374fd34ded9b341f950d433117",
+  "canonicalClosureSha256": "cf0ff0a3991c621c98fc8238c14816eeeab9a98ffe80316079028dca700f4a57",
+  "documentVisits": 2,
+  "evidenceVersion": 1,
+  "fullPage": true,
+  "gate": "installed-deb-production-ui-screenshot",
+  "imageMimeType": "image/png",
+  "imageWidth": 901,
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "daef11ce6f2b19923f1b8e1a161f358983cc1303063317434019dde6d23bf4ad",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50711079668/job/156481513855",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      590
+    ],
+    "upgrade": [
+      590
+    ]
+  },
+  "linkedVerificationSha256": "1fc3ac350665b90c36dd5a80a684b83f0a8e0328c9f3a15e2378896124cac70f",
+  "linuxServiceSha256": "4d6ef776de0e22bd3379159706d5b66e2ea382da2c0c5fb6f25ab35dedfa8538",
+  "mcpImageCount": 1,
+  "minimumImageHeight": 860,
+  "ownedUiIssuer": 521,
+  "passed": true,
+  "preservedSharedOwner": "Node retains the scoped browser and raw PNG bytes. Rust owns screenshot admission and output decisions for the same attributed Work page; the host returns the one verified MCP image.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "13d29384ac1c4df593b6c18fed69e268598a6bcd08160cd8d3c740dac1676192",
+    "routedBinding": "relai_ui:screenshot",
+    "serviceSha256": "4d6ef776de0e22bd3379159706d5b66e2ea382da2c0c5fb6f25ab35dedfa8538",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "reloadBeforeScreenshotProbe": 580,
+  "replacedWithDirectExports": [
+    "src/computer/uiStopOwner.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "uiScreenshot": 599
+  },
+  "sameOwnedUiSession": true,
+  "selectedAdapter": "src/mcp/installedUiStop.js",
+  "selectedBridgeSha256": "549eab15dc1651c48cf421b390d1a90894bd2bc6e5ac84244ab4edbf58fddf95",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "wrongWorkDenied": 598
+}

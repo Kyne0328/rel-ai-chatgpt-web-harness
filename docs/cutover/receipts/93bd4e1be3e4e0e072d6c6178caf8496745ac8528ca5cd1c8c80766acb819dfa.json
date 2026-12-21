@@ -1,0 +1,58 @@
+{
+  "binding": "relai_inspect:diagnostics",
+  "candidateCommit": "fd93a933e2de3b374fd34ded9b341f950d433117",
+  "canonicalClosureSha256": "cf0ff0a3991c621c98fc8238c14816eeeab9a98ffe80316079028dca700f4a57",
+  "diagnosticsExecuted": false,
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-inspect-diagnostics",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "daef11ce6f2b19923f1b8e1a161f358983cc1303063317434019dde6d23bf4ad",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50711079668/job/156481513855",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      180
+    ],
+    "upgrade": [
+      180
+    ]
+  },
+  "linkedVerificationSha256": "1fc3ac350665b90c36dd5a80a684b83f0a8e0328c9f3a15e2378896124cac70f",
+  "linuxServiceSha256": "4d6ef776de0e22bd3379159706d5b66e2ea382da2c0c5fb6f25ab35dedfa8538",
+  "orderedReadiness": [
+    "make:Doctor",
+    "make:lint"
+  ],
+  "originalResultProbe": 182,
+  "passed": true,
+  "preservedSharedOwner": "The host retains the authorized index transaction, command discovery, language-server inventory and Work operation storage. Rust selects the ordered public readiness commands and determines the non-executing result. Audit and private path diagnostics remain separate.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "13d29384ac1c4df593b6c18fed69e268598a6bcd08160cd8d3c740dac1676192",
+    "routedBinding": "relai_inspect:diagnostics",
+    "serviceSha256": "4d6ef776de0e22bd3379159706d5b66e2ea382da2c0c5fb6f25ab35dedfa8538",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/repository/intelligence/publicReadiness.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "inspectDiagnostics": 189,
+    "restoredInspect": 180,
+    "workBefore": 17,
+    "workUnchanged": 140
+  },
+  "selectedAdapter": "src/mcp/installedInspectReadiness.js",
+  "selectedBridgeSha256": "35fa4d2ff11c547c110a37f736a603640549cf498f22166ae541c04af42edc42",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "taskProbe": 180,
+  "unauthenticatedDenied": 188,
+  "workStatusProbe": 181
+}

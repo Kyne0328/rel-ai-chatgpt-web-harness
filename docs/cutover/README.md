@@ -8,36 +8,39 @@ only to the last fully verified candidate and binary pinned in
 
 | Stage | Requirement | Exactly at stage | Confirmed at this stage or above |
 | --- | --- | ---: | ---: |
-| 0 | Unimplemented, verified explicitly | 0 | 81 |
-| 1 | Rust implementation exists | 0 | 81 |
-| 2 | Production route uses Rust | 81 | 81 |
+| 0 | Unimplemented, verified explicitly | 0 | 82 |
+| 1 | Rust implementation exists | 0 | 82 |
+| 2 | Production route uses Rust | 82 | 82 |
 | 3 | Positive production-shaped smoke passes | 0 | 0 |
 | 4 | Differential parity passes | 0 | 0 |
 | 5 | Production-certified | 0 | 0 |
 
-**Stage 2: 81 / 101.** On the normal Linux x64 Debian release role, commit
-`81fbbd80eaea3034d9ba1e69b4f25815d27eeced` reverified the previous 80
-bindings and transferred `relai_desktop:open_uri` to the canonical Rust owner.
-The [hosted Debian job](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50705095182/job/156462670738)
-observed 195 request-to-binding associations in each of a fresh install and
+**Stage 2: 82 / 101.** On the normal Linux x64 Debian release role, commit
+`fd93a933e2de3b374fd34ded9b341f950d433117` reverified the previous 81
+bindings and transferred `relai_desktop:reveal_path` to the canonical Rust owner.
+The [hosted Debian job](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50711079668/job/156481513855)
+observed 197 request-to-binding associations in each of a fresh install and
 a stock Electron upgrade, all on the same release-input DEB:
 
-- Release input: `243f74233165e1e7103fc68c04d5e64a0194f4ac3bfdbaac0d519f3a94a1ab28`
-- Canonical Rust service: `cdf440d0f9aff0a2a027a9198ca934f856258756bfeaba3f3b42b39785456b93`
+- Release input: `13d29384ac1c4df593b6c18fed69e268598a6bcd08160cd8d3c740dac1676192`
+- Canonical Rust service: `4d6ef776de0e22bd3379159706d5b66e2ea382da2c0c5fb6f25ab35dedfa8538`
 
-Authenticated `tools/call` probes 811–814 opened inert HTTP, Work-inferred
-HTTPS, mailto, and encoded mailto associations exactly once. Missing or
-incorrect bearer credentials, invalid schemes, and a withheld Rust owner
-caused no handler launch. The verified release payload replaces
-`src/desktop/openUriOwner.js` with the installed Rust adapter export and
-omits `src/desktop/legacyOpenUri.js`. The separate Linux npm gate still
-covers the prior 80 bindings on stdio and HTTP; Debian URI is not an npm role.
-No release was published and no other OS or release role is certified here.
+Authenticated `tools/call` probe 804 selected an inert directory once through
+FileManager1 after detecting an older portal. Probe 805 inferred the workspace
+from Work and used the compatible portal to select the exact held file
+descriptor. Missing or incorrect bearer, traversal, an outside symlink and a
+withheld canonical owner produced no desktop effect. The verified release
+payload replaces `src/desktop/revealPathOwner.js` with the installed Rust adapter
+export and omits `src/desktop/legacyRevealPath.js`.
 
-**20 bindings are unverified**, not confirmed absent. The bounded ledger has
-81 current witnesses, no prior-only rows, and 20 not established. The
-[previous 80-binding build index](receipts/cdf25e66ccb02efc39c2dbf3c2cdd33b7b8179bf7d4032c9d601d746b8cbbabb.json)
-and earlier receipts are preserved.
+The separate Linux npm gate still covers the prior 80 bindings on stdio and
+authenticated HTTP. Neither Debian Open URI nor Reveal is an npm role. No
+release was published and no other OS or release role is certified here.
+
+**19 bindings are unverified**, not confirmed absent. The bounded ledger has
+82 current witnesses, no prior-only rows, and 19 not established. The
+[previous 81-binding build index](receipts/5763a1c3d2a23d93f0400e349b0cf17688cc83eb66fbc4831d978213cdc49a0f.json),
+its Open URI evidence and earlier receipts are preserved.
 
 ## Earlier 70-binding verification
 

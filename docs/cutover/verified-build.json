@@ -112,6 +112,10 @@
       "installed-deb-fresh-desktop-open-uri-811",
       "installed-deb-upgrade-desktop-open-uri-811"
     ],
+    "relai_desktop:reveal_path": [
+      "installed-deb-fresh-desktop-reveal-804",
+      "installed-deb-upgrade-desktop-reveal-804"
+    ],
     "relai_edit:default": [
       "installed-deb-fresh-edit-162",
       "installed-deb-upgrade-edit-162"
@@ -326,13 +330,13 @@
     ]
   },
   "boundedPriorOnlyWitnesses": [],
-  "candidateCommit": "81fbbd80eaea3034d9ba1e69b4f25815d27eeced",
+  "candidateCommit": "fd93a933e2de3b374fd34ded9b341f950d433117",
   "evidenceVersion": 1,
-  "linuxServiceSha256": "cdf440d0f9aff0a2a027a9198ca934f856258756bfeaba3f3b42b39785456b93",
+  "linuxServiceSha256": "4d6ef776de0e22bd3379159706d5b66e2ea382da2c0c5fb6f25ab35dedfa8538",
   "sourceArtifactsSha256": {
-    "boundedLedger": "1887777d9c76c2cbd28cdb9b14533b5371fc5ce905a471e9d318b69615f850e4",
-    "linkedVerification": "069cc744e42b6c3709fae1e1fb4dd06b1eaaf3e2d375ea67f5101f684c3164f2"
+    "boundedLedger": "09758d7e998e1f0cf3e4496f8f0f258f1ae1f3d1f0a7d49d5abbf8635af37f88",
+    "linkedVerification": "1fc3ac350665b90c36dd5a80a684b83f0a8e0328c9f3a15e2378896124cac70f"
   },
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
-  "verifiedGateCount": 162
+  "verifiedGateCount": 164
 }
