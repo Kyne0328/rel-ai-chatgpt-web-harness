@@ -32,6 +32,7 @@ SERVICE_RECEIPT = SERVICE_ROOT / "relai-service-runtime.json"
 SERVICE_PORT = 3333
 HTTP_CLI = "bin/rel-ai-mcp-http.js"
 NODE_LOCAL_SETUP = "src/localSetup.js"
+NODE_CONNECTOR_PUBLISH = {"src/httpServer.ts": 3, "src/connectionProfile.js": 2}
 QUEUE_OWNER = "src/workspaceQueueState.js"
 QUEUE_WASM = "bin/relai-native/workspace-queue/project.wasm"
 MUTATION_HEALTH_OWNER = "src/mutationHealthOwner.js"
@@ -243,6 +244,22 @@ def verify_local_setup_owner(service_root, receipt, *, release_input):
             "The Mac release must omit the Node local setup owner and only its private CLI route.")
 
 
+def verify_connector_publish_owner(service_root, receipt, *, release_input):
+    for relative, expected in NODE_CONNECTOR_PUBLISH.items():
+        entry = measure_service_file(service_root, receipt, relative, 64 * 1024)
+        stock = (REPO / relative).read_bytes()
+        if not release_input:
+            require(entry == stock, "The candidate changed its standalone connector publisher.")
+            continue
+        selected, count = re.subn(
+            rb"(?ms)^ *// relai-package: legacy-connection-publish begin\n"
+            rb".*?^ *// relai-package: legacy-connection-publish end\n", b"", stock)
+        require(count == expected and entry == selected
+                and not any(value in entry for value in (b"legacy-connection-publish",
+                                                         b"writeConnectionProfile", b"const writeProfile")),
+                "The Mac release must omit only the Node connector publication code.")
+
+
 def verify_mutation_health(service_root, receipt, *, release_input):
     owner = measure_service_file(service_root, receipt, MUTATION_HEALTH_OWNER, 16 * 1024)
     stock = (REPO / MUTATION_HEALTH_OWNER).read_bytes()
@@ -337,6 +354,7 @@ def service_expected_files(app, *, verify=True, release_input=False):
     verify_workspace_queue(service_root, receipt, release_input=release_input)
     verify_mutation_health(service_root, receipt, release_input=release_input)
     verify_local_setup_owner(service_root, receipt, release_input=release_input)
+    verify_connector_publish_owner(service_root, receipt, release_input=release_input)
     verify_local_bearer(service_root, receipt, release_input=release_input)
     verify_public_catalog(service_root, receipt, release_input=release_input)
     verify_desktop_bridges(service_root, receipt, release_input=release_input)
@@ -655,6 +673,8 @@ def owned_service_children(parent_pid, node, entry, *, forbidden=None):
         # an acceptable replacement for the installed service.
         if (command.startswith(f"{node_text} ") and entry_text in command and
                 "--allow-no-auth" not in command):
+            require(command.endswith(" --no-profile-write"),
+                    "The installed native service was not started with its existing no-profile-write restriction.")
             require(forbidden is None or forbidden not in command,
                     "The installed service exposed the synthetic bearer in its command line.")
             children.append(child_pid)
@@ -1048,6 +1068,12 @@ def prove_pristine_local_setup(work, executable, service_root, probe, *, release
             require(saved.get("host") == "127.0.0.1" and saved.get("port") == SERVICE_PORT and
                     saved.get("configPath") == str(config) and not saved.get("tunnelId"),
                     "The installed local setup did not record the owned loopback service.")
+            if release_input:
+                require(saved == {"host": "127.0.0.1", "port": SERVICE_PORT, "tunnelId": "",
+                                  "tunnelProvider": "openai-secure-mcp", "configPath": str(config)}
+                        and not os.path.lexists(profile.with_suffix(".json.bak")),
+                        "The connector profile was not the sole native first-run publication.")
+                profile_identity, profile_sha = profile.lstat(), sha(profile)
             secret = credentials.read_text()
             match = re.search(r'^REL_AI_MCP_TOKEN="?([A-Za-z0-9_-]{43})"?$', secret, re.M)
             require(match is not None and "REL_AI_MCP_LOCAL_ONLY=1" in secret.splitlines(),
@@ -1060,6 +1086,10 @@ def prove_pristine_local_setup(work, executable, service_root, probe, *, release
                     child.wait(timeout=12) == 0,
                     "The installed macOS app did not show Running and close normally.")
             wait_service_stopped(service_node, service_entry, service_pid)
+            if release_input:
+                require(os.path.samestat(profile.lstat(), profile_identity) and sha(profile) == profile_sha
+                        and not os.path.lexists(profile.with_suffix(".json.bak")),
+                        "The normal service rewrote the pristine Rust connector profile.")
             require(completed_git_checks(log_path) == 0, "Pristine local setup performed an unsolicited Git check.")
             with log_path.open("rb") as output:
                 owner_marker = b"[relai-desktop] pristine local setup committed by Rust"
@@ -1444,6 +1474,7 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
             (connection_profile.is_file() and not connection_profile.is_symlink()),
             "The disposable connector profile fixture is not a regular file.")
     connection_profile_sha = sha(connection_profile) if connection_profile_existed else None
+    connection_profile_identity = connection_profile.lstat() if connection_profile_existed else None
 
     def verify_saved_profile():
         require(sha(config) == config_sha, "The installed desktop changed the read-only config fixture.")
@@ -1451,6 +1482,11 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
         require(os.path.lexists(connection_profile) == connection_profile_existed and
                 (not connection_profile_existed or sha(connection_profile) == connection_profile_sha),
                 "The installed desktop changed the connector profile fixture.")
+        if release_input:
+            require(connection_profile_identity is not None
+                    and os.path.samestat(connection_profile.lstat(), connection_profile_identity)
+                    and not os.path.lexists(connection_profile.with_suffix(".json.bak")),
+                    "Configured startup or Close replaced or backed up the saved connector profile.")
 
     def inspect_native(app, **options):
         return inspect_app(app, expected_sha, info, mcp_sha=mcp_sha,
@@ -1597,6 +1633,8 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
               "dashboard-and-diagnostics-authenticated owned-healthy independent-recovery "
               "record-unchanged withheld-owner-refused fix-unchanged node-classifier-absent",
               flush=True)
+        print(f"RELAI_MACOS_INSTALLED_CONNECTOR_PUBLISH=rust-only arch={native_node_arch()} "
+              f"dmg={image_sha} native-first-write saved-profile-unchanged node-publisher-absent", flush=True)
         print(f"RELAI_MACOS_PRIVATE_BUNDLE_REPLACEMENT=stock-{STOCK_VERSION}-to-native "
               f"arch={native_node_arch()} same-bundle-id profile-unchanged authorized-mcp "
               "no-electron-in-active-bundle", flush=True)

@@ -451,6 +451,64 @@ def exercise_local_setup_owner():
         denied(current, True)
 
 
+def exercise_connector_publish_owner():
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    with tempfile.TemporaryDirectory(prefix="relai-mac-connector-publish-") as name:
+        service = Path(name).resolve()
+        stocks = {filename: (ROOT / filename).read_bytes() for filename in driver.NODE_CONNECTOR_PUBLISH}
+
+        def verify(release_input):
+            rows = [{"path": relative, "bytes": (service / relative).stat().st_size,
+                     "sha256": digest(service / relative), "executable": False} for relative in stocks]
+            driver.verify_connector_publish_owner(service, {"files": rows}, release_input=release_input)
+
+        def denied(release_input):
+            try:
+                verify(release_input)
+            except SystemExit:
+                return
+            raise AssertionError("Mac inventory accepted incompatible connector publication ownership.")
+
+        for relative, stock in stocks.items():
+            write(service / relative, stock)
+        verify(False)
+        denied(True)
+        selected = {}
+        for relative, stock in stocks.items():
+            # Model only the explicit source spans, not the stage regex.
+            discarding = False
+            lines = []
+            for line in stock.splitlines(keepends=True):
+                marker = line.strip()
+                if marker == b"// relai-package: legacy-connection-publish begin":
+                    assert not discarding
+                    discarding = True
+                elif marker == b"// relai-package: legacy-connection-publish end":
+                    assert discarding
+                    discarding = False
+                elif not discarding:
+                    lines.append(line)
+            assert not discarding
+            selected[relative] = b"".join(lines)
+            assert b"readConnectionProfile" in selected[relative]
+            assert b"writeConnectionProfile" not in selected[relative]
+            write(service / relative, selected[relative])
+        verify(True)
+        denied(False)
+        listener = "src/httpServer.ts"
+        write(service / listener, selected[listener].replace(b"closeHttpServer(", b"changedClosedServer("))
+        denied(True)
+        write(service / listener, selected[listener])
+        readers = "src/connectionProfile.js"
+        write(service / readers, selected[readers].replace(b"readLaunchEnv", b"changedLaunchEnv"))
+        denied(True)
+        write(service / readers, stocks[readers])
+        denied(True)
+
+
 def exercise_mutation_health():
     """Inventory tamper control; actual ABI and behavior are proved during the native install."""
     spec = importlib.util.spec_from_file_location(
@@ -763,6 +821,7 @@ if __name__ == "__main__":
     exercise_hdiutil_failure_diagnostic()
     exercise_workspace_queue()
     exercise_local_setup_owner()
+    exercise_connector_publish_owner()
     exercise_mutation_health()
     exercise_desktop_bridges()
     for platform_arch in ("arm64", "x64"):

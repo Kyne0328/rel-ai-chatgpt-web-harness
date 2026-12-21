@@ -603,7 +603,7 @@ class DebReadOwnership(unittest.TestCase):
         }
         for key in ("LOCAL_BEARER_MODULE", "LOCAL_BEARER_CORE", "PUBLIC_CATALOG_MODULE",
                     "PUBLIC_CATALOG_RETIRED", "ELECTRON_PROJECT_BRIDGE", "ELECTRON_GIT_VERSION_BRIDGE",
-                    "SYSTEM_GIT_VERSION_MODULE",
+                    "SYSTEM_GIT_VERSION_MODULE", "LOCAL_SETUP_HTTP_ENTRY", "NODE_LOCAL_SETUP",
                     "ELECTRON_IPC_CONTRACT", "OPEN_URI_OWNER", "OPEN_URI_RETIRED", "OPEN_URI_HOST",
                     "REVEAL_OWNER", "REVEAL_RETIRED", "REVEAL_HOST", "OPEN_PATH_OWNER", "OPEN_PATH_RETIRED",
                     "APPLICATION_OWNER", "APPLICATION_RETIRED"):
@@ -1279,6 +1279,12 @@ timeout() {
 
     def test_normal_release_sbom_requires_canonical_read_without_retired_projection(self):
         self.apply()
+        PACKAGE["apply_release_action_modules"](
+            self.stage, self.resource_root, self.binary, self.owner_receipt,
+            {PACKAGE["LOCAL_SETUP_HTTP_ENTRY"]: PACKAGE["released_deb_http_entry"](),
+             PACKAGE["NODE_LOCAL_SETUP"]: None},
+        )
+        PACKAGE["verify_released_local_setup_payload"](self.stage)
         sbom = runpy.run_path(str(ROOT / "scripts/native-linux-deb-sbom.py"))
         self.assertEqual(sbom["SERVICE"], self.resource_root)
         extracted = self.root / "extracted"
@@ -1297,7 +1303,6 @@ timeout() {
             receipt["files"].append({"path": relative, "bytes": len(data),
                                      "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
 
-        put("bin/rel-ai-mcp-http.js", b"test service")
         put("node-runtime/node", b"test node")
         put("node_modules/node-pty/package.json", b'{"name":"node-pty","version":"1.0.0"}')
         put("package-lock.json", b'{"packages":{"node_modules/node-pty":{"version":"1.0.0"}}}')
@@ -2804,6 +2809,44 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaisesRegex(SystemExit, "sole digest-pinned"):
             verify(self.stage, declaration, payload)
 
+    def test_debian_release_restores_single_native_local_setup_owner(self):
+        self.apply()
+        relative, removed = PACKAGE["LOCAL_SETUP_HTTP_ENTRY"], PACKAGE["NODE_LOCAL_SETUP"]
+        cli, initializer = self.stage / relative, self.stage / removed
+        stock = cli.read_bytes()
+        selected = PACKAGE["released_deb_http_entry"]()
+        self.assertEqual(selected.count(b"--no-profile-write"), stock.count(b"--no-profile-write"))
+        for surviving in (b"startStandaloneHttpServer", b"--allow-no-auth", b"registerHttpCliShutdownSignals",
+                          b"parent-control", b"closeStandaloneWorkTransport"):
+            self.assertEqual(selected.count(surviving), stock.count(surviving))
+        for retired in PACKAGE["LOCAL_SETUP_MARKERS"]:
+            self.assertNotIn(retired, selected)
+
+        replace = PACKAGE["apply_release_action_modules"]
+        before = self.runtime.read_bytes()
+        with self.assertRaisesRegex(SystemExit, "regular staged action module"):
+            replace(self.stage, self.resource_root, self.binary, self.owner_receipt,
+                    {removed: None, relative: selected + b"// unrelated edit\n"})
+        self.assertEqual(self.runtime.read_bytes(), before)
+        self.assertEqual(cli.read_bytes(), stock)
+        self.assertTrue(initializer.is_file())
+
+        verify = PACKAGE["verify_released_local_setup_payload"]
+        replace(self.stage, self.resource_root, self.binary, self.owner_receipt,
+                {relative: selected, removed: None})
+        self.assertFalse(initializer.exists())
+        self.assertEqual(verify(self.stage), hashlib.sha256(selected).hexdigest())
+        initializer.write_bytes((ROOT / removed).read_bytes())
+        with self.assertRaisesRegex(SystemExit, "retains a Node bootstrap owner"):
+            verify(self.stage)
+        initializer.unlink()
+
+        rows = json.loads(self.runtime.read_bytes())
+        rows["files"].append({"path": removed, "bytes": 1, "sha256": "0" * 64, "executable": False})
+        self.runtime.write_text(json.dumps(rows))
+        with self.assertRaisesRegex(SystemExit, "retains a Node bootstrap owner"):
+            verify(self.stage)
+
     def test_same_layout_appimage_keeps_unselected_payload_and_cannot_disable_deb_verification(self):
         self.seed_mutation_health()
         self.seed_history()
@@ -2840,6 +2883,9 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         def inventory():
             return {p.relative_to(self.stage): p.read_bytes() for p in self.stage.rglob("*") if p.is_file()}
         before = inventory()
+        self.assertIn(b"--initialize-local", before[Path(PACKAGE["LOCAL_SETUP_HTTP_ENTRY"])])
+        self.assertIn(b"--fresh-work-writer", before[Path(PACKAGE["LOCAL_SETUP_HTTP_ENTRY"])])
+        self.assertIn(Path(PACKAGE["NODE_LOCAL_SETUP"]), before)
         run = mock.Mock()
         with mock.patch.dict(STAGE.__globals__, run=run):
             STAGE(self.stage, self.resource_root, package_role="appimage")
@@ -3431,6 +3477,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 self.assertEqual(queue_asset.read_bytes(), queue_payload)
                 self.assertEqual(health_owner.read_bytes(), health_declaration)
                 self.assertEqual(health_asset.read_bytes(), health_payload)
+                PACKAGE["verify_released_local_setup_payload"](self.stage)
                 self.assertEqual(PACKAGE["verify_released_system_git_version_payload"](
                     self.stage, git_binary.read_bytes(), git_manifest.read_bytes()), git_receipt)
                 self.assertEqual(bearer_owner.read_bytes(), bearer_declaration)
@@ -3452,6 +3499,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertIn(self.resource_root + "/" + PACKAGE["WORKSPACE_QUEUE_ARTIFACT"], files)
         PACKAGE["verify_released_workspace_queue_payload"](self.stage, queue_declaration, queue_payload)
         PACKAGE["verify_released_mutation_health_payload"](self.stage, health_declaration, health_payload)
+        PACKAGE["verify_released_local_setup_payload"](self.stage)
+        self.assertNotIn(self.resource_root + "/" + PACKAGE["NODE_LOCAL_SETUP"], files)
         self.assertIn(self.resource_root + "/" + PACKAGE["LOCAL_BEARER_WASM"], files)
         PACKAGE["verify_released_local_bearer_payload"](self.stage, bearer_payload)
         self.assertIn(self.resource_root + "/" + PACKAGE["PUBLIC_CATALOG_WASM"], files)

@@ -7535,7 +7535,53 @@ def request_normal_close(pid, pidfd, env, expected_window):
     return requested_at
 
 
-def prove_pristine_setup(home, env):
+def prove_retired_node_local_setup(home, archive_extract):
+    require_disposable_ci()
+    info = home.lstat()
+    require(RELEASE_INPUT and home != Path.home() and home.resolve(strict=True) == home
+            and stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
+            "The retired local setup check needs a private throwaway Debian release profile.")
+    state = home / ".rel-ai-mcp"
+    require(not os.path.lexists(state), "The retired local setup profile must start pristine.")
+    require_service_port_closed()
+    packager = runpy.run_path(str(Path(__file__).with_name("package-native-desktop-linux.py")))
+    archived_root = archive_extract / SERVICE_ROOT.relative_to("/")
+    verify = packager["verify_released_local_setup_payload"]
+    entry_sha = verify(archived_root)
+    require(verify(SERVICE_ROOT) == entry_sha, "The installed local setup owner differs from its exact archive.")
+    for relative, cap in (("relai-service-runtime.json", 4 * 1024 * 1024),
+                          (packager["LOCAL_SETUP_HTTP_ENTRY"], 32 * 1024), ("node-runtime/node", 256 * 1024 * 1024)):
+        installed, archived = SERVICE_ROOT / relative, archived_root / relative
+        local, original = installed.lstat(), archived.lstat()
+        require(stat.S_ISREG(local.st_mode) and local.st_uid == 0 and local.st_nlink == 1
+                and not local.st_mode & 0o022 and installed.resolve(strict=True) == installed
+                and stat.S_ISREG(original.st_mode) and archived.resolve(strict=True) == archived
+                and 0 < local.st_size == original.st_size <= cap and digest(installed) == digest(archived),
+                "The refusal fixture must execute the exact installed Debian Node and HTTP entry.")
+
+    def profile_stamp():
+        members = [home, *sorted(home.rglob("*"))]
+        require(len(members) <= 16, "The retired setup proof has an unexpected profile inventory.")
+        return {str(item.relative_to(home)): (st.st_dev, st.st_ino, st.st_mode, st.st_size,
+                                            st.st_mtime_ns, st.st_ctime_ns)
+                for item in members for st in [item.lstat()]}
+
+    env = {"HOME": str(home), "TMPDIR": str(home), "PATH": "/usr/bin:/bin", "LC_ALL": "C",
+           "REL_AI_MCP_CONFIG": str(state / "config.json"), "REL_AI_MCP_STATE_DIR": str(state)}
+    before = profile_stamp()
+    for flag in ("--initialize-local", "--fresh-work-writer"):
+        attempt = subprocess.run([SERVICE_NODE, SERVICE_ENTRY, flag], cwd=home, env=env,
+                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=8, check=False)
+        expected = f"error: unknown option '{flag}'".encode("ascii")
+        require(attempt.returncode == 1 and not attempt.stdout and len(attempt.stderr) < 16 * 1024
+                and attempt.stderr.splitlines()[:1] == [expected] and not os.path.lexists(state)
+                and profile_stamp() == before,
+                "The installed HTTP entry accepted a retired setup flag or changed its throwaway profile.")
+        require_service_port_closed()
+    return entry_sha
+
+
+def prove_pristine_setup(home, env, *, archive_extract=None, archive=None):
     # Same packaged executable and private display. No pre-seeded config/token,
     # IPC injection, stock launcher, synthetic bridge, or process signals on success.
     home.mkdir(mode=0o700)
@@ -7547,6 +7593,9 @@ def prove_pristine_setup(home, env):
 
     state = home / ".rel-ai-mcp"
     config, secret_file, profile = [state / name for name in ("config.json", ".env", "connection.json")]
+    require((archive_extract is not None) == (archive is not None) == RELEASE_INPUT,
+            "Pristine local setup archive comparison belongs only to the ordinary release.")
+    entry_sha = prove_retired_node_local_setup(home, archive_extract) if RELEASE_INPUT else None
     require_service_port_closed()
     command = supervisor_command()
     with subprocess.Popen(command, env=env, cwd=home, stdin=subprocess.DEVNULL,
@@ -7614,6 +7663,9 @@ def prove_pristine_setup(home, env):
             require_service_port_closed()
             print("RELAI_INSTALLED_DEB_FIRST_RUN=explicit-click rust-bootstrap private-profile "
                   "authorized-mcp-discover exit0 port-released", flush=True)
+            if entry_sha is not None:
+                print(f"RELAI_INSTALLED_DEB_LOCAL_SETUP_OWNER=fresh archive={digest(archive)} cli={entry_sha} "
+                      "retired-node-flags-refused no-state-writes rust-bootstrap=1 authenticated-drained", flush=True)
         finally:
             if pidfd is not None:
                 os.close(pidfd)
@@ -7750,7 +7802,7 @@ def main():
                     prove_installed_desktop_open_path(home, env, token, read_owner, args.archive, "fresh", uri_work)
                     prove_installed_desktop_application(home, env, token, read_owner, args.archive, "fresh", uri_work)
                     prove_installed_workspace_queue(home, env, project, token, read_owner, args.archive_extract, args.archive, "fresh")
-                prove_pristine_setup(home / 'pristine', env)
+                prove_pristine_setup(home / 'pristine', env, archive_extract=args.archive_extract, archive=args.archive)
             finally:
                 terminate(wm)
         require(config.read_text() == fixture and digest(launch_env) == launch_env_sha

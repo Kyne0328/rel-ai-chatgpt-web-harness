@@ -10,7 +10,10 @@ import { closeHttpServer, recordHttpCliShutdownProgress } from './http/close-ser
 import { createHttpApp, prewarmHttpRoutes, shutdownHttpRoutes } from './http/routes.ts';
 import type { HttpServerOptions, RelaiHttpServer, ResolvedHttpServerOptions } from './http/types.ts';
 import { createRelaiCoreRuntime } from './core/runtime.ts';
-import { ensureConfig, getConfigPath } from './config.js';
+import { ensureConfig } from './config.js';
+// relai-package: legacy-connection-publish begin
+import { getConfigPath } from './config.js';
+// relai-package: legacy-connection-publish end
 import { buildToolManifest } from './mcp/toolManifest.js';
 import { resolveConnectionGenerations } from './mcp/connectionGenerations.js';
 import { mcpConnectionManager } from './mcp/connectionManager.js';
@@ -37,10 +40,12 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
   const port = Number(options.port ?? process.env.REL_AI_MCP_PORT ?? 3333);
   const token = options.token || process.env.REL_AI_MCP_TOKEN || launchEnv.REL_AI_MCP_TOKEN || "";
   const allowNoAuth = Boolean(options.allowNoAuth || process.env.REL_AI_MCP_ALLOW_NO_AUTH === "1");
+  // relai-package: legacy-connection-publish begin
   // connection.json is global state the desktop app and the ChatGPT connector read to
   // find the live server. A second instance (a test, a benchmark, a manual
   // `npm run start:http` on another port) would otherwise silently repoint it.
   const writeProfile = !isolated && options.writeProfile !== false && process.env.REL_AI_MCP_NO_PROFILE_WRITE !== "1";
+  // relai-package: legacy-connection-publish end
   const maxBodyBytes = normalizeMaxBodyBytes(options.maxBodyBytes ?? process.env.REL_AI_MCP_MAX_BODY_BYTES);
   // Native folder picker, injected by the Electron launcher (the HTTP server runs
   // in the same process). Absent when the server runs standalone — the endpoint then
@@ -261,6 +266,7 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
     const address = server.address();
     const actualPort = address && typeof address === "object" ? address.port : port;
     console.error(`[rel-ai-mcp] HTTP server listening on http://${host}:${actualPort}`);
+    // relai-package: legacy-connection-publish begin
     if (writeProfile) {
       const previousPort = Number(savedProfile.port || 0);
       if (previousPort && previousPort !== actualPort) {
@@ -268,6 +274,7 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
       }
       connection.writeConnectionProfile({ host, port: actualPort, configPath: getConfigPath() });
     }
+    // relai-package: legacy-connection-publish end
     const summary = connection.buildConnectionSummary({ host, port: actualPort, token, includeTokenInUrls: false, tunnelId: savedProfile.tunnelId || '' });
     console.error(`[rel-ai-mcp] Dashboard: ${summary.dashboardUrl}`);
     console.error(`[rel-ai-mcp] Local MCP: ${summary.localMcpUrl}`);

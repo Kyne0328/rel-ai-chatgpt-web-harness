@@ -335,6 +335,27 @@ async function retireMacNodeLocalSetup(destination) {
   await unlink(owner);
 }
 
+async function retireMacNodeConnectorPublish(destination) {
+  // Native Start always launches HTTP with --no-profile-write; Rust alone
+  // publishes the connector on first setup. Preserve its historical readers.
+  const selected = [];
+  for (const [relative, expected] of [['src/httpServer.ts', 3], ['src/connectionProfile.js', 2]]) {
+    const staged = join(destination, relative);
+    const source = readFileSync(join(root, relative));
+    if (!readFileSync(staged).equals(source)) fail('expected the exact stock connector publisher before macOS release staging');
+    let count = 0;
+    const bytes = source.toString('utf8').replace(
+      /^ *\/\/ relai-package: legacy-connection-publish begin\n[\s\S]*?^ *\/\/ relai-package: legacy-connection-publish end\n/gmu,
+      () => { count += 1; return ''; }
+    );
+    if (count !== expected || /legacy-connection-publish|writeConnectionProfile|const writeProfile\b/u.test(bytes)) {
+      fail('the macOS HTTP resources still contain a legacy connector publisher');
+    }
+    selected.push([staged, bytes]);
+  }
+  for (const [staged, bytes] of selected) await writeFile(staged, bytes);
+}
+
 async function main() {
   const { platform, arch, destination, retireGitAdmission } = parseArgs();
   const sourcePackage = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -377,6 +398,7 @@ async function main() {
     await stageMacWorkspaceQueue(destination);
     await stageMacMutationHealth(destination);
     await retireMacNodeLocalSetup(destination);
+    await retireMacNodeConnectorPublish(destination);
     const { LOCAL_MCP_BEARER_WASM_PATH, PUBLIC_TOOL_CATALOG_WASM_PATH } =
       await import('./build-work-history-wasm.mjs');
     const { stageConfiguredLocalBearer } = await import('./packaged-local-mcp-bearer.mjs');

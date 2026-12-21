@@ -306,6 +306,44 @@ def declare_installed_read_owner(directory, resource_root, owner, binary=None, r
     runtime_path.write_text(json.dumps(runtime, indent=2) + "\n", encoding="utf-8")
 
 
+LOCAL_SETUP_HTTP_ENTRY = "bin/rel-ai-mcp-http.js"
+NODE_LOCAL_SETUP = "src/localSetup.js"
+LOCAL_SETUP_HTTP_LIMIT = 32 * 1024
+LOCAL_SETUP_MARKERS = (b"legacy-local-setup", b"initializeLocal", b"--initialize-local",
+                       b"--fresh-work-writer", b"localSetup.js")
+
+
+def released_deb_http_entry():
+    stock = (ROOT / LOCAL_SETUP_HTTP_ENTRY).read_bytes()
+    selected, count = re.subn(
+        rb"(?ms)^ *// relai-package: legacy-local-setup begin\n.*?^ *// relai-package: legacy-local-setup end\n",
+        b"", stock)
+    require(count == 3 and 0 < len(selected) < len(stock) <= LOCAL_SETUP_HTTP_LIMIT
+            and not any(value in selected for value in LOCAL_SETUP_MARKERS),
+            "The release HTTP entry may omit only the three marked Node bootstrap blocks.")
+    return selected
+
+
+def verify_released_local_setup_payload(resources):
+    entry = resources / LOCAL_SETUP_HTTP_ENTRY
+    info = entry.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+            and entry.resolve(strict=True) == entry and 0 < info.st_size <= LOCAL_SETUP_HTTP_LIMIT,
+            "The release HTTP entry must be a bounded regular file.")
+    payload = entry.read_bytes()
+    receipt = json.loads((resources / "relai-service-runtime.json").read_bytes())
+    rows = receipt.get("files")
+    sha = hashlib.sha256(payload).hexdigest()
+    require(isinstance(rows, list) and payload == released_deb_http_entry() and len(payload) == info.st_size
+            and not os.path.lexists(resources / NODE_LOCAL_SETUP)
+            and not os.path.lexists(resources / "src/localSetup.runtime.js")
+            and all(row.get("path") not in (NODE_LOCAL_SETUP, "src/localSetup.runtime.js") for row in rows)
+            and [row for row in rows if row.get("path") == LOCAL_SETUP_HTTP_ENTRY] == [
+                {"path": LOCAL_SETUP_HTTP_ENTRY, "bytes": len(payload), "sha256": sha, "executable": False}],
+            "The release Debian archive retains a Node bootstrap owner or changes unrelated HTTP CLI code.")
+    return sha
+
+
 def apply_release_action_modules(directory, resource_root, binary, receipt, replacements):
     """Preflight every changed release action module against its original sealed bytes."""
     require(resource_root == release_contract()["resource_root"] and binary is not None and receipt is not None
@@ -329,10 +367,14 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
     for relative, data in replacements.items():
         file = root / relative
         generated = relative in ("bin/relai-native/search-ranking/project.wasm", REPLAY_PROJECTION)
-        replacement_limit = WORK_STATUS_ADAPTER_LIMIT if relative == WORK_STATUS_ADAPTER else 4096
+        # The only admitted bin edit is the exact bootstrap-free entry.
+        # This does not allow generic write access to packaged executables.
+        http_entry = relative == LOCAL_SETUP_HTTP_ENTRY and data == released_deb_http_entry()
+        replacement_limit = (LOCAL_SETUP_HTTP_LIMIT if http_entry else
+                             WORK_STATUS_ADAPTER_LIMIT if relative == WORK_STATUS_ADAPTER else 4096)
         require(file.is_relative_to(root) and file.resolve(strict=True) == file and file.is_file()
                 and file.stat().st_nlink == 1 and not file.stat().st_mode & 0o111
-                and (generated or (relative.startswith("src/") and file.suffix in (".js", ".ts")))
+                and (generated or http_entry or (relative.startswith("src/") and file.suffix in (".js", ".ts")))
                 and (data is None or isinstance(data, bytes) and 0 < len(data) <= replacement_limit),
                 "Expected a regular staged action module.")
         previous = file.read_bytes()
@@ -1643,6 +1685,11 @@ def stage_service_resources(directory, resource_root, *, package_role,
     if release_deb:
         # Read and Exec are sealed and selected together in this package.
         declare_installed_read_owner(directory, resource_root, "rust", canonical_binary, canonical_receipt)
+        # Debian's native Tauri setup owns credential/config publication for
+        # this product role, with no private Node initializer as a fallback.
+        apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
+                                     {LOCAL_SETUP_HTTP_ENTRY: released_deb_http_entry(), NODE_LOCAL_SETUP: None})
+        verify_released_local_setup_payload(Path(directory).resolve(strict=True))
         stage_released_workspace_queue(directory, resource_root, canonical_binary, canonical_receipt)
         stage_released_mutation_health(directory, resource_root, canonical_binary, canonical_receipt)
         stage_released_system_git_version(directory, resource_root, canonical_binary, canonical_receipt)
@@ -1968,6 +2015,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_read_payload(extracted / contract["resource_root"])
             verify_released_desktop_bridges_absent(extracted / contract["resource_root"])
             resource = contract["resource_root"]
+            verify_released_local_setup_payload(extracted / resource)
             verify_released_workspace_queue_payload(extracted / resource,
                 sources[f"{resource}/{WORKSPACE_QUEUE_MODULE}"].read_bytes(),
                 sources[f"{resource}/{WORKSPACE_QUEUE_ARTIFACT}"].read_bytes())
