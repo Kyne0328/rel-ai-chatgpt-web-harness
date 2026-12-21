@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import { relaiApplyPatch, normalizeOpenAIPatchFormat } from "../src/localRepoBridge.js";
 import { prepareInstalledEditPatch } from "../src/bridge/patch.js";
+import { installedEditPatchPhases } from '../src/mcp/installedEditPatch.js';
+import { makeProcessEnvironment } from '../src/processEnvironment.js';
 import { validateToolOutput } from '../src/tools/outputValidation.js';
 import { GIT_EXECUTABLE } from './helpers/git-executable.mjs';
 
@@ -57,9 +60,38 @@ try {
   // Validate the real checked command summary from the prepared Edit dry run.
   // A successful Git admission does not count if the public DTO rejects its check.
   const dryArgs = { updateText: diff, dryRun: true, returnDiff: false };
+  const missingNative = prepareInstalledEditPatch(workspace, config, dryArgs, diff);
+  await assert.rejects(
+    () => relaiApplyPatch(workspace, config, dryArgs, {}, missingNative, () => { permitCalls++; }),
+    /Installed Edit worktree admission unavailable/
+  );
+  assert.equal(permitCalls, 0, 'the worktree permit alone cannot select legacy Git');
+  assert.deepEqual([fs.readFileSync(fixture), fs.readFileSync(index), fs.readdirSync(stateDir).sort()], before);
+
+  // Model the owned check capability against this inert worktree. Never
+  // provide a mutating phase, or let the installed bridge pick the stock path.
+  let checks = 0;
+  const dryPhases = installedEditPatchPhases(workspacePath, () => { assert.equal(permitCalls, 1); },
+    (action, input, receipt, targets, timeout, maxBuffer) => {
+      assert.equal(action, 'edit-patch-check');
+      assert.equal(targets, null);
+      assert.equal(input, diff.replaceAll('\r\n', '\n'));
+      assert.deepEqual(receipt, {
+        inputBytes: Buffer.byteLength(input),
+        inputSha256: createHash('sha256').update(input).digest('hex')
+      });
+      checks++;
+      const stdout = git(['-c', 'core.hooksPath='+path.join(temp,'no-hooks'), '-c', 'core.fsmonitor=false',
+        'apply', '--check', '--numstat', '-z', '--summary', '--recount', '-'], {
+        cwd: workspacePath, input, encoding: 'utf8', timeout, maxBuffer,
+        env: makeProcessEnvironment({ HOME:temp, USERPROFILE:temp, GIT_CONFIG_NOSYSTEM:'1' })
+      });
+      return { executed:true, exitCode:0, commandSucceeded:true, terminationConfirmed:true, stdout };
+    });
   const dryPrepared = prepareInstalledEditPatch(workspace, config, dryArgs, diff);
-  const dry = await relaiApplyPatch(workspace, config, dryArgs, {}, dryPrepared, () => { permitCalls++; });
+  const dry = await relaiApplyPatch(workspace, config, dryArgs, {}, dryPrepared, () => { permitCalls++; }, dryPhases);
   assert.equal(permitCalls, 1);
+  assert.equal(checks, 1);
   assert.equal(dry.operation, 'applyPatch:dryRun');
   assert.equal(dry.check.ok, true);
   assert.equal(dry.check.exitCode, 0);
