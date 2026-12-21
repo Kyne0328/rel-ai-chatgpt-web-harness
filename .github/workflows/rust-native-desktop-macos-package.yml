@@ -38,6 +38,7 @@ on:
       - 'crates/relai-appimage-feed/src/mac_dmg/stage.rs'
       - 'crates/relai-appimage-feed/src/mac_dmg/service.rs'
       - 'scripts/stage-node-service-resources.mjs'
+      - 'scripts/packaged-mutation-health.mjs'
       - 'scripts/verify-node-service-resources.mjs'
       - 'scripts/node-runtime-utils.mjs'
       - 'scripts/fetch-node-runtime.mjs'
@@ -189,6 +190,7 @@ jobs:
             .github/workflows/rust-native-desktop-macos-package.yml
             .github/actions/work-history-toolchain
             scripts/stage-node-service-resources.mjs
+            scripts/packaged-mutation-health.mjs
             scripts/verify-node-service-resources.mjs
             scripts/node-runtime-utils.mjs
             scripts/fetch-node-runtime.mjs

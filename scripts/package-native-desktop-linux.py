@@ -1291,6 +1291,71 @@ def verify_released_workspace_queue_payload(resources, expected_module, expected
             "The release archive does not bind one Workspace Queue owner to its Rust asset.")
 
 
+MUTATION_HEALTH_MODULE = "src/mutationHealthOwner.js"
+MUTATION_HEALTH_LOADER = "src/bridge/diagnosticProjection.js"
+MUTATION_HEALTH_WASM = "bin/relai-native/diagnostics/project.wasm"
+
+
+def read_sealed_mutation_health_member(resources, rows, relative, cap):
+    file = resources / relative
+    info = file.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+            and file.resolve(strict=True) == file and 0 < info.st_size <= cap,
+            "The release mutation health owner must be one bounded regular member.")
+    payload = file.read_bytes()
+    require(len(payload) == info.st_size
+            and [row for row in rows if isinstance(row, dict) and row.get("path") == relative] == [
+                {"path": relative, "bytes": info.st_size, "sha256": hashlib.sha256(payload).hexdigest(),
+                 "executable": False}], "The release mutation health resource differs from its inventory.")
+    return payload
+
+
+def verify_released_mutation_health_payload(resources, expected_module, expected_asset):
+    rows = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
+    owner = read_sealed_mutation_health_member(resources, rows, MUTATION_HEALTH_MODULE, 4096)
+    loader = read_sealed_mutation_health_member(resources, rows, MUTATION_HEALTH_LOADER, 32768)
+    asset = read_sealed_mutation_health_member(resources, rows, MUTATION_HEALTH_WASM, 256 * 1024)
+    asset_sha = hashlib.sha256(asset).hexdigest()
+    artifact = resources / MUTATION_HEALTH_WASM
+    require(owner == expected_module and asset == expected_asset
+            and loader == (ROOT / MUTATION_HEALTH_LOADER).read_bytes()
+            and list(artifact.parent.iterdir()) == [artifact] and asset.startswith(b"\0asm\1\0\0\0")
+            and owner.startswith(b"// Selected Linux Debian: the legacy mutation health classifier is absent.\n")
+            and (b"const DIAGNOSTICS_SHA256 = '" + asset_sha.encode("ascii") + b"';\n") in owner
+            and b"projectWorkspaceMutationHealth" not in owner,
+            "The release archive does not contain the sole digest-pinned Rust mutation health owner.")
+    return asset_sha
+
+
+def stage_released_mutation_health(directory, resource_root, binary, receipt):
+    root = Path(directory).resolve(strict=True)
+    require(resource_root == release_contract()["resource_root"] and (root / READ_MODULE).read_bytes() == DEB_READ,
+            "Mutation health ownership requires the selected release DEB.")
+    # This is the ordinary Diagnostics asset from build:desktop-runtime. Check
+    # the already-staged bytes using the existing ABI verifier; don't rebuild.
+    rows = json.loads((root / "relai-service-runtime.json").read_bytes())["files"]
+    payload = read_sealed_mutation_health_member(root, rows, MUTATION_HEALTH_WASM, 256 * 1024)
+    validator = (ROOT / "scripts/build-work-history-wasm.mjs").as_uri()
+    owner = (ROOT / "scripts/packaged-mutation-health.mjs").as_uri()
+    program = (
+        "import {readFileSync} from 'node:fs';"
+        "import {verifyDiagnosticsPresentationWasm} from " + json.dumps(validator) + ";"
+        "import {MUTATION_HEALTH_OWNER,mutationHealthOwnerDeclaration} from " + json.dumps(owner) + ";"
+        "const built = verifyDiagnosticsPresentationWasm(readFileSync(process.argv[1]));"
+        "process.stdout.write(JSON.stringify({...built,owner:MUTATION_HEALTH_OWNER,"
+        "declaration:mutationHealthOwnerDeclaration(built.sha256,'linux-x64-deb').toString('utf8')}));"
+    )
+    built = json.loads(run("node", "--input-type=module", "--eval", program, str(root / MUTATION_HEALTH_WASM)))
+    require(isinstance(built, dict) and set(built) == {"assetPath", "size", "sha256", "abiVersion", "owner", "declaration"}
+            and built["assetPath"] == MUTATION_HEALTH_WASM and built["owner"] == MUTATION_HEALTH_MODULE
+            and built["abiVersion"] == 2 and 8 < built["size"] == len(payload)
+            and built["sha256"] == hashlib.sha256(payload).hexdigest() and isinstance(built["declaration"], str),
+            "Mutation health must use the exact staged Diagnostics ABI 2.")
+    declaration = built["declaration"].encode("utf-8")
+    apply_release_action_modules(directory, resource_root, binary, receipt, {MUTATION_HEALTH_MODULE: declaration})
+    verify_released_mutation_health_payload(root, declaration, payload)
+
+
 LOCAL_BEARER_MODULE = "src/http/configuredLocalBearerOwner.js"
 LOCAL_BEARER_CORE = "src/core/nativeConfiguredLocalBearer.js"
 LOCAL_BEARER_WASM = "bin/relai-native/local-mcp-bearer/project.wasm"
@@ -1502,6 +1567,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
         # Read and Exec are sealed and selected together in this package.
         declare_installed_read_owner(directory, resource_root, "rust", canonical_binary, canonical_receipt)
         stage_released_workspace_queue(directory, resource_root, canonical_binary, canonical_receipt)
+        stage_released_mutation_health(directory, resource_root, canonical_binary, canonical_receipt)
         stage_released_local_bearer(directory, resource_root, canonical_binary, canonical_receipt)
         declare_installed_snapshot_owner(directory, resource_root, canonical_binary, canonical_receipt)
         declare_installed_process_owners(directory, resource_root, canonical_binary, canonical_receipt)
@@ -1827,6 +1893,9 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_workspace_queue_payload(extracted / resource,
                 sources[f"{resource}/{WORKSPACE_QUEUE_MODULE}"].read_bytes(),
                 sources[f"{resource}/{WORKSPACE_QUEUE_ARTIFACT}"].read_bytes())
+            verify_released_mutation_health_payload(extracted / resource,
+                sources[f"{resource}/{MUTATION_HEALTH_MODULE}"].read_bytes(),
+                sources[f"{resource}/{MUTATION_HEALTH_WASM}"].read_bytes())
             verify_released_local_bearer_payload(extracted / resource,
                 sources[f"{resource}/{LOCAL_BEARER_WASM}"].read_bytes())
             verify_released_public_catalog_payload(extracted / resource,

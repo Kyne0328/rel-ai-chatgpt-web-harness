@@ -5018,7 +5018,95 @@ def installed_workspace_queue(archive_extract):
     return sha
 
 
-def prove_workspace_queue_calls(node_pid, token, project, owner):
+def installed_mutation_health(archive_extract):
+    packager = runpy.run_path(str(Path(__file__).with_name("package-native-desktop-linux.py")))
+    archived_root = archive_extract / SERVICE_ROOT.relative_to("/")
+    owner, artifact = packager["MUTATION_HEALTH_MODULE"], packager["MUTATION_HEALTH_WASM"]
+    files = (("relai-service-runtime.json", 4 * 1024 * 1024), (owner, 4096), (artifact, 256 * 1024),
+             (packager["MUTATION_HEALTH_LOADER"], 32768))
+    for relative, limit in files:
+        installed, archived = SERVICE_ROOT / relative, archived_root / relative
+        info, other = installed.lstat(), archived.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+                and not info.st_mode & 0o133 and installed.resolve(strict=True) == installed
+                and stat.S_ISREG(other.st_mode) and archived.resolve(strict=True) == archived
+                and 0 < info.st_size == other.st_size <= limit and installed.read_bytes() == archived.read_bytes(),
+                "The installed mutation health owner differs from the exact Debian archive.")
+    return packager["verify_released_mutation_health_payload"](
+        SERVICE_ROOT, (archived_root / owner).read_bytes(), (archived_root / artifact).read_bytes())
+
+
+def mutation_health_dashboard_observer(token):
+    require(re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token), "Invalid private dashboard fixture credential.")
+
+    def get(route, cookie=None):
+        headers = {"Accept": "application/json", "Connection": "close"}
+        if cookie is not None:
+            headers["Cookie"] = cookie
+        with closing(HTTPConnection(LOOPBACK, SERVICE_PORT, timeout=5)) as connection:
+            connection.request("GET", route, headers=headers)
+            response = connection.getresponse()
+            body = response.read(1024 * 1024 + 1)
+            require(len(body) <= 1024 * 1024, "Oversized mutation health dashboard fixture response.")
+            return response.status, response.headers.get_all("Set-Cookie", []), body
+
+    status, cookies, _ = get("/dashboard?token=" + token)
+    sessions = [value.split(";", 1)[0] for value in cookies
+                if re.fullmatch(r"relai_dashboard_session=[A-Za-z0-9_-]{43}", value.split(";", 1)[0])]
+    require(status == 200 and len(sessions) == 1, "The normal app service did not issue a dashboard session.")
+    routes = ("/api/dashboard/v10?limit=1", "/api/diagnostics?workspace=" + PROJECT_ALIAS)
+
+    def inspect():
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            responses = list(executor.map(lambda route: get(route, sessions[0]), routes))
+        require(all(status == 200 for status, _, _ in responses), "An authenticated mutation health view failed.")
+        dashboard, diagnostics = [json.loads(body) for _, _, body in responses]
+        workspace = [row for row in dashboard.get("health", {}).get("workspaces", [])
+                     if row.get("alias") == PROJECT_ALIAS]
+        require(len(workspace) == 1 and "mutationBlock" in workspace[0] and workspace[0]["mutationBlock"] is None
+                and diagnostics.get("scope", {}).get("workspace") == PROJECT_ALIAS
+                and isinstance(diagnostics.get("findings"), list)
+                and not any(row.get("code") == "workspace_mutation_blocked" for row in diagnostics["findings"]),
+                "The app service did not recognize its own current mutation custody.")
+
+    require(all(get(route)[0] == 401 for route in routes),
+            "A mutation health view accepted an unauthenticated request.")
+    inspect()  # Warm the same normal routes before the finite admitted guest.
+    return inspect
+
+
+def observe_installed_live_mutation(health, first, controller, home):
+    # Same private profile and exact controller already pinned by the queue
+    # fixture. This is observational only: don't modify its durable record.
+    inventory = home / ".rel-ai-mcp/active-mutations-v3"
+    directories = list(inventory.iterdir())
+    require(0 < len(directories) <= 32 and inventory.resolve(strict=True) == inventory,
+            "Invalid disposable mutation inventory.")
+    custody = []
+    for directory in directories:
+        require(re.fullmatch(r"[a-f0-9]{64}", directory.name) and directory.is_dir()
+                and directory.resolve(strict=True) == directory, "Invalid disposable mutation authority.")
+        entries = list(directory.iterdir())
+        require(len(entries) <= 128, "Oversized disposable mutation fixture inventory.")
+        for file in entries:
+            if file.suffix != ".json":
+                continue
+            info = file.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= 65536,
+                    "Invalid disposable mutation record.")
+            body = file.read_bytes()
+            row = json.loads(body)
+            if (row.get("schemaVersion"), row.get("workspace"), row.get("taskId"), row.get("pid"), row.get("phase")) == (
+                    3, PROJECT_ALIAS, first, controller, "active"):
+                custody.append((file, info, body))
+    require(len(custody) == 1, "The pinned controller must have one live durable record.")
+    file, info, original = custody[0]
+    health()
+    require(os.path.samestat(info, file.lstat()) and file.read_bytes() == original,
+            "Authenticated dashboard or diagnostics changed the live mutation record.")
+
+
+def prove_workspace_queue_calls(node_pid, token, project, owner, home):
     node_identity = process_identity(node_pid)
     ids = iter(range(2000, 3000))
     meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -5085,6 +5173,7 @@ def prove_workspace_queue_calls(node_pid, token, project, owner):
         f"f.writeFileSync({json.dumps(finished.name)},'',{{flag:'wx',mode:0o600}});clearInterval(timer);}}",
         "else if(process.hrtime.bigint()>=until)process.exit(2);},15);",
     ))
+    health = mutation_health_dashboard_observer(token)
     first, second = begin(PROJECT_ALIAS), begin(QUEUE_ALIAS)
     require(first != second, "The two aliases must use distinct disposable Work identities.")
     try:
@@ -5104,6 +5193,10 @@ def prove_workspace_queue_calls(node_pid, token, project, owner):
             require((live.st_dev, live.st_ino, live.st_size) == (pin.st_dev, pin.st_ino, pin.st_size)
                     and hashlib.file_digest(executable, "sha256").hexdigest() == sha,
                     "The held queue controller differed from the installed canonical executable.")
+        observe_installed_live_mutation(health, first, controller, home)
+        require(process_identity(node_pid) == node_identity and process_identity(guest) == guest_id
+                and process_identity(controller) == controller_id,
+                "Mutation health did not preserve the same live app-owned producer.")
 
         waiting = execute(QUEUE_ALIAS, second,
                           f"require('node:fs').writeFileSync({json.dumps(forbidden.name)},'',{{flag:'wx',mode:0o600}});")
@@ -6004,6 +6097,7 @@ def prove_installed_workspace_queue(home, env, project, token, owner, archive_ex
     require_disposable_ci()
     require(RELEASE_INPUT and lifecycle in ("fresh", "upgrade"), "Invalid installed queue verification role.")
     queue_sha = installed_workspace_queue(archive_extract)
+    mutation_health_sha = installed_mutation_health(archive_extract)
     bearer_sha = installed_local_bearer(archive_extract)
     prove_installed_bearer_loader(home)
     catalog, catalog_sha = installed_public_catalog(home, archive_extract)
@@ -6014,13 +6108,15 @@ def prove_installed_workspace_queue(home, env, project, token, owner, archive_ex
     def verify(service):
         prove_installed_local_bearer_requests(service, token)
         prove_installed_public_catalog_requests(service, token, catalog)
-        prove_workspace_queue_calls(service, token, project, owner)
+        prove_workspace_queue_calls(service, token, project, owner, home)
 
     with disposable_workspace_queue_alias(home, clean_env, project, lifecycle):
         prove_installed_saved_profile(home, clean_env, token, verify)
     archive_sha = digest(archive)
     print(f"RELAI_INSTALLED_DEB_WORKSPACE_QUEUE={lifecycle} archive={archive_sha} sha256={queue_sha} "
           "owned-bearer cross-alias-wait cancelled-before-effect admitted-drained", flush=True)
+    print(f"RELAI_INSTALLED_DEB_MUTATION_HEALTH={lifecycle} archive={archive_sha} sha256={mutation_health_sha} "
+          "normal-app authenticated-dashboard authenticated-diagnostics unauthorized-denied owned-live-record-unchanged", flush=True)
     print(f"RELAI_INSTALLED_DEB_LOCAL_BEARER={lifecycle} archive={archive_sha} sha256={bearer_sha} "
           "normal-local-cli unauthorized-refused authorized-sdk method-order withheld-loader changed-loader drained", flush=True)
     print(f"RELAI_INSTALLED_DEB_PUBLIC_TOOL_CATALOG={lifecycle} archive={archive_sha} sha256={catalog_sha} "

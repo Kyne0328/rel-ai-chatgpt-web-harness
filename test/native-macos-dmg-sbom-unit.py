@@ -391,6 +391,59 @@ def exercise_workspace_queue():
         denied()
 
 
+def exercise_mutation_health():
+    """Inventory tamper control; actual ABI and behavior are proved during the native install."""
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    with tempfile.TemporaryDirectory(prefix="relai-mac-mutation-health-") as name:
+        service = Path(name).resolve()
+        owner = service / driver.MUTATION_HEALTH_OWNER
+        asset = service / driver.MUTATION_HEALTH_WASM
+        stock = (ROOT / driver.MUTATION_HEALTH_OWNER).read_bytes()
+        write(owner, stock)
+        for relative in driver.MUTATION_HEALTH_HOST:
+            write(service / relative, (ROOT / relative).read_bytes())
+
+        def verify(*, release=True, duplicate=False):
+            rows = [{"path": path.relative_to(service).as_posix(), "bytes": path.stat().st_size,
+                     "sha256": digest(path), "executable": False}
+                    for path in service.rglob("*") if path.is_file()]
+            if duplicate:
+                rows.append(next(row for row in rows if row["path"] == driver.MUTATION_HEALTH_WASM))
+            return driver.verify_mutation_health(service, {"files": rows}, release_input=release)
+
+        def denied(operation, reason):
+            try:
+                operation()
+            except SystemExit as error:
+                assert reason in str(error)
+                return
+            raise AssertionError("Mac service accepted the wrong mutation health owner.")
+
+        # Candidate still carries the stock classifier, even though both
+        # desktop-runtime roles already build the common diagnostics asset.
+        wasm = b"\0asm\1\0\0\0\0\1\0"
+        write(asset, wasm)
+        assert verify(release=False) is None
+        denied(verify, "digest-bound Rust mutation health")
+        declaration = driver.mutation_health_declaration(digest(asset))
+        write(owner, declaration)
+        assert verify() == digest(asset)
+        denied(lambda: verify(release=False), "remain unselected")
+        denied(lambda: verify(duplicate=True), "sole receipt entry")
+        write(owner, declaration + stock)
+        denied(verify, "digest-bound Rust mutation health")
+        write(owner, declaration)
+        write(asset, wasm + b"\0\1\0")
+        denied(verify, "digest-bound Rust mutation health")
+        write(asset, wasm)
+        target = service / driver.MUTATION_HEALTH_HOST[0]
+        write(target, b"export const changed = true;")
+        denied(verify, "changed the mutation health observation")
+
+
 def exercise_desktop_bridges():
     spec = importlib.util.spec_from_file_location(
         "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
@@ -649,6 +702,7 @@ def exercise(arch):
 if __name__ == "__main__":
     exercise_hdiutil_failure_diagnostic()
     exercise_workspace_queue()
+    exercise_mutation_health()
     exercise_desktop_bridges()
     for platform_arch in ("arm64", "x64"):
         exercise_native_inputs(platform_arch)

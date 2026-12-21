@@ -13,7 +13,7 @@ import { startHttpTestServer, stopHttpTestServer, reserveHttpTestPort } from './
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
-export async function checkAliasQueue({ call, workspace, alias, project, transport }) {
+export async function checkAliasQueue({ call, workspace, alias, project, transport, observeHeld }) {
   const hold = 'queue-' + transport + '-entered', release = 'queue-' + transport + '-release';
   const forbidden = 'queue-' + transport + '-cancelled-effect';
   const finished = 'queue-' + transport + '-finished';
@@ -64,6 +64,7 @@ export async function checkAliasQueue({ call, workspace, alias, project, transpo
     held = await exec(workspace,first,program);
     assert.equal(held.status,'running','installed Exec must return its original running receipt');
     await until(() => fs.existsSync(file(hold)), Boolean, 'finite installed fixture did not enter');
+    if (observeHeld) await observeHeld({workspace,workId:first});
     const waiting = await exec(alias,second,
       "require('node:fs').writeFileSync(" + JSON.stringify(forbidden) + ", '', {flag:'wx',mode:0o600});");
     assert.equal(waiting.status,'running','cross-alias writer must not complete while the first owns the turn');

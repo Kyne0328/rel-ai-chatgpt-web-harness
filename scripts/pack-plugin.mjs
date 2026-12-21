@@ -11,6 +11,7 @@ import { stagePackagedReadSidecar, verifyPackedReadSidecar } from './packaged-re
 import { compilePackagedRuntimeTypeScript } from './packaged-runtime-ts.mjs';
 import { stagePublicToolCatalog } from './packaged-public-tool-catalog.mjs';
 import { stageConfiguredLocalBearer } from './packaged-local-mcp-bearer.mjs';
+import { MUTATION_HEALTH_OWNER, mutationHealthOwnerDeclaration } from './packaged-mutation-health.mjs';
 import { retiredGitAdmissionPath, withoutLegacyGitAdmission } from './node-runtime-utils.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -139,8 +140,6 @@ function materializeWorkspaceQueueOwner(stagingRoot, receipt) {
   return { assetPath: WORKSPACE_QUEUE_OWNER, bytes: selected };
 }
 
-const MUTATION_HEALTH_OWNER = 'src/mutationHealthOwner.js';
-
 function materializeMutationHealthOwner(root, stagingRoot, receipt) {
   const target = path.join(fs.realpathSync(stagingRoot), MUTATION_HEALTH_OWNER);
   const entry = fs.lstatSync(target);
@@ -150,14 +149,7 @@ function materializeMutationHealthOwner(root, stagingRoot, receipt) {
       || !fs.readFileSync(target).equals(fs.readFileSync(path.join(root, MUTATION_HEALTH_OWNER)))) {
     throw new Error('Expected the exact stock mutation health owner and verified diagnostics ABI 2.');
   }
-  const bytes = Buffer.from(`// Selected Linux npm: the legacy mutation health classifier is absent.
-import { projectIndependentMutationHealth as independent, projectServiceMutationHealth as service } from './bridge/diagnosticProjection.js';
-
-const DIAGNOSTICS_SHA256 = '${receipt.sha256}';
-
-export const projectIndependentMutationHealth = facts => independent(facts, DIAGNOSTICS_SHA256);
-export const projectServiceMutationHealth = facts => service(facts, DIAGNOSTICS_SHA256);
-`);
+  const bytes = mutationHealthOwnerDeclaration(receipt.sha256);
   fs.writeFileSync(target, bytes);
   return { assetPath:MUTATION_HEALTH_OWNER, bytes, label:'Mutation Health Owner' };
 }

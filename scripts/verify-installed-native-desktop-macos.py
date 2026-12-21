@@ -32,6 +32,11 @@ SERVICE_RECEIPT = SERVICE_ROOT / "relai-service-runtime.json"
 SERVICE_PORT = 3333
 QUEUE_OWNER = "src/workspaceQueueState.js"
 QUEUE_WASM = "bin/relai-native/workspace-queue/project.wasm"
+MUTATION_HEALTH_OWNER = "src/mutationHealthOwner.js"
+MUTATION_HEALTH_WASM = "bin/relai-native/diagnostics/project.wasm"
+MAX_MUTATION_HEALTH_WASM = 256 * 1024
+MUTATION_HEALTH_HOST = ("src/bridge/diagnosticProjection.js", "src/mutationProcessOwnership.js",
+                        "src/productUx.js", "src/core/diagnostics.ts")
 LOCAL_BEARER_OWNER = "src/http/configuredLocalBearerOwner.js"
 LOCAL_BEARER_WASM = "bin/relai-native/local-mcp-bearer/project.wasm"
 PUBLIC_CATALOG_OWNER = "src/tools/publicToolCatalog.js"
@@ -207,6 +212,35 @@ def verify_workspace_queue(service_root, receipt, *, release_input):
     return digest
 
 
+def mutation_health_declaration(digest):
+    return (b"// Selected native macOS: the legacy mutation health classifier is absent.\n"
+            b"import { projectIndependentMutationHealth as independent, projectServiceMutationHealth as service }"
+            b" from './bridge/diagnosticProjection.js';\n\n"
+            b"const DIAGNOSTICS_SHA256 = '" + digest.encode("ascii") + b"';\n\n"
+            b"export const projectIndependentMutationHealth = facts => independent(facts, DIAGNOSTICS_SHA256);\n"
+            b"export const projectServiceMutationHealth = facts => service(facts, DIAGNOSTICS_SHA256);\n")
+
+
+def verify_mutation_health(service_root, receipt, *, release_input):
+    owner = measure_service_file(service_root, receipt, MUTATION_HEALTH_OWNER, 16 * 1024)
+    stock = (REPO / MUTATION_HEALTH_OWNER).read_bytes()
+    if not release_input:
+        require(owner == stock, "Candidate mutation health classifier must remain unselected.")
+        return None
+
+    asset = service_root / MUTATION_HEALTH_WASM
+    wasm = measure_service_file(service_root, receipt, MUTATION_HEALTH_WASM, MAX_MUTATION_HEALTH_WASM)
+    digest = hashlib.sha256(wasm).hexdigest()
+    declaration = mutation_health_declaration(digest)
+    require(wasm.startswith(b"\0asm\1\0\0\0") and len(wasm) > 8 and owner == declaration
+            and list(asset.parent.iterdir()) == [asset],
+            "The Mac release must contain only the digest-bound Rust mutation health classifier.")
+    for relative in MUTATION_HEALTH_HOST:
+        require(measure_service_file(service_root, receipt, relative, 64 * 1024) == (REPO / relative).read_bytes(),
+                "The Mac release changed the mutation health observation or its caller.")
+    return digest
+
+
 def verify_local_bearer(service_root, receipt, *, release_input):
     owner = measure_service_file(service_root, receipt, LOCAL_BEARER_OWNER, 16 * 1024)
     source = (REPO / LOCAL_BEARER_OWNER).read_bytes()
@@ -279,6 +313,7 @@ def service_expected_files(app, *, verify=True, release_input=False):
         raise SystemExit("The packaged service receipt is not valid JSON.") from None
     require(isinstance(receipt, dict), "The packaged service receipt is not an object.")
     verify_workspace_queue(service_root, receipt, release_input=release_input)
+    verify_mutation_health(service_root, receipt, release_input=release_input)
     verify_local_bearer(service_root, receipt, release_input=release_input)
     verify_public_catalog(service_root, receipt, release_input=release_input)
     verify_desktop_bridges(service_root, receipt, release_input=release_input)
@@ -1127,6 +1162,54 @@ def check_saved_service_state(roots, controls, selected=None):
         raise SystemExit("Could not verify private durable state placement.") from None
 
 
+MUTATION_HEALTH_INDEPENDENT = """
+import assert from 'node:assert/strict';
+import {doctorFix, healthMonitorIndependent} from './src/productUx.js';
+import {readConfig} from './src/config.js';
+const [mode, state] = process.argv.slice(1);
+const config = readConfig();
+assert.equal(config.stateDir, state);
+if (mode === 'withheld') {
+  assert.throws(() => healthMonitorIndependent(config), {code:'MUTATION_HEALTH_PROJECTION_UNAVAILABLE'});
+  assert.deepEqual(await doctorFix(config), {
+    ok:true, fixes:[{path:state,action:'ensured stateDir'}], message:'Doctor fixes completed.'
+  });
+  process.stdout.write('refused-fix-unchanged');
+} else {
+  assert.equal(mode,'active');
+  const health = healthMonitorIndependent(config);
+  const blocked = health.findings.filter(row => row.code === 'workspace_mutation_blocked' && row.workspace === 'MacQueueProof');
+  assert.equal(health.ok,false);
+  assert.equal(blocked.length,1);
+  assert.equal(blocked[0].mutationBlock.code,'WORKSPACE_MUTATION_TERMINATION_UNCERTAIN');
+  for (const key of ['pid','file','runtimeId','operationId','authority']) {
+    assert(!Object.hasOwn(blocked[0].mutationBlock,key),'Independent health disclosed private ownership.');
+  }
+  process.stdout.write('independent-recovery');
+}
+"""
+
+
+def prove_mutation_health_owner_withheld(work, node, service_root, env, store):
+    # Only the stopped disposable copy is used. Never touch the signed input
+    # DMG or start a second service. Restore the exact member for seal checks.
+    require(port_closed(SERVICE_PORT), "The Mac mutation health owner-loss proof requires a drained service.")
+    asset = service_root / MUTATION_HEALTH_WASM
+    digest = sha(asset)
+    held = work / "withheld-mutation-health.wasm"
+    require(not os.path.lexists(held), "Unexpected preexisting mutation health fixture.")
+    asset.rename(held)
+    try:
+        attempt = run(node, "--input-type=module", "--eval", MUTATION_HEALTH_INDEPENDENT, "withheld", store,
+                      cwd=service_root, env=env, stdin=subprocess.DEVNULL, timeout=10)
+        require(attempt.stdout == "refused-fix-unchanged",
+                "The installed Mac mutation health classifier did not refuse without its Rust owner.")
+    finally:
+        held.rename(asset)
+    require(sha(asset) == digest and port_closed(SERVICE_PORT),
+            "The Mac mutation health check did not restore the selected owner.")
+
+
 def prove_installed_workspace_queue(work, executable, service_root, probe, staged_binding):
     """The one-project UI and pristine proofs stay intact. This separate home needs two aliases."""
     home = work / "queue-profile"
@@ -1147,15 +1230,17 @@ def prove_installed_workspace_queue(work, executable, service_root, probe, stage
         "tunnelProvider": "openai-secure-mcp", "configPath": str(config),
     }))
     controls = {path: sha(path) for path in state.iterdir()}
-    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(home), "TMPDIR": str(tmp)}
+    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(home), "TMPDIR": str(tmp),
+           "REL_AI_MCP_CONFIG": str(config)}
     node, entry = service_root / "node-runtime/node", service_root / "bin/rel-ai-mcp-http.js"
     arch = native_node_arch()
     require(service_binding(service_root, arch) == staged_binding and port_closed(SERVICE_PORT),
             "The Mac queue fixture does not have the original service and an unused loopback port.")
-    digest = verify_workspace_queue(service_root, json.loads((service_root / SERVICE_RECEIPT.name).read_bytes()),
-                                    release_input=True)
+    receipt = json.loads((service_root / SERVICE_RECEIPT.name).read_bytes())
+    digest = verify_workspace_queue(service_root, receipt, release_input=True)
+    mutation_health_digest = verify_mutation_health(service_root, receipt, release_input=True)
     check_saved_service_state(roots, state)
-    child = subprocess.Popen([executable], cwd=home, env={**env, "REL_AI_MCP_CONFIG": str(config)},
+    child = subprocess.Popen([executable], cwd=home, env=env,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         service = prove_owned_http_service(child.pid, node, entry, service_root, arch, token,
@@ -1165,23 +1250,85 @@ def prove_installed_workspace_queue(work, executable, service_root, probe, stage
         # shared fixture's process.execPath pins the guest to the bundled Node.
         client = """
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {lstatSync, readFileSync, readdirSync} from 'node:fs';
+import {execFile} from 'node:child_process';
+import {join} from 'node:path';
+import {promisify} from 'node:util';
 import {checkAliasQueue} from './test/helpers/installed-workspace-queue.mjs';
 import {createHttpMcpSession} from './test/helpers/http-mcp.mjs';
 const token = readFileSync(0,'utf8');
-const session = await createHttpMcpSession('http://127.0.0.1:' + process.argv[1], {token});
-const ok = await checkAliasQueue({workspace:'MacQueueProof',alias:'MacQueueAlias',
-  project:process.argv[2],transport:'http',call:async (method, params) => {
+const [port, project, store, pkg, independent] = process.argv.slice(1);
+const base = 'http://127.0.0.1:' + port;
+const workspace = 'MacQueueProof';
+const session = await createHttpMcpSession(base,{token});
+const boot = await fetch(base + '/dashboard?token=' + encodeURIComponent(token),{
+  redirect:'error',signal:AbortSignal.timeout(4500)
+});
+assert.equal(boot.status,200);
+await boot.body?.cancel();
+const cookie = boot.headers.getSetCookie().map(value => value.split(';',1)[0])
+  .find(value => /^relai_dashboard_session=[A-Za-z0-9_-]{43}$/u.test(value));
+assert(cookie,'the installed dashboard must issue an authenticated session');
+const routes = ['/api/dashboard/v10','/api/diagnostics?workspace=' + workspace];
+const readHealth = async (route, authorized) => {
+  const response = await fetch(base + route,{
+    headers:authorized ? {cookie,connection:'close'} : {connection:'close'},
+    redirect:'error',signal:AbortSignal.timeout(4500)
+  });
+  assert.equal(response.status,authorized ? 200 : 401);
+  return response.json();
+};
+await Promise.all(routes.map(route => readHealth(route,false)));
+// Warm the same authenticated routes before starting the bounded Exec.
+await Promise.all(routes.map(route => readHealth(route,true)));
+let observed = false;
+const observeHeld = async ({workId}) => {
+  const root = join(store,'active-mutations-v3');
+  const dirs = readdirSync(root,{withFileTypes:true});
+  assert(dirs.length > 0 && dirs.length <= 4);
+  const owned = [];
+  for (const dir of dirs) {
+    assert(dir.isDirectory() && /^[a-f0-9]{64}$/u.test(dir.name));
+    const files = readdirSync(join(root,dir.name),{withFileTypes:true});
+    assert(files.length <= 8);
+    for (const file of files) {
+      const pathname = join(root,dir.name,file.name);
+      const st = lstatSync(pathname);
+      assert(file.isFile() && file.name.endsWith('.json') && st.nlink === 1 && st.size <= 65536);
+      const bytes = readFileSync(pathname);
+      const row = JSON.parse(bytes);
+      if (row.workspace === workspace && row.taskId === workId && row.phase === 'active') {
+        assert(Number.isSafeInteger(row.pid) && row.pid > 1);
+        owned.push({pathname,bytes});
+      }
+    }
+  }
+  assert.equal(owned.length,1,'the real held Work turn must own a single durable marker');
+  const [overview, diagnostics, cold] = await Promise.all([
+    ...routes.map(route => readHealth(route,true)),
+    promisify(execFile)(process.execPath,['--input-type=module','--eval',independent,'active',store],
+      {cwd:pkg,timeout:4500,maxBuffer:65536})
+  ]);
+  assert.equal(overview.health?.workspaces?.find(row => row.alias === workspace)?.mutationBlock,null);
+  assert.equal(diagnostics.scope?.workspace,workspace);
+  assert(Array.isArray(diagnostics.findings) && !diagnostics.findings.some(row => row.code === 'workspace_mutation_blocked'));
+  assert.equal(cold.stdout,'independent-recovery');
+  assert(readFileSync(owned[0].pathname).equals(owned[0].bytes),'health probes changed the owned record');
+  observed = true;
+};
+const ok = await checkAliasQueue({workspace,alias:'MacQueueAlias',project,transport:'http',observeHeld,
+  call:async (method, params) => {
     const {response, body} = await session.request(method, params);
     assert.equal(response.status,200);
     return body;
   }});
 assert.equal(ok,true);
-console.log('RELAI_MACOS_QUEUE_CALLS_OK');
+assert.equal(observed,true);
+console.log('RELAI_MACOS_QUEUE_CALLS_AND_MUTATION_HEALTH_OK');
 """
-        result = run(node, "--input-type=module", "--eval", client, str(SERVICE_PORT), project,
-                     input=token, env=env, cwd=REPO, timeout=45)
-        require(result.stdout == "RELAI_MACOS_QUEUE_CALLS_OK\n"
+        result = run(node, "--input-type=module", "--eval", client, str(SERVICE_PORT), project, store, service_root,
+                     MUTATION_HEALTH_INDEPENDENT, input=token, env=env, cwd=REPO, timeout=45)
+        require(result.stdout == "RELAI_MACOS_QUEUE_CALLS_AND_MUTATION_HEALTH_OK\n"
                 and owned_service_children(child.pid, node, entry, forbidden=token) == [service],
                 "The installed Mac queue calls did not retain the original app-owned service.")
         try:
@@ -1196,12 +1343,13 @@ console.log('RELAI_MACOS_QUEUE_CALLS_OK');
         if child.poll() is None:  # failure cleanup only
             child.kill()
             child.wait(timeout=5)
+    prove_mutation_health_owner_withheld(work, node, service_root, env, store)
     require(check_saved_service_state(roots, state, store) == database
             and all(sha(path) == digest_before for path, digest_before in controls.items())
             and not os.path.lexists(project / "queue-http-cancelled-effect")
             and service_binding(service_root, arch) == staged_binding,
             "Mac workspace queue changed the service, profile controls, database or cancelled effect on close.")
-    return digest
+    return digest, mutation_health_digest
 
 
 def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
@@ -1373,7 +1521,8 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
     # verifies that its original, separately seeded profile stays unchanged.
     prove_pristine_local_setup(work, executable, service_root, probe)
     if release_input:
-        queue_digest = prove_installed_workspace_queue(work, executable, service_root, probe, staged_binding)
+        queue_digest, mutation_health_digest = prove_installed_workspace_queue(
+            work, executable, service_root, probe, staged_binding)
         prove_local_bearer_owner_withheld(work, service_node, service_entry, service_root, env)
         require(check_saved_service_state(roots, state, selected) == database,
                 "The bearer owner-loss check changed the installed Mac service state identity.")
@@ -1401,6 +1550,11 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
               flush=True)
         print(f"RELAI_MACOS_INSTALLED_WORKSPACE_QUEUE=rust-wasm arch={native_node_arch()} sha256={queue_digest} "
               "bearer-required http same-root-two-aliases queued cancelled-no-execution completed native-close drained",
+              flush=True)
+        print(f"RELAI_MACOS_INSTALLED_MUTATION_HEALTH=rust-wasm arch={native_node_arch()} "
+              f"sha256={mutation_health_digest} dmg={image_sha} "
+              "dashboard-and-diagnostics-authenticated owned-healthy independent-recovery "
+              "record-unchanged withheld-owner-refused fix-unchanged node-classifier-absent",
               flush=True)
         print(f"RELAI_MACOS_PRIVATE_BUNDLE_REPLACEMENT=stock-{STOCK_VERSION}-to-native "
               f"arch={native_node_arch()} same-bundle-id profile-unchanged authorized-mcp "

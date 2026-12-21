@@ -2691,7 +2691,72 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaisesRegex(SystemExit, "changed its sealed public tool catalog"):
             verify(self.stage, declaration, payload)
 
+    def seed_mutation_health(self):
+        owner_name = PACKAGE["MUTATION_HEALTH_MODULE"]
+        asset_name = PACKAGE["MUTATION_HEALTH_WASM"]
+        owner, asset = self.stage / owner_name, self.stage / asset_name
+        old = (ROOT / owner_name).read_bytes()
+        payload = b"\0asm\1\0\0\0\0\1\0"
+        sha = hashlib.sha256(payload).hexdigest()
+        generator = (ROOT / "scripts/packaged-mutation-health.mjs").as_uri()
+        declaration = subprocess.check_output(["node", "--input-type=module", "--eval",
+            "import {mutationHealthOwnerDeclaration} from " + json.dumps(generator)
+            + ";process.stdout.write(mutationHealthOwnerDeclaration(process.argv[1],'linux-x64-deb'));", sha])
+        self.receipt = json.loads(self.runtime.read_bytes())
+        for relative, data in ((owner_name, old), (asset_name, payload),
+                               (PACKAGE["MUTATION_HEALTH_LOADER"], (ROOT / PACKAGE["MUTATION_HEALTH_LOADER"]).read_bytes())):
+            file = self.stage / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+            self.receipt["files"].append({"path": relative, "bytes": len(data),
+                                          "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+
+        def verifier(*command, abi=2):
+            self.assertEqual(command[:3], ("node", "--input-type=module", "--eval"))
+            self.assertEqual(command[-1], str(asset))
+            self.assertIn("verifyDiagnosticsPresentationWasm(readFileSync(process.argv[1]))", command[-2])
+            return json.dumps({"assetPath": asset_name, "size": len(payload), "sha256": sha,
+                               "abiVersion": abi, "owner": owner_name, "declaration": declaration.decode()})
+
+        return owner, asset, old, declaration, payload, verifier
+
+    def test_mutation_health_cutover_reseals_only_its_checked_projection(self):
+        self.apply()
+        owner, asset, old, declaration, payload, verifier = self.seed_mutation_health()
+        stage = PACKAGE["stage_released_mutation_health"]
+        verify = PACKAGE["verify_released_mutation_health_payload"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt)
+        before = json.loads(self.runtime.read_bytes())
+        with mock.patch.dict(stage.__globals__, run=lambda *argv: verifier(*argv, abi=1)):
+            with self.assertRaisesRegex(SystemExit, "exact staged Diagnostics ABI 2"):
+                stage(*args)
+        self.assertEqual(owner.read_bytes(), old)
+        with mock.patch.dict(stage.__globals__, run=verifier):
+            stage(*args)
+        self.assertEqual(owner.read_bytes(), declaration)
+        self.assertEqual(asset.read_bytes(), payload)
+        after = json.loads(self.runtime.read_bytes())
+        # Exactly one existing inventory member changes; no newly generated
+        # asset, alternate selector, or direct Doctor command is staged here.
+        before["files"] = [row for row in before["files"] if row["path"] != PACKAGE["MUTATION_HEALTH_MODULE"]]
+        after["files"] = [row for row in after["files"] if row["path"] != PACKAGE["MUTATION_HEALTH_MODULE"]]
+        self.assertEqual(after, before)
+        self.assertEqual(verify(self.stage, declaration, payload), hashlib.sha256(payload).hexdigest())
+        owner.write_bytes(old)
+        with self.assertRaisesRegex(SystemExit, "differs from its inventory"):
+            verify(self.stage, declaration, payload)
+        owner.write_bytes(declaration)
+        asset.write_bytes(payload + b"x")
+        with self.assertRaisesRegex(SystemExit, "differs from its inventory"):
+            verify(self.stage, declaration, payload)
+        asset.write_bytes(payload)
+        (asset.parent / "second.wasm").write_bytes(payload)
+        with self.assertRaisesRegex(SystemExit, "sole digest-pinned"):
+            verify(self.stage, declaration, payload)
+
     def test_same_layout_appimage_keeps_unselected_payload_and_cannot_disable_deb_verification(self):
+        self.seed_mutation_health()
         self.seed_history()
         self.seed_diagnostics()
         self.seed_checks()
@@ -3282,6 +3347,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_search()
         self.seed_replay()
         queue_owner, queue_asset, _, queue_declaration, queue_payload, queue_build = self.seed_workspace_queue()
+        health_owner, health_asset, _, health_declaration, health_payload, health_verify = self.seed_mutation_health()
         bearer_owner, bearer_asset, _, bearer_declaration, bearer_payload, bearer_build = self.local_bearer_build_fixture()
         catalog_owner, compactor, catalog_asset, catalog_declaration, catalog_payload, _, catalog_build = self.public_catalog_build_fixture()
         events = []
@@ -3291,6 +3357,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             if argv[1] == "--input-type=module":
                 if "buildWorkspaceQueueWasm({outputRoot:process.argv[1]})" in argv[3]:
                     return queue_build(*argv)
+                if "verifyDiagnosticsPresentationWasm" in argv[3]:
+                    return health_verify(*argv)
                 if "stageConfiguredLocalBearer" in argv[3]:
                     return bearer_build(*argv)
                 if "stagePublicToolCatalog" in argv[3]:
@@ -3309,6 +3377,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             else:
                 self.assertEqual(queue_owner.read_bytes(), queue_declaration)
                 self.assertEqual(queue_asset.read_bytes(), queue_payload)
+                self.assertEqual(health_owner.read_bytes(), health_declaration)
+                self.assertEqual(health_asset.read_bytes(), health_payload)
                 self.assertEqual(bearer_owner.read_bytes(), bearer_declaration)
                 self.assertEqual(bearer_asset.read_bytes(), bearer_payload)
                 self.assertEqual(catalog_owner.read_bytes(), catalog_declaration)
@@ -3327,6 +3397,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertIn(self.resource_root + "/relai-service-runtime.json", files)
         self.assertIn(self.resource_root + "/" + PACKAGE["WORKSPACE_QUEUE_ARTIFACT"], files)
         PACKAGE["verify_released_workspace_queue_payload"](self.stage, queue_declaration, queue_payload)
+        PACKAGE["verify_released_mutation_health_payload"](self.stage, health_declaration, health_payload)
         self.assertIn(self.resource_root + "/" + PACKAGE["LOCAL_BEARER_WASM"], files)
         PACKAGE["verify_released_local_bearer_payload"](self.stage, bearer_payload)
         self.assertIn(self.resource_root + "/" + PACKAGE["PUBLIC_CATALOG_WASM"], files)

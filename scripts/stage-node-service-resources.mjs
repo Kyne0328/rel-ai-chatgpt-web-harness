@@ -282,6 +282,37 @@ async function stageMacWorkspaceQueue(destination) {
   await writeFile(owner, workspaceQueueOwnerDeclaration(built.sha256));
 }
 
+// The existing desktop-runtime build supplies the import-free ABI 2 module.
+// Bind the byte-identical staged copy before the Rust inventory and seal.
+async function stageMacMutationHealth(destination) {
+  const { DIAGNOSTICS_WASM_PATH, MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES, verifyDiagnosticsPresentationWasm } =
+    await import('./build-work-history-wasm.mjs');
+  const { MUTATION_HEALTH_OWNER, mutationHealthOwnerDeclaration } = await import('./packaged-mutation-health.mjs');
+  const readOrdinary = (path, limit) => {
+    const info = lstatSync(path);
+    if (!info.isFile() || info.nlink !== 1 || (info.mode & 0o111) || info.size < 1 || info.size > limit
+        || realpathSync(path) !== path) fail('unexpected macOS mutation health resource');
+    const bytes = readFileSync(path);
+    if (bytes.length !== info.size) fail('macOS mutation health resource changed during staging');
+    return bytes;
+  };
+  const owner = join(destination, MUTATION_HEALTH_OWNER);
+  const asset = join(destination, DIAGNOSTICS_WASM_PATH);
+  if (!readOrdinary(owner, 16 * 1024).equals(readOrdinary(join(root, MUTATION_HEALTH_OWNER), 16 * 1024))
+      || readdirSync(dirname(asset)).join('\n') !== 'project.wasm') {
+    fail('expected the stock mutation health classifier and a sole diagnostics asset before macOS release staging');
+  }
+  const bytes = readOrdinary(asset, MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES);
+  if (!bytes.equals(readOrdinary(join(root, DIAGNOSTICS_WASM_PATH), MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES))) {
+    fail('staged macOS mutation health asset differs from the desktop-runtime build');
+  }
+  const receipt = verifyDiagnosticsPresentationWasm(bytes);
+  if (receipt.assetPath !== DIAGNOSTICS_WASM_PATH || receipt.abiVersion !== 2 || receipt.size !== bytes.length) {
+    fail('macOS mutation health owner requires the verified diagnostics ABI 2');
+  }
+  await writeFile(owner, mutationHealthOwnerDeclaration(receipt.sha256, 'macos-native'), { mode:0o644 });
+}
+
 async function main() {
   const { platform, arch, destination, retireGitAdmission } = parseArgs();
   const sourcePackage = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -322,6 +353,7 @@ async function main() {
   await stageDependencies(destination, platform, arch, packageRoot, retireGitAdmission);
   if (platform === 'darwin' && process.env.RELAI_BUILD_MACOS_RELEASE_INPUT === '1') {
     await stageMacWorkspaceQueue(destination);
+    await stageMacMutationHealth(destination);
     const { LOCAL_MCP_BEARER_WASM_PATH, PUBLIC_TOOL_CATALOG_WASM_PATH } =
       await import('./build-work-history-wasm.mjs');
     const { stageConfiguredLocalBearer } = await import('./packaged-local-mcp-bearer.mjs');
