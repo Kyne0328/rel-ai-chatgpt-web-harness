@@ -29,6 +29,8 @@ on:
       - 'crates/relai-workspace-queue/**'
       - 'scripts/packaged-local-mcp-bearer.mjs'
       - 'scripts/packaged-mutation-health.mjs'
+      - 'scripts/build-system-git-probe.mjs'
+      - 'crates/relai-git-system-probe/**'
       - 'crates/relai-diagnostics-presentation/**'
       - 'crates/relai-diagnostics-presentation-wasm/**'
       - 'crates/relai-local-mcp-bearer/**'

@@ -5036,6 +5036,24 @@ def installed_mutation_health(archive_extract):
         SERVICE_ROOT, (archived_root / owner).read_bytes(), (archived_root / artifact).read_bytes())
 
 
+def installed_system_git_version(archive_extract):
+    packager = runpy.run_path(str(Path(__file__).with_name("package-native-desktop-linux.py")))
+    archived_root = archive_extract / SERVICE_ROOT.relative_to("/")
+    binary, manifest = packager["SYSTEM_GIT_PROBE_BINARY"], packager["SYSTEM_GIT_PROBE_RECEIPT"]
+    files = ((packager["SYSTEM_GIT_VERSION_MODULE"], 4096), (packager["ELECTRON_GIT_VERSION_BRIDGE"], 8192),
+             (binary, 8 * 1024 * 1024), (manifest, 512))
+    for relative, cap in files:
+        installed, archived = SERVICE_ROOT / relative, archived_root / relative
+        info, other = installed.lstat(), archived.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+                and not info.st_mode & 0o022 and installed.resolve(strict=True) == installed
+                and stat.S_ISREG(other.st_mode) and archived.resolve(strict=True) == archived
+                and 0 < info.st_size == other.st_size <= cap and installed.read_bytes() == archived.read_bytes(),
+                "The installed fixed system Git version owner differs from the exact Debian archive.")
+    return packager["verify_released_system_git_version_payload"](
+        SERVICE_ROOT, (archived_root / binary).read_bytes(), (archived_root / manifest).read_bytes())["sha256"]
+
+
 def mutation_health_dashboard_observer(token):
     require(re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token), "Invalid private dashboard fixture credential.")
 
@@ -5055,6 +5073,10 @@ def mutation_health_dashboard_observer(token):
                 if re.fullmatch(r"relai_dashboard_session=[A-Za-z0-9_-]{43}", value.split(";", 1)[0])]
     require(status == 200 and len(sessions) == 1, "The normal app service did not issue a dashboard session.")
     routes = ("/api/dashboard/v10?limit=1", "/api/diagnostics?workspace=" + PROJECT_ALIAS)
+    system_git_version = subprocess.check_output(["/usr/bin/git", "--version"], env={"LC_ALL": "C"},
+                                                timeout=5, text=True).strip()
+    require(re.fullmatch(r"git version [0-9][^\\r\\n\\0]{0,250}", system_git_version),
+            "The hosted fixture does not have its fixed system Git executable.")
 
     def inspect():
         with ThreadPoolExecutor(max_workers=2) as executor:
@@ -5068,6 +5090,9 @@ def mutation_health_dashboard_observer(token):
                 and isinstance(diagnostics.get("findings"), list)
                 and not any(row.get("code") == "workspace_mutation_blocked" for row in diagnostics["findings"]),
                 "The app service did not recognize its own current mutation custody.")
+        git = [row for row in diagnostics.get("checks", []) if row.get("id") == "git-cli"]
+        require(git == [{"id": "git-cli", "title": "Git CLI", "status": "Passed", "detail": system_git_version}],
+                "The real authenticated Diagnostics route did not return the fixed system Git version.")
 
     require(all(get(route)[0] == 401 for route in routes),
             "A mutation health view accepted an unauthenticated request.")
@@ -6098,12 +6123,17 @@ def prove_installed_workspace_queue(home, env, project, token, owner, archive_ex
     require(RELEASE_INPUT and lifecycle in ("fresh", "upgrade"), "Invalid installed queue verification role.")
     queue_sha = installed_workspace_queue(archive_extract)
     mutation_health_sha = installed_mutation_health(archive_extract)
+    system_git_sha = installed_system_git_version(archive_extract)
     bearer_sha = installed_local_bearer(archive_extract)
     prove_installed_bearer_loader(home)
     catalog, catalog_sha = installed_public_catalog(home, archive_extract)
     # A sequential normal launch of the same profile; leave the original
     # traced supervisor, its fixed receipt bound and every canonical row intact.
-    clean_env = {key: value for key, value in env.items() if key != "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH"}
+    clean_env = {key: value for key, value in env.items() if key not in (
+        "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH", "REL_AI_MCP_GIT")}
+    # The ordinary resolver gets its usual fixed Ubuntu Git path; no helper or
+    # product selection flag is supplied. Other configured paths remain stock.
+    clean_env["PATH"] = "/usr/bin:/bin"
 
     def verify(service):
         prove_installed_local_bearer_requests(service, token)
@@ -6117,6 +6147,8 @@ def prove_installed_workspace_queue(home, env, project, token, owner, archive_ex
           "owned-bearer cross-alias-wait cancelled-before-effect admitted-drained", flush=True)
     print(f"RELAI_INSTALLED_DEB_MUTATION_HEALTH={lifecycle} archive={archive_sha} sha256={mutation_health_sha} "
           "normal-app authenticated-dashboard authenticated-diagnostics unauthorized-denied owned-live-record-unchanged", flush=True)
+    print(f"RELAI_INSTALLED_DEB_SYSTEM_GIT_VERSION={lifecycle} archive={archive_sha} sha256={system_git_sha} "
+          "normal-app authenticated-diagnostics fixed-system-git verified-archive no-node-fallback", flush=True)
     print(f"RELAI_INSTALLED_DEB_LOCAL_BEARER={lifecycle} archive={archive_sha} sha256={bearer_sha} "
           "normal-local-cli unauthorized-refused authorized-sdk method-order withheld-loader changed-loader drained", flush=True)
     print(f"RELAI_INSTALLED_DEB_PUBLIC_TOOL_CATALOG={lifecycle} archive={archive_sha} sha256={catalog_sha} "

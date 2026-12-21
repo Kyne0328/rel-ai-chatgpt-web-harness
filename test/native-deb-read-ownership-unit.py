@@ -603,6 +603,7 @@ class DebReadOwnership(unittest.TestCase):
         }
         for key in ("LOCAL_BEARER_MODULE", "LOCAL_BEARER_CORE", "PUBLIC_CATALOG_MODULE",
                     "PUBLIC_CATALOG_RETIRED", "ELECTRON_PROJECT_BRIDGE", "ELECTRON_GIT_VERSION_BRIDGE",
+                    "SYSTEM_GIT_VERSION_MODULE",
                     "ELECTRON_IPC_CONTRACT", "OPEN_URI_OWNER", "OPEN_URI_RETIRED", "OPEN_URI_HOST",
                     "REVEAL_OWNER", "REVEAL_RETIRED", "REVEAL_HOST", "OPEN_PATH_OWNER", "OPEN_PATH_RETIRED",
                     "APPLICATION_OWNER", "APPLICATION_RETIRED"):
@@ -2691,6 +2692,54 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaisesRegex(SystemExit, "changed its sealed public tool catalog"):
             verify(self.stage, declaration, payload)
 
+    def system_git_probe_build_fixture(self):
+        exe = self.stage / PACKAGE["SYSTEM_GIT_PROBE_BINARY"]
+        manifest = self.stage / PACKAGE["SYSTEM_GIT_PROBE_RECEIPT"]
+        data = b"\x7fELF\x02\x01\x01" + b"x" * 57
+        receipt = {"schemaVersion": 1, "platform": "linux", "arch": "x64", "binary": "relai-git-system-probe",
+                   "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+
+        def build(*argv):
+            self.assertEqual(argv, ("node", ROOT / "scripts/build-system-git-probe.mjs", "--output-root", str(self.stage)))
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(data)
+            exe.chmod(0o755)
+            manifest.write_text(json.dumps(receipt) + "\n")
+            return json.dumps(receipt)
+
+        return exe, manifest, receipt, build
+
+    def test_debian_fixed_system_git_replaces_only_the_stock_version_owner(self):
+        self.apply()
+        exe, manifest, receipt, build = self.system_git_probe_build_fixture()
+        stage = PACKAGE["stage_released_system_git_version"]
+        verify = PACKAGE["verify_released_system_git_version_payload"]
+        with mock.patch.dict(stage.__globals__, run=build):
+            stage(self.stage, self.resource_root, self.binary, self.owner_receipt)
+        selected = (self.stage / PACKAGE["SYSTEM_GIT_VERSION_MODULE"]).read_bytes()
+        self.assertEqual(selected, PACKAGE["DEB_SYSTEM_GIT_VERSION"])
+        self.assertEqual(verify(self.stage, exe.read_bytes(), manifest.read_bytes()), receipt)
+        self.assertEqual((self.stage / PACKAGE["ELECTRON_GIT_VERSION_BRIDGE"]).read_bytes(),
+                         (ROOT / PACKAGE["ELECTRON_GIT_VERSION_BRIDGE"]).read_bytes())
+
+        # A fixed-path native loss cannot call the old owner. A different
+        # configured Git executable still invokes the same stock callback.
+        module = selected.decode().replace(
+            "import { createDesktopGitVersionProbe } from './desktopGitVersionProbe.js';",
+            "const createDesktopGitVersionProbe = () => async () => { throw Error('native-fixture-unavailable'); };")
+        check = (
+            "import assert from 'node:assert/strict';\n" + module +
+            "let fallback = 0; const configured = async () => { fallback += 1; return 'configured'; };\n"
+            "await assert.rejects(diagnosticsGitVersion('/usr/bin/git', configured), /native-fixture-unavailable/);\n"
+            "assert.equal(fallback, 0);\n"
+            "assert.equal(await diagnosticsGitVersion('/opt/configured/git', configured), 'configured');\n"
+            "assert.equal(fallback, 1);\n"
+        )
+        subprocess.run(["node", "--input-type=module", "--eval", check], check=True, timeout=5)
+        exe.write_bytes(exe.read_bytes() + b"changed")
+        with self.assertRaisesRegex(SystemExit, "differs from its service inventory"):
+            verify(self.stage)
+
     def seed_mutation_health(self):
         owner_name = PACKAGE["MUTATION_HEALTH_MODULE"]
         asset_name = PACKAGE["MUTATION_HEALTH_WASM"]
@@ -3348,12 +3397,15 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_replay()
         queue_owner, queue_asset, _, queue_declaration, queue_payload, queue_build = self.seed_workspace_queue()
         health_owner, health_asset, _, health_declaration, health_payload, health_verify = self.seed_mutation_health()
+        git_binary, git_manifest, git_receipt, git_build = self.system_git_probe_build_fixture()
         bearer_owner, bearer_asset, _, bearer_declaration, bearer_payload, bearer_build = self.local_bearer_build_fixture()
         catalog_owner, compactor, catalog_asset, catalog_declaration, catalog_payload, _, catalog_build = self.public_catalog_build_fixture()
         events = []
         previous = STAGE.__globals__["run"]
 
         def observe_run(*argv):
+            if argv[1] == ROOT / "scripts/build-system-git-probe.mjs":
+                return git_build(*argv)
             if argv[1] == "--input-type=module":
                 if "buildWorkspaceQueueWasm({outputRoot:process.argv[1]})" in argv[3]:
                     return queue_build(*argv)
@@ -3379,6 +3431,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 self.assertEqual(queue_asset.read_bytes(), queue_payload)
                 self.assertEqual(health_owner.read_bytes(), health_declaration)
                 self.assertEqual(health_asset.read_bytes(), health_payload)
+                self.assertEqual(PACKAGE["verify_released_system_git_version_payload"](
+                    self.stage, git_binary.read_bytes(), git_manifest.read_bytes()), git_receipt)
                 self.assertEqual(bearer_owner.read_bytes(), bearer_declaration)
                 self.assertEqual(bearer_asset.read_bytes(), bearer_payload)
                 self.assertEqual(catalog_owner.read_bytes(), catalog_declaration)

@@ -12,6 +12,7 @@ import { sampleManagedProcessMemory, probeManagedPtyRuntime } from '../processMa
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { resolveGitExecutable } from '../gitExecutable.js';
+import { diagnosticsGitVersion } from './diagnosticsGitVersionOwner.js';
 import { makeProcessEnvironment } from '../processEnvironment.js';
 import { clearLocalAnalytics } from '../localAnalytics.js';
 import * as productUx from '../productUx.js';
@@ -70,10 +71,8 @@ function runtimeChecks(workspacePath = '', versionProbe?: DesktopGitVersionProbe
       const git = resolveGitExecutable();
       if (!git) throw new Error('Git executable could not be found.');
       const options = { encoding: 'utf8' as const, windowsHide: true, timeout: 3000, maxBuffer: 4096, env: makeProcessEnvironment({}) };
-      // A null result means the private desktop probe did not select this
-      // resolver path. An attempted native failure never retries in JS.
-      const systemVersion = versionProbe ? await versionProbe(git) : null;
-      const detail = systemVersion ?? (await execFileAsync(git, ['--version'], options)).stdout.trim();
+      const detail = await diagnosticsGitVersion(git,
+        async () => (await execFileAsync(git, ['--version'], options)).stdout.trim(), versionProbe);
       checks.push({ id: 'git-cli', title: 'Git CLI', status: 'Passed', detail });
       if (workspacePath) {
         try {

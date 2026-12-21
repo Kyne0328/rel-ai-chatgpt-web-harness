@@ -1505,7 +1505,84 @@ def stage_released_public_catalog(directory, resource_root, binary, receipt):
 ELECTRON_PROJECT_BRIDGE = "src/http/desktop-project-rust-bridge.js"
 ELECTRON_GIT_VERSION_BRIDGE = "src/core/desktopGitVersionProbe.js"
 ELECTRON_IPC_CONTRACT = "src/contracts/desktop.ts"
-ELECTRON_DESKTOP_BRIDGES = (ELECTRON_PROJECT_BRIDGE, ELECTRON_GIT_VERSION_BRIDGE, ELECTRON_IPC_CONTRACT)
+ELECTRON_DESKTOP_BRIDGES = (ELECTRON_PROJECT_BRIDGE, ELECTRON_IPC_CONTRACT)
+
+
+SYSTEM_GIT_VERSION_MODULE = "src/core/diagnosticsGitVersionOwner.js"
+SYSTEM_GIT_PROBE_DIR = "bin/relai-native/linux-x64"
+SYSTEM_GIT_PROBE_BINARY = f"{SYSTEM_GIT_PROBE_DIR}/relai-git-system-probe"
+SYSTEM_GIT_PROBE_RECEIPT = f"{SYSTEM_GIT_PROBE_DIR}/git-system-probe.json"
+DEB_SYSTEM_GIT_VERSION = (b"// Selected Linux Debian: the fixed system Git version has no Node fallback.\n"
+    b"import { createDesktopGitVersionProbe } from './desktopGitVersionProbe.js';\n"
+    b"\n"
+    b"const native = createDesktopGitVersionProbe();\n"
+    b"\n"
+    b"export async function diagnosticsGitVersion(git, observeConfiguredGit) {\n"
+    b"  if (git !== '/usr/bin/git') return observeConfiguredGit();\n"
+    b"  const version = await native?.(git);\n"
+    b"  if (typeof version !== 'string' || !version) throw new Error('Packaged system Git version check is unavailable.');\n"
+    b"  return version;\n"
+    b"}\n")
+
+
+def verify_released_system_git_version_payload(resources, expected_binary=None, expected_manifest=None):
+    inventory = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
+    def sealed(relative, limit, executable):
+        file = resources / relative
+        info = file.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and file.resolve(strict=True) == file
+                and stat.S_IMODE(info.st_mode) == (0o755 if executable else 0o644)
+                and 0 < info.st_size <= limit, "The fixed Git version resource must be one regular measured file.")
+        data = file.read_bytes()
+        require(len(data) == info.st_size and [row for row in inventory if row.get("path") == relative] == [
+            {"path": relative, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+             "executable": executable}], "The fixed Git version resource differs from its service inventory.")
+        return data
+
+    selected = sealed(SYSTEM_GIT_VERSION_MODULE, 4096, False)
+    host = sealed(ELECTRON_GIT_VERSION_BRIDGE, 8192, False)
+    binary = sealed(SYSTEM_GIT_PROBE_BINARY, 8 * 1024 * 1024, True)
+    manifest = sealed(SYSTEM_GIT_PROBE_RECEIPT, 512, False)
+    receipt = {"schemaVersion": 1, "platform": "linux", "arch": "x64", "binary": "relai-git-system-probe",
+               "sha256": hashlib.sha256(binary).hexdigest(), "size": len(binary)}
+    require(selected == DEB_SYSTEM_GIT_VERSION and host == (ROOT / ELECTRON_GIT_VERSION_BRIDGE).read_bytes()
+            and binary.startswith(b"\x7fELF\x02\x01\x01") and json.loads(manifest) == receipt
+            and (expected_binary is None or binary == expected_binary)
+            and (expected_manifest is None or manifest == expected_manifest)
+            and {item.name for item in (resources / SYSTEM_GIT_PROBE_DIR).iterdir()} ==
+                {Path(SYSTEM_GIT_PROBE_BINARY).name, Path(SYSTEM_GIT_PROBE_RECEIPT).name},
+            "The release must select only the sealed fixed system Git version owner.")
+    return receipt
+
+
+def stage_released_system_git_version(directory, resource_root, binary, receipt):
+    root = Path(directory).resolve(strict=True)
+    require(resource_root == release_contract()["resource_root"] and (root / READ_MODULE).read_bytes() == DEB_READ
+            and not os.path.lexists(root / SYSTEM_GIT_PROBE_DIR),
+            "System Git version ownership requires the selected Debian release and no prebuilt helper.")
+    # Reuse the existing pinned fixed-effect build. No new Rust implementation,
+    # caller-supplied paths, or alternative helper protocol.
+    built = json.loads(run("node", ROOT / "scripts/build-system-git-probe.mjs", "--output-root", str(root)))
+    inventory = root / "relai-service-runtime.json"
+    initial = json.loads(inventory.read_bytes())
+    require(not any(row["path"] in (SYSTEM_GIT_PROBE_BINARY, SYSTEM_GIT_PROBE_RECEIPT) for row in initial["files"]),
+            "The common Debian payload cannot contain a fixed-version helper.")
+    apply_release_action_modules(directory, resource_root, binary, receipt,
+                                 {SYSTEM_GIT_VERSION_MODULE: DEB_SYSTEM_GIT_VERSION})
+    runtime = json.loads(inventory.read_bytes())
+    for relative, limit, executable in ((SYSTEM_GIT_PROBE_BINARY, 8 * 1024 * 1024, True),
+                                        (SYSTEM_GIT_PROBE_RECEIPT, 512, False)):
+        asset = root / relative
+        info = asset.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and asset.resolve(strict=True) == asset
+                and 0 < info.st_size <= limit and stat.S_IMODE(info.st_mode) == (0o755 if executable else 0o644),
+                "The fixed version builder did not provide the expected runtime input.")
+        runtime["files"].append({"path": relative, "bytes": info.st_size, "sha256": sha256(asset),
+                                 "executable": executable})
+    runtime["files"].sort(key=lambda row: row["path"])
+    inventory.write_text(json.dumps(runtime, indent=2) + "\n", encoding="utf-8")
+    require(verify_released_system_git_version_payload(root) == built,
+            "The installed fixed Git version payload differs from the locked Rust build.")
 
 
 def verify_released_desktop_bridges_absent(resources):
@@ -1568,6 +1645,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
         declare_installed_read_owner(directory, resource_root, "rust", canonical_binary, canonical_receipt)
         stage_released_workspace_queue(directory, resource_root, canonical_binary, canonical_receipt)
         stage_released_mutation_health(directory, resource_root, canonical_binary, canonical_receipt)
+        stage_released_system_git_version(directory, resource_root, canonical_binary, canonical_receipt)
         stage_released_local_bearer(directory, resource_root, canonical_binary, canonical_receipt)
         declare_installed_snapshot_owner(directory, resource_root, canonical_binary, canonical_receipt)
         declare_installed_process_owners(directory, resource_root, canonical_binary, canonical_receipt)
@@ -1896,6 +1974,9 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_mutation_health_payload(extracted / resource,
                 sources[f"{resource}/{MUTATION_HEALTH_MODULE}"].read_bytes(),
                 sources[f"{resource}/{MUTATION_HEALTH_WASM}"].read_bytes())
+            verify_released_system_git_version_payload(extracted / resource,
+                sources[f"{resource}/{SYSTEM_GIT_PROBE_BINARY}"].read_bytes(),
+                sources[f"{resource}/{SYSTEM_GIT_PROBE_RECEIPT}"].read_bytes())
             verify_released_local_bearer_payload(extracted / resource,
                 sources[f"{resource}/{LOCAL_BEARER_WASM}"].read_bytes())
             verify_released_public_catalog_payload(extracted / resource,

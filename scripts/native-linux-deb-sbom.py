@@ -16,6 +16,7 @@ RUST_ARTIFACTS = {
     "usr/bin/relai-mcp-config": ("relai-config-doctor", LINUX_TARGET, ()),
     "usr/bin/rel-ai-mcp": ("relai-desktop", LINUX_TARGET, ("--no-default-features", "--features", "custom-protocol")),
     "usr/libexec/rel-ai-mcp-launcher/relai-mcp": ("relai-mcp", LINUX_TARGET, ()),
+    f"{SERVICE}/bin/relai-native/linux-x64/relai-git-system-probe": ("relai-git-system-probe", LINUX_TARGET, ()),
     f"{SERVICE}/bin/relai-native/desktop-backend/relai-mcp": (
         "relai-mcp", LINUX_TARGET,
         ("--features", "desktop-project-folder,desktop-window-session,desktop-project-status"),
