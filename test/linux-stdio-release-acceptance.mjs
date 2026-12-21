@@ -68,6 +68,142 @@ function archiveManifest(file) {
   return JSON.parse(run('/usr/bin/tar', ['-xOzf', file, 'package/package.json'], root, 30000));
 }
 
+function checkInstalledPlainLocalSetup(install, packageRoot) {
+  const launcher = path.join(install, 'node_modules', '.bin', 'rel-ai-mcp-http');
+  const owner = path.join(packageRoot, 'src', 'localSetupOwner.js');
+  assert.equal(fs.realpathSync(launcher),path.join(packageRoot, 'bin', 'rel-ai-mcp-http.js'));
+  assert.match(fs.readFileSync(owner,'utf8'), /installedPlainLocalSetup\.js/u);
+  assert.doesNotMatch(fs.readFileSync(owner,'utf8'), /prepareSetup|workWriterLifetime/u);
+  const profile = () => {
+    const home = fs.mkdtempSync(path.join(root,'plain-setup-'));
+    return {home, config:path.join(home,'configuration','config.json'), state:path.join(home,'state')};
+  };
+  const invoke = ({home,config,state}, opts = []) => spawnSync(process.execPath,[launcher,'--initialize-local',...opts],{
+    cwd:home,env:{HOME:home,TMPDIR:home,LC_ALL:'C',PATH:'/usr/bin:/bin',
+      REL_AI_MCP_CONFIG:config,REL_AI_MCP_STATE_DIR:state},encoding:'utf8',timeout:10000,maxBuffer:8192
+  });
+  const ordinary = profile(), credential = path.join(ordinary.state,'.env');
+  const proof = invoke(ordinary);
+  assert(!proof.error && !proof.signal);
+  assert.equal(proof.status,0,'installed plain setup did not complete');
+  assert.equal(proof.stderr,'');
+  const receipt = JSON.parse(proof.stdout);
+  const fileIdentity = file => {
+    const info = fs.lstatSync(file,{bigint:true});
+    assert(info.isFile() && info.nlink === 1n && (info.mode & 0o777n) === 0o600n);
+    return {device:String(BigInt.asUintN(64,info.dev)),inode:String(BigInt.asUintN(64,info.ino))};
+  };
+  assert.deepEqual(receipt,{ok:true,files:{config:fileIdentity(ordinary.config),credentials:fileIdentity(credential)}});
+  const beforeConfig = fs.readFileSync(ordinary.config), beforeCredential = fs.readFileSync(credential);
+  assert.equal(JSON.parse(beforeConfig).stateDir,ordinary.state);
+  assert(/^REL_AI_MCP_TOKEN="[A-Za-z0-9_-]{43}"$/mu.test(beforeCredential.toString('utf8')),
+    'the native setup did not seed the expected private local bearer');
+  assert(!fs.existsSync(path.join(ordinary.state,'connection.json')));
+  assert(!fs.existsSync(path.join(ordinary.state,'work-writer-lifetime-v1.sqlite')));
+  assert.equal(invoke(ordinary).status,1);
+  assert(fs.readFileSync(ordinary.config).equals(beforeConfig));
+  assert(fs.readFileSync(credential).equals(beforeCredential));
+  const conflicting = profile();
+  assert.equal(invoke(conflicting,['--port','3344']).status,1);
+  assert(!fs.existsSync(conflicting.config) && !fs.existsSync(conflicting.state));
+  const enrolled = profile();
+  fs.mkdirSync(enrolled.state,{mode:0o700});
+  const slot = path.join(enrolled.state,'work-writer-lifetime-v1.sqlite');
+  fs.writeFileSync(slot,'',{flag:'wx',mode:0o600});
+  assert.equal(invoke(enrolled).status,1);
+  assert(!fs.existsSync(enrolled.config) && !fs.existsSync(path.join(enrolled.state,'.env')));
+  assert.deepEqual(fs.readdirSync(enrolled.state),['work-writer-lifetime-v1.sqlite']);
+  const withheld = profile();
+  const canonical = path.join(packageRoot,'bin','relai-native','linux-x64','relai-mcp');
+  const missing = canonical + '.plain-setup-withheld';
+  assert(!fs.existsSync(missing));
+  fs.renameSync(canonical,missing);
+  try {
+    const denied = invoke(withheld);
+    assert(!denied.error && !denied.signal);
+    assert.equal(denied.status,1);
+    assert.equal(denied.stdout,'');
+    assert(!fs.existsSync(withheld.config) && !fs.existsSync(withheld.state));
+  } finally { fs.renameSync(missing,canonical); }
+  // The preloader observes only these two boundaries inside the existing
+  // elected npm launcher. It runs ordinary plain npm setup as a separate
+  // process, whose pinned canonical Rust child must obey the same claim.
+  const observer = path.join(root,'local-setup-race.cjs');
+  fs.writeFileSync(observer, String.raw`
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {spawnSync} = require('node:child_process');
+const {syncBuiltinESMExports} = require('node:module');
+const {HOME,REL_AI_MCP_STATE_DIR:state,REL_AI_MCP_CONFIG:config,
+       RELAI_SETUP_RACE:mode,RELAI_SETUP_WITNESS:witness}=process.env;
+const launcher=process.argv[1], marker='.relai-local-setup-claim-v1';
+assert.equal(path.dirname(state),HOME);
+assert.equal(config,path.join(state,'config.json'));
+assert.equal(witness,path.join(HOME,'race-witness'));
+assert.equal(path.basename(HOME).startsWith('plain-setup-'),true);
+assert(['after-mkdir','after-claim'].includes(mode));
+let observed=false;
+function plain() {
+  if(observed) return;
+  observed=true;
+  const child=spawnSync(process.execPath,[launcher,'--initialize-local'],{
+    cwd:HOME,env:{HOME,TMPDIR:HOME,LC_ALL:'C',PATH:'/usr/bin:/bin',
+      REL_AI_MCP_CONFIG:config,REL_AI_MCP_STATE_DIR:state},encoding:'utf8',timeout:10000,maxBuffer:8192
+  });
+  assert(!child.error && !child.signal);
+  if(mode==='after-mkdir'){
+    assert.equal(child.status,0);
+    assert.equal(JSON.parse(child.stdout).ok,true);
+    assert.deepEqual(fs.readdirSync(state).sort(),['.env','config.json']);
+  }else{
+    assert.equal(child.status,1);
+    assert.equal(child.stdout,'');
+    assert.deepEqual(fs.readdirSync(state),[marker]);
+  }
+  fs.writeFileSync(witness,mode,{flag:'wx',mode:0o600});
+}
+const mkdir=fs.mkdirSync;
+fs.mkdirSync=function(directory,options){
+  const result=mkdir(directory,options);
+  if(mode==='after-mkdir' && directory===state) plain();
+  return result;
+};
+const open=fs.openSync;
+fs.openSync=function(name,...args){
+  const result=open(name,...args);
+  if(mode==='after-claim' && typeof name==='string' && path.basename(name)===marker
+    && fs.realpathSync.native(path.dirname(name))===state) plain();
+  return result;
+};
+syncBuiltinESMExports();
+`, {flag:'wx',mode:0o600});
+  for (const [mode,expectedStatus] of [['after-mkdir',1],['after-claim',0]]) {
+    const {home,state} = profile(), config = path.join(state,'config.json'), witness = path.join(home,'race-witness');
+    const elected = spawnSync(process.execPath,['--require',observer,launcher,'--initialize-local','--fresh-work-writer'],{
+      cwd:home,env:{HOME:home,TMPDIR:home,LC_ALL:'C',PATH:'/usr/bin:/bin',REL_AI_MCP_CONFIG:config,
+        REL_AI_MCP_STATE_DIR:state,RELAI_SETUP_RACE:mode,RELAI_SETUP_WITNESS:witness},
+      encoding:'utf8',timeout:15000,maxBuffer:8192
+    });
+    assert(!elected.error && !elected.signal);
+    assert.equal(elected.status,expectedStatus,'the paired first-run CLI selected the wrong owner');
+    assert.equal(fs.readFileSync(witness,'utf8'),mode,'the nominated publication boundary was not reached');
+    const stateNames = fs.readdirSync(state).sort();
+    const shape = JSON.parse(fs.readFileSync(config,'utf8'));
+    if (mode === 'after-mkdir') {
+      assert.equal(elected.stdout,'');
+      assert.deepEqual(stateNames,['.env','config.json']);
+      assert.equal(shape.requiredWorkWriterEpoch,undefined);
+    } else {
+      assert.equal(JSON.parse(elected.stdout).ok,true);
+      assert.match(shape.requiredWorkWriterEpoch,/^2:/u);
+      assert.deepEqual(stateNames,['.env','config.json','durable-state.sqlite','work-writer-lifetime-v1.sqlite']);
+    }
+  }
+  return {normalCli:true,receiptPinned:true,existingUnchanged:true,writerSlotUntouched:true,
+    withheldNoFallback:true,crossOwnerFirstRunExclusive:true};
+}
+
 async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotArtifact, searchArtifact, statusSelected) {
   const nativeDir = path.join(packageRoot, 'bin', 'relai-native', 'linux-x64');
   const canonical = path.join(nativeDir, 'relai-mcp');
@@ -500,6 +636,7 @@ try {
   const stage2Artifact = detectInstalledStage2Artifact({ packageRoot, archive, archiveSha256:archiveSha,
     readBindingEnabled:receipt.normalReadBinding === true });
   if (stage2Artifact) {
+    receipt.installedPlainLocalSetup = checkInstalledPlainLocalSetup(install,packageRoot);
     const {publicToolCatalog, ...queueOwnership} = await checkInstalledWorkspaceQueue({install,root,helperSha,stage2Artifact});
     receipt.workspaceQueueOwnership = queueOwnership;
     receipt.publicToolCatalogOwnership = publicToolCatalog;

@@ -49,7 +49,7 @@ mod appimage_layout;
     target_os = "macos",
     all(target_os = "linux", not(feature = "linux-appimage"))
 ))]
-mod unix_local_setup;
+use relai_mcp::unix_local_setup;
 
 #[cfg(all(target_os = "linux", any(not(feature = "linux-appimage"), test)))]
 const LINUX_RESOURCE_ROOT: &str = "/usr/libexec/relai-mcp-native-cutover/resources";

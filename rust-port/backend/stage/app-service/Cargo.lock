@@ -805,6 +805,7 @@ name = "relai-mcp"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "getrandom 0.4.3",
  "libc",
  "regex",
  "regress",
@@ -819,11 +820,13 @@ dependencies = [
  "relai-work",
  "relai-work-history",
  "ring",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
  "subtle",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]
@@ -1491,6 +1494,12 @@ dependencies = [
  "quote",
  "syn",
 ]
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 
 [[package]]
 name = "zmij"

@@ -492,6 +492,7 @@ name = "relai-mcp"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "getrandom 0.4.3",
  "libc",
  "regex",
  "regress",
@@ -507,6 +508,7 @@ dependencies = [
  "relai-work",
  "relai-work-history",
  "ring",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

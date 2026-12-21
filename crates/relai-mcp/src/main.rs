@@ -7,6 +7,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     use std::{env, io, path::Path};
     let args: Vec<_> = env::args_os().skip(1).collect();
     #[cfg(target_os = "linux")]
+    if matches!(args.as_slice(), [verb] if verb == "--initialize-plain-local-stdio") {
+        use std::path::PathBuf;
+        let initialize = || -> io::Result<()> {
+            let absolute = |key| -> io::Result<PathBuf> {
+                env::var_os(key)
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .ok_or_else(|| io::Error::other("missing local setup path"))
+            };
+            let config = absolute("REL_AI_MCP_CONFIG")?;
+            let state = absolute("REL_AI_MCP_STATE_DIR")?;
+            let receipt = relai_mcp::unix_local_setup::initialize_cli(&config, &state)?;
+            println!("{}", serde_json::to_string(&receipt.cli_receipt()?)?);
+            Ok(())
+        };
+        return initialize().map_err(|_| "Native local setup could not be completed.".into());
+    }
+    #[cfg(target_os = "linux")]
     if let [mode, transport] = args.as_slice()
         && mode == "--installed-mcp-action"
     {

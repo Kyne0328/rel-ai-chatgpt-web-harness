@@ -39,7 +39,9 @@ const desktopBridges = ['src/core/desktopGitVersionProbe.js', 'src/http/desktop-
 const desktopIpcSource = 'src/contracts/desktop.ts';
 const desktopIpcRuntime = 'src/contracts/desktop.runtime.js';
 const electronOnlyModules = [...desktopBridges, desktopIpcRuntime];
-const archivedFiles = [modulePath, ...legacyEffects, ...removedModules, ...electronOnlyModules];
+const localSetupModule = 'src/localSetupOwner.js';
+const localSetupFile = path.join(stage, localSetupModule);
+const archivedFiles = [modulePath, localSetupModule, ...legacyEffects, ...removedModules, ...electronOnlyModules];
 
 // Start must reach the normal installed Rust receiver and its real receipt
 // validator. No browser or child is launched in this source contract.
@@ -3212,6 +3214,7 @@ try {
   const originalModules = new Map(removedModules.map(name => [name, fs.readFileSync(path.join(stage, name))]));
   const originalDesktopBridges = new Map(desktopBridges.map(name => [name, fs.readFileSync(path.join(root, name))]));
   originalDesktopBridges.set(desktopIpcRuntime,fs.readFileSync(path.join(stage,desktopIpcRuntime)));
+  const originalLocalSetup = fs.readFileSync(localSetupFile);
   const desktopValidation = path.join(stage,'src/contracts/desktopValidation.js');
   const originalDesktopValidation = fs.readFileSync(desktopValidation);
   assert.match(originalEffects.get(legacyEffects[0]).toString(), /budgetResolver\.runtime\.js/);
@@ -3242,6 +3245,8 @@ try {
   assert.equal(unselected.selected, false, 'mere canonical binary presence cannot select Rust');
   for (const [name, bytes] of [...originalEffects, ...originalModules, ...originalDesktopBridges]) assert.deepEqual(fs.readFileSync(path.join(stage, name)), bytes,
     'unselected staging must preserve the original legacy effects and modules');
+  assert.deepEqual(fs.readFileSync(localSetupFile), originalLocalSetup,
+    'unselected staging must keep the original compiled plain setup owner');
   verifyPackedReadSidecar(archive('unselected'), { ...receipts, installedReadOwnership: unselected });
   probe(`import assert from 'node:assert/strict';
     const {isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
@@ -3702,8 +3707,24 @@ try {
   assert.deepEqual(fs.readFileSync(bridge),originalDesktopBridges.get(desktopBridges[0]));
   fs.writeFileSync(ipcModule,originalDesktopBridges.get(desktopIpcRuntime));
 
+  fs.appendFileSync(localSetupFile, '\n// unexpected staged bytes\n');
+  try {
+    assert.throws(() => stagePackagedReadOwnership({stagingRoot:stage, installedReadOwner:'rust', nativeAction:receipts.nativeAction}),
+      /selected Linux npm requires the ordinary local setup registration/);
+    assert.equal(fs.readFileSync(moduleFile, 'utf8'), original);
+    assert.deepEqual(fs.readFileSync(path.join(stage, legacyEffects[0])), originalEffects.get(legacyEffects[0]));
+  } finally {
+    fs.writeFileSync(localSetupFile, originalLocalSetup);
+  }
+
   const ownership = stagePackagedReadOwnership({ stagingRoot: stage, installedReadOwner: 'rust', nativeAction: receipts.nativeAction });
   assert.equal(ownership.selected, true);
+  const selectedLocalSetup = Buffer.from(
+    "export { initializePlainLocalHttpSetup } from './mcp/installedPlainLocalSetup.js';\n"
+      + "export function publishPlainLocalSetup() { throw new Error('Legacy plain setup owner is absent.'); }\n"
+  );
+  assert.notDeepEqual(selectedLocalSetup, originalLocalSetup);
+  assert.deepEqual(fs.readFileSync(localSetupFile), selectedLocalSetup);
   for (const name of removedModules) {
     assert.equal(fs.existsSync(path.join(stage, name)), false, 'selected staging physically removes unused Read modules');
     archivedFiles.splice(archivedFiles.indexOf(name), 1);
@@ -3735,6 +3756,25 @@ try {
   }
   archivedFiles.push(...execFiles);
   const selected = { ...receipts, installedReadOwnership: ownership, installedExecOwnership };
+  const setupIndex = archivedFiles.indexOf(localSetupModule);
+  assert.notEqual(setupIndex, -1);
+  archivedFiles.splice(setupIndex, 1);
+  try {
+    assert.throws(() => verifyPackedReadSidecar(archive('missing-plain-local-setup-owner'), selected),
+      /exactly the expected executables and digest manifests/);
+  } finally {
+    archivedFiles.splice(setupIndex, 0, localSetupModule);
+  }
+  const tamperedLocalSetup = Buffer.from(selectedLocalSetup);
+  tamperedLocalSetup[0] ^= 1;
+  try {
+    fs.writeFileSync(localSetupFile, tamperedLocalSetup);
+    assert.throws(() => verifyPackedReadSidecar(archive('changed-plain-local-setup-owner'), selected),
+      /installed plain local setup owner size, mode, or SHA-256 mismatch/);
+  } finally {
+    fs.writeFileSync(localSetupFile, selectedLocalSetup);
+  }
+
   for (const [index, name] of execFiles.entries()) {
     const file = path.join(stage,name), bytes = fs.readFileSync(file);
     assert.notDeepEqual(bytes,oldExec[index]);

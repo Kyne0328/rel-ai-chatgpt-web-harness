@@ -1,3 +1,4 @@
+import { claimLinuxLocalSetup } from './localSetupClaim.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -537,6 +538,22 @@ export function publishFreshWorkWriterCohort(config: StateDatabaseConfig, reserv
   if (!d.isDirectory() || d.uid !== process.geteuid!() || (d.mode & 0o022) !== 0) throw cohortError();
   // Do not open a preexisting profile even if it happens to be empty.
   fs.mkdirSync(dir, { mode:0o700 });
+  const setup = claimLinuxLocalSetup([dir]);
+  try {
+    setup.verify();
+    // A plain setup can finish while this process is paused after mkdir.
+    // Under the shared claim, reject those names before SQLite creates its
+    // lifetime slot. A losing enrollment must leave no writer state.
+    for (const name of ['config.json','config.json.bak','.env','.env.bak','connection.json','connection.json.bak']) {
+      if (fs.lstatSync(path.join(dir,name),{throwIfNoEntry:false})) throw cohortError();
+    }
+    return publishClaimedWorkWriterCohort(dir,parent,setup.verify,reserveSetup);
+  } finally { setup.release(); }
+}
+
+function publishClaimedWorkWriterCohort(
+  dir:string,parent:string,verifySetup:()=>void,reserveSetup?:(epoch:string)=>(()=>void)
+): void {
   const life = retainWorkWriterLifetime(dir);
   if (!life) throw cohortError();
   const anchor = path.dirname(life.databaseFile);
@@ -562,6 +579,7 @@ export function publishFreshWorkWriterCohort(config: StateDatabaseConfig, reserv
     if (!life.current()) throw cohortError();
     // In the real installer, only the winner of the existing exclusive
     // credentials/config transaction can publish a usable generation.
+    verifySetup();
     const publishSetup=reserveSetup?.(epoch);
     if (!life.current()) throw cohortError();
     fs.linkSync(staging, life.databaseFile);
@@ -571,6 +589,7 @@ export function publishFreshWorkWriterCohort(config: StateDatabaseConfig, reserv
     if (!life.current()) throw cohortError();
     // Config is the last publication. It names this exact prior durable
     // generation, so interruption cannot advertise an unguarded profile.
+    verifySetup();
     publishSetup?.();
   } finally {
     fs.rmSync(privateDir, { recursive:true, force:true });

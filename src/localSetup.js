@@ -16,7 +16,8 @@ import * as path from 'node:path';
 import { getConfigPath, makeDefaultConfig } from './config.js';
 import { defaultStateDir } from './stateLayout.js';
 import { publishFreshWorkWriterCohort } from './stateDatabase.ts';
-import { hasWorkWriterLifetimeSlot } from './workWriterLifetime.ts';
+import { publishPlainLocalSetup } from './localSetupOwner.js';
+import { claimLinuxLocalSetup } from './localSetupClaim.js';
 
 const LOCAL_PORT = 3333;
 const ENV_FILE = '.env';
@@ -227,8 +228,14 @@ function initializeLocalSetup({freshWorkWriter=false} = {}) {
         || targetExists(stateDir) || targets.some(targetExists)) throw new Error('Fresh Work writer setup requires a new state directory.');
       publishFreshWorkWriterCohort({stateDir}, prepareSetup);
     } else {
-      if(hasWorkWriterLifetimeSlot(stateDir))throw new Error('Native local setup already has saved state.');
-      prepareSetup(undefined)();
+      ensurePrivateDirectory(stateDir, createdDirectories);
+      ensurePrivateDirectory(path.dirname(configPath), createdDirectories);
+      const claim = claimLinuxLocalSetup([stateDir, path.dirname(configPath)]);
+      try {
+        claim.verify();
+        publishPlainLocalSetup(stateDir,prepareSetup);
+        claim.verify();
+      } finally { claim.release(); }
     }
     const configIdentity = identities.get(configPath);
     const credentialsIdentity = identities.get(envPath);

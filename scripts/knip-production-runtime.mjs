@@ -126,3 +126,6 @@ export const packagedRuntimeDependencyModel = Object.freeze({
   backend: ['src/server.js', 'src/httpServer.ts', 'src/mcpServer.js', 'src/http/mcpTransport.ts', 'src/telemetry.js'],
   electronExtraResources: ['src/**/*.js', 'public/**/*', 'node_modules/@modelcontextprotocol/**', 'node_modules/@opentelemetry/**']
 });
+
+// The sealed Linux npm package's plain HTTP setup owner is selected at pack time.
+void import('../src/mcp/installedPlainLocalSetup.js');

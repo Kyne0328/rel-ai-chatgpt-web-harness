@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 import { Command, InvalidArgumentError } from 'commander';
-import { startStandaloneHttpServer } from '../src/httpServer.ts';
 import {
   classifyHttpShutdownOwnerSteps, registerHttpCliShutdownSignals, recordHttpCliShutdownProgress
 } from '../src/http/close-server.js';
 // relai-package: legacy-local-setup begin
-import { initializeLocalSetup } from '../src/localSetup.js';
+import { initializePlainLocalHttpSetup } from '../src/localSetupOwner.js';
 // relai-package: legacy-local-setup end
 
 function parsePort(value) {
@@ -55,7 +54,10 @@ if (parsed.initializeLocal) {
     process.exit(1);
   }
   try {
-    process.stdout.write(`${JSON.stringify(initializeLocalSetup({freshWorkWriter:parsed.freshWorkWriter===true}))}\n`);
+    const receipt = parsed.freshWorkWriter === true
+      ? (await import('../src/localSetup.js')).initializeLocalSetup({freshWorkWriter:true})
+      : await initializePlainLocalHttpSetup();
+    process.stdout.write(`${JSON.stringify(receipt)}\n`);
     process.exit(0);
   } catch {
     // Never disclose a state path or generated credential in a setup error.
@@ -98,6 +100,7 @@ async function stop(signal) {
 }
 
 try {
+  const { startStandaloneHttpServer } = await import('../src/httpServer.ts');
   server = startStandaloneHttpServer({
     ...(parsed.host ? { host: parsed.host } : {}),
     ...(parsed.port != null ? { port: parsed.port } : {}),

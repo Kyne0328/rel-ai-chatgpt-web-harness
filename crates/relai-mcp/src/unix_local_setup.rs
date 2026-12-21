@@ -57,6 +57,10 @@ struct Entry {
     leaf: OsString,
     identity: FileId,
     directory: bool,
+    // Only setup claims hold the file as well as its parent. Keep the
+    // inode alive through rollback so it cannot be recycled into a stale
+    // pathname replacement before identity-checked removal.
+    held_claim: Option<Arc<OwnedFd>>,
 }
 
 impl Entry {
@@ -66,6 +70,7 @@ impl Entry {
             leaf: leaf.to_owned(),
             identity: FileId::from_stat(stat),
             directory,
+            held_claim: None,
         }
     }
 
@@ -79,6 +84,10 @@ impl Entry {
         if FileId::from_stat(&stat) != self.identity
             || stat.st_uid != geteuid().as_raw()
             || FileType::from_raw_mode(stat.st_mode) != expected
+            || self.held_claim.as_ref().is_some_and(|fd| {
+                stat.st_nlink != 1
+                    || !fs::fstat(&**fd).is_ok_and(|held| FileId::from_stat(&held) == self.identity)
+            })
         {
             return Err(io::Error::other("native local setup state changed"));
         }
@@ -238,6 +247,48 @@ fn open_directory(path: &Path, mut transaction: Option<&mut Transaction>) -> io:
     })
 }
 
+fn claim_plain_setup(
+    txn: &mut Transaction,
+    state: &Directory,
+    config: &Directory,
+) -> io::Result<Vec<Entry>> {
+    let name = OsStr::new(".relai-local-setup-claim-v1");
+    let mut claims = Vec::with_capacity(2);
+    let mut ordered = [
+        (FileId::from_stat(&fs::fstat(&*state.fd)?), state),
+        (FileId::from_stat(&fs::fstat(&*config.fd)?), config),
+    ];
+    ordered.sort_unstable_by_key(|(id, _)| (id.device, id.inode));
+    let mut prior = None;
+    for (identity, directory) in ordered {
+        if prior == Some(identity) {
+            continue;
+        }
+        prior = Some(identity);
+        let marker = fs::openat(
+            &*directory.fd,
+            name,
+            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            FILE_MODE,
+        )?;
+        let mut entry = Entry::new(directory.fd.clone(), name, &fs::fstat(&marker)?, false);
+        entry.held_claim = Some(Arc::new(marker));
+        txn.entries.push(entry.clone());
+        claims.push(entry);
+    }
+    verify_plain_claims(&claims)?;
+    Ok(claims)
+}
+
+fn verify_plain_claims(claims: &[Entry]) -> io::Result<()> {
+    for claim in claims {
+        if claim.observed()?.st_nlink != 1 {
+            return Err(io::Error::other("native local setup claim changed"));
+        }
+    }
+    Ok(())
+}
+
 fn require_absent(directory: &Directory, leaf: &OsStr) -> io::Result<()> {
     match fs::statat(&*directory.fd, leaf, AtFlags::SYMLINK_NOFOLLOW) {
         Err(Errno::NOENT) => Ok(()),
@@ -299,7 +350,7 @@ fn publish(
     Ok(published)
 }
 
-pub(super) struct SetupReceipt {
+pub struct SetupReceipt {
     config_dir: Directory,
     config: Entry,
     state_dir: Directory,
@@ -307,7 +358,7 @@ pub(super) struct SetupReceipt {
 }
 
 impl SetupReceipt {
-    pub(super) fn verify(&self) -> io::Result<()> {
+    pub fn verify(&self) -> io::Result<()> {
         self.config_dir.verify()?;
         self.state_dir.verify()?;
         for entry in [&self.config, &self.credentials] {
@@ -318,9 +369,34 @@ impl SetupReceipt {
         }
         Ok(())
     }
+
+    #[cfg(target_os = "linux")]
+    pub fn cli_receipt(&self) -> io::Result<serde_json::Value> {
+        self.verify()?;
+        let entry = |file: &Entry| -> io::Result<serde_json::Value> {
+            let id = FileId::from_stat(&file.observed()?);
+            Ok(json!({"device": id.device.to_string(), "inode": id.inode.to_string()}))
+        };
+        Ok(json!({"ok":true,"files":{
+            "config": entry(&self.config)?, "credentials": entry(&self.credentials)?
+        }}))
+    }
 }
 
-pub(super) fn initialize(config_path: &Path, state: &Path) -> io::Result<SetupReceipt> {
+pub fn initialize(config_path: &Path, state: &Path) -> io::Result<SetupReceipt> {
+    initialize_pair(config_path, state, false)
+}
+
+#[cfg(target_os = "linux")]
+pub fn initialize_cli(config_path: &Path, state: &Path) -> io::Result<SetupReceipt> {
+    initialize_pair(config_path, state, true)
+}
+
+fn initialize_pair(
+    config_path: &Path,
+    state: &Path,
+    refuse_writer_slot: bool,
+) -> io::Result<SetupReceipt> {
     let state_text = state
         .to_str()
         .filter(|_| state.is_absolute())
@@ -354,11 +430,21 @@ pub(super) fn initialize(config_path: &Path, state: &Path) -> io::Result<SetupRe
     let mut txn = Transaction::default();
     let state_dir = open_directory(state, Some(&mut txn))?;
     let config_dir = open_directory(config_parent, Some(&mut txn))?;
+    let claims = if refuse_writer_slot {
+        claim_plain_setup(&mut txn, &state_dir, &config_dir)?
+    } else {
+        Vec::new()
+    };
     for name in [config_leaf, backup.as_os_str()] {
         require_absent(&config_dir, name)?;
     }
     for name in [".env", ".env.bak", "connection.json", "connection.json.bak"] {
         require_absent(&state_dir, OsStr::new(name))?;
+    }
+    // A partial explicit enrollment is not an ordinary fresh profile. Check
+    // the reserved name through the held directory; do not open the writer DB.
+    if refuse_writer_slot {
+        require_absent(&state_dir, OsStr::new("work-writer-lifetime-v1.sqlite"))?;
     }
 
     let random = os_random::<32>()?;
@@ -367,7 +453,9 @@ pub(super) fn initialize(config_path: &Path, state: &Path) -> io::Result<SetupRe
         "# Rel.AI MCP local launch secrets.\n# Keep this file private. It is generated by the Rel.AI MCP desktop app.\nREL_AI_MCP_PORT=3333\nREL_AI_MCP_TOKEN=\"{}\"\nREL_AI_MCP_LOCAL_ONLY=1\n",
         &*token,
     ));
+    verify_plain_claims(&claims)?;
     let config = publish(&mut txn, &config_dir, config_leaf, &config_bytes)?;
+    verify_plain_claims(&claims)?;
     let credentials = publish(
         &mut txn,
         &state_dir,
@@ -381,6 +469,16 @@ pub(super) fn initialize(config_path: &Path, state: &Path) -> io::Result<SetupRe
         credentials,
     };
     receipt.verify()?;
+    if refuse_writer_slot {
+        require_absent(
+            &receipt.state_dir,
+            OsStr::new("work-writer-lifetime-v1.sqlite"),
+        )?;
+    }
+    verify_plain_claims(&claims)?;
+    for claim in claims.iter().rev() {
+        claim.remove_owned()?;
+    }
     // Beyond the handoff the runtime never deletes the config or credential.
     txn.entries.clear();
     Ok(receipt)
@@ -432,6 +530,68 @@ mod tests {
         let result = initialize(&state.join("config.json"), &state);
         std_fs::set_permissions(&ancestor, std_fs::Permissions::from_mode(0o700)).unwrap();
         result.unwrap().verify().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn plain_cli_keeps_receipt_shape_and_never_publishes_over_an_enrolled_slot() {
+        let work = tempfile::tempdir().unwrap();
+        let state = work.path().join("state");
+        let config = state.join("config.json");
+        let receipt = initialize_cli(&config, &state).unwrap();
+        let metadata = |path: &Path| {
+            let stat = std_fs::metadata(path).unwrap();
+            assert_eq!(stat.mode() & 0o777, 0o600);
+            json!({"device":stat.dev().to_string(),"inode":stat.ino().to_string()})
+        };
+        assert_eq!(
+            receipt.cli_receipt().unwrap(),
+            json!({"ok":true,"files":{
+                "config":metadata(&config),"credentials":metadata(&state.join(".env"))
+            }})
+        );
+        assert!(initialize_cli(&config, &state).is_err());
+
+        let guarded = work.path().join("guarded");
+        private_directory(&guarded);
+        let slot = guarded.join("work-writer-lifetime-v1.sqlite");
+        std_fs::write(&slot, b"inert reserved name").unwrap();
+        assert!(initialize_cli(&guarded.join("config.json"), &guarded).is_err());
+        assert_eq!(std_fs::read(&slot).unwrap(), b"inert reserved name");
+        assert_eq!(std_fs::read_dir(guarded).unwrap().count(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn claim_dedupes_same_dir_and_releases_only_owned_part_of_a_cross_directory_conflict() {
+        let work = tempfile::tempdir().unwrap();
+        let name = ".relai-local-setup-claim-v1";
+        let first = work.path().join("first");
+        let second = work.path().join("second");
+        private_directory(&first);
+        private_directory(&second);
+        let mut ordered = [first, second];
+        ordered.sort_by_key(|path| std_fs::metadata(path).unwrap().ino());
+        let first = open_directory(&ordered[0], None).unwrap();
+        let second = open_directory(&ordered[1], None).unwrap();
+        {
+            let mut txn = Transaction::default();
+            assert_eq!(
+                claim_plain_setup(&mut txn, &first, &first).unwrap().len(),
+                1
+            );
+        }
+        assert_eq!(std_fs::read_dir(&ordered[0]).unwrap().count(), 0);
+        let stale = ordered[1].join(name);
+        std_fs::write(&stale, b"inert foreign claim").unwrap();
+        let inode = std_fs::metadata(&stale).unwrap().ino();
+        {
+            let mut txn = Transaction::default();
+            assert!(claim_plain_setup(&mut txn, &second, &first).is_err());
+        }
+        assert_eq!(std_fs::read_dir(&ordered[0]).unwrap().count(), 0);
+        assert_eq!(std_fs::metadata(&stale).unwrap().ino(), inode);
+        assert_eq!(std_fs::read(stale).unwrap(), b"inert foreign claim");
     }
 
     #[test]

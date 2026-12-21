@@ -23,7 +23,10 @@ const SELECTED_SEARCH_REMOVED_PROJECTION = 'bin/relai-native/search-ranking';
 const READ_OWNER_MODULE = 'src/mcp/installedReadOwnership.js';
 const UNSELECTED_READ_OWNER = "export const INSTALLED_READ_OWNER = 'unselected';\n";
 const SELECTED_READ_OWNER = "export const INSTALLED_READ_OWNER = 'linux-x64-npm-rust';\n";
-// These exact import-free replacements are emitted only after the selected
+const LOCAL_SETUP_OWNER = 'src/localSetupOwner.js';
+const SELECTED_LOCAL_SETUP_OWNER = "export { initializePlainLocalHttpSetup } from './mcp/installedPlainLocalSetup.js';\n"
+  + "export function publishPlainLocalSetup() { throw new Error('Legacy plain setup owner is absent.'); }\n";
+// These exact Read replacements are emitted only after the selected
 // canonical executable is verified. No legacy Read effect body enters that npm
 // archive; unselected source/desktop packages retain their original modules.
 const SELECTED_READ_EFFECTS = Object.freeze([
@@ -334,6 +337,13 @@ function stagePackagedReadOwnership({ stagingRoot, installedReadOwner, nativeAct
       'unexpected staged Electron-only desktop bridge');
       return target;
     });
+    const localOwner = path.join(root, LOCAL_SETUP_OWNER);
+    const localInfo = fs.lstatSync(localOwner, {throwIfNoEntry:false});
+    requireFact(localInfo?.isFile() && localInfo.nlink === 1 && fs.realpathSync(localOwner) === localOwner
+      && fs.readFileSync(localOwner, 'utf8') === fs.readFileSync(new URL('../' + LOCAL_SETUP_OWNER, import.meta.url),'utf8')
+        .replace("'./workWriterLifetime.ts'", '"./workWriterLifetime.runtime.js"'),
+    'selected Linux npm requires the ordinary local setup registration');
+    fs.writeFileSync(localOwner, SELECTED_LOCAL_SETUP_OWNER);
     for (const [target, contents] of effects) fs.writeFileSync(target, contents);
     for (const target of [...removedModules, ...desktopBridges]) fs.unlinkSync(target);
     fs.writeFileSync(file, SELECTED_READ_OWNER);
@@ -1789,6 +1799,11 @@ function verifyPackedReadSidecar(artifact, expected) {
       declaration.size === bytes.length && declaration.sha256 === sha256(bytes), 'invalid Read declaration receipt');
     required.set(declarationPath, { mode: 0, sha256: sha256(bytes), size: bytes.length,
       cap: 256, label: 'Read ownership declaration' });
+    if (declaration.selected) {
+      const owner = Buffer.from(SELECTED_LOCAL_SETUP_OWNER);
+      required.set('package/' + LOCAL_SETUP_OWNER, {mode:0,sha256:sha256(owner),size:owner.length,
+        cap:1024,label:'installed plain local setup owner'});
+    }
   }
   const removedSources = new Set();
   const removedPayloads = declaration?.selected
