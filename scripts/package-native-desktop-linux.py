@@ -1554,7 +1554,7 @@ SYSTEM_GIT_VERSION_MODULE = "src/core/diagnosticsGitVersionOwner.js"
 SYSTEM_GIT_PROBE_DIR = "bin/relai-native/linux-x64"
 SYSTEM_GIT_PROBE_BINARY = f"{SYSTEM_GIT_PROBE_DIR}/relai-git-system-probe"
 SYSTEM_GIT_PROBE_RECEIPT = f"{SYSTEM_GIT_PROBE_DIR}/git-system-probe.json"
-DEB_SYSTEM_GIT_VERSION = (b"// Selected Linux Debian: the fixed system Git version has no Node fallback.\n"
+DEB_SYSTEM_GIT_VERSION = (b"// Selected Linux Debian: only Rust checks the fixed system Git version.\n"
     b"import { createDesktopGitVersionProbe } from './desktopGitVersionProbe.js';\n"
     b"\n"
     b"const native = createDesktopGitVersionProbe();\n"
@@ -1686,7 +1686,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
         # Read and Exec are sealed and selected together in this package.
         declare_installed_read_owner(directory, resource_root, "rust", canonical_binary, canonical_receipt)
         # Debian's native Tauri setup owns credential/config publication for
-        # this product role, with no private Node initializer as a fallback.
+        # this product role. The package omits the private Node initializer.
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      {LOCAL_SETUP_HTTP_ENTRY: released_deb_http_entry(), NODE_LOCAL_SETUP: None})
         verify_released_local_setup_payload(Path(directory).resolve(strict=True))
