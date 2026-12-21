@@ -1,0 +1,52 @@
+{
+  "badBearer": 662,
+  "binding": "relai_computer:displays",
+  "candidateCommit": "2066f3bf63e5bddf1033fca0c52de9a106b8d4d4",
+  "canonicalClosureSha256": "d2146d8826a98a25393b25bd1ced437012a8b6e1484055c13ce37ca90effd0d8",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-computer-displays",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "daef11ce6f2b19923f1b8e1a161f358983cc1303063317434019dde6d23bf4ad",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50802963370/job/156781484060",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      660,
+      661
+    ],
+    "upgrade": [
+      660,
+      661
+    ]
+  },
+  "linkedVerificationSha256": "82c0076e77329940a7045b49c6ba2f47ee71f9838f40272bece5e5cbf4114b9b",
+  "linuxServiceSha256": "068a98af18e25746f3decb6cffcf5e4fe1274c7d821ccb8404b8d088d0e19d67",
+  "passed": true,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "3aa02b17f9de3a40132d6f13832781cf1522c8f2fd3b269c8397eca0d93691aa",
+    "routedBinding": "relai_computer:displays",
+    "serviceSha256": "068a98af18e25746f3decb6cffcf5e4fe1274c7d821ccb8404b8d088d0e19d67",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/computer/displaysOwner.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "displays": [
+      664,
+      665
+    ]
+  },
+  "scope": "Rust owns validation and output. The host supplies the read-only xrandr witness for the authorized disposable Xvfb profile. The nested Displays action has its own canonical child; the separately credited Computer Batch coordinator neither replaces nor double-counts this evidence.",
+  "selectedBridgeSha256": "926ae1e431ae949f986a3d025cdb90b2e6e931da0b13932db19213e96c08ef4c",
+  "separateNpmReceiptSha256": "be639ee8c2a25bd9c501bcd1c4bb87406bfc25a4707f7d705d18b9649c7950e1",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unapproved": 663
+}

@@ -1,0 +1,63 @@
+{
+  "acknowledgement": "gtk-launch-exit-zero",
+  "bareDesktopIdProbe": 831,
+  "binding": "relai_desktop:launch_application",
+  "candidateCommit": "2066f3bf63e5bddf1033fca0c52de9a106b8d4d4",
+  "canonicalClosureSha256": "d2146d8826a98a25393b25bd1ced437012a8b6e1484055c13ce37ca90effd0d8",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-desktop-launch-application",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "daef11ce6f2b19923f1b8e1a161f358983cc1303063317434019dde6d23bf4ad",
+  "independentSuffixedDesktopIdProbe": 832,
+  "invalidApplicationDenied": [
+    835,
+    836
+  ],
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50802963370/job/156781484060",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      831,
+      832
+    ],
+    "upgrade": [
+      831,
+      832
+    ]
+  },
+  "linkedVerificationSha256": "82c0076e77329940a7045b49c6ba2f47ee71f9838f40272bece5e5cbf4114b9b",
+  "linuxServiceSha256": "068a98af18e25746f3decb6cffcf5e4fe1274c7d821ccb8404b8d088d0e19d67",
+  "noDeniedReceiptOrEffect": true,
+  "passed": true,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "3aa02b17f9de3a40132d6f13832781cf1522c8f2fd3b269c8397eca0d93691aa",
+    "routedBinding": "relai_desktop:launch_application",
+    "serviceSha256": "068a98af18e25746f3decb6cffcf5e4fe1274c7d821ccb8404b8d088d0e19d67",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/desktop/launchApplicationOwner.js"
+  ],
+  "retiredFiles": [
+    "src/desktop/legacyLaunchApplication.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not published.",
+  "sameAppOwnerWithheld": {
+    "desktopLaunchApplication": 837
+  },
+  "scope": "Two private inert desktop IDs with no D-Bus activation or user arguments: Work-inferred bare ID and independent .desktop ID. Each produced exactly one installed system-launcher effect. Missing/wrong bearer, invalid IDs, absent application and same-app canonical owner loss produced no success receipt or effect. The extracted and installed Debian package omit the legacy application launcher. Success acknowledges gtk-launch exit zero, not a window or long-lived app identity.",
+  "selectedAdapter": "src/mcp/installedDesktopOpenUri.js",
+  "selectedAdapterSha256": "56efb585b0cad4015a0f4a43a2201f9cbd62160be874890691ff072e0366c144",
+  "selectedBridgeSha256": "ae027be60cbd528fcd9ea424fa2a2a6235e612faf62acf9f919fe70273f75ddf",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 833,
+  "unregisteredApplicationDenied": 838,
+  "workInferredProbe": 831,
+  "wrongBearerDenied": 834
+}

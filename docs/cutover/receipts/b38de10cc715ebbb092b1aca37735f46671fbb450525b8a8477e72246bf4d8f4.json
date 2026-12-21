@@ -1,0 +1,61 @@
+{
+  "acknowledgement": "stock-system-association-helper-started",
+  "binding": "relai_desktop:open_path",
+  "candidateCommit": "2066f3bf63e5bddf1033fca0c52de9a106b8d4d4",
+  "canonicalClosureSha256": "d2146d8826a98a25393b25bd1ced437012a8b6e1484055c13ce37ca90effd0d8",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-desktop-open-path",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "daef11ce6f2b19923f1b8e1a161f358983cc1303063317434019dde6d23bf4ad",
+  "independentDirectoryProbe": 822,
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50802963370/job/156781484060",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      821,
+      822
+    ],
+    "upgrade": [
+      821,
+      822
+    ]
+  },
+  "linkedVerificationSha256": "82c0076e77329940a7045b49c6ba2f47ee71f9838f40272bece5e5cbf4114b9b",
+  "linuxServiceSha256": "068a98af18e25746f3decb6cffcf5e4fe1274c7d821ccb8404b8d088d0e19d67",
+  "noDeniedReceiptOrEffect": true,
+  "originalLogicalFileProbe": 821,
+  "outwardPathDenied": [
+    825
+  ],
+  "passed": true,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "3aa02b17f9de3a40132d6f13832781cf1522c8f2fd3b269c8397eca0d93691aa",
+    "routedBinding": "relai_desktop:open_path",
+    "serviceSha256": "068a98af18e25746f3decb6cffcf5e4fe1274c7d821ccb8404b8d088d0e19d67",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/desktop/openPathOwner.js"
+  ],
+  "retiredFiles": [
+    "src/desktop/legacyOpenPath.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not published.",
+  "sameAppOwnerWithheld": {
+    "desktopOpenPath": 826
+  },
+  "scope": "One inert default association each for the original Work-bound file alias and independent directory; exact file identity checked at dispatch. The OS helper later resolves the original pathname, so this proves acceptance/start, not immutable downstream file identity. Missing/wrong bearer, traversal and same-app canonical owner loss cannot launch. No portal selection and no legacy owner in the extracted or installed Debian package.",
+  "selectedAdapter": "src/mcp/installedDesktopReveal.js",
+  "selectedAdapterSha256": "a65c11ebc2fcd3124b3862b867d7330830dd20f598881c9cb20f1400492ee752",
+  "selectedBridgeSha256": "ba265f5f629894e506a8d5d9e9c3a70d443e5f392431de6496f2722c6c7aa17a",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 823,
+  "workInferredProbe": 821,
+  "wrongBearerDenied": 824
+}

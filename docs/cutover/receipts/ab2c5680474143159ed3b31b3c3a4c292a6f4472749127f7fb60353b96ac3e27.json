@@ -1,0 +1,63 @@
+{
+  "binding": "relai_desktop:open_uri",
+  "candidateCommit": "2066f3bf63e5bddf1033fca0c52de9a106b8d4d4",
+  "canonicalClosureSha256": "d2146d8826a98a25393b25bd1ced437012a8b6e1484055c13ce37ca90effd0d8",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-desktop-open-uri",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "daef11ce6f2b19923f1b8e1a161f358983cc1303063317434019dde6d23bf4ad",
+  "invalidSchemeDenied": [
+    817,
+    819
+  ],
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50802963370/job/156781484060",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      811,
+      812,
+      813,
+      814
+    ],
+    "upgrade": [
+      811,
+      812,
+      813,
+      814
+    ]
+  },
+  "linkedVerificationSha256": "82c0076e77329940a7045b49c6ba2f47ee71f9838f40272bece5e5cbf4114b9b",
+  "linuxServiceSha256": "068a98af18e25746f3decb6cffcf5e4fe1274c7d821ccb8404b8d088d0e19d67",
+  "noDeniedReceiptOrEffect": true,
+  "passed": true,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "3aa02b17f9de3a40132d6f13832781cf1522c8f2fd3b269c8397eca0d93691aa",
+    "routedBinding": "relai_desktop:open_uri",
+    "serviceSha256": "068a98af18e25746f3decb6cffcf5e4fe1274c7d821ccb8404b8d088d0e19d67",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/desktop/openUriOwner.js"
+  ],
+  "retiredFiles": [
+    "src/desktop/legacyOpenUri.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not published.",
+  "sameAppOwnerWithheld": {
+    "desktopOpenUri": 818
+  },
+  "scope": "Exactly one inert system-handler launch per HTTP, Work-inferred HTTPS, mailto, and URL-encoded mailto probe. Denied bearer, scheme, and same-app owner-withheld calls emitted no dispatch or handler receipt. The obsolete desktop URI owner is absent in both extracted and installed release payloads.",
+  "selectedAdapter": "src/mcp/installedDesktopOpenUri.js",
+  "selectedAdapterSha256": "56efb585b0cad4015a0f4a43a2201f9cbd62160be874890691ff072e0366c144",
+  "selectedBridgeSha256": "e7be318fed1dbb6f4c4e1e2be4fc1464979391ca46685b87f00da5b299edc6c2",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 815,
+  "workInferredProbe": 812,
+  "wrongBearerDenied": 816
+}
