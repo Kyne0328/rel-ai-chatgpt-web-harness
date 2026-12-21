@@ -1,0 +1,61 @@
+{
+  "binding": "relai_desktop:reveal_path",
+  "candidateCommit": "600fcd697d0e0e6571a10944a658f6152a99346f",
+  "canonicalClosureSha256": "ae3a6e9dde13e6a2dbc01439669c2a4395853b55f9c3842fe0484032e9f702f5",
+  "evidenceVersion": 1,
+  "fileManagerFallbackProbe": 804,
+  "gate": "installed-deb-production-desktop-reveal",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "daef11ce6f2b19923f1b8e1a161f358983cc1303063317434019dde6d23bf4ad",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50797279694/job/156762237662",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      804,
+      805
+    ],
+    "upgrade": [
+      804,
+      805
+    ]
+  },
+  "linkedVerificationSha256": "bfaa6bc499d1c00af73a0fb455b2a24e2588272149012cfdc98121b0fb907ae0",
+  "linuxServiceSha256": "9138fe0315f222fc718ccb094ee2384bc290c27affbf50c7d22ad5f9c6af0749",
+  "noDeniedReceiptOrEffect": true,
+  "outwardPathDenied": [
+    807,
+    809
+  ],
+  "passed": true,
+  "portalHeldDescriptorProbe": 805,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "e8cee1cbdd9794c26670b76c11c37b940e268f1f37804316178f7ff7a312fd1a",
+    "routedBinding": "relai_desktop:reveal_path",
+    "serviceSha256": "9138fe0315f222fc718ccb094ee2384bc290c27affbf50c7d22ad5f9c6af0749",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/desktop/revealPathOwner.js"
+  ],
+  "retiredFiles": [
+    "src/desktop/legacyRevealPath.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not published.",
+  "sameAppOwnerWithheld": {
+    "desktopReveal": 808
+  },
+  "scope": "Two exactly-once selections: independent folder falls back to FileManager1 ShowItems after the preflight identifies an obsolete portal; Work-inferred file goes to compatible portal OpenDirectory over its held file descriptor. Missing and wrong bearer, traversal, outside symlink and a same-app withheld Rust owner yield no dispatch or desktop effect. The obsolete Reveal owner is absent from extracted and installed payloads.",
+  "selectedAdapter": "src/mcp/installedDesktopReveal.js",
+  "selectedAdapterSha256": "a65c11ebc2fcd3124b3862b867d7330830dd20f598881c9cb20f1400492ee752",
+  "selectedBridgeSha256": "2c36df23ba3b4b0d7f9d5c6ad701f47604e7d486834a3ca993c0d7934782a1db",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 806,
+  "workInferredProbe": 805,
+  "wrongBearerDenied": 810
+}

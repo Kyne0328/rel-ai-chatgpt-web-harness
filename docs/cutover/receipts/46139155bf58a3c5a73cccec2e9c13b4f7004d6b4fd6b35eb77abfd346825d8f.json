@@ -1,0 +1,58 @@
+{
+  "authenticatedHeadedChromeIssuer": 644,
+  "binding": "relai_browser:start",
+  "candidateCommit": "600fcd697d0e0e6571a10944a658f6152a99346f",
+  "canonicalClosureSha256": "ae3a6e9dde13e6a2dbc01439669c2a4395853b55f9c3842fe0484032e9f702f5",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-browser-start",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "daef11ce6f2b19923f1b8e1a161f358983cc1303063317434019dde6d23bf4ad",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50797279694/job/156762237662",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      644,
+      700,
+      701
+    ],
+    "upgrade": [
+      644,
+      700,
+      701
+    ]
+  },
+  "linkedVerificationSha256": "bfaa6bc499d1c00af73a0fb455b2a24e2588272149012cfdc98121b0fb907ae0",
+  "linuxServiceSha256": "9138fe0315f222fc718ccb094ee2384bc290c27affbf50c7d22ad5f9c6af0749",
+  "passed": true,
+  "persistentStartAndReuseProbes": [
+    700,
+    701
+  ],
+  "persistentStopProbe": 703,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "e8cee1cbdd9794c26670b76c11c37b940e268f1f37804316178f7ff7a312fd1a",
+    "routedBinding": "relai_browser:start",
+    "serviceSha256": "9138fe0315f222fc718ccb094ee2384bc290c27affbf50c7d22ad5f9c6af0749",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/browser/startOwner.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "browserStart": 709
+  },
+  "sameAppWithheldLeftNoLaunch": true,
+  "scope": "Rust owns normal installed Browser Start. The verified desktop launches and reuses a persistent Work-scoped Chrome against the closed fixture, retains its synthetic cookie, closes through selected Stop, and refuses a prospective launch under canonical-owner loss. A separate authenticated ephemeral #644 launch proves headed Chrome and disposable profile custody.",
+  "selectedAdapter": "src/mcp/installedBrowserStart.js",
+  "selectedBridgeSha256": "9ad8afc51ac2df1237dd52848a4645bacbe80293bcba1552778f8115035effb5",
+  "separateNpmReceiptSha256": "1e9f73c8a2098afe9b3369f0d8185b06d3012c70cd902d69cb012efa7d8e556c",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "syntheticCookieRetained": true
+}

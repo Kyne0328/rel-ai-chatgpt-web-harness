@@ -8,12 +8,43 @@ only to the last fully verified candidate and binary pinned in
 
 | Stage | Requirement | Exactly at stage | Confirmed at this stage or above |
 | --- | --- | ---: | ---: |
-| 0 | Unimplemented, verified explicitly | 0 | 82 |
-| 1 | Rust implementation exists | 0 | 82 |
-| 2 | Production route uses Rust | 82 | 82 |
+| 0 | Unimplemented, verified explicitly | 0 | 83 |
+| 1 | Rust implementation exists | 0 | 83 |
+| 2 | Production route uses Rust | 83 | 83 |
 | 3 | Positive production-shaped smoke passes | 0 | 0 |
 | 4 | Differential parity passes | 0 | 0 |
 | 5 | Production-certified | 0 | 0 |
+
+**Stage 2: 83 / 101.** On the normal Linux x64 Debian release role, commit
+`600fcd697d0e0e6571a10944a658f6152a99346f` reverified the previous 82 bindings
+and transferred `relai_desktop:open_path` to the canonical Rust owner.
+The [hosted Debian job](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50797279694/job/156762237662) observed 199 request-to-binding
+associations in each of a fresh install and a stock Electron upgrade, on
+the same release-input DEB:
+
+- Release input SHA-256: `e8cee1cbdd9794c26670b76c11c37b940e268f1f37804316178f7ff7a312fd1a`
+- Canonical Rust service SHA-256: `9138fe0315f222fc718ccb094ee2384bc290c27affbf50c7d22ad5f9c6af0749`
+
+Authenticated `tools/call` probe 821 opened the original in-workspace file alias
+under Work-inferred scope. Independent probe 822 opened a directory. Both used
+one inert stock system association with Rust dispatch and no legacy fallback.
+Missing and incorrect bearer, traversal, and the withheld canonical owner
+produced no desktop effect. The installed payload replaces
+`src/desktop/openPathOwner.js` with the Rust adapter export and omits
+`src/desktop/legacyOpenPath.js`. Success means the fixed helper started;
+it does not claim immutable identity after the downstream application
+resolves the pathname. No portal selection or actual user application was used.
+
+The [separate Linux npm job](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50797279487/job/156762238022) covered 80 bindings on stdio and authenticated
+HTTP; none of the three Debian desktop actions is an npm role. The separate
+[stock packaged Windows job](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50797279494/job/156770402564)
+timed out in its native OCR occluder fixture. That job was not green and is
+not evidence for this Linux Debian ownership result. No release was published.
+
+**18 bindings remain unverified**, not confirmed absent. The
+[previous 82-binding build index](receipts/9cb19a72e18a086e7173ac7321004b7d28bbdf0664a8e0bd25740c33987a4d36.json) and its receipts are preserved.
+
+## Earlier 82-binding verification
 
 **Stage 2: 82 / 101.** On the normal Linux x64 Debian release role, commit
 `fd93a933e2de3b374fd34ded9b341f950d433117` reverified the previous 81

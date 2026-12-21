@@ -1,0 +1,52 @@
+{
+  "binding": "relai_browser:snapshot",
+  "candidateCommit": "600fcd697d0e0e6571a10944a658f6152a99346f",
+  "canonicalClosureSha256": "ae3a6e9dde13e6a2dbc01439669c2a4395853b55f9c3842fe0484032e9f702f5",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-browser-snapshot",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "daef11ce6f2b19923f1b8e1a161f358983cc1303063317434019dde6d23bf4ad",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50797279694/job/156762237662",
+  "kind": "canonical-production-rust-route",
+  "layoutUtf16Cap": true,
+  "lifecycleProbes": {
+    "fresh": [
+      710,
+      711
+    ],
+    "upgrade": [
+      710,
+      711
+    ]
+  },
+  "linkedVerificationSha256": "bfaa6bc499d1c00af73a0fb455b2a24e2588272149012cfdc98121b0fb907ae0",
+  "linuxServiceSha256": "9138fe0315f222fc718ccb094ee2384bc290c27affbf50c7d22ad5f9c6af0749",
+  "passed": true,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "e8cee1cbdd9794c26670b76c11c37b940e268f1f37804316178f7ff7a312fd1a",
+    "routedBinding": "relai_browser:snapshot",
+    "serviceSha256": "9138fe0315f222fc718ccb094ee2384bc290c27affbf50c7d22ad5f9c6af0749",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/browser/snapshotOwner.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "browserSnapshot": 719
+  },
+  "scope": "Rust admits and validates normal installed Browser Snapshot results from the same owned tab. Semantic proof and bounded UTF-16 layout proof are distinct; wrong-Work and withheld-owner attempts disclose no fixture data.",
+  "selectedAdapter": "src/mcp/installedBrowserSnapshot.js",
+  "selectedBridgeSha256": "a24e3a56a41e21e30f12b779d1bbf55706dcbf0872477322d5a770671f30f4b5",
+  "semanticProjection": true,
+  "separateNpmReceiptSha256": "1e9f73c8a2098afe9b3369f0d8185b06d3012c70cd902d69cb012efa7d8e556c",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "workBound": true,
+  "wrongWorkDenied": 718
+}

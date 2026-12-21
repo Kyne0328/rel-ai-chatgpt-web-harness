@@ -1,0 +1,50 @@
+{
+  "binding": "relai_inspect:architecture",
+  "candidateCommit": "600fcd697d0e0e6571a10944a658f6152a99346f",
+  "canonicalClosureSha256": "ae3a6e9dde13e6a2dbc01439669c2a4395853b55f9c3842fe0484032e9f702f5",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-inspect-architecture",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "daef11ce6f2b19923f1b8e1a161f358983cc1303063317434019dde6d23bf4ad",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50797279694/job/156762237662",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      420
+    ],
+    "upgrade": [
+      420
+    ]
+  },
+  "linkedVerificationSha256": "bfaa6bc499d1c00af73a0fb455b2a24e2588272149012cfdc98121b0fb907ae0",
+  "linuxServiceSha256": "9138fe0315f222fc718ccb094ee2384bc290c27affbf50c7d22ad5f9c6af0749",
+  "originalResultProbe": 422,
+  "passed": true,
+  "preservedSharedOwner": "Rust builds the bounded graph and ranks entry points, layers and hotspots. The repository worker supplies scoped facts.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "e8cee1cbdd9794c26670b76c11c37b940e268f1f37804316178f7ff7a312fd1a",
+    "routedBinding": "relai_inspect:architecture",
+    "serviceSha256": "9138fe0315f222fc718ccb094ee2384bc290c27affbf50c7d22ad5f9c6af0749",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/repository/intelligence/publicArchitecture.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "inspectArchitecture": 429
+  },
+  "selectedAdapter": "src/mcp/installedInspectArchitecture.js",
+  "selectedBridgeSha256": "b33e0e1b7e932b39f4c7d4efdffce7ef42e9e35176f98835e2486a91b414b040",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "taskProbe": 420,
+  "unauthenticatedDenied": 428,
+  "workStatusProbe": 421
+}

@@ -1,0 +1,71 @@
+{
+  "binding": "relai_work:begin",
+  "candidateCommit": "600fcd697d0e0e6571a10944a658f6152a99346f",
+  "canonicalClosureSha256": "ae3a6e9dde13e6a2dbc01439669c2a4395853b55f9c3842fe0484032e9f702f5",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-work-begin",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "daef11ce6f2b19923f1b8e1a161f358983cc1303063317434019dde6d23bf4ad",
+  "initialPlanRevision": 1,
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50797279694/job/156762237662",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      12,
+      30,
+      112,
+      114,
+      192,
+      194,
+      302,
+      322,
+      350,
+      352,
+      440
+    ],
+    "upgrade": [
+      12,
+      30,
+      112,
+      114,
+      192,
+      194,
+      302,
+      322,
+      350,
+      352,
+      440
+    ]
+  },
+  "linkedVerificationSha256": "bfaa6bc499d1c00af73a0fb455b2a24e2588272149012cfdc98121b0fb907ae0",
+  "linuxServiceSha256": "9138fe0315f222fc718ccb094ee2384bc290c27affbf50c7d22ad5f9c6af0749",
+  "passed": true,
+  "preservedSharedOwner": "Rust selects one creation or recovery policy. The host retains the authenticated lookup, reservation, tracker and single sealed writer.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "e8cee1cbdd9794c26670b76c11c37b940e268f1f37804316178f7ff7a312fd1a",
+    "routedBinding": "relai_work:begin",
+    "serviceSha256": "9138fe0315f222fc718ccb094ee2384bc290c27affbf50c7d22ad5f9c6af0749",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "projectlessProbe": 440,
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/tools/legacyWorkBegin.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "unchanged": true,
+    "workBegin": 449
+  },
+  "selectedAdapter": "src/mcp/installedWorkBeginOwnership.js",
+  "selectedAdapterSha256": "9ed59e49dd3f8a5c2ff3574a3b2d623c61ef65e8d0f702f5ca085cc30a7c2c9b",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 448,
+  "verifiedAuthoritySeal": true
+}
