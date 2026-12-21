@@ -1,0 +1,57 @@
+{
+  "binding": "relai_browser:interact",
+  "candidateCommit": "81fbbd80eaea3034d9ba1e69b4f25815d27eeced",
+  "canonicalClosureSha256": "d809730997202a62e61fd24b99e12bddfe76fae7721235a23d3a1755529a2938",
+  "evidenceVersion": 1,
+  "exactlyOneClick": true,
+  "gate": "installed-deb-production-browser-interact",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "daef11ce6f2b19923f1b8e1a161f358983cc1303063317434019dde6d23bf4ad",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50705095182/job/156462670738",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      766,
+      767
+    ],
+    "upgrade": [
+      766,
+      767
+    ]
+  },
+  "linkedVerificationSha256": "069cc744e42b6c3709fae1e1fb4dd06b1eaaf3e2d375ea67f5101f684c3164f2",
+  "linuxServiceSha256": "cdf440d0f9aff0a2a027a9198ca934f856258756bfeaba3f3b42b39785456b93",
+  "noDeniedPageMetadataOrEffect": true,
+  "passed": true,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "243f74233165e1e7103fc68c04d5e64a0194f4ac3bfdbaac0d519f3a94a1ab28",
+    "routedBinding": "relai_browser:interact",
+    "serviceSha256": "cdf440d0f9aff0a2a027a9198ca934f856258756bfeaba3f3b42b39785456b93",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/browser/interactOwner.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "browserInteractClick": 673,
+    "browserInteractWait": 675
+  },
+  "samePeerPublicTabsWitnesses": [
+    640,
+    727
+  ],
+  "scope": "Real installed Rust Browser Interact click and visible wait preserve the same attributed Chromium tab and original staged bytes, with no fallback. The same authenticated peer's independent Tabs reads before and after the executable mask preserve ordered tab identity, title and Work. Foreign, user-held, and owner-withheld requests disclose no page metadata and do not add clicks; normal shutdown closes the owned browser.",
+  "selectedAdapter": "src/mcp/installedBrowserInteract.js",
+  "selectedBridgeSha256": "51fc8e947c901cfbda02e0733ca6bfb920d5e0c4621b835c4a34d1e27cfe7078",
+  "separateNpmReceiptSha256": "6adeba3ccea1bff84b024449dd580fe69a53250563ea95271e6804bb7999a62f",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "userControlDenied": 674,
+  "wrongWorkDenied": 672
+}

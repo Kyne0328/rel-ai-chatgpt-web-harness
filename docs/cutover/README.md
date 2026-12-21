@@ -8,20 +8,38 @@ only to the last fully verified candidate and binary pinned in
 
 | Stage | Requirement | Exactly at stage | Confirmed at this stage or above |
 | --- | --- | ---: | ---: |
-| 0 | Unimplemented, verified explicitly | 0 | 70 |
-| 1 | Rust implementation exists | 0 | 70 |
-| 2 | Production route uses Rust | 70 | 70 |
+| 0 | Unimplemented, verified explicitly | 0 | 81 |
+| 1 | Rust implementation exists | 0 | 81 |
+| 2 | Production route uses Rust | 81 | 81 |
 | 3 | Positive production-shaped smoke passes | 0 | 0 |
 | 4 | Differential parity passes | 0 | 0 |
 | 5 | Production-certified | 0 | 0 |
 
-**31 bindings are unverified**, not confirmed absent. The bounded ledger
-has 70 current Rust witnesses, no prior-only rows and 31 not established.
-The [previous 68-binding index](receipts/69bbcdd79811bec7e14976980b13ac6e3590cedecffde66485100ce0a8f54077.json)
-and earlier receipts remain intact. No earlier positive was carried over without
-a dispatch from the new executable.
+**Stage 2: 81 / 101.** On the normal Linux x64 Debian release role, commit
+`81fbbd80eaea3034d9ba1e69b4f25815d27eeced` reverified the previous 80
+bindings and transferred `relai_desktop:open_uri` to the canonical Rust owner.
+The [hosted Debian job](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50705095182/job/156462670738)
+observed 195 request-to-binding associations in each of a fresh install and
+a stock Electron upgrade, all on the same release-input DEB:
 
-## Hard-cutover scoreboard
+- Release input: `243f74233165e1e7103fc68c04d5e64a0194f4ac3bfdbaac0d519f3a94a1ab28`
+- Canonical Rust service: `cdf440d0f9aff0a2a027a9198ca934f856258756bfeaba3f3b42b39785456b93`
+
+Authenticated `tools/call` probes 811–814 opened inert HTTP, Work-inferred
+HTTPS, mailto, and encoded mailto associations exactly once. Missing or
+incorrect bearer credentials, invalid schemes, and a withheld Rust owner
+caused no handler launch. The verified release payload replaces
+`src/desktop/openUriOwner.js` with the installed Rust adapter export and
+omits `src/desktop/legacyOpenUri.js`. The separate Linux npm gate still
+covers the prior 80 bindings on stdio and HTTP; Debian URI is not an npm role.
+No release was published and no other OS or release role is certified here.
+
+**20 bindings are unverified**, not confirmed absent. The bounded ledger has
+81 current witnesses, no prior-only rows, and 20 not established. The
+[previous 80-binding build index](receipts/cdf25e66ccb02efc39c2dbf3c2cdd33b7b8179bf7d4032c9d601d746b8cbbabb.json)
+and earlier receipts are preserved.
+
+## Earlier 70-binding verification
 
 **Stage 2: 70 / 101.** On the normal Linux x64 Debian release role, commit
 `b5a3a3ea94c0ff9c224c917c69c6439151387877` verified these bindings:
@@ -405,7 +423,7 @@ what still has to move; it is not evidence for a Stage-2 promotion.
 
 | Area | Current owner or release role | Required hard-cutover action |
 | --- | --- | --- |
-| MCP bindings | Canonical Rust owns the 64 bindings listed above in the verified Linux DEB. Node still brokers authentication, Work settlement and HTTP transport. | Verify each following whole action and remove its previous owner before recording a milestone. |
+| MCP bindings | Canonical Rust owns 81 verified bindings in the normal Linux DEB. Node still brokers authentication, Work settlement and HTTP transport. | Verify each following whole action and remove its previous owner before recording a milestone. |
 | Local service | `bin/rel-ai-mcp-http.js`, `scripts/stage-node-service-resources.mjs`, `scripts/verify-node-service-resources.mjs`, and `vendor/node-runtime/**` remain in native service packaging | Transfer each service responsibility to `relai-mcp`, verify the installed path, then delete the Node entrypoint, runtime resources, stager/verifier, and dependencies that no longer have a caller |
 | Windows release | Rust generates `latest.yml` for the ordinary Windows release. Electron still builds the NSIS installer, sibling block map and portable EXE and owns the installed update client. Native Windows packaging is separate. | Switch the normal release producer and updater ownership only after native installed replacement and every required public action are verified |
 | Linux release | Rust generates `latest-linux.yml` from the final AppImage. Electron still builds the AppImage and owns the installed update client. Native Debian is a separate Rust release role. | Verify the existing client can upgrade to the native AppImage and that the native client can install the next update before replacing the Electron AppImage and client. |

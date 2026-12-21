@@ -1,0 +1,65 @@
+{
+  "binding": "relai_ui:console",
+  "candidateCommit": "81fbbd80eaea3034d9ba1e69b4f25815d27eeced",
+  "canonicalClosureSha256": "d809730997202a62e61fd24b99e12bddfe76fae7721235a23d3a1755529a2938",
+  "clearedWholeBuffer": true,
+  "compactEmptyArrayOmitted": true,
+  "emptyCleared": false,
+  "emptyCount": 0,
+  "emptyReadbackProbe": 633,
+  "evidenceVersion": 1,
+  "exactBoundedTail": true,
+  "exactTailEntryOrdinals": [
+    300,
+    301
+  ],
+  "gate": "installed-deb-production-ui-console",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "daef11ce6f2b19923f1b8e1a161f358983cc1303063317434019dde6d23bf4ad",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50705095182/job/156462670738",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      632,
+      633
+    ],
+    "upgrade": [
+      632,
+      633
+    ]
+  },
+  "linkedVerificationSha256": "069cc744e42b6c3709fae1e1fb4dd06b1eaaf3e2d375ea67f5101f684c3164f2",
+  "linuxServiceSha256": "cdf440d0f9aff0a2a027a9198ca934f856258756bfeaba3f3b42b39785456b93",
+  "navigateBeforeConsoleProbe": 600,
+  "ownedUiIssuer": 521,
+  "passed": true,
+  "preservedSharedOwner": "Node retains the attributed Playwright session and collects its events. Rust admits the read, bounds the displayed tail and decides whether to clear; the installed host performs only that one buffer operation.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "243f74233165e1e7103fc68c04d5e64a0194f4ac3bfdbaac0d519f3a94a1ab28",
+    "routedBinding": "relai_ui:console",
+    "serviceSha256": "cdf440d0f9aff0a2a027a9198ca934f856258756bfeaba3f3b42b39785456b93",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "readAndClearProbe": 632,
+  "redactedQuery": true,
+  "replacedWithDirectExports": [
+    "src/computer/uiStopOwner.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "uiConsole": 637
+  },
+  "sameOwnedUiSession": true,
+  "selectedAdapter": "src/mcp/installedUiStop.js",
+  "selectedBridgeSha256": "549eab15dc1651c48cf421b390d1a90894bd2bc6e5ac84244ab4edbf58fddf95",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 635,
+  "wrongWorkDenied": 636
+}

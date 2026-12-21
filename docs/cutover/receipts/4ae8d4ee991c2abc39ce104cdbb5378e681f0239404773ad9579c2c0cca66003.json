@@ -1,0 +1,55 @@
+{
+  "afterBrowserDownloadProbe": 770,
+  "binding": "relai_browser:upload",
+  "browserStopProbe": 646,
+  "candidateCommit": "81fbbd80eaea3034d9ba1e69b4f25815d27eeced",
+  "canonicalClosureSha256": "d809730997202a62e61fd24b99e12bddfe76fae7721235a23d3a1755529a2938",
+  "canonicalInteractLateReadProbes": [
+    766,
+    767
+  ],
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-browser-upload",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "daef11ce6f2b19923f1b8e1a161f358983cc1303063317434019dde6d23bf4ad",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/50705095182/job/156462670738",
+  "kind": "canonical-production-rust-route",
+  "lateReadStable": true,
+  "lifecycleProbes": {
+    "fresh": [
+      760
+    ],
+    "upgrade": [
+      760
+    ]
+  },
+  "linkedVerificationSha256": "069cc744e42b6c3709fae1e1fb4dd06b1eaaf3e2d375ea67f5101f684c3164f2",
+  "linuxServiceSha256": "cdf440d0f9aff0a2a027a9198ca934f856258756bfeaba3f3b42b39785456b93",
+  "passed": true,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "243f74233165e1e7103fc68c04d5e64a0194f4ac3bfdbaac0d519f3a94a1ab28",
+    "routedBinding": "relai_browser:upload",
+    "serviceSha256": "cdf440d0f9aff0a2a027a9198ca934f856258756bfeaba3f3b42b39785456b93",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/browser/uploadOwner.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "browserUpload": 769
+  },
+  "scope": "Rust owns the normal installed Browser Upload action. Probe 760 pins the exact authorized Workspace file for one inert assignment to the same owned tab. Canonical Browser Interact click and wait prove the browser reads original staged bytes after source replacement. Foreign or withheld calls disclose no bytes and do not change staging. Stop 646 reaps the context and its private file.",
+  "selectedAdapter": "src/mcp/installedBrowserUpload.js",
+  "selectedBridgeSha256": "df6a3a1fd483774f1bf26b5b863cf6432ad7ca4ae03067487123332e9b6f641c",
+  "separateNpmReceiptSha256": "6adeba3ccea1bff84b024449dd580fe69a53250563ea95271e6804bb7999a62f",
+  "stage": 2,
+  "stagingReleasedAfterContext": true,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "wrongWorkDenied": 768
+}
