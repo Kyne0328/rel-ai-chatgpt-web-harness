@@ -256,8 +256,8 @@ def verify_connector_publish_owner(service_root, receipt, *, release_input):
             rb".*?^ *// relai-package: legacy-connection-publish end\n", b"", stock)
         require(count == expected and entry == selected
                 and not any(value in entry for value in (b"legacy-connection-publish",
-                                                         b"writeConnectionProfile", b"const writeProfile")),
-                "The Mac release must omit only the Node connector publication code.")
+                                                         b"writeConnectionProfile", b"writeLaunchEnv", b"const writeProfile")),
+                "The Mac release must omit only the Node connector and launch credential writers.")
 
 
 def verify_mutation_health(service_root, receipt, *, release_input):
@@ -1074,6 +1074,9 @@ def prove_pristine_local_setup(work, executable, service_root, probe, *, release
                         and not os.path.lexists(profile.with_suffix(".json.bak")),
                         "The connector profile was not the sole native first-run publication.")
                 profile_identity, profile_sha = profile.lstat(), sha(profile)
+                require(not os.path.lexists(credentials.with_name(".env.bak")),
+                        "Native first-run credentials unexpectedly have a Node backup.")
+                credentials_identity, credentials_sha = credentials.lstat(), sha(credentials)
             secret = credentials.read_text()
             match = re.search(r'^REL_AI_MCP_TOKEN="?([A-Za-z0-9_-]{43})"?$', secret, re.M)
             require(match is not None and "REL_AI_MCP_LOCAL_ONLY=1" in secret.splitlines(),
@@ -1090,6 +1093,10 @@ def prove_pristine_local_setup(work, executable, service_root, probe, *, release
                 require(os.path.samestat(profile.lstat(), profile_identity) and sha(profile) == profile_sha
                         and not os.path.lexists(profile.with_suffix(".json.bak")),
                         "The normal service rewrote the pristine Rust connector profile.")
+                require(os.path.samestat(credentials.lstat(), credentials_identity)
+                        and sha(credentials) == credentials_sha
+                        and not os.path.lexists(credentials.with_name(".env.bak")),
+                        "The normal service rewrote the pristine Rust launch credentials.")
             require(completed_git_checks(log_path) == 0, "Pristine local setup performed an unsolicited Git check.")
             with log_path.open("rb") as output:
                 owner_marker = b"[relai-desktop] pristine local setup committed by Rust"
@@ -1296,8 +1303,10 @@ def prove_installed_workspace_queue(work, executable, service_root, probe, stage
         "workspaces": {name: {"path": str(project)} for name in ("MacQueueProof", "MacQueueAlias")},
     }))
     (state / ".env").write_text(f"REL_AI_MCP_TOKEN={token}\nREL_AI_MCP_LOCAL_ONLY=1\n")
+    # Historical tunnel metadata is inert: this service is local-only and
+    # still has to report the saved identifier without exposing its bearer.
     (state / "connection.json").write_text(json.dumps({
-        "host": "127.0.0.1", "port": SERVICE_PORT, "tunnelId": "",
+        "host": "127.0.0.1", "port": SERVICE_PORT, "tunnelId": "MacHistoricalTunnelFixture",
         "tunnelProvider": "openai-secure-mcp", "configPath": str(config),
     }))
     controls = {path: sha(path) for path in state.iterdir()}
@@ -1349,7 +1358,18 @@ const readHealth = async (route, authorized) => {
   assert.equal(response.status,authorized ? 200 : 401);
   return response.json();
 };
-await Promise.all(routes.map(route => readHealth(route,false)));
+await Promise.all([...routes,'/api/connection'].map(route => readHealth(route,false)));
+const connection = await readHealth('/api/connection',true);
+assert(connection.ok === true && connection.tunnelId === 'MacHistoricalTunnelFixture'
+  && connection.token === 'set' && connection.localMcpUrl === base + '/mcp'
+  && !JSON.stringify(connection).includes(token),
+  'the authenticated Connection view must read the saved profile without exposing its credential');
+const unsupportedWrite = await fetch(base + '/api/connection',{
+  method:'POST',headers:{cookie,'content-type':'application/json',connection:'close'},
+  body:'{}',redirect:'error',signal:AbortSignal.timeout(4500)
+});
+assert.equal(unsupportedWrite.status,404,'the signed local service has no Connection mutation route');
+await unsupportedWrite.body?.cancel();
 // Warm the same authenticated routes before starting the bounded Exec.
 await Promise.all(routes.map(route => readHealth(route,true)));
 let observed = false;
@@ -1462,6 +1482,7 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
     env_file.write_text(f"REL_AI_MCP_TOKEN={token}\nREL_AI_MCP_LOCAL_ONLY=1\n")
     env_file.chmod(0o600)
     env_sha = sha(env_file)
+    env_identity = env_file.lstat()
     connection_profile = state / "connection.json"
     if release_input:
         connection_profile.write_text(json.dumps({
@@ -1483,6 +1504,9 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
                 (not connection_profile_existed or sha(connection_profile) == connection_profile_sha),
                 "The installed desktop changed the connector profile fixture.")
         if release_input:
+            require(os.path.samestat(env_file.lstat(), env_identity)
+                    and not os.path.lexists(env_file.with_name(".env.bak")),
+                    "Configured startup or Close replaced or backed up the saved launch credentials.")
             require(connection_profile_identity is not None
                     and os.path.samestat(connection_profile.lstat(), connection_profile_identity)
                     and not os.path.lexists(connection_profile.with_suffix(".json.bak")),
@@ -1635,6 +1659,9 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
               flush=True)
         print(f"RELAI_MACOS_INSTALLED_CONNECTOR_PUBLISH=rust-only arch={native_node_arch()} "
               f"dmg={image_sha} native-first-write saved-profile-unchanged node-publisher-absent", flush=True)
+        print(f"RELAI_MACOS_INSTALLED_LAUNCH_CREDENTIAL_WRITER=absent arch={native_node_arch()} "
+              f"dmg={image_sha} rust-first-write env-unchanged historical-profile-read connection-get-only",
+              flush=True)
         print(f"RELAI_MACOS_PRIVATE_BUNDLE_REPLACEMENT=stock-{STOCK_VERSION}-to-native "
               f"arch={native_node_arch()} same-bundle-id profile-unchanged authorized-mcp "
               "no-electron-in-active-bundle", flush=True)

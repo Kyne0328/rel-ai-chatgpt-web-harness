@@ -601,13 +601,12 @@ class DebReadOwnership(unittest.TestCase):
                  "executable": False},
             ],
         }
-        for key in ("LOCAL_BEARER_MODULE", "LOCAL_BEARER_CORE", "PUBLIC_CATALOG_MODULE",
+        for relative in (*(PACKAGE[key] for key in ("LOCAL_BEARER_MODULE", "LOCAL_BEARER_CORE", "PUBLIC_CATALOG_MODULE",
                     "PUBLIC_CATALOG_RETIRED", "ELECTRON_PROJECT_BRIDGE", "ELECTRON_GIT_VERSION_BRIDGE",
                     "SYSTEM_GIT_VERSION_MODULE", "LOCAL_SETUP_HTTP_ENTRY", "NODE_LOCAL_SETUP",
                     "ELECTRON_IPC_CONTRACT", "OPEN_URI_OWNER", "OPEN_URI_RETIRED", "OPEN_URI_HOST",
                     "REVEAL_OWNER", "REVEAL_RETIRED", "REVEAL_HOST", "OPEN_PATH_OWNER", "OPEN_PATH_RETIRED",
-                    "APPLICATION_OWNER", "APPLICATION_RETIRED"):
-            relative = PACKAGE[key]
+                    "APPLICATION_OWNER", "APPLICATION_RETIRED")), *PACKAGE["NODE_CONNECTOR_PUBLISH"]):
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
             data = (ROOT / relative).read_bytes()
@@ -2847,6 +2846,42 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaisesRegex(SystemExit, "retains a Node bootstrap owner"):
             verify(self.stage)
 
+    def test_debian_release_retires_only_the_marked_connector_writer(self):
+        self.apply()
+        selected = PACKAGE["released_deb_connector_publish_modules"]()
+        replace = PACKAGE["apply_release_action_modules"]
+        verify = PACKAGE["verify_released_connector_publish_payload"]
+        old = {relative: (self.stage / relative).read_bytes() for relative in selected}
+        receipt = self.runtime.read_bytes()
+        retained_names = (b"readLaunchEnv", b"readConnectionProfile", b"buildConnectionSummary")
+        for relative, payload in selected.items():
+            self.assertEqual(payload, re.sub(
+                rb"(?ms)^ *// relai-package: legacy-connection-publish begin\n"
+                rb".*?^ *// relai-package: legacy-connection-publish end\n", b"", old[relative]))
+            for name in retained_names:
+                if relative == "src/connectionProfile.js":
+                    self.assertIn(b"function " + name + b"(", payload)
+                    exports = re.search(rb"(?m)^export \{[^}]+\};$", payload)
+                    self.assertIsNotNone(exports)
+                    self.assertIn(name, exports.group())
+                else:
+                    call = b"connection." + name + b"("
+                    self.assertEqual(payload.count(call), 1)
+            self.assertNotIn(b"writeConnectionProfile", payload)
+        bad = {**selected, "src/httpServer.ts": selected["src/httpServer.ts"] + b"// unrelated edit\n"}
+        with self.assertRaisesRegex(SystemExit, "exact stock publication blocks"):
+            replace(self.stage, self.resource_root, self.binary, self.owner_receipt, bad)
+        self.assertEqual(self.runtime.read_bytes(), receipt)
+        for relative, payload in old.items():
+            self.assertEqual((self.stage / relative).read_bytes(), payload)
+
+        replace(self.stage, self.resource_root, self.binary, self.owner_receipt, selected)
+        self.assertEqual(verify(self.stage), {path: hashlib.sha256(data).hexdigest() for path, data in selected.items()})
+        profile = self.stage / "src/connectionProfile.js"
+        profile.write_bytes(old["src/connectionProfile.js"])
+        with self.assertRaisesRegex(SystemExit, "retained a Node connector publisher"):
+            verify(self.stage)
+
     def test_same_layout_appimage_keeps_unselected_payload_and_cannot_disable_deb_verification(self):
         self.seed_mutation_health()
         self.seed_history()
@@ -2886,6 +2921,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertIn(b"--initialize-local", before[Path(PACKAGE["LOCAL_SETUP_HTTP_ENTRY"])])
         self.assertIn(b"--fresh-work-writer", before[Path(PACKAGE["LOCAL_SETUP_HTTP_ENTRY"])])
         self.assertIn(Path(PACKAGE["NODE_LOCAL_SETUP"]), before)
+        for relative in PACKAGE["NODE_CONNECTOR_PUBLISH"]:
+            self.assertIn(b"writeConnectionProfile", before[Path(relative)])
         run = mock.Mock()
         with mock.patch.dict(STAGE.__globals__, run=run):
             STAGE(self.stage, self.resource_root, package_role="appimage")
@@ -3478,6 +3515,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 self.assertEqual(health_owner.read_bytes(), health_declaration)
                 self.assertEqual(health_asset.read_bytes(), health_payload)
                 PACKAGE["verify_released_local_setup_payload"](self.stage)
+                PACKAGE["verify_released_connector_publish_payload"](self.stage)
                 self.assertEqual(PACKAGE["verify_released_system_git_version_payload"](
                     self.stage, git_binary.read_bytes(), git_manifest.read_bytes()), git_receipt)
                 self.assertEqual(bearer_owner.read_bytes(), bearer_declaration)
@@ -3500,6 +3538,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_workspace_queue_payload"](self.stage, queue_declaration, queue_payload)
         PACKAGE["verify_released_mutation_health_payload"](self.stage, health_declaration, health_payload)
         PACKAGE["verify_released_local_setup_payload"](self.stage)
+        PACKAGE["verify_released_connector_publish_payload"](self.stage)
         self.assertNotIn(self.resource_root + "/" + PACKAGE["NODE_LOCAL_SETUP"], files)
         self.assertIn(self.resource_root + "/" + PACKAGE["LOCAL_BEARER_WASM"], files)
         PACKAGE["verify_released_local_bearer_payload"](self.stage, bearer_payload)

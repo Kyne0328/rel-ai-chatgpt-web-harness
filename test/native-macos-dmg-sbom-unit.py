@@ -495,6 +495,7 @@ def exercise_connector_publish_owner():
             selected[relative] = b"".join(lines)
             assert b"readConnectionProfile" in selected[relative]
             assert b"writeConnectionProfile" not in selected[relative]
+            assert b"writeLaunchEnv" not in selected[relative]
             write(service / relative, selected[relative])
         verify(True)
         denied(False)
@@ -503,6 +504,11 @@ def exercise_connector_publish_owner():
         denied(True)
         write(service / listener, selected[listener])
         readers = "src/connectionProfile.js"
+        assert b"clearConnectionState" in selected[readers] and b"generateToken" in selected[readers]
+        writer = next(line for line in stocks[readers].splitlines(keepends=True)
+                      if line.startswith(b"export function writeLaunchEnv("))
+        write(service / readers, selected[readers] + writer)
+        denied(True)
         write(service / readers, selected[readers].replace(b"readLaunchEnv", b"changedLaunchEnv"))
         denied(True)
         write(service / readers, stocks[readers])

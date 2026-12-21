@@ -344,6 +344,48 @@ def verify_released_local_setup_payload(resources):
     return sha
 
 
+NODE_CONNECTOR_PUBLISH = {"src/httpServer.ts": 3, "src/connectionProfile.js": 2}
+CONNECTOR_PUBLISH_LIMIT = 64 * 1024
+CONNECTOR_PUBLISH_MARKERS = (b"legacy-connection-publish", b"writeConnectionProfile", b"const writeProfile")
+
+
+def released_deb_connector_publish_modules():
+    # Match the signed Mac transformation exactly. These resources still
+    # contain the historical profile readers and unrelated cleanup policy.
+    selected = {}
+    for relative, expected in NODE_CONNECTOR_PUBLISH.items():
+        stock = (ROOT / relative).read_bytes()
+        payload, count = re.subn(
+            rb"(?ms)^ *// relai-package: legacy-connection-publish begin\n"
+            rb".*?^ *// relai-package: legacy-connection-publish end\n", b"", stock)
+        require(count == expected and 0 < len(payload) < len(stock) <= CONNECTOR_PUBLISH_LIMIT
+                and not any(value in payload for value in CONNECTOR_PUBLISH_MARKERS),
+                "The release may omit only the marked Node connector publication code.")
+        selected[relative] = payload
+    return selected
+
+
+def verify_released_connector_publish_payload(resources):
+    receipt = json.loads((resources / "relai-service-runtime.json").read_bytes())
+    rows = receipt.get("files")
+    require(isinstance(rows, list), "The release connector publication inventory is unavailable.")
+    digests = {}
+    for relative, expected in released_deb_connector_publish_modules().items():
+        file = resources / relative
+        info = file.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+                and file.resolve(strict=True) == file and 0 < info.st_size <= CONNECTOR_PUBLISH_LIMIT,
+                "The release connector publication resource must be a bounded regular file.")
+        payload = file.read_bytes()
+        sha = hashlib.sha256(payload).hexdigest()
+        require(payload == expected and len(payload) == info.st_size
+                and [row for row in rows if row.get("path") == relative] == [
+                    {"path": relative, "bytes": len(payload), "sha256": sha, "executable": False}],
+                "The release retained a Node connector publisher or altered unrelated HTTP/profile code.")
+        digests[relative] = sha
+    return digests
+
+
 def apply_release_action_modules(directory, resource_root, binary, receipt, replacements):
     """Preflight every changed release action module against its original sealed bytes."""
     require(resource_root == release_contract()["resource_root"] and binary is not None and receipt is not None
@@ -370,7 +412,11 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
         # The only admitted bin edit is the exact bootstrap-free entry.
         # This does not allow generic write access to packaged executables.
         http_entry = relative == LOCAL_SETUP_HTTP_ENTRY and data == released_deb_http_entry()
-        replacement_limit = (LOCAL_SETUP_HTTP_LIMIT if http_entry else
+        connector = relative in NODE_CONNECTOR_PUBLISH
+        if connector:
+            require(data == released_deb_connector_publish_modules()[relative],
+                    "The connector resource may only omit the exact stock publication blocks.")
+        replacement_limit = (LOCAL_SETUP_HTTP_LIMIT if http_entry else CONNECTOR_PUBLISH_LIMIT if connector else
                              WORK_STATUS_ADAPTER_LIMIT if relative == WORK_STATUS_ADAPTER else 4096)
         require(file.is_relative_to(root) and file.resolve(strict=True) == file and file.is_file()
                 and file.stat().st_nlink == 1 and not file.stat().st_mode & 0o111
@@ -1688,8 +1734,11 @@ def stage_service_resources(directory, resource_root, *, package_role,
         # Debian's native Tauri setup owns credential/config publication for
         # this product role. The package omits the private Node initializer.
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
-                                     {LOCAL_SETUP_HTTP_ENTRY: released_deb_http_entry(), NODE_LOCAL_SETUP: None})
-        verify_released_local_setup_payload(Path(directory).resolve(strict=True))
+                                     {LOCAL_SETUP_HTTP_ENTRY: released_deb_http_entry(), NODE_LOCAL_SETUP: None,
+                                      **released_deb_connector_publish_modules()})
+        root = Path(directory).resolve(strict=True)
+        verify_released_local_setup_payload(root)
+        verify_released_connector_publish_payload(root)
         stage_released_workspace_queue(directory, resource_root, canonical_binary, canonical_receipt)
         stage_released_mutation_health(directory, resource_root, canonical_binary, canonical_receipt)
         stage_released_system_git_version(directory, resource_root, canonical_binary, canonical_receipt)
@@ -2016,6 +2065,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_desktop_bridges_absent(extracted / contract["resource_root"])
             resource = contract["resource_root"]
             verify_released_local_setup_payload(extracted / resource)
+            verify_released_connector_publish_payload(extracted / resource)
             verify_released_workspace_queue_payload(extracted / resource,
                 sources[f"{resource}/{WORKSPACE_QUEUE_MODULE}"].read_bytes(),
                 sources[f"{resource}/{WORKSPACE_QUEUE_ARTIFACT}"].read_bytes())

@@ -1825,7 +1825,7 @@ def ui_proof_http_probe(method, route, payload, ui_proof):
 
 
 def local_service_request(method, route, *, token=None, payload=None, ui_proof=False, ui_start_timeout=None,
-                          ui_start_launch=None, browser_start_launch=None):
+                          ui_start_launch=None, browser_start_launch=None, local_port=SERVICE_PORT):
     headers = {"Accept": "application/json, text/event-stream"}
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
@@ -1863,7 +1863,7 @@ def local_service_request(method, route, *, token=None, payload=None, ui_proof=F
                 "Invalid disposable Browser launch challenge.")
         headers[BROWSER_START_LAUNCH_NONCE] = browser_start_launch["nonce"]
         browser_start_launch["digest"] = None
-    connection = HTTPConnection(LOOPBACK, SERVICE_PORT, timeout=25 if ui_probe == 521 or tabs_start else 5)
+    connection = HTTPConnection(LOOPBACK, local_port, timeout=25 if ui_probe == 521 or tabs_start else 5)
     phase = "send-request"
     try:
         connection.request(method, route, body=content, headers=headers)
@@ -1918,6 +1918,9 @@ def prove_owned_http_service(pid, token):
             argv = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
             require(len(argv) >= 2 and argv[1] == os.fsencode(SERVICE_ENTRY),
                     "The bundled runtime launched a different service entry.")
+            if RELEASE_INPUT:
+                require(argv[1:] == [os.fsencode(SERVICE_ENTRY), b"--host", b"127.0.0.1", b"--no-profile-write"],
+                        "The ordinary Debian supervisor changed its native-owned no-profile-write launch.")
             require(process_identity(int(child))[0] == pid,
                     "The installed desktop does not own the bundled service process.")
             owned_nodes.append(child)
@@ -1930,8 +1933,8 @@ def prove_owned_http_service(pid, token):
     return int(owned_nodes[0])
 
 
-def prove_local_service_access(token):
-    status, body = local_service_request("GET", "/health")
+def prove_local_service_access(token, *, local_port=SERVICE_PORT):
+    status, body = local_service_request("GET", "/health", local_port=local_port)
     require(status == 200 and json.loads(body).get("auth") == "bearer",
             "The app-owned service did not report bearer-authenticated mode.")
     discovery = {"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": {
@@ -1939,9 +1942,9 @@ def prove_local_service_access(token):
         "io.modelcontextprotocol/clientInfo": {"name": "native-installed-fixture", "version": "1.0.0"},
         "io.modelcontextprotocol/clientCapabilities": {},
     }}}
-    denied, _ = local_service_request("POST", "/mcp", payload=discovery)
+    denied, _ = local_service_request("POST", "/mcp", payload=discovery, local_port=local_port)
     require(denied == 401, "The installed service allowed a request without the saved bearer.")
-    admitted, body = local_service_request("POST", "/mcp", token=token, payload=discovery)
+    admitted, body = local_service_request("POST", "/mcp", token=token, payload=discovery, local_port=local_port)
     if not body.startswith(b"{"):
         data = [line[5:].strip() for line in body.splitlines() if line.startswith(b"data:")]
         require(len(data) == 1, "Expected one MCP discovery response.")
@@ -7535,6 +7538,69 @@ def request_normal_close(pid, pidfd, env, expected_window):
     return requested_at
 
 
+def prove_retired_node_connector_publisher(home, verify, archived_root):
+    publisher = verify(archived_root)
+    require(verify(SERVICE_ROOT) == publisher, "The installed connector publisher differs from the exact archive.")
+    # Contrast with the normal app's --no-profile-write argv. Even an
+    # explicit nonzero alternate port on the private bundled service (no
+    # no-write option or env) cannot repoint the disposable saved record.
+    with tempfile.TemporaryDirectory(prefix="connector-publisher-", dir=home) as temporary:
+        scratch = Path(temporary).resolve()
+        state = scratch / ".rel-ai-mcp"
+        state.mkdir(mode=0o700)
+        config, credentials, profile = (state / name for name in ("config.json", ".env", "connection.json"))
+        token = secrets.token_hex(32)
+        config.write_text(json.dumps({"version": 7, "stateDir": str(state), "workspaces": {},
+            "telemetry": {"usageReportingEnabled": False, "diagnosticsEnabled": False, "endpoint": ""}}) + "\n")
+        credentials.write_text("REL_AI_MCP_TOKEN=" + token + "\nREL_AI_MCP_LOCAL_ONLY=1\n")
+        profile.write_text(json.dumps({"host": LOOPBACK, "port": SERVICE_PORT, "configPath": str(config),
+            "tunnelId": "", "tunnelProvider": "openai-secure-mcp", "updatedAt": "2000-01-01T00:00:00.000Z"}) + "\n")
+        for path in (config, credentials, profile):
+            path.chmod(0o600)
+
+        def stamp():
+            info = profile.lstat()
+            return (digest(profile), info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
+                    info.st_mtime_ns, info.st_ctime_ns, os.path.lexists(profile.with_suffix(".json.bak")))
+
+        original = stamp()
+        with closing(socket.socket()) as reservation:
+            reservation.bind((LOOPBACK, 0))
+            port = reservation.getsockname()[1]
+        require(0 < port <= 65535 and port != SERVICE_PORT, "Invalid throwaway connector listener port.")
+        env = {"HOME": str(scratch), "TMPDIR": str(scratch), "PATH": "/usr/bin:/bin", "LC_ALL": "C",
+               "REL_AI_MCP_CONFIG": str(config), "REL_AI_MCP_STATE_DIR": str(state),
+               "REL_AI_MCP_PARENT_CONTROL": "1"}
+        with subprocess.Popen([SERVICE_NODE, SERVICE_ENTRY, "--host", LOOPBACK, "--port", str(port)],
+                              cwd=SERVICE_ROOT, env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as service:
+            try:
+                deadline = time.monotonic() + 12
+                while True:
+                    require(service.poll() is None and time.monotonic() < deadline,
+                            "The throwaway alternate-port connector service did not become ready.")
+                    try:
+                        status, _ = local_service_request("GET", "/health", local_port=port)
+                        if status == 200:
+                            break
+                    except ConnectionRefusedError:
+                        pass
+                    time.sleep(0.05)
+                prove_local_service_access(token, local_port=port)
+                require(stamp() == original, "The installed Node service republished the saved connector.")
+                service.stdin.write(b"shutdown\n")
+                service.stdin.close()
+                require(service.wait(timeout=14) == 0, "The alternate-port service did not drain normally.")
+                require(stamp() == original, "The installed Node shutdown changed the saved connector.")
+            finally:
+                terminate(service)
+        with closing(socket.socket()) as probe:
+            probe.settimeout(1)
+            require(probe.connect_ex((LOOPBACK, port)) == errno.ECONNREFUSED,
+                    "The alternate-port connector service is still listening.")
+    return publisher
+
+
 def prove_retired_node_local_setup(home, archive_extract):
     require_disposable_ci()
     info = home.lstat()
@@ -7578,7 +7644,8 @@ def prove_retired_node_local_setup(home, archive_extract):
                 and profile_stamp() == before,
                 "The installed HTTP entry accepted a retired setup flag or changed its throwaway profile.")
         require_service_port_closed()
-    return entry_sha
+    publisher = prove_retired_node_connector_publisher(home, packager["verify_released_connector_publish_payload"], archived_root)
+    return entry_sha, publisher["src/httpServer.ts"], publisher["src/connectionProfile.js"]
 
 
 def prove_pristine_setup(home, env, *, archive_extract=None, archive=None):
@@ -7595,7 +7662,8 @@ def prove_pristine_setup(home, env, *, archive_extract=None, archive=None):
     config, secret_file, profile = [state / name for name in ("config.json", ".env", "connection.json")]
     require((archive_extract is not None) == (archive is not None) == RELEASE_INPUT,
             "Pristine local setup archive comparison belongs only to the ordinary release.")
-    entry_sha = prove_retired_node_local_setup(home, archive_extract) if RELEASE_INPUT else None
+    entry_sha, http_sha, profile_sha = (prove_retired_node_local_setup(home, archive_extract)
+                                      if RELEASE_INPUT else (None, None, None))
     require_service_port_closed()
     command = supervisor_command()
     with subprocess.Popen(command, env=env, cwd=home, stdin=subprocess.DEVNULL,
@@ -7664,8 +7732,12 @@ def prove_pristine_setup(home, env, *, archive_extract=None, archive=None):
             print("RELAI_INSTALLED_DEB_FIRST_RUN=explicit-click rust-bootstrap private-profile "
                   "authorized-mcp-discover exit0 port-released", flush=True)
             if entry_sha is not None:
-                print(f"RELAI_INSTALLED_DEB_LOCAL_SETUP_OWNER=fresh archive={digest(archive)} cli={entry_sha} "
+                archive_sha = digest(archive)
+                print(f"RELAI_INSTALLED_DEB_LOCAL_SETUP_OWNER=fresh archive={archive_sha} cli={entry_sha} "
                       "retired-node-flags-refused no-state-writes rust-bootstrap=1 authenticated-drained", flush=True)
+                print(f"RELAI_INSTALLED_DEB_CONNECTOR_PUBLISH=fresh archive={archive_sha} "
+                      f"http={http_sha} profile={profile_sha} "
+                      "rust-first-write alternate-port-no-node-publish saved-restart-unchanged", flush=True)
         finally:
             if pidfd is not None:
                 os.close(pidfd)

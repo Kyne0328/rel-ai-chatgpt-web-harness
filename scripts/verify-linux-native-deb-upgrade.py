@@ -510,7 +510,7 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
         directory.mkdir(mode=0o700, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="retired-bootstrap-", dir=home) as pristine:
-        entry_sha = smoke["prove_retired_node_local_setup"](Path(pristine), native_extract)
+        entry_sha, http_sha, profile_sha = smoke["prove_retired_node_local_setup"](Path(pristine), native_extract)
     smoke["install_disposable_browser_xauthority"](home, env)
     token_match = re.search(
         r"^REL_AI_MCP_TOKEN=(?:\"|')?([A-Za-z0-9_-]+)(?:\"|')?$",
@@ -621,8 +621,12 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
         require_profile_unchanged(state, before_profile, "Installed Desktop Launch Application verification")
         smoke["prove_installed_workspace_queue"](home, env, project, token, owner, native_extract, native_deb, "upgrade")
         require_profile_unchanged(state, before_profile, "Installed Workspace Queue verification")
-        print(f"RELAI_INSTALLED_DEB_LOCAL_SETUP_OWNER=upgrade archive={sha256(native_deb)} cli={entry_sha} "
+        archive_sha = sha256(native_deb)
+        print(f"RELAI_INSTALLED_DEB_LOCAL_SETUP_OWNER=upgrade archive={archive_sha} cli={entry_sha} "
               "retired-node-flags-refused no-state-writes rust-bootstrap=0 saved-profile-unchanged", flush=True)
+        print(f"RELAI_INSTALLED_DEB_CONNECTOR_PUBLISH=upgrade archive={archive_sha} "
+              f"http={http_sha} profile={profile_sha} "
+              "rust-owned-launch alternate-port-no-node-publish saved-profile-unchanged", flush=True)
     finally:
         if supervisor is not None and supervisor.poll() is None:
             if verified_pid is not None and sys.exc_info()[1] is not None:
