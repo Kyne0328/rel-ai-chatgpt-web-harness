@@ -1686,11 +1686,12 @@ def verify_released_desktop_dispatcher(resources):
 
 
 SYSTEM_GIT_VERSION_MODULE = "src/core/diagnosticsGitVersionOwner.js"
+SYSTEM_GIT_VERSION_ADAPTER = "src/core/systemGitVersionProbe.js"
 SYSTEM_GIT_PROBE_DIR = "bin/relai-native/linux-x64"
 SYSTEM_GIT_PROBE_BINARY = f"{SYSTEM_GIT_PROBE_DIR}/relai-git-system-probe"
 SYSTEM_GIT_PROBE_RECEIPT = f"{SYSTEM_GIT_PROBE_DIR}/git-system-probe.json"
 DEB_SYSTEM_GIT_VERSION = (b"// Selected Linux Debian: only Rust checks the fixed system Git version.\n"
-    b"import { createDesktopGitVersionProbe } from './desktopGitVersionProbe.js';\n"
+    b"import { createDesktopGitVersionProbe } from './systemGitVersionProbe.js';\n"
     b"\n"
     b"const native = createDesktopGitVersionProbe();\n"
     b"\n"
@@ -1704,6 +1705,9 @@ DEB_SYSTEM_GIT_VERSION = (b"// Selected Linux Debian: only Rust checks the fixed
 
 def verify_released_system_git_version_payload(resources, expected_binary=None, expected_manifest=None):
     inventory = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
+    require(not os.path.lexists(resources / ELECTRON_GIT_VERSION_BRIDGE)
+            and all(row.get("path") != ELECTRON_GIT_VERSION_BRIDGE for row in inventory),
+            "The release retained the retired Electron Git version bridge.")
     def sealed(relative, limit, executable):
         file = resources / relative
         info = file.lstat()
@@ -1717,7 +1721,7 @@ def verify_released_system_git_version_payload(resources, expected_binary=None, 
         return data
 
     selected = sealed(SYSTEM_GIT_VERSION_MODULE, 4096, False)
-    host = sealed(ELECTRON_GIT_VERSION_BRIDGE, 8192, False)
+    host = sealed(SYSTEM_GIT_VERSION_ADAPTER, 8192, False)
     binary = sealed(SYSTEM_GIT_PROBE_BINARY, 8 * 1024 * 1024, True)
     manifest = sealed(SYSTEM_GIT_PROBE_RECEIPT, 512, False)
     receipt = {"schemaVersion": 1, "platform": "linux", "arch": "x64", "binary": "relai-git-system-probe",
@@ -1734,20 +1738,30 @@ def verify_released_system_git_version_payload(resources, expected_binary=None, 
 
 def stage_released_system_git_version(directory, resource_root, binary, receipt):
     root = Path(directory).resolve(strict=True)
+    adapter = root / SYSTEM_GIT_VERSION_ADAPTER
     require(resource_root == release_contract()["resource_root"] and (root / READ_MODULE).read_bytes() == DEB_READ
-            and not os.path.lexists(root / SYSTEM_GIT_PROBE_DIR),
+            and not os.path.lexists(root / SYSTEM_GIT_PROBE_DIR) and not os.path.lexists(adapter),
             "System Git version ownership requires the selected Debian release and no prebuilt helper.")
     # Reuse the existing pinned fixed-effect build. No new Rust implementation,
     # caller-supplied paths, or alternative helper protocol.
     built = json.loads(run("node", ROOT / "scripts/build-system-git-probe.mjs", "--output-root", str(root)))
     inventory = root / "relai-service-runtime.json"
     initial = json.loads(inventory.read_bytes())
-    require(not any(row["path"] in (SYSTEM_GIT_PROBE_BINARY, SYSTEM_GIT_PROBE_RECEIPT) for row in initial["files"]),
-            "The common Debian payload cannot contain a fixed-version helper.")
+    require(not any(row["path"] in (SYSTEM_GIT_VERSION_ADAPTER, SYSTEM_GIT_PROBE_BINARY, SYSTEM_GIT_PROBE_RECEIPT)
+                    for row in initial["files"]), "The common Debian payload cannot contain a fixed-version helper.")
+    # Keep the exact shared native-probe adapter, not the Electron resource
+    # path. The staging check matches the old file and its receipt before it
+    # removes them. Other package roles still consume their original source.
+    source = (ROOT / ELECTRON_GIT_VERSION_BRIDGE).read_bytes()
+    require(0 < len(source) <= 8192, "The fixed Git version adapter input is not bounded.")
     apply_release_action_modules(directory, resource_root, binary, receipt,
-                                 {SYSTEM_GIT_VERSION_MODULE: DEB_SYSTEM_GIT_VERSION})
+                                 {SYSTEM_GIT_VERSION_MODULE: DEB_SYSTEM_GIT_VERSION, ELECTRON_GIT_VERSION_BRIDGE: None})
+    with adapter.open("xb") as body:
+        body.write(source)
+    adapter.chmod(0o644)
     runtime = json.loads(inventory.read_bytes())
-    for relative, limit, executable in ((SYSTEM_GIT_PROBE_BINARY, 8 * 1024 * 1024, True),
+    for relative, limit, executable in ((SYSTEM_GIT_VERSION_ADAPTER, 8192, False),
+                                        (SYSTEM_GIT_PROBE_BINARY, 8 * 1024 * 1024, True),
                                         (SYSTEM_GIT_PROBE_RECEIPT, 512, False)):
         asset = root / relative
         info = asset.lstat()

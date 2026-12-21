@@ -142,6 +142,17 @@ def native_deb_sbom(deb, extracted, version, depends):
         require(not os.path.lexists(resource / old)
                 and not any(path == old or path.startswith(old + "/") for path in paths),
                 "The release must not contain a retired Replay verifier")
+    legacy_git_version = "src/core/desktopGitVersionProbe.js"
+    require(legacy_git_version not in paths and not os.path.lexists(resource / legacy_git_version),
+            "The release must not contain the retired Electron Git version bridge")
+    git_version_files = ("src/core/diagnosticsGitVersionOwner.js", "src/core/systemGitVersionProbe.js",
+                         "bin/relai-native/linux-x64/git-system-probe.json")
+    for path in git_version_files:
+        file = resource / path
+        require(path in paths and file.is_file() and file.resolve(strict=True) == file
+                and [row for row in receipt["files"] if row["path"] == path] == [
+                    {"path": path, "bytes": file.stat().st_size, "sha256": sha256(file), "executable": False}],
+                f"The fixed Git version component is not archive-bound: {path}")
     npm = list(npm_items(resource, paths))
     require(any(component["name"] == "node-pty" for component in npm),
             "The installed npm inventory is missing the native PTY owner")
@@ -175,7 +186,7 @@ def native_deb_sbom(deb, extracted, version, depends):
     components[node["bom-ref"]] = node
     top.add(node["bom-ref"])
 
-    for path in ("bin/rel-ai-mcp-http.js", "relai-service-runtime.json",
+    for path in ("bin/rel-ai-mcp-http.js", "relai-service-runtime.json", *git_version_files,
                  *sorted(path for path in paths if path.startswith("vendor/tree-sitter/") and path.endswith(".wasm")),
                  *sorted(dep["path"] for dep in receipt["nativeDependencies"])):
         item = file_component(extracted, f"{SERVICE}/{path}")

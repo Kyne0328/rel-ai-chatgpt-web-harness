@@ -5042,12 +5042,12 @@ def installed_mutation_health(archive_extract):
         SERVICE_ROOT, (archived_root / owner).read_bytes(), (archived_root / artifact).read_bytes())
 
 
-def installed_system_git_version(archive_extract):
+def installed_system_git_version(home, archive_extract):
     packager = runpy.run_path(str(Path(__file__).with_name("package-native-desktop-linux.py")))
     archived_root = archive_extract / SERVICE_ROOT.relative_to("/")
     binary, manifest = packager["SYSTEM_GIT_PROBE_BINARY"], packager["SYSTEM_GIT_PROBE_RECEIPT"]
-    files = ((packager["SYSTEM_GIT_VERSION_MODULE"], 4096), (packager["ELECTRON_GIT_VERSION_BRIDGE"], 8192),
-             (binary, 8 * 1024 * 1024), (manifest, 512))
+    owner, adapter = packager["SYSTEM_GIT_VERSION_MODULE"], packager["SYSTEM_GIT_VERSION_ADAPTER"]
+    files = ((owner, 4096), (adapter, 8192), (binary, 8 * 1024 * 1024), (manifest, 512))
     for relative, cap in files:
         installed, archived = SERVICE_ROOT / relative, archived_root / relative
         info, other = installed.lstat(), archived.lstat()
@@ -5056,8 +5056,35 @@ def installed_system_git_version(archive_extract):
                 and stat.S_ISREG(other.st_mode) and archived.resolve(strict=True) == archived
                 and 0 < info.st_size == other.st_size <= cap and installed.read_bytes() == archived.read_bytes(),
                 "The installed fixed system Git version owner differs from the exact Debian archive.")
-    return packager["verify_released_system_git_version_payload"](
-        SERVICE_ROOT, (archived_root / binary).read_bytes(), (archived_root / manifest).read_bytes())["sha256"]
+    inputs = (archived_root / binary).read_bytes(), (archived_root / manifest).read_bytes()
+    digest = packager["verify_released_system_git_version_payload"](archived_root, *inputs)["sha256"]
+    require(packager["verify_released_system_git_version_payload"](SERVICE_ROOT, *inputs)["sha256"] == digest,
+            "The installed fixed Git version ownership was not bound to the archive.")
+
+    # Exercise the measured installed selector with the native helper absent,
+    # without touching installed resources or adding a second HTTP listener.
+    with tempfile.TemporaryDirectory(prefix="system-git-withheld-", dir=home) as temporary:
+        root = Path(temporary)
+        for relative in (owner, adapter):
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as out:
+                out.write((SERVICE_ROOT / relative).read_bytes())
+        (root / "package.json").write_text('{"type":"module"}\n', encoding="utf-8")
+        probe = subprocess.run([SERVICE_NODE, "--input-type=module", "--eval", """
+import assert from 'node:assert/strict';
+import { diagnosticsGitVersion } from './src/core/diagnosticsGitVersionOwner.js';
+let calls = 0;
+const configured = async () => { calls++; return 'configured'; };
+await assert.rejects(diagnosticsGitVersion('/usr/bin/git', configured),
+  {message:'Packaged system Git version check is unavailable.'});
+assert.equal(calls,0);
+assert.equal(await diagnosticsGitVersion('/opt/fixture/custom-git', configured),'configured');
+assert.equal(calls,1);
+"""], cwd=root, env={"HOME": str(root), "TMPDIR": str(root), "LC_ALL": "C.UTF-8"},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+        require(probe.returncode == 0, "The installed fixed Git version owner used an alternate effect.")
+    return digest
 
 
 def mutation_health_dashboard_observer(token):
@@ -6178,7 +6205,7 @@ def prove_installed_workspace_queue(home, env, project, token, owner, archive_ex
     require(RELEASE_INPUT and lifecycle in ("fresh", "upgrade"), "Invalid installed queue verification role.")
     queue_sha = installed_workspace_queue(archive_extract)
     mutation_health_sha = installed_mutation_health(archive_extract)
-    system_git_sha = installed_system_git_version(archive_extract)
+    system_git_sha = installed_system_git_version(home, archive_extract)
     bearer_sha = installed_local_bearer(archive_extract)
     prove_installed_bearer_loader(home)
     catalog, catalog_sha = installed_public_catalog(home, archive_extract)

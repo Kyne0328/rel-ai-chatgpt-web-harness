@@ -1285,6 +1285,10 @@ timeout() {
              PACKAGE["NODE_LOCAL_SETUP"]: None},
         )
         PACKAGE["verify_released_local_setup_payload"](self.stage)
+        _, _, _, build = self.system_git_probe_build_fixture()
+        stage_git = PACKAGE["stage_released_system_git_version"]
+        with mock.patch.dict(stage_git.__globals__, run=build):
+            stage_git(self.stage, self.resource_root, self.binary, self.owner_receipt)
         sbom = runpy.run_path(str(ROOT / "scripts/native-linux-deb-sbom.py"))
         self.assertEqual(sbom["SERVICE"], self.resource_root)
         extracted = self.root / "extracted"
@@ -1313,8 +1317,8 @@ timeout() {
         }).encode())
         for relative in sbom["RUST_ARTIFACTS"]:
             target = extracted / relative
-            if target == resources / PROJECTION:
-                continue  # The real --release stage deleted this before archiving.
+            if target == resources / PROJECTION or target == resources / PACKAGE["SYSTEM_GIT_PROBE_BINARY"]:
+                continue  # The release transform already handled these.
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b"test rust artifact")
         runtime.write_text(json.dumps(receipt))
@@ -1331,6 +1335,15 @@ timeout() {
             names = {item["name"] for item in inspect()["components"]}
             canonical = "usr/libexec/rel-ai-mcp-launcher/relai-mcp"
             self.assertIn(canonical, names)
+            selected_adapter = self.resource_root + "/" + PACKAGE["SYSTEM_GIT_VERSION_ADAPTER"]
+            retired_adapter = self.resource_root + "/" + PACKAGE["ELECTRON_GIT_VERSION_BRIDGE"]
+            self.assertIn(selected_adapter, names)
+            self.assertNotIn(retired_adapter, names)
+            put(PACKAGE["ELECTRON_GIT_VERSION_BRIDGE"], b"unwanted Electron probe")
+            with self.assertRaisesRegex(ValueError, "retired Electron Git version bridge"):
+                inspect()
+            (extracted / retired_adapter).unlink()
+            receipt["files"].pop()
             self.assertNotIn(self.resource_root + "/" + PROJECTION, names)
             self.assertNotIn("relai-read-selection-wasm", names)
             self.assertIn("relai-search-ranking-wasm", names)
@@ -2750,13 +2763,20 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         selected = (self.stage / PACKAGE["SYSTEM_GIT_VERSION_MODULE"]).read_bytes()
         self.assertEqual(selected, PACKAGE["DEB_SYSTEM_GIT_VERSION"])
         self.assertEqual(verify(self.stage, exe.read_bytes(), manifest.read_bytes()), receipt)
-        self.assertEqual((self.stage / PACKAGE["ELECTRON_GIT_VERSION_BRIDGE"]).read_bytes(),
-                         (ROOT / PACKAGE["ELECTRON_GIT_VERSION_BRIDGE"]).read_bytes())
+        legacy = PACKAGE["ELECTRON_GIT_VERSION_BRIDGE"]
+        adapter = self.stage / PACKAGE["SYSTEM_GIT_VERSION_ADAPTER"]
+        self.assertFalse((self.stage / legacy).exists())
+        self.assertEqual(adapter.read_bytes(), (ROOT / legacy).read_bytes())
+        self.assertNotIn(legacy, {row["path"] for row in json.loads(self.runtime.read_bytes())["files"]})
+        (self.stage / legacy).write_bytes(adapter.read_bytes())
+        with self.assertRaisesRegex(SystemExit, "retired Electron Git version bridge"):
+            verify(self.stage)
+        (self.stage / legacy).unlink()
 
         # A fixed-path native loss cannot call the old owner. A different
         # configured Git executable still invokes the same stock callback.
         module = selected.decode().replace(
-            "import { createDesktopGitVersionProbe } from './desktopGitVersionProbe.js';",
+            "import { createDesktopGitVersionProbe } from './systemGitVersionProbe.js';",
             "const createDesktopGitVersionProbe = () => async () => { throw Error('native-fixture-unavailable'); };")
         check = (
             "import assert from 'node:assert/strict';\n" + module +
