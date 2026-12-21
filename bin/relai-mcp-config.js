@@ -35,7 +35,7 @@ program
     const config = readConfig({ allowMissing: true });
     const result = options.fix
       ? await productUx.doctorFix(config, { workspacePath, overwrite: false })
-      : await productUx.healthMonitor(config, {});
+      : productUx.healthMonitorIndependent(config);
     printJson(result);
     if (!options.fix && result.ok === false) process.exitCode = 2;
   });

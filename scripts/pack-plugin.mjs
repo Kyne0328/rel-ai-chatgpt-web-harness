@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { list } from 'tar';
 import { buildRuntimeWasm } from './build-runtime-wasm.mjs';
-import { workspaceQueueOwnerDeclaration } from './build-work-history-wasm.mjs';
+import { DIAGNOSTICS_WASM_PATH, workspaceQueueOwnerDeclaration } from './build-work-history-wasm.mjs';
 import { stagePackagedReadSidecar, verifyPackedReadSidecar } from './packaged-read-sidecar.mjs';
 import { compilePackagedRuntimeTypeScript } from './packaged-runtime-ts.mjs';
 import { stagePublicToolCatalog } from './packaged-public-tool-catalog.mjs';
@@ -32,6 +32,9 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     const wasm = buildRuntimeWasm('mcp', wasmOptions);
     const queue = wasm.workspaceQueueWasm;
     const queueOwner = queue ? materializeWorkspaceQueueOwner(stagingRoot, queue) : null;
+    // The ordinary canonical Linux npm role uses the same ownership gate as
+    // the workspace queue. No launch option or request can retain JS health.
+    const mutationHealthOwner = queue ? materializeMutationHealthOwner(root, stagingRoot, wasm.diagnosticsPresentationWasm) : null;
     const retireGitAdmission = native?.installedReadOwnership?.selected === true;
     if (retireGitAdmission && (!native.nativeAction || ![
       native.installedDraftPrOwnership, native.installedPushOwnership, native.installedCommitOwnership,
@@ -93,7 +96,7 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     }
     const stagedArtifact = path.join(artifactStage, metadata.filename);
     verifyPackedReadSidecar(stagedArtifact, native);
-    verifyPackedWasm(stagedArtifact, Object.values(wasm), [queueOwner, catalog?.owner, localBearer?.owner,
+    verifyPackedWasm(stagedArtifact, Object.values(wasm), [queueOwner, mutationHealthOwner, catalog?.owner, localBearer?.owner,
       retireGitAdmission && {assetPath:'package.json', bytes:manifestBytes, label:'Selected Linux npm manifest'},
       retireGitAdmission && {assetPath:'node_modules/debug/package.json',
         bytes:fs.readFileSync(path.join(stagingRoot, 'node_modules/debug/package.json')), label:'Shared debug manifest'}
@@ -134,6 +137,29 @@ function materializeWorkspaceQueueOwner(stagingRoot, receipt) {
   const selected = Buffer.from(workspaceQueueOwnerDeclaration(receipt.sha256));
   fs.writeFileSync(target, selected);
   return { assetPath: WORKSPACE_QUEUE_OWNER, bytes: selected };
+}
+
+const MUTATION_HEALTH_OWNER = 'src/mutationHealthOwner.js';
+
+function materializeMutationHealthOwner(root, stagingRoot, receipt) {
+  const target = path.join(fs.realpathSync(stagingRoot), MUTATION_HEALTH_OWNER);
+  const entry = fs.lstatSync(target);
+  if (receipt?.assetPath !== DIAGNOSTICS_WASM_PATH || receipt.abiVersion !== 2
+      || !/^[a-f0-9]{64}$/u.test(receipt.sha256 ?? '')
+      || !entry.isFile() || entry.nlink !== 1 || (entry.mode & 0o111) || fs.realpathSync(target) !== target
+      || !fs.readFileSync(target).equals(fs.readFileSync(path.join(root, MUTATION_HEALTH_OWNER)))) {
+    throw new Error('Expected the exact stock mutation health owner and verified diagnostics ABI 2.');
+  }
+  const bytes = Buffer.from(`// Selected Linux npm: the legacy mutation health classifier is absent.
+import { projectIndependentMutationHealth as independent, projectServiceMutationHealth as service } from './bridge/diagnosticProjection.js';
+
+const DIAGNOSTICS_SHA256 = '${receipt.sha256}';
+
+export const projectIndependentMutationHealth = facts => independent(facts, DIAGNOSTICS_SHA256);
+export const projectServiceMutationHealth = facts => service(facts, DIAGNOSTICS_SHA256);
+`);
+  fs.writeFileSync(target, bytes);
+  return { assetPath:MUTATION_HEALTH_OWNER, bytes, label:'Mutation Health Owner' };
 }
 
 // Import-free modules were verified before packing. Bind their exact

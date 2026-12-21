@@ -153,7 +153,7 @@ export async function getDiagnosticsReport(
   return buildDiagnosticReport({
     workspace,
     application: { version: String(desktopStatus?.version || '').trim(), build: buildId },
-    health: productUx.healthMonitor(config),
+    health: productUx.healthMonitorLive(config),
     cautionData: productUx.cautionSummary(config, { windowHours: 24, limit: 500 }),
     connection: connectionSummary,
     connectionState,

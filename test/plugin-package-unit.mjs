@@ -109,7 +109,7 @@ try {
   for (const [receipt, assetPath] of modules) {
     const bytes = fs.readFileSync(path.join(builtRoot, assetPath));
     assert.equal(receipt.assetPath, assetPath);
-    assert.equal(receipt.abiVersion, 1);
+    assert.equal(receipt.abiVersion, receipt === metadata.diagnosticsPresentationWasm ? 2 : 1);
     assert.equal(bytes.length, receipt.size);
     assert.equal(createHash('sha256').update(bytes).digest('hex'), receipt.sha256);
   }

@@ -326,7 +326,7 @@ try {
   {
     const { buildWorkspaceStates, onWorkspaceStateChange } = await import('../src/workspaceState.js');
     const { workspaceCardView } = await import('../src/ui/features/workspaces/model.js');
-    const { healthMonitor } = await import('../src/productUx.js');
+    const { healthMonitorLive, healthMonitorIndependent } = await import('../src/productUx.js');
     const { clearCurrentMutationProcess } = await import('../src/mutationProcessOwnership.js');
     const { bindWorkspaceOperationIdentity, blockWorkspaceMutations } = await import('../src/workspaceOperationQueue.js');
     const folderA = path.join(root, 'projection-a'), folderB = path.join(root, 'projection-b');
@@ -335,18 +335,24 @@ try {
       workspaces: { 'projection-original': { path: folderA } } };
     const alias = 'projection-original';
     const state = () => buildWorkspaceStates(uiConfig, [], { state: 'idle' })[alias];
-    const healthRow = () => healthMonitor(uiConfig).workspaces.find(item => item.alias === alias);
+    const healthRow = () => healthMonitorLive(uiConfig).workspaces.find(item => item.alias === alias);
+    const independent = () => healthMonitorIndependent(uiConfig).workspaces.find(item => item.alias === alias);
     const events = [];
     const off = onWorkspaceStateChange(event => { if (event.alias === alias) events.push(event); });
-    let liveFile;
+    let liveFile, liveBytes;
     await runWithMutationProcessOwnership(uiConfig, alias, async () => {
       liveFile = recordCurrentMutationProcess(424247);
       const record = JSON.parse(fs.readFileSync(liveFile, 'utf8'));
       record.startedAt = '2000-01-01T00:00:00.000Z';
       record.terminationUncertaintyReason = 'private-command --token HIDDEN-FIXTURE';
-      fs.writeFileSync(liveFile, JSON.stringify(record));
+      liveBytes = JSON.stringify(record);
+      fs.writeFileSync(liveFile, liveBytes);
       assert.equal(state().mutationBlock, null, 'even aged legitimately active ownership is not recovery-needed');
       assert.equal(healthRow().mutationBlock, null);
+      assert.equal(independent().ok, true);
+      assert.equal(independent().mutationBlock.code, 'WORKSPACE_MUTATION_TERMINATION_UNCERTAIN',
+        'the CLI observer cannot borrow the same process live turn');
+      assert.equal(fs.readFileSync(liveFile, 'utf8'), liveBytes);
       await Promise.resolve();
       assert.equal(state().mutationBlock, null, 'active ownership survives an asynchronous turn');
     });
@@ -356,7 +362,9 @@ try {
     assert.equal(workspaceCardView({ alias, operational: state() }).statusLabel, 'Changes blocked');
     assert.equal(healthRow().ok, true, 'a blocked project is still an available folder');
     assert.equal(healthRow().mutationBlock.blocked, true);
-    assert.ok(healthMonitor(uiConfig).findings.some(item => item.code === 'workspace_mutation_blocked'));
+    assert.deepEqual(healthRow(), independent(), 'both views block the unaltered record after the owner settles');
+    assert.equal(fs.readFileSync(liveFile, 'utf8'), liveBytes);
+    assert.ok(healthMonitorLive(uiConfig).findings.some(item => item.code === 'workspace_mutation_blocked'));
     assert.doesNotMatch(JSON.stringify(state().mutationBlock), /424247|HIDDEN-FIXTURE|private-command/);
     removeMutationProcessRecord({ file: liveFile });
     assert.equal(events.at(-1).state.mutationBlock, null);
@@ -394,7 +402,7 @@ try {
     const moved = buildWorkspaceStates(uiConfig, [], { state: 'idle' });
     assert.equal(moved[alias].mutationBlock, null, 'old queue/persistent authority does not contaminate a retargeted alias');
     assert.equal(moved['projection-renamed'].mutationBlock.blocked, true);
-    const movedHealth = healthMonitor(uiConfig);
+    const movedHealth = healthMonitorLive(uiConfig);
     assert.equal(movedHealth.workspaces.find(item => item.alias === alias).mutationBlock, null);
     assert.equal(movedHealth.workspaces.find(item => item.alias === 'projection-renamed').mutationBlock.blocked, true);
     previousRuntime.removeMutationProcessRecord({ file: recoveredFile });

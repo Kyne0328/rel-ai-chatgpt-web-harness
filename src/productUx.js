@@ -1,4 +1,4 @@
-import { workspaceMutationSafetySummary } from './mutationProcessOwnership.js';
+import { workspaceMutationSafetySummary, workspaceMutationSafetySummaryIndependent } from './mutationProcessOwnership.js';
 import { getToolSchemas } from './tools.js';
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -15,7 +15,7 @@ function dashboardData(config, args = {}) {
   const auditLimit = Math.min(limit, 200);
   const auditSource = readAudit(config, { limit: Math.max(auditLimit, 500) });
   const auditTail = { ...auditSource, entries: auditSource.entries.slice(-auditLimit) };
-  const health = healthMonitor(config, { limit: 25 });
+  const health = healthMonitorLive(config);
   const configSummary = publicConfigSummary(config);
   const cs = cautionSummary(config, { windowHours: 24, limit: 500, entries: auditSource.entries });
   const cautionByAlias = new Map(cs.workspaces.map((w) => [w.alias, w]));
@@ -57,7 +57,17 @@ function liveLogTail(config, args = {}) {
   };
 }
 
-function healthMonitor(config, _args = {}) {
+// The normal dashboard calls this only on its own authenticated service turn.
+// No HTTP options or command arguments can select its live recovery view.
+function healthMonitorLive(config) {
+  return buildHealthMonitor(config, workspaceMutationSafetySummary);
+}
+
+function healthMonitorIndependent(config) {
+  return buildHealthMonitor(config, workspaceMutationSafetySummaryIndependent);
+}
+
+function buildHealthMonitor(config, observeMutation) {
   const findings = [];
   const stateDir = getStateDir(config);
   checkDir(findings, "stateDir", stateDir, true);
@@ -68,7 +78,7 @@ function healthMonitor(config, _args = {}) {
   // not evidence that projects or the connection need attention.
   const aliases = Object.keys(config.workspaces || {}).sort(compareText);
   const workspaces = aliases.map((alias) => {
-    const mutationBlock = workspaceMutationSafetySummary(config, alias, config.workspaces?.[alias]?.path || '');
+    const mutationBlock = observeMutation(config, alias, config.workspaces?.[alias]?.path || '');
     if (mutationBlock) findings.push({ severity: 'error', code: 'workspace_mutation_blocked', workspace: alias, message: mutationBlock.message, mutationBlock });
     try {
       const workspace = resolveWorkspace(config, alias);
@@ -406,4 +416,5 @@ function cautionSummary(config, options = {}) {
   };
 }
 
-export { dashboardData, liveLogTail, healthMonitor, cautionSummary, doctorFix, setupWizard, stateExport, stateImport };
+export { dashboardData, liveLogTail, healthMonitorLive, healthMonitorIndependent,
+  cautionSummary, doctorFix, setupWizard, stateExport, stateImport };

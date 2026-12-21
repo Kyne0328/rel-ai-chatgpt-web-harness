@@ -139,14 +139,15 @@ const REVIEW_REPLAY = {
 export const buildReviewReplayWasm = options => buildWasm(REVIEW_REPLAY, options);
 
 const DIAGNOSTICS = {
-  label:'Diagnostics WASM', crate:'relai-diagnostics-presentation-wasm', assetPath:DIAGNOSTICS_WASM_PATH,
+  label:'Diagnostics WASM', crate:'relai-diagnostics-presentation-wasm', assetPath:DIAGNOSTICS_WASM_PATH, abiVersion:2,
   maxBytes:MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES, maxMemory:8 * 1024 * 1024, exactMemoryPages:128,
   buffers:{ digest_ptr:[32, 1], earlier_ptr:[4096, 2], incoming_ptr:[4096, 2],
     request_ptr:[24, 4], positions_ptr:[20000, 4], validation_rows_ptr:[4096, 2],
     validation_facts_ptr:[20, 4] },
   functions:{ abi_version:0, begin:1, digest_ptr:0, offer:2, earlier_ptr:0, incoming_ptr:0,
     request_ptr:0, compare:1, finish:1, positions_ptr:0, truncated:0, reset:0,
-    validation_rows_ptr:0, validation_facts_ptr:0, validation_fold:1, validation_outcome:4 }
+    validation_rows_ptr:0, validation_facts_ptr:0, validation_fold:1, validation_outcome:4,
+    health_begin:1, health_receive:6, health_reset:0 }
 };
 
 const EXACT_REPLACE = {
@@ -258,8 +259,9 @@ function verifyWasm(bytes, spec, catalog) {
     try { symbol.value = value; } catch (err) { immutable = err instanceof TypeError; }
     check(immutable, 'mutable linker export');
   }
+  const abiVersion = spec.abiVersion ?? 1;
   check(Object.entries(spec.functions).every(([name, arity]) => e[name].length === arity)
-    && e.abi_version() === 1, 'incompatible ABI');
+    && e.abi_version() === abiVersion, 'incompatible ABI');
   const limit = initialPages * 65536;
   const buffers = Object.entries(spec.buffers).map(([accessor, [size, alignment]]) => {
     const offset = e[accessor]();
@@ -274,7 +276,7 @@ function verifyWasm(bytes, spec, catalog) {
     check(Number.isInteger(offset) && offset >= 0 && length === catalog.length && offset + length <= limit
       && Buffer.from(e.memory.buffer, offset, length).equals(catalog), 'embedded catalog differs from staged SDK input');
   }
-  return { assetPath:spec.assetPath, sha256:createHash('sha256').update(bytes).digest('hex'), size:bytes.length, abiVersion:1 };
+  return { assetPath:spec.assetPath, sha256:createHash('sha256').update(bytes).digest('hex'), size:bytes.length, abiVersion };
 }
 
 export function buildWorkHistoryWasm(options) {

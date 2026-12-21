@@ -50,7 +50,7 @@ try {
   assert.deepEqual(fs.readFileSync(reviewFile), sentinel);
   const diagnostics = buildDiagnosticsPresentationWasm(options);
   const diagnosticsFile = path.join(target, DIAGNOSTICS_WASM_PATH), diagnosticsBytes = fs.readFileSync(diagnosticsFile);
-  assert.deepEqual(diagnostics, { assetPath:DIAGNOSTICS_WASM_PATH, abiVersion:1,
+  assert.deepEqual(diagnostics, { assetPath:DIAGNOSTICS_WASM_PATH, abiVersion:2,
     sha256:createHash('sha256').update(diagnosticsBytes).digest('hex'), size:diagnosticsBytes.length });
   assert.deepEqual(verifyDiagnosticsPresentationWasm(diagnosticsBytes), diagnostics);
   assert.deepEqual(buildDiagnosticsPresentationWasm(options), diagnostics);

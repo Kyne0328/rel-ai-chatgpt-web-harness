@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createHttpMcpSession, postMcp } from './http-mcp.mjs';
 import { observeInstalledBegin, waitForInstalledStage2Dispatch, assertInstalledExecUnavailable, assertInstalledExecCancellation, assertInstalledWorkResult, observeInstalledExecutableDescriptors, reserveHttpTestPort,
@@ -98,8 +99,11 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
         return body;
       }
     }) : null;
+    const doctor = execArtifact ? await prepareInstalledDoctorHealth({packageRoot,home,state,configPath,base:server.base,token}) : null;
+    let doctorHealth;
     const workResult = execArtifact ? await assertInstalledWorkResult({
       cancelDispatches,
+      observeLiveMutation:doctor ? async turn => {doctorHealth = await doctor.observe(turn);} : undefined,
       artifact:execArtifact,project,state,owners:witnessedOwners,frames:stage2Frames,transport:'streamable-http',
       correlations:stage2Correlations,request:async (id,params) => {
         const {body,response}=await issueWork(params,{id});
@@ -387,6 +391,8 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       if (!stage2Artifact || !includeWorkArtifact) await checkExecLoss(false);
       assert.equal(beginIssuers.length,5+Number(includeWorkArtifact));
       receipt.beginIssuers = beginIssuers;
+      assert(doctorHealth, 'the ordinary installed command must observe the live HTTP mutation');
+      receipt.doctorHealth = {...doctorHealth, ...(stage2Artifact ? await doctor.verifyAssetLoss() : {})};
       receipt.workResult = workResult.receipt;
       receipt.workStatus = workResult.statusReceipt;
       receipt.workPlan = workResult.planReceipt;
@@ -415,4 +421,117 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
     if (server) await stopHttpTestServer(server.child);
     fs.rmSync(home,{recursive:true,force:true});
   }
+}
+
+
+// Use the ordinary installed HTTP listener and its active Work Result guest.
+// No test-owned service, mutation authority, or new public tool is introduced.
+async function prepareInstalledDoctorHealth({packageRoot,home,state,configPath,base,token}) {
+  const boot = await fetch(base + '/dashboard?token=' + encodeURIComponent(token),{
+    redirect:'error',signal:AbortSignal.timeout(5000)
+  });
+  assert.equal(boot.status,200);
+  await boot.body?.cancel();
+  const cookie = boot.headers.getSetCookie().map(value => value.split(';',1)[0])
+    .find(value => /^relai_dashboard_session=[A-Za-z0-9_-]{43}$/u.test(value));
+  assert(cookie,'the normal dashboard must issue its authenticated session');
+  const overview = '/api/dashboard/v10';
+  const diagnostics = '/api/diagnostics?workspace=acceptance';
+  const checkHttp = async (route,authenticated = true) => {
+    const response = await fetch(base + route,{
+      headers:authenticated ? {cookie,connection:'close'} : {connection:'close'},
+      redirect:'error',signal:AbortSignal.timeout(4500)
+    });
+    assert.equal(response.status,authenticated ? 200 : 401);
+    return response.json();
+  };
+  for (const route of [overview,diagnostics]) await checkHttp(route,false);
+  // Observe the same genuine route before the owned guest starts, warming
+  // normal renderer/Git diagnostics without changing the finite live window.
+  await Promise.all([checkHttp(overview),checkHttp(diagnostics)]);
+  const cli = path.join(path.dirname(packageRoot),'.bin','relai-mcp-config');
+  assert.equal(fs.realpathSync(cli),path.join(packageRoot,'bin','relai-mcp-config.js'));
+  const runDoctor = args => new Promise((resolve,reject) => {
+    execFile(process.execPath,[cli,'doctor',...args],{
+      cwd:packageRoot,timeout:4000,maxBuffer:512*1024,
+      env:{PATH:path.dirname(process.execPath) + ':/usr/bin:/bin', HOME:home,TMPDIR:home,
+        REL_AI_MCP_CONFIG:configPath,REL_AI_MCP_STATE_DIR:state}
+    },(error,stdout,stderr) => {
+      if (error && (error.killed || error.signal || !Number.isInteger(error.code))) {
+        reject(new Error('The ordinary installed Doctor command could not complete its fixture.'));
+      } else resolve({status:error?.code ?? 0,stdout,stderr});
+    });
+  });
+  const observe = async ({workspace,workId,ownerPid}) => {
+    assert.equal(workspace,'acceptance');
+    const root = path.join(state,'active-mutations-v3');
+    const records = [];
+    const dirs = fs.readdirSync(root,{withFileTypes:true});
+    assert(dirs.length <= 4,'one disposable configured workspace has only bounded recovery slots');
+    for (const dir of dirs) {
+      assert(dir.isDirectory() && /^[a-f0-9]{64}$/u.test(dir.name));
+      const parent = path.join(root,dir.name);
+      const entries = fs.readdirSync(parent,{withFileTypes:true});
+      assert(entries.length <= 8,'only test-owned mutation markers may remain');
+      for (const entry of entries) {
+        const file = path.join(parent,entry.name);
+        const stat = fs.lstatSync(file);
+        assert(entry.isFile() && entry.name.endsWith('.json') && stat.nlink === 1 && stat.size <= 65536);
+        const bytes = fs.readFileSync(file);
+        const row = JSON.parse(bytes.toString('utf8'));
+        if (row.workspace === workspace && row.taskId === workId
+            && row.pid === ownerPid && row.phase === 'active') records.push({file,bytes});
+      }
+    }
+    assert.equal(records.length,1,'the exact already-observed producer owns one live durable marker');
+    const [{file,bytes}] = records;
+    const [dashboard,report,cold] = await Promise.all([checkHttp(overview),checkHttp(diagnostics),runDoctor([])]);
+    assert.equal(cold.status,2,'Installed Doctor must return exit 2 for the other process live record.');
+    const independent = JSON.parse(cold.stdout);
+    assert.equal(dashboard.health?.workspaces?.find(row => row.alias === workspace)?.mutationBlock,null);
+    assert.equal(report.scope?.workspace,workspace);
+    assert(Array.isArray(report.findings) && !report.findings.some(row => row.code === 'workspace_mutation_blocked'),
+      'authenticated service diagnostics must distinguish its own live scope from recovery');
+    assert.equal(independent.ok,false);
+    const blocked = independent.findings?.filter(row => row.code === 'workspace_mutation_blocked');
+    assert.equal(blocked?.length,1);
+    assert.equal(blocked[0].workspace,workspace);
+    assert.equal(blocked[0].mutationBlock?.code,'WORKSPACE_MUTATION_TERMINATION_UNCERTAIN');
+    for (const key of ['pid','file','runtimeId','operationId','authority']) assert(!Object.hasOwn(blocked[0].mutationBlock,key));
+    assert.deepEqual(fs.readFileSync(file),bytes,'the three real reads must leave the live record byte-identical');
+    return {ordinaryDoctor:true,authenticatedDashboard:true,authenticatedDiagnostics:true,
+      unauthorizedDenied:true,independentProcessBlocked:true,ownerServiceUnblocked:true,unchangedRecord:true};
+  };
+  const verifyAssetLoss = async () => {
+    // The acceptance install is disposable. Withhold only the exact verified
+    // member, after the live service witnesses, and restore it before return.
+    const asset = path.join(packageRoot,'bin','relai-native','diagnostics','project.wasm');
+    const owner = path.join(packageRoot,'src','mutationHealthOwner.js');
+    for (const file of [asset,owner]) {
+      const entry = fs.lstatSync(file);
+      assert(entry.isFile() && entry.nlink === 1 && fs.realpathSync(file) === file);
+    }
+    const original = fs.readFileSync(asset);
+    const projectionSha256 = createHash('sha256').update(original).digest('hex');
+    const declaration = fs.readFileSync(owner,'utf8');
+    assert(declaration.split('\n').includes("const DIAGNOSTICS_SHA256 = '" + projectionSha256 + "';"));
+    assert(!declaration.includes('projectWorkspaceMutationHealth'),'selected npm must not carry the stock JS classifier');
+    const held = asset + '.doctor-withheld';
+    assert(!fs.lstatSync(held,{throwIfNoEntry:false}));
+    fs.renameSync(asset,held);
+    try {
+      const unavailable = await runDoctor([]);
+      assert.equal(unavailable.status,1,'missing canonical health owner must be a command error, not a Node fallback');
+      assert.equal(unavailable.stdout,'');
+      assert(unavailable.stderr.split(/\r?\n/u).includes('Mutation health projection is unavailable.'));
+      const fix = await runDoctor(['--fix']);
+      assert.equal(fix.status,0,'stock Doctor --fix must not require the read-only health projection');
+      assert.deepEqual(JSON.parse(fix.stdout),{ok:true,fixes:[{path:state,action:'ensured stateDir'}],message:'Doctor fixes completed.'});
+    } finally {
+      fs.renameSync(held,asset);
+      assert.deepEqual(fs.readFileSync(asset),original);
+    }
+    return {projectionSha256,rustMutationClassifier:true,canonicalUnavailable:true,nodeClassifierAbsent:true,fixUnchanged:true};
+  };
+  return {observe,verifyAssetLoss};
 }

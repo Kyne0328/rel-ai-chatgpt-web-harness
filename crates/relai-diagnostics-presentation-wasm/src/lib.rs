@@ -4,6 +4,8 @@
 
 use relai_diagnostics_presentation::{Compare, Decision, KeyHint, Projection, Selector};
 
+mod mutation_health;
+
 const REFUSED: i32 = -1;
 const SELECTED: i32 = 1;
 const COMPARE: i32 = 2;
@@ -96,7 +98,7 @@ impl State {
     not(target_feature = "atomics")
 ))]
 mod wasm {
-    use super::{KeyHint, REFUSED, State};
+    use super::{KeyHint, REFUSED, State, mutation_health::Turn as HealthTurn};
     use core::{cell::RefCell, ptr, slice};
     use relai_diagnostics_presentation::{
         MAX_COMPARE_UNITS, MAX_RESULTS,
@@ -114,7 +116,10 @@ mod wasm {
     static mut VALIDATION_ROWS: [u16; MAX_COMPARE_UNITS] = [0; MAX_COMPARE_UNITS];
     static mut VALIDATION_FACTS: [u32; OBSERVATION_WORDS] = [0; OBSERVATION_WORDS];
 
-    thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
+    thread_local! {
+        static STATE: RefCell<State> = RefCell::new(State::default());
+        static HEALTH: RefCell<HealthTurn> = RefCell::new(HealthTurn::default());
+    }
 
     fn clear_windows() {
         // SAFETY: these separate aligned fixed arrays cannot be shared or
@@ -155,7 +160,30 @@ mod wasm {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn abi_version() -> u32 {
-        1
+        2
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn health_begin(scope: u32) -> i32 {
+        HEALTH.with_borrow_mut(|turn| turn.begin(scope))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn health_receive(
+        ticket: i32,
+        kind: u32,
+        count: u32,
+        flags: u32,
+        has_time: u32,
+        epoch_ms: f64,
+    ) -> i32 {
+        HEALTH.with_borrow_mut(|turn| turn.receive(ticket, kind, count, flags, has_time, epoch_ms))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn health_reset() -> i32 {
+        HEALTH.with_borrow_mut(HealthTurn::reset);
+        0
     }
     #[unsafe(no_mangle)]
     pub extern "C" fn digest_ptr() -> u32 {

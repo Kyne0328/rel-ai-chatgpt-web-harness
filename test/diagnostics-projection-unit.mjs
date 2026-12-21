@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { observeValidationResults, projectDiagnostics } from '../src/bridge/diagnosticProjection.js';
+import { observeValidationResults, projectDiagnostics, projectIndependentMutationHealth,
+  projectServiceMutationHealth } from '../src/bridge/diagnosticProjection.js';
+import { verifyDiagnosticsPresentationWasm } from '../scripts/build-work-history-wasm.mjs';
 
 const item = (path, code, message, source = 'fixture') => ({
   path, line:1, column:2, code, message, severity:'error', source
@@ -65,6 +68,50 @@ assert.equal(multi.conclude({total:2051,executed:2049,reused:0,durable:true}).re
 assert.equal(reused.conclude({total:1,executed:0,reused:1,durable:true}).validationStatus,'passed');
 assert.equal(reused.conclude({total:1,executed:0,reused:1,durable:true,scopeChanged:true}).validationStatus,'stale');
 
+// Exercise the private health frame using the normal package artifact and verifier.
+const healthBytes = fs.readFileSync(new URL('../bin/relai-native/diagnostics/project.wasm',import.meta.url));
+assert.equal(verifyDiagnosticsPresentationWasm(healthBytes).abiVersion,2);
+const health = new WebAssembly.Instance(new WebAssembly.Module(healthBytes)).exports;
+assert.equal(health.health_begin(2),-1);
+const coldTicket = health.health_begin(0);
+assert(coldTicket > 0);
+assert.equal(health.health_begin(1),-1);
+assert.equal(health.health_receive(coldTicket,1,0,0,1,0),-1);
+const liveTicket = health.health_begin(1);
+assert(liveTicket > coldTicket);
+assert.equal(health.health_receive(liveTicket,1,0,0,1,0),1);
+assert.equal(health.health_receive(liveTicket,0,0,0,0,0),-1);
+const stale = health.health_begin(1);
+assert.equal(health.health_reset(),0);
+assert.equal(health.health_receive(stale,0,0,0,0,0),-1);
+assert.equal(health.health_receive(health.health_begin(0),3,1,8,0,0),-1);
+assert.equal(health.health_receive(health.health_begin(0),3,1,0,1,NaN),-1);
+assert.equal(health.health_receive(health.health_begin(0),4,0,0,0,0),7);
+assert.equal(health.health_receive(health.health_begin(0),3,1,0,0,0),6);
+assert.equal(health.health_receive(health.health_begin(0),0,0,0,0,0),0);
+
+const time = '2000-01-01T00:00:00.000Z';
+const queue = {kind:'queueBlocked',blockedAt:time};
+const pending = {kind:'pending',count:1,flags:0,blockedAt:time};
+const unavailableHealth = {code:'MUTATION_HEALTH_PROJECTION_UNAVAILABLE'};
+const healthSha256 = createHash('sha256').update(healthBytes).digest('hex');
+assert.equal(projectIndependentMutationHealth({kind:'clear'},healthSha256),null);
+assert.throws(() => projectServiceMutationHealth(queue,'0'.repeat(64)),unavailableHealth);
+assert.equal(projectServiceMutationHealth(queue,healthSha256).code,'WORKSPACE_MUTATION_BLOCKED');
+assert.equal(projectServiceMutationHealth(queue).code,'WORKSPACE_MUTATION_BLOCKED');
+assert.equal(projectServiceMutationHealth(queue).blockedAt,time);
+assert.throws(() => projectIndependentMutationHealth(queue),unavailableHealth);
+assert.equal(projectIndependentMutationHealth(pending).code,'WORKSPACE_MUTATION_TERMINATION_UNCERTAIN');
+assert.equal(projectServiceMutationHealth({kind:'unavailable'}).code,'WORKSPACE_MUTATION_RECOVERY_UNAVAILABLE');
+assert.throws(() => projectIndependentMutationHealth({...pending,scope:'currentService'}),unavailableHealth);
+assert.throws(() => projectIndependentMutationHealth({...pending,flags:NaN}),unavailableHealth);
+assert.throws(() => projectIndependentMutationHealth({...pending,count:1.5}),unavailableHealth);
+assert.throws(() => projectIndependentMutationHealth({...pending,blockedAt:'2025-02-31T00:00:00.000Z'}),unavailableHealth);
+const accessor = {kind:'pending',count:1,blockedAt:null,
+  get flags(){throw Error('The projection must not invoke a fact accessor.');}};
+assert.throws(() => projectIndependentMutationHealth(accessor),unavailableHealth);
+assert.equal(projectIndependentMutationHealth({kind:'clear'}),null);
+
 const absent = fs.mkdtempSync(path.join(os.tmpdir(),'relai-validation-no-module-'));
 try {
   const bridge = path.join(absent,'src','bridge');
@@ -75,5 +122,6 @@ try {
   }
   const withoutModule = await import(pathToFileURL(path.join(bridge,'diagnosticProjection.js')));
   assert.throws(() => withoutModule.observeValidationResults([]),{code:'VALIDATION_PROJECTION_UNAVAILABLE'});
+  assert.throws(() => withoutModule.projectIndependentMutationHealth({kind:'clear'}),unavailableHealth);
 } finally { fs.rmSync(absent,{recursive:true,force:true}); }
 console.log('Canonical validation outcomes: released precedence, chunked ordered receipts, isolated snapshots and fail-closed package dependency passed.');

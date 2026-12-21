@@ -53,7 +53,7 @@ try {
   assert.equal(ordinary.nativeAction, undefined);
   for (const receipt of [ordinary.workHistoryWasm, ordinary.reviewPresentationWasm, ordinary.diagnosticsPresentationWasm,
     ordinary.exactReplaceWasm, ordinary.readSelectionWasm, ordinary.snapshotWasm, ordinary.processListWasm, ordinary.searchRankingWasm, ordinary.reviewReplayWasm, ordinary.gitStatusWasm]) {
-    assert.equal(receipt.abiVersion, 1);
+    assert.equal(receipt.abiVersion, receipt === ordinary.diagnosticsPresentationWasm ? 2 : 1);
     assert.match(receipt.sha256, /^[a-f0-9]{64}$/);
     assert.equal(ordinary.files.filter(f => f.path === receipt.assetPath && f.size === receipt.size).length, 1);
   }

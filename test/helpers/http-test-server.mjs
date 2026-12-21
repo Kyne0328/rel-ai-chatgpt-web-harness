@@ -747,7 +747,8 @@ async function assertInstalledWorkStop({
 }
 
 export async function assertInstalledWorkResult({
-  artifact, project, state, request, deny, owners, frames, transport, correlations, cancelDispatches, workspace = 'acceptance'
+  artifact, project, state, request, deny, owners, frames, transport, correlations, cancelDispatches,
+  workspace = 'acceptance', observeLiveMutation
 }) {
   const file = 'result-drain-observation.json', marker = path.join(project,file);
   const params = args => ({name:'relai_work',arguments:{workspace,...args}});
@@ -814,6 +815,7 @@ export async function assertInstalledWorkResult({
     assert.equal(pending.resultAvailable,false);
     assert.equal(pending.result,undefined);
     assert(pending.pollAfterMs>0);
+    await observeLiveMutation?.({workspace,workId:work_id,ownerPid:owner});
     assert(fs.existsSync('/proc/'+guest) && fs.existsSync('/proc/'+owner),
       'retrieval must not cancel or replace the live producer');
   } catch (error) { failures.push(error); }

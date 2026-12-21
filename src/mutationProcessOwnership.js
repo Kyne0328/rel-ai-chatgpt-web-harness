@@ -9,6 +9,7 @@ import { currentMutationBootIdentity } from './mutationBootIdentity.js';
 import { mutationAutoRecoveryCheckpointInvalid } from './mutationAutoRecovery.js';
 import { canonicalWorkspaceAuthority, workspaceMutationBlockSummary } from './workspaceOperationQueue.js';
 import { getCurrentToolActivityContext } from './toolActivity.js';
+import { projectIndependentMutationHealth, projectServiceMutationHealth } from './mutationHealthOwner.js';
 
 const ownershipContext = new AsyncLocalStorage();
 const activeMutationRecords = new Set();
@@ -281,52 +282,45 @@ function mutationProcessRecordFile(config, workspace, ownerRuntimeId, pid, autho
 }
 
 
-function mutationProcessRecoverySummary(config, workspace, workspacePath = '') {
-  let records;
+// The health observation is produced synchronously by the real custody
+// owner. It contains no PID, record name, runtime ID, authority or command.
+const PENDING_INCOMPLETE = 1;
+const PENDING_INVALID = 2;
+const PENDING_LEGACY_UNBOUND = 4;
+
+function observeWorkspaceMutationHealth(config, workspace, workspacePath, liveOwner) {
   try {
-    records = listMutationProcessRecords(config, workspace, workspacePath);
+    const quarantine = liveOwner ? workspaceMutationBlockSummary(workspace, workspacePath) : null;
+    if (quarantine) return { kind: 'queueBlocked', blockedAt: quarantine.blockedAt };
+    const records = listMutationProcessRecords(config, workspace, workspacePath);
+    // Only the in-process owner may corroborate a durable intent. An
+    // independent CLI never claims those records, even on the same profile.
+    const pending = records.filter(record => !(liveOwner && record.runtimeId === runtimeId
+      && ['preparing', 'active'].includes(record.phase) && activeMutationRecords.has(record.file)));
+    if (!pending.length) {
+      return { kind: mutationAutoRecoveryCheckpointInvalid(config, workspace, workspacePath)
+        ? 'invalidCheckpoint' : 'clear' };
+    }
+    const times = pending.map(record => Date.parse(String(record.startedAt || ''))).filter(Number.isFinite);
+    let flags = 0;
+    if (pending.some(record => record.incomplete)) flags |= PENDING_INCOMPLETE;
+    if (pending.some(record => record.invalid)) flags |= PENDING_INVALID;
+    if (pending.some(record => record.legacyAuthorityUnknown || record.authorityStatus === 'unbound')) {
+      flags |= PENDING_LEGACY_UNBOUND;
+    }
+    return { kind: 'pending', count: pending.length, flags,
+      blockedAt: times.length ? new Date(Math.min(...times)).toISOString() : null };
   } catch {
-    return recoverySummary('WORKSPACE_MUTATION_RECOVERY_UNAVAILABLE', null,
-      'Process recovery state cannot be verified. Project changes require review before they can resume.');
+    return { kind: 'unavailable' };
   }
-  const pending = records.filter(record => !(record.runtimeId === runtimeId
-    && ['preparing', 'active'].includes(record.phase) && activeMutationRecords.has(record.file)));
-  if (!pending.length) return null;
-  const times = pending.map(record => Date.parse(String(record.startedAt || ''))).filter(Number.isFinite);
-  const blockedAt = times.length ? new Date(Math.min(...times)).toISOString() : null;
-  if (pending.some(record => record.incomplete)) {
-    return recoverySummary('WORKSPACE_MUTATION_RECOVERY_INCOMPLETE', blockedAt,
-      'Process recovery inventory is incomplete. Project changes are blocked until the outstanding state is reviewed.');
-  }
-  if (pending.some(record => record.invalid)) {
-    return recoverySummary('WORKSPACE_MUTATION_RECOVERY_STATE_INVALID', blockedAt,
-      'Process recovery state is invalid or unreadable. Project changes are blocked until that state is reviewed.');
-  }
-  if (pending.some(record => record.legacyAuthorityUnknown || record.authorityStatus === 'unbound')) {
-    return recoverySummary('WORKSPACE_MUTATION_LEGACY_AUTHORITY_UNCERTAIN', blockedAt,
-      'Existing recovery records do not identify a verified project folder. Project changes are blocked until that state is reviewed.');
-  }
-  return recoverySummary('WORKSPACE_MUTATION_TERMINATION_UNCERTAIN', blockedAt,
-    'A previous mutating process may still be running. Project changes are blocked until its termination is confirmed and safe recovery is completed.');
 }
 
 function workspaceMutationSafetySummary(config, workspace, workspacePath = '') {
-  try {
-    return workspaceMutationBlockSummary(workspace, workspacePath)
-      || mutationProcessRecoverySummary(config, workspace, workspacePath)
-      || (mutationAutoRecoveryCheckpointInvalid(config, workspace, workspacePath)
-        ? recoverySummary('WORKSPACE_MUTATION_RECOVERY_STATE_INVALID', null,
-          'Saved mutation recovery evidence is missing or changed; changes remain protected.')
-        : null);
-  } catch {
-    return recoverySummary('WORKSPACE_MUTATION_RECOVERY_UNAVAILABLE', null,
-      'Process recovery state cannot be verified. Project changes require review before they can resume.');
-  }
+  return projectServiceMutationHealth(observeWorkspaceMutationHealth(config, workspace, workspacePath, true));
 }
 
-function recoverySummary(code, blockedAt, message) {
-  return { blocked: true, code, blockedAt, terminationCertainty: 'unknown',
-    recoveryRequired: true, source: 'persistent_recovery', message };
+function workspaceMutationSafetySummaryIndependent(config, workspace, workspacePath = '') {
+  return projectIndependentMutationHealth(observeWorkspaceMutationHealth(config, workspace, workspacePath, false));
 }
 
 function onMutationProcessRecoveryChange(listener) {
@@ -343,6 +337,7 @@ function notifyRecoveryChange(change = null) {
 
 export {
   workspaceMutationSafetySummary,
+  workspaceMutationSafetySummaryIndependent,
   onMutationProcessRecoveryChange,
   notifyRecoveryChange,
   attachCurrentMutationProcessJob,
