@@ -29,6 +29,7 @@ on:
       - 'electron/dashboard-window*.js'
       - 'electron/tunnel-recovery-supervisor.js'
       - 'src/localRepoBridge.ts'
+      - 'src/mcp/installedEditPatch.js'
       - 'src/policyResolver.js'
       - 'src/processManager.ts'
       - 'src/stateDatabase.ts'
