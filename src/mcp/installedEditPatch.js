@@ -36,7 +36,7 @@ function pathInside(root, physical) {
 
 // The current parser/authorization still owns the raw Git inspection. This
 // receipt pins only those already accepted labels, never grants another path.
-export function editPatchTargets(root, labels) {
+function editPatchTargets(root, labels) {
   if (!Array.isArray(labels) || !labels.length || new Set(labels).size !== labels.length) throw stale();
   const paths = Object.freeze([...labels]), hash = createHash('sha256');
   for (const label of paths) {
