@@ -398,11 +398,15 @@ def exercise_local_setup_owner():
     spec.loader.exec_module(driver)
     with tempfile.TemporaryDirectory(prefix="relai-mac-local-setup-") as name:
         service = Path(name).resolve()
-        entry, owner = service / driver.HTTP_CLI, service / driver.NODE_LOCAL_SETUP
+        entry = service / driver.HTTP_CLI
         stock_entry = (ROOT / driver.HTTP_CLI).read_bytes()
-        stock_owner = (ROOT / driver.NODE_LOCAL_SETUP).read_bytes()
+        owners = {relative: (ROOT / relative).read_bytes() for relative in driver.NODE_LOCAL_SETUP_OWNERS}
+        claim = service / driver.NODE_LOCAL_SETUP_CLAIM
+        stock_claim = (ROOT / driver.NODE_LOCAL_SETUP_CLAIM).read_bytes()
         write(entry, stock_entry)
-        write(owner, stock_owner)
+        write(claim, stock_claim)
+        for relative, data in owners.items():
+            write(service / relative, data)
 
         def receipt():
             return {"files": [{"path": path.relative_to(service).as_posix(), "bytes": path.stat().st_size,
@@ -437,18 +441,31 @@ def exercise_local_setup_owner():
         exact = b"".join(selected)
         assert not discarded and b"initializeLocal" not in exact
         assert b"startStandaloneHttpServer(" in exact and b"closeStandaloneWorkTransport()" in exact
-        owner_row = next(row for row in old["files"] if row["path"] == driver.NODE_LOCAL_SETUP)
-        owner.unlink()
+        retired = [row for row in old["files"] if row["path"] in owners]
+        assert len(retired) == len(owners)
+        for relative in owners:
+            (service / relative).unlink()
         write(entry, exact)
         current = receipt()
         driver.verify_local_setup_owner(service, current, release_input=True)
         denied(current, False)
-        denied({"files": current["files"] + [owner_row]}, True)
+        for owner_row in retired:
+            relative = owner_row["path"]
+            owner = service / relative
+            denied({"files": current["files"] + [owner_row]}, True)
+            write(owner, owners[relative])
+            denied(receipt(), True)
+            owner.unlink()
+            owner.symlink_to(service / "missing")
+            denied(current, True)
+            owner.unlink()
+        write(claim, stock_claim + b"\n// altered shared claim")
+        denied(receipt(), True)
+        write(claim, stock_claim)
         write(entry, exact.replace(b"closeStandaloneWorkTransport()", b"closeNoop()"))
         denied(receipt(), True)
         write(entry, exact)
-        owner.symlink_to(service / "missing")
-        denied(current, True)
+        driver.verify_local_setup_owner(service, current, release_input=True)
 
 
 def exercise_connector_publish_owner():

@@ -97,6 +97,10 @@ foreach ($files in @($catalogFiles, $bearerFiles, $desktopFiles)) {
         Assert-SameFile (Join-Path $Install $relative) $files[$relative]
     }
 }
+if ($stamp.backend.sha256 -cne $desktopFiles[$desktopBackendRelative].Sha -or
+    $stamp.backend.size -ne $desktopFiles[$desktopBackendRelative].Bytes) {
+    throw 'The bootstrap receipt does not bind the independently verified desktop backend.'
+}
 if ((Test-Path -LiteralPath (Join-Path $Install 'resources\src\tools\publicSchema.js')) -or
     (Test-Path -LiteralPath (Join-Path $Unpacked 'resources\src\tools\publicSchema.js'))) {
     throw 'The installed Windows catalog contains its superseded compactor.'
@@ -152,6 +156,35 @@ try {
     [IO.File]::Move($held, $electron)
 }
 Assert-SameFile $electron $electronInput
+
+# Keep the exact, authorized installer on its normal startup path. The sole
+# changed byte is in a disposable copy of its fixed backend, not Electron.
+$backendPath = Join-Path $Install $desktopBackendRelative
+$backendInput = $desktopFiles[$desktopBackendRelative]
+$heldBackend = Join-Path (Split-Path -Parent $Install) ".relai-bootstrap-backend-$RunId.exe"
+if (Test-Path -LiteralPath $heldBackend) { throw 'Unexpected backend backup in the isolated runner.' }
+[IO.File]::Move($backendPath, $heldBackend)
+try {
+    [IO.File]::Copy($heldBackend, $backendPath, $false)
+    $changed = [IO.File]::Open($backendPath, 'Open', 'ReadWrite', 'None')
+    try {
+        $position = $changed.Length - 1
+        $changed.Position = $position
+        $last = $changed.ReadByte()
+        if ($last -lt 0) { throw 'Unexpected empty backend fixture.' }
+        $changed.Position = $position
+        $changed.WriteByte([byte]($last -bxor 1))
+    } finally { $changed.Dispose() }
+    $altered = Get-ExactFile $backendPath
+    if ($altered.Bytes -ne $backendInput.Bytes -or $altered.Sha -ceq $backendInput.Sha) {
+        throw 'The backend refusal fixture must differ without changing its size.'
+    }
+    Assert-Refused $launcher
+} finally {
+    if (Test-Path -LiteralPath $backendPath -PathType Leaf) { [IO.File]::Delete($backendPath) }
+    [IO.File]::Move($heldBackend, $backendPath)
+}
+Assert-SameFile $backendPath $backendInput
 Assert-Refused $launcher '--relai-rejected-role'
 $clone = Join-Path $TestRoot 'unregistered-bootstrap'
 [void][IO.Directory]::CreateDirectory($clone)
@@ -552,4 +585,4 @@ foreach ($relative in $desktopFiles.Keys) { Assert-SameFile (Join-Path $Unpacked
 Write-Host "RELAI_WINDOWS_INSTALLED_DESKTOP_RESOURCE_PARITY installer=$($artifactInput.Sha) asar=$($desktopFiles[$desktopAsarRelative].Sha) backend=$($desktopFiles[$desktopBackendRelative].Sha) exact-verified-unpacked"
 Write-Host "RELAI_WINDOWS_INSTALLED_UPDATE_TIMING=rust installer=$($artifactInput.Sha) backend=$($desktopFiles[$desktopBackendRelative].Sha) updated-launch ordered-phases normal-close"
 Write-Host "RELAI_WINDOWS_INSTALLED_LOCAL_MCP_BEARER=rust-wasm sha256=$($bearerFiles[$bearerRelative].Sha) app-owned-http correct-wrong-absent configured-peer-relaunch unconfigured-denied owner-loss-no-listener"
-Write-Host "RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=$($artifactInput.Sha) launcher=$($launcherInput.Sha) electron=$($electronInput.Sha) shortcuts foreground background reopen drained refused=4"
+Write-Host "RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=$($artifactInput.Sha) launcher=$($launcherInput.Sha) electron=$($electronInput.Sha) shortcuts foreground background reopen drained refused=5"

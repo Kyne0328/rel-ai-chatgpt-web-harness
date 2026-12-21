@@ -31,7 +31,8 @@ SERVICE_ROOT = Path("Contents/Resources/relai-service")
 SERVICE_RECEIPT = SERVICE_ROOT / "relai-service-runtime.json"
 SERVICE_PORT = 3333
 HTTP_CLI = "bin/rel-ai-mcp-http.js"
-NODE_LOCAL_SETUP = "src/localSetup.js"
+NODE_LOCAL_SETUP_OWNERS = ("src/localSetup.js", "src/localSetupOwner.js", "src/mcp/installedPlainLocalSetup.js")
+NODE_LOCAL_SETUP_CLAIM = "src/localSetupClaim.js"
 NODE_CONNECTOR_PUBLISH = {"src/httpServer.ts": 3, "src/connectionProfile.js": 2}
 QUEUE_OWNER = "src/workspaceQueueState.js"
 QUEUE_WASM = "bin/relai-native/workspace-queue/project.wasm"
@@ -228,10 +229,13 @@ def mutation_health_declaration(digest):
 def verify_local_setup_owner(service_root, receipt, *, release_input):
     entry = measure_service_file(service_root, receipt, HTTP_CLI, 32 * 1024)
     stock = (REPO / HTTP_CLI).read_bytes()
+    require(measure_service_file(service_root, receipt, NODE_LOCAL_SETUP_CLAIM, 16 * 1024)
+            == (REPO / NODE_LOCAL_SETUP_CLAIM).read_bytes(),
+            "The Mac bundle changed the shared state database claim import.")
     if not release_input:
-        require(entry == stock and measure_service_file(service_root, receipt, NODE_LOCAL_SETUP, 64 * 1024)
-                == (REPO / NODE_LOCAL_SETUP).read_bytes(),
-                "The candidate changed the standalone local setup CLI or initializer.")
+        require(entry == stock and all(measure_service_file(service_root, receipt, relative, 64 * 1024)
+                                       == (REPO / relative).read_bytes() for relative in NODE_LOCAL_SETUP_OWNERS),
+                "The candidate changed the standalone local setup CLI or initializer modules.")
         return
 
     selected, count = re.subn(
@@ -239,10 +243,12 @@ def verify_local_setup_owner(service_root, receipt, *, release_input):
         b"", stock)
     require(count == 3 and entry == selected
             and not any(value in entry for value in (
-                b"legacy-local-setup", b"initializeLocal", b"--initialize-local", b"--fresh-work-writer", b"localSetup.js"))
-            and not os.path.lexists(service_root / NODE_LOCAL_SETUP)
-            and all(row.get("path") != NODE_LOCAL_SETUP for row in receipt["files"] if isinstance(row, dict)),
-            "The Mac release must omit the Node local setup owner and only its private CLI route.")
+                b"legacy-local-setup", b"initializeLocal", b"initializePlainLocalHttpSetup",
+                b"--initialize-local", b"--fresh-work-writer", b"localSetup.js", b"localSetupOwner.js",
+                b"installedPlainLocalSetup.js"))
+            and not any(os.path.lexists(service_root / relative) for relative in NODE_LOCAL_SETUP_OWNERS)
+            and all(row.get("path") not in NODE_LOCAL_SETUP_OWNERS for row in receipt["files"] if isinstance(row, dict)),
+            "The Mac release must omit the Node local setup modules and only their private CLI route.")
 
 
 def verify_connector_publish_owner(service_root, receipt, *, release_input):
@@ -1136,7 +1142,8 @@ def prove_pristine_local_setup(work, executable, service_root, probe, *, release
           flush=True)
     if release_input:
         print(f"RELAI_MACOS_INSTALLED_NODE_LOCAL_SETUP=absent arch={native_node_arch()} "
-              f"entrySha256={sha(service_entry)} node-flags-refused no-profile-writes rust-start-preserved",
+              f"entrySha256={sha(service_entry)} node-flags-refused no-profile-writes rust-start-preserved "
+              "initializer-modules-absent shared-state-claim-retained",
               flush=True)
         print(f"RELAI_MACOS_INSTALLED_NATIVE_SERVICE_CONTROL=rust arch={native_node_arch()} "
               "native-stop drained same-bearer-restart native-close connector-and-credentials-unchanged "

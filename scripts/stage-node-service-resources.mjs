@@ -314,25 +314,29 @@ async function stageMacMutationHealth(destination) {
 }
 
 async function retireMacNodeLocalSetup(destination) {
-  const relativeOwner = 'src/localSetup.js';
+  // The sealed CLI does not import the stock initializer or the npm-only
+  // registration/adapter. Do not drop localSetupClaim.js: stateDatabase.ts
+  // imports it through the ordinary HTTP runtime even on macOS.
+  const owners = ['src/localSetup.js', 'src/localSetupOwner.js', 'src/mcp/installedPlainLocalSetup.js'];
   const entry = join(destination, manifest.serviceEntry);
-  const owner = join(destination, relativeOwner);
   const source = readFileSync(join(root, manifest.serviceEntry));
-  if (!readFileSync(entry).equals(source) || !readFileSync(owner).equals(readFileSync(join(root, relativeOwner)))) {
-    fail('expected the exact stock HTTP CLI and local bootstrap before macOS release staging');
+  if (!readFileSync(entry).equals(source) || !owners.every(relative =>
+    readFileSync(join(destination, relative)).equals(readFileSync(join(root, relative))))) {
+    fail('expected the exact stock HTTP CLI and local bootstrap modules before macOS release staging');
   }
   let count = 0;
   const selected = source.toString('utf8').replace(
     /^ *\/\/ relai-package: legacy-local-setup begin\n[\s\S]*?^ *\/\/ relai-package: legacy-local-setup end\n/gmu,
     () => { count += 1; return ''; }
   );
-  if (count !== 3 || /legacy-local-setup|initializeLocal|--initialize-local|--fresh-work-writer|localSetup\.js/u.test(selected)) {
+  if (count !== 3
+      || /legacy-local-setup|initializeLocal|initializePlainLocalHttpSetup|--initialize-local|--fresh-work-writer|localSetup(?:Owner)?\.js|installedPlainLocalSetup\.js/u.test(selected)) {
     fail('the macOS HTTP CLI still contains a legacy local bootstrap route');
   }
   // The ordinary native app commits its own profile before creating this
-  // listener. Other package roles still need the stock CLI and initializer.
+  // listener. Other package roles still need their original bootstrap modules.
   await writeFile(entry, selected);
-  await unlink(owner);
+  for (const relative of owners) await unlink(join(destination, relative));
 }
 
 async function retireMacNodeConnectorPublish(destination) {

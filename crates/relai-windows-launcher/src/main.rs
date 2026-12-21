@@ -84,6 +84,15 @@ impl ExpectedImage {
             option_env!("RELAI_WINDOWS_BOOTSTRAP_ELECTRON_SHA256")?,
         )
     }
+
+    #[cfg(windows)]
+    fn compiled_backend() -> Option<Self> {
+        Self::parse(
+            option_env!("RELAI_WINDOWS_BOOTSTRAP_PACKAGE_VERSION")?,
+            option_env!("RELAI_WINDOWS_BOOTSTRAP_BACKEND_BYTES")?,
+            option_env!("RELAI_WINDOWS_BOOTSTRAP_BACKEND_SHA256")?,
+        )
+    }
 }
 
 fn main() {
@@ -93,7 +102,8 @@ fn main() {
         let args: Vec<_> = std::env::args_os().skip(1).take(2).collect();
         if let Some(mode) = StartMode::parse(args.iter().map(|value| value.as_os_str()))
             && let Some(expected) = ExpectedImage::compiled()
-            && let Ok(status) = windows::run(mode, &expected)
+            && let Some(backend) = ExpectedImage::compiled_backend()
+            && let Ok(status) = windows::run(mode, &expected, &backend)
         {
             std::process::exit(status as i32);
         }

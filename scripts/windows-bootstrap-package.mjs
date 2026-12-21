@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 const STABLE = 'Rel.AI MCP.exe';
 const ELECTRON = 'Rel.AI MCP Electron.exe';
+const BACKEND = 'resources/bin/relai-native/desktop-backend/relai-mcp.exe';
 const SEAL = 'resources/relai-windows-bootstrap.json';
 const MAX_EXE_BYTES = 512 * 1024 * 1024;
 const VERSION = /^(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})$/;
@@ -112,6 +113,7 @@ function verifySplit(directory, expected) {
   const actual = JSON.parse(readRegular(path.join(directory, SEAL), 1024).toString('utf8'));
   if (!isDeepStrictEqual(actual, expected)
       || !isDeepStrictEqual(record(readRegular(path.join(directory, ELECTRON), MAX_EXE_BYTES)), expected.electron)
+      || !isDeepStrictEqual(record(readRegular(path.join(directory, BACKEND), MAX_EXE_BYTES)), expected.backend)
       || !isDeepStrictEqual(record(readRegular(path.join(directory, STABLE), MAX_EXE_BYTES)), expected.launcher)) {
     throw new Error('The Windows NSIS bootstrap files do not match the measured package inventory.');
   }
@@ -125,17 +127,24 @@ export function stageWindowsBootstrap({ directory, version, build, peLibrary }) 
   const source = readRegular(stable, MAX_EXE_BYTES);
   assertUnsignedX64(source);
   const electron = record(source);
+  const backendPath = path.join(directory, BACKEND);
+  const backend = record(readRegular(backendPath, MAX_EXE_BYTES));
   const launcher = readRegular(build({
     RELAI_WINDOWS_BOOTSTRAP_ELECTRON_SHA256: electron.sha256,
     RELAI_WINDOWS_BOOTSTRAP_ELECTRON_BYTES: String(electron.size),
+    RELAI_WINDOWS_BOOTSTRAP_BACKEND_SHA256: backend.sha256,
+    RELAI_WINDOWS_BOOTSTRAP_BACKEND_BYTES: String(backend.size),
     RELAI_WINDOWS_BOOTSTRAP_PACKAGE_VERSION: version
   }), MAX_EXE_BYTES);
   assertUnsignedX64(launcher);
   const decorated = addShortcutIcon(source, launcher, peLibrary);
-  const expected = { schemaVersion: 1, role: 'windows-nsis-bootstrap', version, electron, launcher: record(decorated) };
-  // Compilation may take time. Only the already measured input may move.
+  const expected = { schemaVersion: 1, role: 'windows-nsis-bootstrap', version, electron, backend, launcher: record(decorated) };
+  // Compilation may take time. Inputs must still match their compiled pins.
   if (!isDeepStrictEqual(record(readRegular(stable, MAX_EXE_BYTES)), electron)) {
     throw new Error('Sealed Electron executable changed during bootstrap compilation.');
+  }
+  if (!isDeepStrictEqual(record(readRegular(backendPath, MAX_EXE_BYTES)), backend)) {
+    throw new Error('Sealed desktop backend changed during bootstrap compilation.');
   }
   absent(child);
   fs.renameSync(stable, child);
@@ -188,7 +197,7 @@ export function verifyWindowsBootstrapArchive({ zip, installer, directory, boots
   const inner = path.join(directory, 'bootstrap-installed');
   extractExactMembers({ zip, type: 'Nsis', archive: installer, directory: outer, members: [member] });
   extractExactMembers({
-    zip, type: '7z', archive: path.join(outer, member), directory: inner, members: [STABLE, ELECTRON, SEAL]
+    zip, type: '7z', archive: path.join(outer, member), directory: inner, members: [STABLE, ELECTRON, BACKEND, SEAL]
   });
   bootstrap.verifyExtracted(inner);
 }

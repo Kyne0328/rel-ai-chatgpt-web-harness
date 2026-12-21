@@ -22,6 +22,7 @@ const { NtExecutable, NtExecutableResource } = peLibrary;
 const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relai-boot-package-')));
 const stableName = 'Rel.AI MCP.exe', childName = 'Rel.AI MCP Electron.exe';
 const sealName = 'resources/relai-windows-bootstrap.json';
+const backendName = 'resources/bin/relai-native/desktop-backend/relai-mcp.exe';
 function fixture(icon = true) {
   const pe = NtExecutable.createEmpty(false, false);
   pe.newHeader.optionalHeader.majorImageVersion = icon ? 1 : 2;
@@ -39,9 +40,11 @@ function fixture(icon = true) {
 try {
   const app = path.join(directory, 'app'), portable = path.join(directory, 'portable');
   const extracted = path.join(directory, 'extracted'), rust = path.join(directory, 'launcher.exe');
-  fs.mkdirSync(path.join(app, 'resources'), { recursive: true });
-  const electron = fixture();
+  const backendPath = path.join(app, backendName);
+  fs.mkdirSync(path.dirname(backendPath), { recursive: true });
+  const electron = fixture(), backend = fixture(false);
   fs.writeFileSync(path.join(app, stableName), electron);
+  fs.writeFileSync(backendPath, backend);
   fs.cpSync(app, portable, { recursive: true, errorOnExist: true, force: false });
   fs.writeFileSync(rust, fixture(false));
   let builds = 0;
@@ -52,13 +55,29 @@ try {
       assert.deepEqual(pins, {
         RELAI_WINDOWS_BOOTSTRAP_ELECTRON_SHA256: createHash('sha256').update(electron).digest('hex'),
         RELAI_WINDOWS_BOOTSTRAP_ELECTRON_BYTES: String(electron.length),
+        RELAI_WINDOWS_BOOTSTRAP_BACKEND_SHA256: createHash('sha256').update(backend).digest('hex'),
+        RELAI_WINDOWS_BOOTSTRAP_BACKEND_BYTES: String(backend.length),
         RELAI_WINDOWS_BOOTSTRAP_PACKAGE_VERSION: '1.3.0'
       });
       return rust;
     }
   };
+  const changedBackend = Buffer.from(backend);
+  changedBackend[changedBackend.length - 1] ^= 1;
+  assert.throws(() => stageWindowsBootstrap({
+    ...options,
+    build(pins) {
+      const executable = options.build(pins);
+      fs.writeFileSync(backendPath, changedBackend);
+      return executable;
+    }
+  }), /backend changed during bootstrap compilation/);
+  assert.deepEqual(fs.readFileSync(path.join(app, stableName)), electron);
+  assert(!fs.existsSync(path.join(app, childName)));
+  assert(!fs.existsSync(path.join(app, sealName)));
+  fs.writeFileSync(backendPath, backend);
   const staged = stageWindowsBootstrap(options);
-  assert.equal(builds, 1);
+  assert.equal(builds, 2);
   assert.deepEqual(fs.readFileSync(path.join(app, childName)), electron);
   assert.notDeepEqual(fs.readFileSync(path.join(app, stableName)), electron);
   assert.deepEqual(fs.readFileSync(path.join(portable, stableName)), electron);
@@ -72,10 +91,15 @@ try {
   fs.writeFileSync(path.join(extracted, childName), altered);
   assert.throws(() => staged.verifyExtracted(extracted), /measured package inventory/);
   fs.writeFileSync(path.join(extracted, childName), electron);
+  fs.writeFileSync(path.join(extracted, backendName), changedBackend);
+  assert.throws(() => staged.verifyExtracted(extracted), /measured package inventory/);
+  fs.writeFileSync(path.join(extracted, backendName), backend);
   fs.writeFileSync(path.join(extracted, sealName), '{}');
   assert.throws(() => staged.verifyExtracted(extracted), /measured package inventory/);
   staged.restoreUnpacked();
   assert.deepEqual(fs.readFileSync(path.join(app, stableName)), electron);
+  assert.deepEqual(fs.readFileSync(backendPath), backend);
+  assert.deepEqual(fs.readFileSync(path.join(portable, backendName)), backend);
   assert(!fs.existsSync(path.join(app, childName)));
   assert(!fs.existsSync(path.join(app, sealName)));
   const signed = Buffer.from(electron);
@@ -83,7 +107,7 @@ try {
   signed.writeUInt32LE(8, signed.readUInt32LE(0x3c) + 24 + 148);
   fs.writeFileSync(path.join(app, stableName), signed);
   assert.throws(() => stageWindowsBootstrap(options), /unsigned Windows bootstrap in a signed package/);
-  assert.equal(builds, 1);
+  assert.equal(builds, 2);
   assert.deepEqual(fs.readFileSync(path.join(app, stableName)), signed);
   assert.throws(() => stageWindowsBootstrap({ ...options, version: 'v1.3.0' }), /package version/);
 } finally {

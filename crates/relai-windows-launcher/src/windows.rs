@@ -12,6 +12,8 @@ use std::{
 
 const BOOTSTRAP: &str = "Rel.AI MCP.exe";
 const ELECTRON: &str = "Rel.AI MCP Electron.exe";
+const BACKEND_DIR: &str = "resources/bin/relai-native/desktop-backend";
+const BACKEND: &str = "relai-mcp.exe";
 
 pub(super) fn refused() -> io::Error {
     io::Error::new(
@@ -20,7 +22,11 @@ pub(super) fn refused() -> io::Error {
     )
 }
 
-pub(crate) fn run(mode: StartMode, expected: &ExpectedImage) -> io::Result<u32> {
+pub(crate) fn run(
+    mode: StartMode,
+    expected: &ExpectedImage,
+    backend: &ExpectedImage,
+) -> io::Result<u32> {
     if [
         "PORTABLE_EXECUTABLE_DIR",
         "PORTABLE_EXECUTABLE_FILE",
@@ -36,8 +42,12 @@ pub(crate) fn run(mode: StartMode, expected: &ExpectedImage) -> io::Result<u32> 
         return Err(refused());
     }
     let root = launcher.parent().ok_or_else(refused)?;
-    let electron = PinnedWindowsDirectory::with_named_directory(root, || {
+    let backend_dir = root.join(BACKEND_DIR);
+    let electron = PinnedWindowsDirectory::with_named_directory(&backend_dir, || {
         registry::require_role(root, expected.version)?;
+        // Hold the exact package backend through startup. No later request is
+        // authorized by this preflight, and no backend process is started.
+        let _backend = PinnedImage::open(&backend_dir.join(BACKEND), backend)?;
         let image = PinnedImage::open(&root.join(ELECTRON), expected)?;
         let mut child = process::Child::suspended(&image, root, mode)?;
         child.verify_image(&image)?;

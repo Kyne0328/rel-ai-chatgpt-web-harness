@@ -95,10 +95,10 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
         '-Install', installedRoot, '-Unpacked', bootstrapInput,
         '-Artifact', currentArtifact, '-ArtifactSha', bootstrapInstallerSha,
         '-TestRoot', context.testRoot, '-RunId', context.runId],
-      // Four bootstrap refusals, one bounded bearer-owner loss, and three normal installed turns.
+      // Five bootstrap refusals, one bounded bearer-owner loss, and three normal installed turns.
       { timeoutMs: 690_000 });
       const matches = result.stdout.split(/\r?\n/).filter(line =>
-        /^RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=[0-9a-f]{64} launcher=[0-9a-f]{64} electron=[0-9a-f]{64} shortcuts foreground background reopen drained refused=4$/.test(line));
+        /^RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=[0-9a-f]{64} launcher=[0-9a-f]{64} electron=[0-9a-f]{64} shortcuts foreground background reopen drained refused=5$/.test(line));
       assert.equal(matches.length, 1, 'Expected one complete installed Windows bootstrap proof.');
       assert.ok(matches[0].startsWith(`RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=${bootstrapInstallerSha} `),
         'Installed Windows bootstrap proof names a different installer.');
