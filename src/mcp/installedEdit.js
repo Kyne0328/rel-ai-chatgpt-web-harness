@@ -3,7 +3,8 @@
 // The verified installed action owns the form, sequence and one-shot recipe.
 import fs from 'node:fs';
 import { invokeInstalledEdit } from './installedRustActions.ts';
-import { executeEditWorktree, pushGitDescriptorIdentity } from './installedExec.js';
+import { executeEditPatchUnit, executeEditWorktree, pushGitDescriptorIdentity } from './installedExec.js';
+import { installedEditPatchPhases } from './installedEditPatch.js';
 import { gitOperationOptions } from '../repo/gitOps.js';
 
 function check(condition) {
@@ -69,13 +70,25 @@ export async function executeEdit(project,config,args,context,host) {
           phase = 'applying';
           issued = true;
           let outcome;
-          let authorized = false;
+          let authorized = false, git;
+          const gitStamp = (executable,stamp) => {
+            if (!git) git = [executable,stamp];
+            return git[0] === executable && git[1] === stamp;
+          };
           const authorizeWorktree = worktree?.worktree === 'inside' ? () => {
             check(phase === 'applying' && !authorized);
             verify(signal);
             authorized = true;
           } : undefined;
-          try { outcome = await host.perform(message.plan,authorizeWorktree); }
+          const patch = authorizeWorktree && installedEditPatchPhases(root, () => {
+            check(phase === 'applying' && authorized);
+            verify(signal);
+          }, (action,input,receipt,targets,timeout,maxOutputBytes) => {
+            const admitted = {...context,signal};
+            return executeEditPatchUnit({workspace:project,config,context:admitted,action,input,receipt,targets,
+              ...scope,gitStamp,options:{...gitOperationOptions(admitted,timeout),maxOutputBytes}});
+          });
+          try { outcome = await host.perform(message.plan,authorizeWorktree,patch); }
           catch (error) { guestFailure = error; throw error; }
           check(!authorizeWorktree || authorized);
           verify(signal);

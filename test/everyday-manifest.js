@@ -113,6 +113,7 @@ export const EVERYDAY_TEST_FILES = [
   "publish-push-unit.mjs",
   // Live Linux executable identity, descriptor reuse, and preload checks need an isolated process.
   "installed-push-spawn-witness-unit.mjs",
+  "installed-unified-edit-phases-unit.mjs",
   "read-issuer-admission-unit.mjs",
   "real-root-cache-unit.mjs",
   "repeat-call-guard-unit.mjs",

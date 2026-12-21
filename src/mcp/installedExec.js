@@ -6,6 +6,7 @@ import path from 'node:path';
 import { constants } from 'node:os';
 import { Socket } from 'node:net';
 import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
+import { encodeEditPatchTargets, gitFileStamp } from './installedEditPatch.js';
 import { INSTALLED_ACTION_VERSION as version, installedActionEnvelope, installedActionTransport } from './installedActionProtocol.ts';
 
 const leases = new WeakMap();
@@ -136,6 +137,35 @@ function observedOutcome(state, processResult, isolated) {
   return { ...result, exitCode:physical.exitCode, commandSucceeded:physical.commandSucceeded, ...(signal ? {signal} : {}) };
 }
 
+// Apply can mutate after Go even if the owned control socket never delivers
+// Running. Keep this projection local to unified Edit; Exec and check keep
+// their existing process result semantics.
+export function installedEditApplyObservation() {
+  const state = {admitted:false,started:false,invalid:false,complete:false};
+  return Object.freeze({
+    connect:(socket,frame,scope,live,started) => connect(socket,frame,scope,state,live,started),
+    outcome(result) {
+      const settled = state.complete && !state.invalid && result.exitCode === 0 && !result.signal
+        && result.terminationConfirmed === true && !result.forcedTermination
+        && !result.outputFinalizationTimedOut && !result.mutationOwnershipPersistenceError;
+      const interrupted = result.timedOut || result.cancelled || result.executed === false;
+      const physical = settled ? state.final : null;
+      // The authenticated, fully drained refusal is ordered before Running.
+      if (!state.started && physical?.executed === false)
+        throw Object.assign(unavailable(physical.errorCode),{executed:false});
+      if (!state.admitted) {
+        if (interrupted) return observedOutcome(state,result,null);
+        throw Object.assign(unavailable(),{executed:false});
+      }
+      const spawnRefused = physical?.executed === false && physical.errorCode === 'PROCESS_SPAWN_FAILED';
+      if (!state.started || interrupted || (physical?.ok !== true && !spawnRefused)) {
+        return {...result,executed:true,exitCode:-1,commandSucceeded:false,receiptMissing:true,retryable:false};
+      }
+      return observedOutcome(state,result,null);
+    }
+  });
+}
+
 // Non-zero exits are valid observations. The host supplies cancellation and
 // queue facts but never infers command success from the supervisor exit code.
 export function projectReceipt(result) {
@@ -230,6 +260,27 @@ export async function executeEditWorktree(options) {
   return executeGitWorktree('edit-worktree',options);
 }
 
+// Two fixed subordinate phases of the same already authorized Edit. The
+// existing mutation process runner must own the apply child and its drain.
+export async function executeEditPatchUnit({workspace,config,context,action,input,receipt,targets,
+  coordinator,clearRevision,rootIdentity,options,gitStamp}) {
+  const { executeEdit } = await import('./installedEdit.js');
+  const registration = await import('../bridge/editOwner.js');
+  if (registration.executeEdit !== executeEdit || workspace.directFilesystem === true || context.isolatedExecution
+    || !['edit-patch-check','edit-patch-apply'].includes(action) || (action === 'edit-patch-apply') !== Boolean(targets)
+    || typeof coordinator !== 'string' || !coordinator || typeof input !== 'string') throw unavailable();
+  const deadlineAtMs = Math.min(context.deadlineAtMs > 0 ? context.deadlineAtMs : Infinity,
+    Date.now() + options.timeout);
+  const wire = targets ? encodeEditPatchTargets(targets) : null;
+  return runAdmittedCommand({workspace,config,context,args:{},invocation:{executable:'git'},
+    cwd:{absolutePath:workspace.path,relativePath:'.'},
+    // No caller passed env/credential options. The existing process owner
+    // creates the identical stock filtered childEnvironment below.
+    options:{timeout:options.timeout,signal:options.signal,maxOutputBytes:options.maxOutputBytes,
+      input:input + (wire?.bytes ?? ''),deadlineAtMs,resourceOwner:workspace.alias}
+  }, {clearRevision,rootIdentity,coordinator,editPatch:{action,receipt,targets:wire?.descriptor ?? null,gitStamp}});
+}
+
 function executeGitWorktree(worktreeAction,{workspace,config,context,options,coordinator,clearRevision,rootIdentity}) {
   if (context.isolatedExecution || typeof coordinator !== 'string' || !coordinator) throw unavailable();
   const { signal, timeout } = options;
@@ -265,7 +316,9 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
     && clearRevision === revision() && installedActionTransport(context.principal) === role;
   if (!live()) throw unavailable();
   const worktree = unit?.worktreeAction ? unit : null;
-  const unsigned = ['commit-worktree','draft-pr-worktree','edit-worktree'].includes(worktree?.worktreeAction);
+  const patch = unit?.editPatch;
+  const editApply = patch?.action === 'edit-patch-apply' ? installedEditApplyObservation() : null;
+  const unsigned = Boolean(patch) || ['commit-worktree','draft-pr-worktree','edit-worktree'].includes(worktree?.worktreeAction);
   const rootIdentity = identity(workspace.path,unsigned), cwdIdentity = identity(cwd.absolutePath,unsigned);
   if (unit && (unit.clearRevision !== clearRevision
     || rootIdentity.some((value, i) => value !== unit.rootIdentity[i]))) throw unavailable('TASK_HISTORY_UNAVAILABLE');
@@ -293,13 +346,18 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
           ...(isolated ? {volume:isolated.volume} : {}),
           ...(options.deadlineAtMs > 0 ? {deadlineAtMs:Math.floor(options.deadlineAtMs)} : {})};
         let gitIdentity;
-        if (worktree) {
+        if (worktree || patch) {
           if (!path.isAbsolute(host.git.executable)) throw unavailable();
           const stat = fs.statSync(host.git.executable,{bigint:true});
           if (!stat.isFile()) throw unavailable();
           gitIdentity = pushGitDescriptorIdentity(stat);
+          if (patch && !patch.gitStamp(host.git.executable,gitFileStamp(stat))) throw unavailable('EDIT_PATCH_STALE');
         }
-        const frame = installedActionEnvelope(context.principal, worktree ? {
+        const frame = installedActionEnvelope(context.principal, patch ? {
+          method:'tools/call',tool:'relai_edit',
+          arguments:{action:patch.action,workspace:workspace.alias,workId,host,
+            coordinator:unit.coordinator,gitIdentity,targets:patch.targets,...patch.receipt}
+        } : worktree ? {
           method:'tools/call',tool:worktree.worktreeAction === 'edit-worktree' ? 'relai_edit' : 'relai_publish',
           arguments:{action:worktree.worktreeAction,
             workspace:workspace.alias,workId,host,coordinator:worktree.coordinator,gitIdentity}
@@ -313,14 +371,15 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
         }},observe);
         if (!frame || frame.role !== role) throw unavailable();
         state.requestId = frame.requestId;
-        connect(socket,frame,scope,state,live,started);
+        if (editApply) editApply.connect(socket,frame,scope,live,started);
+        else connect(socket,frame,scope,state,live,started);
       }
     });
     leases.set(owned,owner);
     if (isolated) isolated.started = true;
     // The fixed observation must not acquire/clear a mutation journal.
     // Keep the exact leased options object and the supervised process group.
-    const launch = worktree ? runReadOnlyProcess : runProcess;
+    const launch = worktree || patch?.action === 'edit-patch-check' ? runReadOnlyProcess : runProcess;
     const result = await launch(file,ownerArgs,owned,config);
     if (worktree) {
       options.signal?.throwIfAborted();
@@ -335,6 +394,9 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
       }
       return state.final;
     }
+    if (editApply) return editApply.outcome(result);
+    if (patch && !state.started && state.complete && !state.invalid && state.final?.executed === false)
+      throw Object.assign(unavailable(state.final.errorCode),{executed:false});
     return observedOutcome(state,result,isolated);
   } finally {
     leases.delete(owned);

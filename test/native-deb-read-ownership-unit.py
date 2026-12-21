@@ -3924,6 +3924,17 @@ class DebReadDispatch(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Push unit witness"):
             check({}, {(72, 100): True}, False, "Push unit witness")
 
+    def test_unified_edit_requires_three_distinct_pinned_guests(self):
+        check = SMOKE["require_action_unit_witness"]
+        public = {(71, 99): True}
+        exact = {(72, 100): True, (73, 101): True, (74, 102): True}
+        check(public, exact, True, "Edit unit witness", unit_count=3)
+        for units in ({}, {(72, 100): True}, {**exact, (75, 103): True},
+                      {**exact, (74, 102): False}, {(72, 100): True, (72, 101): True, (74, 102): True},
+                      {(71, 100): True, (73, 101): True, (74, 102): True}):
+            with self.assertRaisesRegex(RuntimeError, "Edit unit witness"):
+                check(public, units, True, "Edit unit witness", unit_count=3)
+
     def test_validation_unit_observer_distinguishes_implicit_diagnostics_and_http(self):
         uses_unit = SMOKE["validation_uses_check_unit"]
 
@@ -7621,6 +7632,21 @@ class DebReadDispatch(unittest.TestCase):
                 enumerate_children = lambda _parent: set(known)
             try:
                 with mock.patch.dict(preflight.__globals__, direct_children=enumerate_children):
+                    # Test the forbid pin with inert echo as a stand-in. The
+                    # real fixture uses the measured /usr/bin/git inode.
+                    legacy, legacy_reader = blocked_child(["/usr/bin/echo", "inert Git stand-in"])
+                    known.add(str(legacy.pid))
+                    try:
+                        original = (previous.pid, SMOKE["process_identity"](previous.pid)[1])
+                        with self.assertRaisesRegex(RuntimeError, "launched directly by installed Node"):
+                            observe(node, pin, pin_hash, {}, forbidden_direct_git=pin,
+                                    prior_children=(original,))
+                    finally:
+                        legacy.kill()
+                        legacy.wait(timeout=2)
+                        os.close(legacy_reader)
+                        known.discard(str(legacy.pid))
+                with mock.patch.dict(preflight.__globals__, direct_children=enumerate_children):
                     ignored = preflight(node)
                 old_identity = (previous.pid, SMOKE["process_identity"](previous.pid)[1])
                 self.assertIn(old_identity, ignored)
@@ -7631,7 +7657,7 @@ class DebReadDispatch(unittest.TestCase):
                     (331, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (480, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (481, [argv, [*argv, "--exec-stdio"]], 1, None),
-                    (485, [argv, [*argv, "--exec-stdio"]], 1, None),
+                    (485, [argv] + [[*argv, "--exec-stdio"]] * 3, 1, None),
                     (490, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (432, [], 1, "zero"), (432, [[*argv, "--wrong-turn"]], 1, "wrong"),
                     (432, [argv, argv], 1, "extra"), (432, [argv, argv], 2, None),
@@ -7676,11 +7702,13 @@ class DebReadDispatch(unittest.TestCase):
                                 ready.set()
 
                         status, response = request(send, sample, witnessed, expected_owners=expected,
-                                                   diagnostic_units=diagnostic_units)
+                                                   diagnostic_units=diagnostic_units,
+                                                   unit_count=3 if probe == 485 else 1)
                         self.assertEqual((status, response), success)
                         self.assertNotIn(old_identity, witnessed)
                         if diagnostic_units is not None:
-                            SMOKE["require_action_unit_witness"](witnessed, diagnostic_units, True, "Wrong live unit witness")
+                            SMOKE["require_action_unit_witness"](witnessed, diagnostic_units, True,
+                                "Wrong live unit witness", unit_count=3 if probe == 485 else 1)
                         if shape is None:
                             require_witness(witnessed, expected, probe, status=status, response=response)
                         else:

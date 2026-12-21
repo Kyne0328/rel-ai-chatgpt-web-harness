@@ -28,6 +28,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod edit_patch;
 mod push_worktree;
 
 const DENIED: &str = "NATIVE_EXEC_UNAVAILABLE";
@@ -290,6 +291,16 @@ impl Request {
         admission: Option<&push_worktree::Admission>,
         started: &mut dyn FnMut() -> Result<(), &'static str>,
     ) -> Result<Value, &'static str> {
+        self.launch_with_patch(config, admission, None, started)
+    }
+
+    fn launch_with_patch(
+        &self,
+        config: &Value,
+        admission: Option<&push_worktree::Admission>,
+        patch: Option<&edit_patch::Admission>,
+        started: &mut dyn FnMut() -> Result<(), &'static str>,
+    ) -> Result<Value, &'static str> {
         let selected = workspace::resolve(config, &self.workspace).map_err(|_| DENIED)?;
         let root = File::open(&selected.root).map_err(|_| DENIED)?;
         let cwd_path = directory(&selected.root, &self.cwd)?;
@@ -332,6 +343,14 @@ impl Request {
         }) {
             return Err("TIMEOUT");
         }
+        if let Some(patch) = patch {
+            // The Rust descriptor will still be the child's working directory;
+            // do not authorize stale paths against a replaced pathname.
+            if identity(&File::open(&selected.root).map_err(|_| edit_patch::STALE)?)?
+                != self.host.root_identity
+            { return Err(edit_patch::STALE); }
+            patch.bind(&mut command, &selected.root)?;
+        }
         started()?;
         if let Some(admission) = admission {
             return admission.observe(command, self, &selected.root);
@@ -352,6 +371,7 @@ impl Request {
 
 fn prepare(request: InstalledRequest) -> Result<InstalledAction, &'static str> {
     let mut admission = None;
+    let mut patch = None;
     let exec = match request {
         InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. } => {
             let (exec, probe) = push_worktree::admit(Value::Object(arguments))?;
@@ -363,6 +383,13 @@ fn prepare(request: InstalledRequest) -> Result<InstalledAction, &'static str> {
         {
             let (exec, probe) = push_worktree::admit_edit(Value::Object(arguments))?;
             admission = Some(probe);
+            exec
+        }
+        InstalledRequest::Call { tool: InstalledTool::Edit, arguments, .. }
+            if arguments.get("action").and_then(Value::as_str).is_some_and(edit_patch::admitted_action) =>
+        {
+            let (exec, owned) = edit_patch::admit(Value::Object(arguments), io::stdin().lock())?;
+            patch = Some(owned);
             exec
         }
         InstalledRequest::Call { tool: InstalledTool::Exec, arguments, .. } => {
@@ -401,7 +428,12 @@ fn prepare(request: InstalledRequest) -> Result<InstalledAction, &'static str> {
             // Never repeat a command after a failed post-effect profile check.
             let mut observed = None;
             let result = profile.with_verified_state(|_, _, config| {
-                observed = Some(exec.launch(config, admission.as_ref(), &mut || started.started())?);
+                let mut signal = || started.started();
+                observed = Some(if let Some(patch) = patch.as_ref() {
+                    exec.launch_with_patch(config, None, Some(patch), &mut signal)?
+                } else {
+                    exec.launch(config, admission.as_ref(), &mut signal)?
+                });
                 Ok(())
             });
             match (observed, result) {

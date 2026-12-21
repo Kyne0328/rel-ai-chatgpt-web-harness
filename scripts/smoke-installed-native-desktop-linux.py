@@ -2137,7 +2137,7 @@ def hold_fixture_probe_lease(path, expected):
 
 
 def request_with_action_observation(send, observe, observed, *, expected_owners, diagnostic_units=None,
-                                    fixture_lease=None, definition_running=None):
+                                    fixture_lease=None, definition_running=None, unit_count=1):
     definition_work, definition_deadline = definition_running or (None, None)
     require(definition_running is None or (expected_owners == 1 and diagnostic_units is None and fixture_lease is None
             and isinstance(definition_work, str) and bool(definition_work) and definition_deadline is not None),
@@ -2187,7 +2187,8 @@ def request_with_action_observation(send, observe, observed, *, expected_owners,
         while not pending.done():
             observe()
             if expected_owners:
-                awaiting_child = len(observed) < expected_owners or (diagnostic_units is not None and not diagnostic_units)
+                awaiting_child = (len(observed) < expected_owners or
+                                  (diagnostic_units is not None and len(diagnostic_units) < unit_count))
             else:
                 # A denial cannot count as observed until it finishes
                 # without a child; an observed child will fail below.
@@ -2214,7 +2215,7 @@ def request_with_action_observation(send, observe, observed, *, expected_owners,
 
 
 def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=False, diagnostic_units=None, owner_fds=None,
-                             pending_exec=None, prior_children=()):
+                             pending_exec=None, prior_children=(), forbidden_direct_git=None):
     expected = [b"--installed-mcp-action", b"authenticated-http"]
     if exec_owner:
         expected.append(b"--exec-stdio")
@@ -2229,6 +2230,12 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                     or (diagnostic_units is not None and (child_pid, started) in diagnostic_units)):
                 continue
             args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+            if forbidden_direct_git is not None:
+                info = (proc / "exe").stat()
+                if process_identity(child_pid) != (node_pid, started):
+                    continue
+                require((info.st_dev, info.st_ino) != (forbidden_direct_git.st_dev, forbidden_direct_git.st_ino),
+                        "Observed the system Git executable launched directly by installed Node during unified Edit.")
             if not re.fullmatch(rb"/proc/" + str(node_pid).encode() + rb"/fd/[0-9]+", args[0]):
                 continue  # Normal background direct namespace is not a Read-owner receipt.
             with (proc / "exe").open("rb") as executable:
@@ -3377,9 +3384,11 @@ def unified_edit_uses_worktree_unit(request_id, method, params, *, canonical, ad
     return True
 
 
-def require_action_unit_witness(observed, units, canonical, message):
-    require(list(units.values()) == ([True] if canonical else [])
-            and not ({pid for pid, _ in units} & {pid for pid, _ in observed}), message)
+def require_action_unit_witness(observed, units, canonical, message, *, unit_count=1):
+    units_pids = {pid for pid, _ in units}
+    require(list(units.values()) == ([True] * unit_count if canonical else [])
+            and len(units_pids) == len(units)
+            and not (units_pids & {pid for pid, _ in observed}), message)
 
 
 def validation_uses_check_unit(params):
@@ -6366,15 +6375,21 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             # A denied call still admits no witness. The finite Exec / Stop
             # pair retains its stricter rule: only the exact already-pinned
             # producer may overlap, never an arbitrary pre-existing child.
+            # The exact release fixture uses Ubuntu's stock system Git. This
+            # applies to unified Edit itself and the same absent/withheld
+            # owner controls; only sampled direct process identities count.
+            forbidden_git = Path("/usr/bin/git").stat() if request_id in (485, 486, 487) else None
             prior_children = (preexisting_action_children(node_pid)
-                              if canonical and finite_owner is None and pending_exec is None else ())
+                              if (canonical or forbidden_git is not None)
+                              and finite_owner is None and pending_exec is None else ())
 
             def observe():
                 nonlocal budget_seen
                 observe_owned_read_child(node_pid, pin, sha256, observed,
                                          exec_owner=params.get("name") == "relai_exec",
                                          diagnostic_units=diagnostic_units, owner_fds=owner_fds,
-                                         pending_exec=pending_exec, prior_children=prior_children)
+                                         pending_exec=pending_exec, prior_children=prior_children,
+                                         forbidden_direct_git=forbidden_git)
                 if needs_ceiling and not budget_seen:
                     budget_seen = observed_search_ceiling(node_pid, observed)
 
@@ -6399,7 +6414,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             status, response = request_with_action_observation(
                 lambda: local_service_request("POST", "/mcp", token=credential, payload=payload, **observation),
                 observe, observed, expected_owners=expected_owners, diagnostic_units=diagnostic_units,
-                fixture_lease=lease, definition_running=definition_running)
+                fixture_lease=lease, definition_running=definition_running,
+                unit_count=3 if edit_unit else 1)
             require(not needs_ceiling or budget_seen,
                     f"Missing the installed Search child address-space ceiling for request {request_id}.")
             require_action_child_witnesses(observed, expected_owners, request_id,
@@ -6410,8 +6426,9 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     "Commit did not have exactly one separate pinned worktree guest." if commit_unit else
                     "Push did not have exactly one separate pinned worktree guest." if push_unit else
                     "Draft PR did not have exactly one separate pinned worktree guest." if draft_unit else
-                    "Unified Edit did not have exactly one separate pinned worktree guest." if edit_unit else
-                    "Validation did not have exactly one separate pinned check process.")
+                    "Unified Edit did not have exactly three separate pinned command-stream guests." if edit_unit else
+                    "Validation did not have exactly one separate pinned check process.",
+                    unit_count=3 if edit_unit else 1)
         else:
             status, response = local_service_request("POST", "/mcp", token=credential, payload=payload,
                                                      **observation)

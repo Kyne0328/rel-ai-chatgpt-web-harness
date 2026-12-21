@@ -590,7 +590,8 @@ async function verifyInstalledUnifiedEdit({project,work_id,request,peer,transpor
     dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
       transport,label:'public patch-shaped Edit',routedBinding:'relai_edit:default',correlations:stage2Correlations
     }));
-    assertExactNativeLaunchSlice(pushLaunches(),n,needsGuest ? ['public','private-exec-stdio'] : ['public']);
+    const guests = needsGuest ? (args.dryRun ? 2 : 3) : 0;
+    assertExactNativeLaunchSlice(pushLaunches(),n,['public',...Array(guests).fill('private-exec-stdio')],{allowGit:false});
     assert.equal(value.ok,true);
     return value;
   };

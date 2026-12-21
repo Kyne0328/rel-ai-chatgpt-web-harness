@@ -208,6 +208,10 @@ async function inspectPatchPaths(workspace: RepoWorkspace, config: RepoConfig, p
     ...gitOperationOptions(context, timeoutMs),
     maxOutputBytes: INTERNAL_STATUS_MAX_BYTES
   }, config);
+  return inspectPatchResult(workspace, patch, check);
+}
+
+function inspectPatchResult(workspace: RepoWorkspace, patch: string, check: Awaited<ReturnType<typeof runReadOnlyProcess>>) {
   if (check.exitCode !== 0) return { check, touchedPaths: [] };
   if (check.stdoutTruncated) {
     throw new Error("git apply path inspection exceeded the internal output limit.");
@@ -512,4 +516,4 @@ async function assertWorkspaceRepositoryRoot(workspace: RepoWorkspace, config: R
 }
 
 export {
-  gitOperationOptions, completeStagedPaths, workspaceGitStatus, workspaceDirtyPaths, relaiGitCommit, relaiGitPush, relaiGitDraftPr, classifyStatusOwnership, assertPatchUpdateSafe, ensureGitRepo, inspectPatchPaths };
+  gitOperationOptions, completeStagedPaths, workspaceGitStatus, workspaceDirtyPaths, relaiGitCommit, relaiGitPush, relaiGitDraftPr, classifyStatusOwnership, assertPatchUpdateSafe, ensureGitRepo, inspectPatchPaths, inspectPatchResult };

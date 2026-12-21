@@ -4,10 +4,12 @@ import * as path from "node:path";
 import { runProcess, summarizeCommand } from "../process.js";
 import { resolveSafePath, writeTextFileSafe, fileSha256 } from "../safety.js";
 import { appendOperation, makeOperationId } from "../journal.js";
-import { assertPatchUpdateSafe, ensureGitRepo, inspectPatchPaths, gitOperationOptions } from "../repo/gitOps.js";
+import { assertPatchUpdateSafe, ensureGitRepo, inspectPatchPaths, inspectPatchResult, gitOperationOptions } from "../repo/gitOps.js";
 import { clampNumber } from "./limits.js";
 import { relaiVerify, hasRequestedChecks } from "./validation.js";
 import { relaiDiff } from "./review.js";
+import { INTERNAL_STATUS_MAX_BYTES } from "../repo/gitStatus.js";
+import { requireSettledEditPatchCheck } from "../mcp/installedEditPatch.js";
 import { beginStructuredPatchTransaction, completeStructuredPatchTransaction, recoverStructuredPatchTransaction } from '../structuredPatchTransaction.js';
 
 const DEFAULT_MAX_DIFF_BYTES = 1024 * 1024;
@@ -30,9 +32,9 @@ function prepareInstalledEditPatch(workspace,config,args,rawPatch) {
   return handle;
 }
 
-async function relaiApplyPatch(workspace, config, args = {}, context = {}, installedPatch = undefined, authorizeWorktree = undefined) {
+async function relaiApplyPatch(workspace, config, args = {}, context = {}, installedPatch = undefined, authorizeWorktree = undefined, nativePatch = undefined) {
   const mutationFacts = { mutationEffect: 'none', changedFiles: [] };
-  try { return await applyPatchResult(workspace, config, args, { ...context, mutationFacts }, installedPatch, authorizeWorktree); }
+  try { return await applyPatchResult(workspace, config, args, { ...context, mutationFacts }, installedPatch, authorizeWorktree, nativePatch); }
   catch (error) {
     if (mutationFacts.mutationEffect !== 'none') {
       throw Object.assign(error instanceof Error ? error : new Error(String(error)), { handlerResult: { ok: false, workspace: workspace.alias, ...mutationFacts, error: 'Patch processing failed after mutation began. Reconcile the recorded effects before retrying.' } });
@@ -41,7 +43,7 @@ async function relaiApplyPatch(workspace, config, args = {}, context = {}, insta
   }
 }
 
-async function applyPatchResult(workspace, config, args, context, installedPatch, authorizeWorktree) {
+async function applyPatchResult(workspace, config, args, context, installedPatch, authorizeWorktree, nativePatch) {
   const rawPatch = String(args.patch || args.diff || args.updateText || "");
   let input;
   if (installedPatch !== undefined) {
@@ -59,13 +61,17 @@ async function applyPatchResult(workspace, config, args, context, installedPatch
   const {patch} = input;
   const patchBytes = Buffer.byteLength(patch, "utf8");
   if (installedPatch !== undefined) {
-    if (typeof authorizeWorktree !== 'function') throw new Error('Installed Edit worktree admission unavailable.');
+    if (typeof authorizeWorktree !== 'function' || !nativePatch)
+      throw new Error('Installed Edit worktree admission unavailable.');
     authorizeWorktree();
   } else {
     await ensureGitRepo(workspace, config, context);
   }
   const timeoutMs = clampNumber(args.timeoutMs, 1000, 86400000, 120000);
-  const inspection = await inspectPatchPaths(workspace, config, patch, timeoutMs, context);
+  const inspection = installedPatch !== undefined
+    ? inspectPatchResult(workspace, patch, requireSettledEditPatchCheck(
+      await nativePatch.check(patch, timeoutMs, INTERNAL_STATUS_MAX_BYTES)))
+    : await inspectPatchPaths(workspace, config, patch, timeoutMs, context);
   const touchedPaths = inspection.touchedPaths;
   const check = inspection.check;
   const operationId = makeOperationId();
@@ -98,13 +104,16 @@ async function applyPatchResult(workspace, config, args, context, installedPatch
   // not every path the patch touches — a semantic no-op patch applies cleanly but
   // must report changedFiles:[].
   const hashOf = (rel) => (fs.existsSync(path.join(workspace.path, rel)) ? fileSha256(workspace.path, rel) : null);
+  const nativeTargets = nativePatch?.prepare(touchedPaths);
   const beforeHashes = new Map(touchedPaths.map((rel) => [rel, hashOf(rel)]));
   // A supplied hook owns capture; standalone callers use the same helper directly.
   if (context.beforeNativeMutation) await context.beforeNativeMutation(touchedPaths);
   else if (args.work_id) captureNativeMutationPaths(config, String(args.work_id), workspace.alias, touchedPaths);
   const applyOptions = gitOperationOptions(context, timeoutMs);
   Object.assign(context.mutationFacts, { mutationEffect: 'unknown', possibleChangedFiles: touchedPaths });
-  const apply = await runProcess("git", ["apply", "-"], { cwd: workspace.path, input: patch, ...applyOptions }, config).catch(error => {
+  const apply = await (installedPatch !== undefined
+    ? nativePatch.apply(nativeTargets, timeoutMs)
+    : runProcess("git", ["apply", "-"], { cwd: workspace.path, input: patch, ...applyOptions }, config)).catch(error => {
     if (error?.executed === false) {
       Object.assign(context.mutationFacts, { mutationEffect: 'none', changedFiles: [], possibleChangedFiles: [] });
       Object.assign(error, { handlerResult: { ok: false, workspace: workspace.alias, mutationEffect: 'none', changedFiles: [], error: 'Patch execution was not started.' } });
@@ -115,14 +124,14 @@ async function applyPatchResult(workspace, config, args, context, installedPatch
   const possibleChangedFiles = [];
   if (apply.executed !== false) {
     for (const rel of touchedPaths) {
-      if (apply.terminationConfirmed === false) { possibleChangedFiles.push(rel); continue; }
+      if (apply.terminationConfirmed === false || apply.receiptMissing) { possibleChangedFiles.push(rel); continue; }
       try { if (hashOf(rel) !== beforeHashes.get(rel)) changedFiles.push(rel); }
       catch { possibleChangedFiles.push(rel); }
     }
   }
   const mutationEffect = possibleChangedFiles.length ? 'unknown' : changedFiles.length ? 'applied' : 'none';
   Object.assign(context.mutationFacts, { mutationEffect, changedFiles, possibleChangedFiles });
-  if (apply.terminationConfirmed === false || apply.cancelled || apply.timedOut) {
+  if (apply.terminationConfirmed === false || apply.receiptMissing || apply.cancelled || apply.timedOut) {
     return { ok: false, workspace: workspace.alias, operationId, operation: 'applyPatch', ...context.mutationFacts, touchedPaths, apply: summarizeCommand(apply), error: 'Patch execution did not settle successfully. Follow-on checks were not started.' };
   }
   const verify = hasRequestedChecks(args) ? await relaiVerify(workspace, config, args, context) : null;

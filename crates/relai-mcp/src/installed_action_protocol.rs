@@ -1937,9 +1937,10 @@ mod exec;
 #[cfg(target_os = "linux")]
 pub use exec::serve as serve_installed_exec;
 
-fn edit_worktree_unit(request: &InstalledRequest) -> bool {
+fn edit_command_unit(request: &InstalledRequest) -> bool {
     matches!(request, InstalledRequest::Call { tool: InstalledTool::Edit, arguments, .. }
-        if arguments.get("action").and_then(Value::as_str) == Some("edit-worktree"))
+        if matches!(arguments.get("action").and_then(Value::as_str),
+            Some("edit-worktree" | "edit-patch-check" | "edit-patch-apply")))
 }
 
 // Exec uses the same lease, request correlation and evidence as other actions.
@@ -1971,7 +1972,7 @@ fn serve_frame(
                 || matches!(&frame.request,
                     InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. }
                     if matches!(arguments.get("action").and_then(Value::as_str), Some("push-worktree" | "commit-worktree" | "draft-pr-worktree")))
-                || edit_worktree_unit(&frame.request);
+                || edit_command_unit(&frame.request);
             let exec = matches!(frame.request, InstalledRequest::Call { tool: InstalledTool::Exec, .. });
             // A local dashboard command is not an MCP principal or a general
             // tool transport. Each role selects only its admitted command.
@@ -2004,7 +2005,7 @@ fn serve_frame(
     };
     #[cfg(target_os = "linux")]
     let diff = (matches!(&frame.request, InstalledRequest::Call { tool: InstalledTool::Edit, .. })
-        && !edit_worktree_unit(&frame.request))
+        && !edit_command_unit(&frame.request))
         || matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Changes, arguments, ..
     } if matches!(arguments.get("action").and_then(Value::as_str), Some("diff" | "restore")))
@@ -2473,6 +2474,8 @@ mod tests {
             ("relai_publish", "commit-worktree"),
             ("relai_publish", "draft-pr-worktree"),
             ("relai_edit", "edit-worktree"),
+            ("relai_edit", "edit-patch-check"),
+            ("relai_edit", "edit-patch-apply"),
         ] {
             for (stream, trace) in [(false, false), (false, true), (true, true)] {
                 let mut frame = request();
