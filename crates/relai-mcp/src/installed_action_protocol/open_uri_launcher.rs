@@ -1,0 +1,313 @@
+//! The installed Linux action launches one fixed system association helper.
+//! Never evaluates URI text, a command line, BROWSER, or the caller's PATH.
+use std::{
+    fs,
+    os::unix::{fs::MetadataExt, process::CommandExt},
+    path::Path,
+    process::{Command, Stdio},
+};
+
+pub(super) const UNAVAILABLE: &str = "NATIVE_DESKTOP_OPEN_URI_UNAVAILABLE";
+const UNKNOWN: &str = "NATIVE_DESKTOP_OPEN_URI_OUTCOME_UNKNOWN";
+const ASSOCIATION_ENV: &[&str] = &[
+    "HOME",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_CONFIG_DIRS",
+    "XDG_DATA_HOME",
+    "XDG_DATA_DIRS",
+    "XDG_CURRENT_DESKTOP",
+    "DESKTOP_SESSION",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Scheme {
+    Web,
+    Mail,
+}
+
+impl Scheme {
+    pub(super) fn admit(uri: &str) -> Result<Self, &'static str> {
+        // The trusted host already performed stock WHATWG normalization. The
+        // native boundary must independently constrain the argument's scheme
+        // and prove it is one absolute URI, never an option or a path.
+        if uri.bytes().any(|byte| byte.is_ascii_control()) {
+            return Err(UNAVAILABLE);
+        }
+        if let Some(web) = uri
+            .strip_prefix("http://")
+            .or_else(|| uri.strip_prefix("https://"))
+        {
+            if !web
+                .split(['/', '?', '#'])
+                .next()
+                .is_some_and(|host| !host.is_empty() && !host.contains(char::is_whitespace))
+            {
+                return Err(UNAVAILABLE);
+            }
+            Ok(Self::Web)
+        } else if uri.starts_with("mailto:") {
+            Ok(Self::Mail)
+        } else {
+            Err(UNAVAILABLE)
+        }
+    }
+
+    const fn helper(self) -> &'static str {
+        match self {
+            Self::Web => "/usr/bin/xdg-open",
+            Self::Mail => "/usr/bin/xdg-email",
+        }
+    }
+}
+
+// The stock JS owner sends WHATWG URL.href to Electron; its Linux shell
+// then sends Chromium 156 GURL::spec() to xdg-utils. On that normalized
+// input, preserve opaque mailto paths (including existing % escapes), and
+// reproduce the extra character escapes in Chromium's Query/UserInfo and
+// hierarchical Path encoders. Keep this separate from the public href.
+fn stock_helper_argument(uri: &str) -> Result<String, &'static str> {
+    Scheme::admit(uri)?;
+    let uri = uri.trim_end_matches(' ');
+    let (without_fragment, fragment) = uri
+        .split_once('#')
+        .map_or((uri, None), |(a, b)| (a, Some(b)));
+    let (absolute, query) = without_fragment
+        .split_once('?')
+        .map_or((without_fragment, None), |(a, b)| (a, Some(b)));
+    let (scheme, tail) = absolute.split_once(':').ok_or(UNAVAILABLE)?;
+    let mut result = String::with_capacity(uri.len());
+    result.push_str(scheme);
+    result.push(':');
+    let path = if let Some(after_slashes) = tail.strip_prefix("//") {
+        result.push_str("//");
+        let (authority, path) = after_slashes
+            .find('/')
+            .map_or((after_slashes, ""), |at| after_slashes.split_at(at));
+        if let Some((userinfo, host)) = authority.rsplit_once('@') {
+            result.push_str(&userinfo.replace('\'', "%27"));
+            result.push('@');
+            result.push_str(host);
+        } else {
+            result.push_str(authority);
+        }
+        path
+    } else {
+        tail
+    };
+    if tail.starts_with('/') {
+        for ch in path.chars() {
+            match ch {
+                '|' => result.push_str("%7C"),
+                '^' => result.push_str("%5E"),
+                _ => result.push(ch),
+            }
+        }
+    } else {
+        // GURL routes ordinary mailto through the generic opaque-path
+        // canonicalizer, not the historical mailto-only canonicalizer.
+        result.push_str(path);
+    }
+    if let Some(query) = query {
+        result.push('?');
+        result.push_str(&query.replace('\'', "%27"));
+    }
+    if let Some(fragment) = fragment {
+        result.push('#');
+        result.push_str(fragment);
+    }
+    Ok(result)
+}
+
+type Stamp = (u64, u64, u64, i64, i64, i64, i64);
+fn system_stamp(path: &Path) -> Result<Stamp, &'static str> {
+    // The app is unprivileged. A system helper is pinned to trusted root-owned
+    // directories and unchanged package file identity, not resolved via PATH.
+    for ancestor in ["/usr", "/usr/bin"] {
+        let directory = fs::symlink_metadata(ancestor).map_err(|_| UNAVAILABLE)?;
+        if !directory.is_dir() || directory.uid() != 0 || directory.mode() & 0o022 != 0 {
+            return Err(UNAVAILABLE);
+        }
+    }
+    let m = fs::symlink_metadata(path).map_err(|_| UNAVAILABLE)?;
+    if !m.is_file() || m.uid() != 0 || m.mode() & 0o7022 != 0 || m.mode() & 0o111 == 0 {
+        return Err(UNAVAILABLE);
+    }
+    Ok((
+        m.dev(),
+        m.ino(),
+        m.len(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec(),
+    ))
+}
+
+pub(super) struct Launch {
+    scheme: Scheme,
+    stamp: Stamp,
+    argument: String,
+}
+
+impl Launch {
+    pub(super) fn prepare(uri: &str) -> Result<Self, &'static str> {
+        let scheme = Scheme::admit(uri)?;
+        let argument = stock_helper_argument(uri)?;
+        let stamp = system_stamp(Path::new(scheme.helper()))?;
+        Ok(Self {
+            scheme,
+            stamp,
+            argument,
+        })
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(self.scheme.helper());
+        command
+            .arg(&self.argument)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("MM_NOTTTY", "1")
+            .envs(
+                ASSOCIATION_ENV
+                    .iter()
+                    .filter_map(|key| std::env::var_os(key).map(|value| (*key, value))),
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        command
+    }
+
+    pub(super) fn spawn_once(
+        self,
+        before_dispatch: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        if system_stamp(Path::new(self.scheme.helper()))? != self.stamp {
+            return Err(UNAVAILABLE);
+        }
+        let mut command = self.command();
+        before_dispatch()?;
+        // Match stock: success means that the helper was started, not that
+        // the browser/email client finished. There is no retry or shell.
+        // The scoped MCP owner then exits; the detached OS association can
+        // outlive it and is reaped by the desktop's session/init.
+        let _association = command.spawn().map_err(|_| UNKNOWN)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_single_admitted_uri_and_desktop_association_env_reach_the_fixed_program() {
+        let uri = "https://relai.invalid/a?and=1%26two#fragment";
+        let launch = Launch {
+            scheme: Scheme::Web,
+            stamp: (0, 0, 0, 0, 0, 0, 0),
+            argument: stock_helper_argument(uri).unwrap(),
+        };
+        let command = launch.command();
+        assert_eq!(command.get_program(), "/usr/bin/xdg-open");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [uri]);
+        let env = command
+            .get_envs()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(
+            env.get(std::ffi::OsStr::new("PATH")).copied().flatten(),
+            Some(std::ffi::OsStr::new("/usr/bin:/bin"))
+        );
+        assert!(env.keys().all(|key| key.to_str().is_some_and(|s| matches!(
+            s,
+            "PATH" | "MM_NOTTTY"
+        )
+            || ASSOCIATION_ENV.contains(&s))));
+        for name in [
+            "BROWSER",
+            "LD_PRELOAD",
+            "REL_AI_MCP_TOKEN",
+            "REL_AI_MCP_STATE_DIR",
+            "REL_AI_REQUEST_STATE_KEY",
+        ] {
+            assert!(!env.contains_key(std::ffi::OsStr::new(name)));
+        }
+    }
+
+    #[test]
+    fn helper_canonicalization_keeps_public_mailbox_and_fragment_semantics() {
+        for (input, expected) in [
+            (
+                "mailto:fixture@uri-fixture.invalid",
+                "mailto:fixture@uri-fixture.invalid",
+            ),
+            (
+                "mailto:fixture%2Btag@uri-fixture.invalid?subject=Sam's%20note",
+                "mailto:fixture%2Btag@uri-fixture.invalid?subject=Sam%27s%20note",
+            ),
+            (
+                "mailto:one@uri-fixture.invalid, two@uri-fixture.invalid#my'fragment",
+                "mailto:one@uri-fixture.invalid, two@uri-fixture.invalid#my'fragment",
+            ),
+            (
+                "mailto:/inert|path?subject=simple",
+                "mailto:/inert%7Cpath?subject=simple",
+            ),
+            (
+                "https://fixture'alias@uri-fixture.invalid/safe|route?word=Sam%27s#marker'part",
+                "https://fixture%27alias@uri-fixture.invalid/safe%7Croute?word=Sam%27s#marker'part",
+            ),
+            (
+                "http://uri-fixture.invalid/encoded%7c?q=one%20two",
+                "http://uri-fixture.invalid/encoded%7c?q=one%20two",
+            ),
+        ] {
+            assert_eq!(stock_helper_argument(input).as_deref(), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn exact_three_schemes_select_the_stock_fixed_helpers() {
+        for input in [
+            "http://relai.invalid/",
+            "https://relai.invalid/a%20b?test=a%26b#part",
+        ] {
+            assert_eq!(
+                Scheme::admit(input).map(Scheme::helper),
+                Ok("/usr/bin/xdg-open")
+            );
+        }
+        for input in [
+            "mailto:",
+            "mailto:fixture@relai.invalid?subject=Inert%20test",
+        ] {
+            assert_eq!(
+                Scheme::admit(input).map(Scheme::helper),
+                Ok("/usr/bin/xdg-email")
+            );
+        }
+        for input in [
+            "",
+            "gopher://relai.invalid",
+            "file:///etc/passwd",
+            "javascript:void(0)",
+            "--help",
+            "https://",
+            "http:///foo",
+            "https://relai.invalid/\nsecond",
+            "mailto:x\0unused",
+            " https://relai.invalid/",
+        ] {
+            assert!(Scheme::admit(input).is_err(), "{input:?}");
+        }
+    }
+}

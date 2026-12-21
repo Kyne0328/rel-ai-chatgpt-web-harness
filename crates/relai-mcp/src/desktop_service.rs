@@ -273,15 +273,20 @@ impl ServiceSupervisor {
         }
         // Observation only: it cannot select an owner or change the public
         // protocol. Never forward an arbitrary environment value or log.
-        let observe_read = cfg!(target_os = "linux")
+        let deb_desktop = cfg!(target_os = "linux")
             && command.entry
-                == Path::new("/usr/libexec/rel-ai-mcp-launcher/resources/bin/rel-ai-mcp-http.js")
-            && std::env::var(DISPATCH_FLAG).as_deref() == Ok("1");
+                == Path::new("/usr/libexec/rel-ai-mcp-launcher/resources/bin/rel-ai-mcp-http.js");
+        let observe_read = deb_desktop && std::env::var(DISPATCH_FLAG).as_deref() == Ok("1");
         launch
             .arg("--no-profile-write")
             .current_dir(&command.cwd)
             .env_clear()
             .envs(allowlisted_environment())
+            // These select the real desktop's system URI association backend.
+            // No locale handler, command or arbitrary env is request-derived.
+            .envs(["XDG_CURRENT_DESKTOP", "DESKTOP_SESSION"].into_iter().filter_map(|key| {
+                deb_desktop.then(|| std::env::var_os(key)).flatten().map(|value| (key, value))
+            }))
             .envs(observe_read.then_some((DISPATCH_FLAG, "1")))
             // Credentials remain in the owner-controlled state file; neither
             // token nor auth-bypass state is ever placed on argv.
@@ -554,6 +559,7 @@ const OBSERVED_BROWSER_NAVIGATE: &str = "RELAI_DEB_BROWSER_NAVIGATE_DISPATCH=";
 const OBSERVED_BROWSER_RESUME: &str = "RELAI_DEB_BROWSER_RESUME_DISPATCH=";
 const OBSERVED_COMPUTER_STATUS: &str = "RELAI_DEB_COMPUTER_STATUS_DISPATCH=";
 const OBSERVED_COMPUTER_BATCH: &str = "RELAI_DEB_COMPUTER_BATCH_DISPATCH=";
+const OBSERVED_DESKTOP_OPEN_URI: &str = "RELAI_DEB_DESKTOP_OPEN_URI_DISPATCH=";
 const OBSERVED_COMPUTER_DISPLAYS: &str = "RELAI_DEB_COMPUTER_DISPLAYS_DISPATCH=";
 const OBSERVED_COMPUTER_STOP: &str = "RELAI_DEB_COMPUTER_STOP_DISPATCH=";
 const OBSERVED_COMPUTER_APPROVE: &str = "RELAI_DEB_COMPUTER_APPROVE_APP_DISPATCH=";
@@ -676,6 +682,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_computer:status", "tools/call") => OBSERVED_COMPUTER_STATUS,
         ("relai_computer:batch", "tools/call") => OBSERVED_COMPUTER_BATCH,
         ("relai_computer:displays", "tools/call") => OBSERVED_COMPUTER_DISPLAYS,
+        ("relai_desktop:open_uri", "tools/call") => OBSERVED_DESKTOP_OPEN_URI,
         ("relai_computer:stop", "tools/call") => OBSERVED_COMPUTER_STOP,
         ("relai_computer:approve_app", "tools/call") => OBSERVED_COMPUTER_APPROVE,
         ("relai_computer:revoke_app", "tools/call") => OBSERVED_COMPUTER_REVOKE,

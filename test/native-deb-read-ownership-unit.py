@@ -603,7 +603,7 @@ class DebReadOwnership(unittest.TestCase):
         }
         for key in ("LOCAL_BEARER_MODULE", "LOCAL_BEARER_CORE", "PUBLIC_CATALOG_MODULE",
                     "PUBLIC_CATALOG_RETIRED", "ELECTRON_PROJECT_BRIDGE", "ELECTRON_GIT_VERSION_BRIDGE",
-                    "ELECTRON_IPC_CONTRACT"):
+                    "ELECTRON_IPC_CONTRACT", "OPEN_URI_OWNER", "OPEN_URI_RETIRED", "OPEN_URI_HOST"):
             relative = PACKAGE[key]
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -1551,11 +1551,14 @@ timeout() {
                                                PACKAGE["computer_displays_release_modules"]())
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                dict.fromkeys(PACKAGE["ELECTRON_DESKTOP_BRIDGES"]))
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
+                                               PACKAGE["desktop_open_uri_release_modules"]())
         selector = self.stage / "src/mcp/installedRustActions.ts"
         display_host = self.stage / "src/mcp/installedComputerDisplays.js"
+        uri_modules = tuple(self.stage / PACKAGE[key] for key in ("OPEN_URI_OWNER", "OPEN_URI_HOST"))
         self.binary.chmod(0o700)
         archive = self.root / "archive"
-        for file in (selector, display_host, *(file for file, _ in displays.values()),
+        for file in (selector, display_host, *uri_modules, *(file for file, _ in displays.values()),
                      self.module, self.runtime, self.binary, self.owner_receipt):
             copied = archive / file.relative_to("/")
             copied.parent.mkdir(parents=True, exist_ok=True)
@@ -2015,6 +2018,36 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         verify(self.stage)
         self.assertEqual(file.read_bytes(), b"export { browserScreenshot } from '../mcp/installedBrowserScreenshot.js';\n")
         file.write_bytes(data)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
+    def test_desktop_open_uri_retires_only_its_debian_legacy_owner(self):
+        owner, retired, host = [PACKAGE[key] for key in ("OPEN_URI_OWNER", "OPEN_URI_RETIRED", "OPEN_URI_HOST")]
+        declaration = PACKAGE["desktop_open_uri_release_modules"]()
+        verify = PACKAGE["verify_released_desktop_open_uri_payload"]
+        apply = PACKAGE["apply_release_action_modules"]
+        self.assertEqual(PACKAGE["desktop_role_dependencies"]({"release": True}), {"xdg-utils"})
+        self.assertEqual(PACKAGE["desktop_role_dependencies"]({"release": False}), set())
+        self.assertEqual(set(declaration), {owner, retired})
+        self.assertIsNone(declaration[retired])
+        before = {path: (self.stage / path).read_bytes() for path in (owner, retired, host, "unrelated.txt")}
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        self.apply()
+        with self.assertRaises(SystemExit):
+            apply(self.stage, "generic", self.binary, self.owner_receipt, declaration)
+        self.assertEqual({path: (self.stage / path).read_bytes() for path in before}, before)
+        apply(self.stage, self.resource_root, self.binary, self.owner_receipt, declaration)
+        verify(self.stage)
+        self.assertEqual((self.stage / owner).read_bytes(), declaration[owner])
+        self.assertFalse(os.path.lexists(self.stage / retired))
+        self.assertEqual((self.stage / host).read_bytes(), before[host])
+        self.assertEqual((self.stage / "unrelated.txt").read_bytes(), before["unrelated.txt"])
+        (self.stage / retired).write_bytes(before[retired])
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        (self.stage / retired).unlink()
+        (self.stage / host).write_bytes(before[host] + b"// wrong bytes")
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
@@ -5902,6 +5935,32 @@ class DebReadDispatch(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, error):
                 pid_decode(int(bits, 2), len(bits), 2, 129, v13_wire=True)
 
+    def test_separate_installed_uri_receipt_preserves_original_full_matrix(self):
+        route = ("tools/call", "relai_desktop:open_uri")
+        self.assertEqual(len(SMOKE["SUPERVISOR_ROUTES"]), 64)
+        self.assertEqual(SMOKE["SUPERVISOR_V12_ROUTES"][7:],
+                         (("tools/call", "relai_computer:batch"), route))
+        self.assertEqual(SMOKE["SUPERVISOR_V13_MAX_ROWS"], 192)
+        self.assertEqual(SMOKE["SUPERVISOR_RECEIPT_LIMIT"], 4096)
+        self.assertTrue({811, 812, 813, 814}.isdisjoint(SMOKE["ADDITIONAL_ACTION_PROBES"]))
+        lines = [f"RELAI_DEB_DESKTOP_OPEN_URI_DISPATCH={pid} tools/call 00000000-0000-4000-8000-{n:012d}\n".encode()
+                 for n, pid in ((811, 2147483647), (812, 1), (813, 9), (814, 11))]
+        frames = SMOKE["private_read_dispatches"](b"".join(lines) + self.end)
+        proof = self.envelope(frames)
+        wire = SMOKE["encode_supervisor_receipt"](proof)
+        self.assertTrue(json.loads(wire)[4].startswith("v12:004:"))
+        self.assertLess(len(wire.encode("ascii")), 4096)
+        self.assertEqual(SMOKE["read_supervisor_receipt"](io.StringIO(wire)), proof)
+        verify = SMOKE["verify_desktop_open_uri_dispatches"]
+        observations = [(811, "tools/call", 2147483647), (812, "tools/call", 1),
+                        (813, "tools/call", 9), (814, "tools/call", 11)]
+        verify(observations, frames)
+        for altered in (None, [], frames[:-1], frames[::-1], frames + frames[:1],
+                        [*frames[:-1], [11, "tools/call", frames[0][2], route[1]]],
+                        [*frames[:-1], [11, "tools/call", frames[-1][2], "relai_read:default"]]):
+            with self.assertRaises(RuntimeError):
+                verify(observations, altered)
+
     def test_v12_rejects_ambiguous_pid_and_route_encodings(self):
         codec = SMOKE["supervisor_binding_codec"]
 
@@ -5915,7 +5974,7 @@ class DebReadDispatch(unittest.TestCase):
         decoded = codec({"read_frames": valid}, decoding=True)["read_frames"]
         self.assertEqual([row[0] for row in decoded], [1, 4])
         self.assertEqual([row[3] for row in decoded], ["relai_browser:snapshot"] * 2)
-        for bad in (wire(pid=0), wire(stride=1), wire(ordinal=81), wire(ordinal=72),
+        for bad in (wire(pid=0), wire(stride=1), wire(ordinal=82), wire(ordinal=72),
                     wire(pid=2147483647, stride=1, residual="0000000", count=2),
                     wire(stride=1, residual="0000010", count=2),
                     wire(stride=0, residual="0000000", count=2),

@@ -1,0 +1,156 @@
+//! The already-queued, authenticated Debian desktop URI operation owns one
+//! single launch. Public data provides a normalized URI only.
+#[path = "open_uri_launcher.rs"]
+mod launcher;
+use launcher::{Launch, UNAVAILABLE};
+
+use super::{InstalledAction, InstalledPreparedAction, InstalledPreparedScope, WorkPhase};
+use crate::live_read::LiveReadProfile;
+use relai_read_action::profile_is_exclusive_to_service;
+use relai_work::read_authority::{
+    ActiveWorkPolicy, LiveReadHistory, admit_active_work, fingerprint_valid,
+};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    os::unix::fs::MetadataExt,
+    path::Path,
+};
+
+const NODE: &str = "/usr/libexec/rel-ai-mcp-launcher/resources/node-runtime/node";
+const DESKTOP: &str = "/usr/bin/rel-ai-mcp";
+
+fn owned_debian_desktop() -> bool {
+    fn installed_process(pid: u32, expected: &str) -> bool {
+        let path = format!("/proc/{pid}/exe");
+        let Some((exe, installed)) = fs::metadata(&path)
+            .ok()
+            .zip(fs::symlink_metadata(expected).ok())
+        else {
+            return false;
+        };
+        fs::read_link(path).is_ok_and(|p| p == Path::new(expected))
+            && installed.is_file()
+            && installed.uid() == 0
+            && installed.mode() & 0o022 == 0
+            && (exe.dev(), exe.ino()) == (installed.dev(), installed.ino())
+    }
+    let node = unsafe { libc::getppid() } as u32;
+    if node <= 1 || !installed_process(node, NODE) {
+        return false;
+    }
+    let Some(desktop) = fs::read_to_string(format!("/proc/{node}/status"))
+        .ok()
+        .and_then(|info| {
+            info.lines()
+                .find_map(|line| line.strip_prefix("PPid:"))?
+                .trim()
+                .parse::<u32>()
+                .ok()
+        })
+    else {
+        return false;
+    };
+    desktop > 1
+        && installed_process(desktop, DESKTOP)
+        && unsafe { libc::getppid() } as u32 == node
+        && installed_process(node, NODE)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Intent {
+    action: String,
+    workspace: String,
+    #[serde(rename = "work_id")]
+    work_id: Option<String>,
+    clear_revision: Option<u64>,
+    uri: String,
+}
+
+impl Intent {
+    fn verify_scope(
+        &self,
+        principal: &str,
+        file: &File,
+        state: &Path,
+        config: &Value,
+    ) -> Result<(), &'static str> {
+        if !owned_debian_desktop()
+            || !(std::env::var_os("DISPLAY").is_some_and(|s| !s.is_empty())
+                || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty()))
+            || config["computerControl"]["enabled"].as_bool() != Some(true)
+            || crate::workspace::resolve(config, &self.workspace)
+                .map_err(|_| UNAVAILABLE)?
+                .alias
+                != self.workspace
+        {
+            return Err(UNAVAILABLE);
+        }
+        if let Some(id) = self.work_id.as_deref() {
+            if !profile_is_exclusive_to_service(config, file) {
+                return Err(UNAVAILABLE);
+            }
+            let mut history = LiveReadHistory::open(file, state)?;
+            let work = admit_active_work(
+                history.connection(),
+                id,
+                principal,
+                ActiveWorkPolicy::Bound {
+                    selected_workspace: Some(&self.workspace),
+                },
+            )
+            .map_err(|error| error.code())?;
+            if Some(work.clear_revision()) != self.clear_revision {
+                return Err(UNAVAILABLE);
+            }
+            history.verify(file)?;
+        }
+        Ok(())
+    }
+}
+
+impl LiveReadProfile {
+    pub fn prepare_installed_open_uri(
+        self,
+        args: Map<String, Value>,
+        principal: &str,
+        aliases: BTreeSet<String>,
+    ) -> Result<InstalledAction, &'static str> {
+        let intent: Intent =
+            serde_json::from_value(Value::Object(args)).map_err(|_| UNAVAILABLE)?;
+        if intent.action != "open_uri"
+            || !fingerprint_valid(principal)
+            || !aliases.contains(&intent.workspace)
+            || intent.work_id.is_some() != intent.clear_revision.is_some()
+        {
+            return Err("AUTHORIZATION_DENIED");
+        }
+        self.with_verified_state(|file, state, config| {
+            intent.verify_scope(principal, file, state, config)
+        })?;
+        let launch = Launch::prepare(&intent.uri)?;
+        let principal = principal.to_owned();
+        Ok(InstalledAction::Ready(InstalledPreparedAction {
+            scope: InstalledPreparedScope {
+                workspace_alias: intent.workspace.clone(),
+                work_id: intent.work_id.clone(),
+                work_phase: WorkPhase::Host,
+                clear_revision: intent.clear_revision,
+            },
+            execute: Box::new(move |_, channel| {
+                launch.spawn_once(|| {
+                    self.with_verified_state(|file, state, config| {
+                        intent.verify_scope(&principal, file, state, config)
+                    })?;
+                    channel.started()
+                })?;
+                Ok(
+                    json!({"ok":true,"workspace":intent.workspace,"action":"open_uri","uri":intent.uri,"platform":"linux"}),
+                )
+            }),
+        }))
+    }
+}

@@ -834,6 +834,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_BROWSER_INTERACT_DISPATCH=": ("relai_browser:interact", 2),
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
     b"RELAI_DEB_COMPUTER_BATCH_DISPATCH=": ("relai_computer:batch", 2),
+    b"RELAI_DEB_DESKTOP_OPEN_URI_DISPATCH=": ("relai_desktop:open_uri", 4),
     b"RELAI_DEB_COMPUTER_DISPLAYS_DISPATCH=": ("relai_computer:displays", 2),
     b"RELAI_DEB_COMPUTER_STOP_DISPATCH=": ("relai_computer:stop", 1),
     b"RELAI_DEB_COMPUTER_APPROVE_APP_DISPATCH=": ("relai_computer:approve_app", 1),
@@ -1317,6 +1318,7 @@ SUPERVISOR_V12_ROUTES = (
     ("tools/call", "relai_browser:resume"), ("tools/call", "relai_browser:open_tab"),
     ("tools/call", "relai_browser:interact"), ("tools/call", "relai_browser:upload"),
     ("tools/call", "relai_browser:download"), ("tools/call", "relai_computer:batch"),
+    ("tools/call", "relai_desktop:open_uri"),
 )
 SUPERVISOR_V12_MAX_ROWS = SUPERVISOR_V11_MAX_ROWS + 12
 # Only dense V12 receipts need this strictly bounded private representation.
@@ -1488,7 +1490,7 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
         row_bits = SUPERVISOR_ROW_BITS + 1 - group_bits
         if delta_pids:
             route_table += SUPERVISOR_V12_ROUTES
-            require(len(set(route_table)) == len(route_table) == 81, "The installed action receipt was ambiguous.")
+            require(len(set(route_table)) == len(route_table) == 82, "The installed action receipt was ambiguous.")
             max_rows, row_bits = SUPERVISOR_V12_MAX_ROWS, 122 + route_bits
             if v13_wire:
                 min_rows, max_rows = SUPERVISOR_V13_MIN_ROWS, SUPERVISOR_V13_MAX_ROWS
@@ -2025,6 +2027,9 @@ def selected_deb_read_owner(home, archive_extract):
     verify_displays = packager["verify_released_computer_displays_payload"]
     verify_displays(archive_resources)
     verify_displays(SERVICE_ROOT)
+    verify_uri = packager["verify_released_desktop_open_uri_payload"]
+    verify_uri(archive_resources)
+    verify_uri(SERVICE_ROOT)
 
     binary = SERVICE_ROOT.parent / "relai-mcp"
     manifest = binary.with_name("installed-actions.json")
@@ -5357,6 +5362,247 @@ def prove_installed_public_catalog_requests(node_pid, token, expected):
             "The real installed SDK did not retain pre-effect catalog validation.")
 
 
+def prove_installed_saved_profile(home, env, token, verify):
+    # Same shipped desktop, disposable display and saved bearer. Each launch
+    # owns its own start identity, bounded supervisor window and complete EOF.
+    require_service_port_closed()
+    with subprocess.Popen(supervisor_command(), env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=None, cwd=home) as supervisor:
+        pidfd, window, close_requested = None, None, False
+        try:
+            require(select.select([supervisor.stdout], [], [], 5)[0], "The saved-profile verifier did not launch the installed app.")
+            start = json.loads(supervisor.stdout.readline(256))
+            pid = start["pid"]
+            pidfd = os.pidfd_open(pid)
+            require(process_identity(pid) == (supervisor.pid, start["start_ticks"])
+                    and os.path.samefile(f"/proc/{pid}/exe", BINARY), "The saved-profile verifier observed another desktop.")
+            deadline = time.monotonic() + 35
+            while time.monotonic() < deadline:
+                require(app_is_alive(pidfd), "The installed app exited before the saved-profile proof.")
+                windows = managed_windows(env)
+                if len(windows) == 1 and windows[0][1] == pid:
+                    window = windows[0][0]
+                    try:
+                        service = prove_owned_http_service(pid, token)
+                        break
+                    except (RuntimeError, OSError, ValueError):
+                        pass
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("The ordinary installed service did not become available for the saved-profile proof.")
+            result = verify(service)
+            requested_at = request_normal_close(pid, pidfd, env, window)
+            close_requested = True
+            require(supervisor.wait(timeout=CLOSE_TIMEOUT_S + DRAIN_TIMEOUT_S + 1) == 0,
+                    "The installed saved-profile verification did not drain normally.")
+            receipt = read_supervisor_receipt(supervisor.stdout)
+            require(receipt.get("code") == 0 and receipt.get("rust_bootstraps") == 0
+                    and 0 <= receipt["exited_at"] - requested_at <= CLOSE_TIMEOUT_S,
+                    "The original saved-profile service did not exit at its requested close.")
+            require_service_port_closed()
+            return result, receipt
+        finally:
+            try:
+                if window is not None and not close_requested and app_is_alive(pidfd):
+                    request_normal_close(pid, pidfd, env, window)
+                    supervisor.wait(timeout=CLOSE_TIMEOUT_S + DRAIN_TIMEOUT_S + 1)
+            finally:
+                terminate(supervisor)
+                if pidfd is not None:
+                    os.close(pidfd)
+
+
+OPEN_URI_PROBES = (
+    # RPC URI is distinct from the corresponding expected stock helper URI.
+    (811, "http", "http://uri-fixture.invalid/specimen?one=1&two=2",
+                  "http://uri-fixture.invalid/specimen?one=1&two=2"),
+    (812, "https", "https://uri-fixture.invalid/specimen|name#inert",
+                   "https://uri-fixture.invalid/specimen%7Cname#inert"),
+    (813, "mailto", "mailto:fixture@uri-fixture.invalid",
+                    "mailto:fixture@uri-fixture.invalid"),
+    (814, "mailto", "mailto:fixture%2Btag@uri-fixture.invalid?subject=Sam's%20note",
+                    "mailto:fixture%2Btag@uri-fixture.invalid?subject=Sam%27s%20note"),
+)
+OPEN_URI_RECEIPT = r"""
+import json
+from pathlib import Path
+import sys
+root = Path(__file__).parent
+expected = json.loads((root / "expected.json").read_text())
+assert len(sys.argv) == 2 and sys.argv[1] in expected
+probe = str(expected[sys.argv[1]])
+try:
+    (root / ("claim-" + probe)).touch(exist_ok=False)
+except FileExistsError:
+    (root / ("duplicate-" + probe)).touch()
+    raise
+with (root / ("open-" + probe + ".tmp")).open("x") as out:
+    json.dump(sys.argv[1:], out)
+(root / ("open-" + probe + ".tmp")).rename(root / ("open-" + probe + ".json"))
+"""
+
+
+def prepare_inert_uri_associations(root, env):
+    require_disposable_ci()
+    applications = root / "data" / "applications"
+    applications.mkdir(parents=True, mode=0o700)
+    cfg = root / "config"
+    cfg.mkdir(mode=0o700)
+    app_id = "relai-fixture-open-uri.desktop"
+    recorder = root / "record.py"
+    recorder.write_text(OPEN_URI_RECEIPT)
+    (root / "expected.json").write_text(json.dumps({helper_uri: probe for probe, _, _, helper_uri in OPEN_URI_PROBES}))
+    schemes = tuple(dict.fromkeys(scheme for _, scheme, _, _ in OPEN_URI_PROBES))
+    types = tuple("x-scheme-handler/" + scheme for scheme in schemes)
+    (applications / app_id).write_text(
+        '[Desktop Entry]\nType=Application\nName=Inert URI witness\nDBusActivatable=false\n'
+        + f'Exec=/usr/bin/python3 -I "{recorder}" %u\nMimeType=' + ";".join(types) + ";\nNoDisplay=true\n")
+    defaults = "".join(f"{kind}={app_id};\n" for kind in types)
+    (applications / "mimeinfo.cache").write_text("[MIME Cache]\n" + defaults)
+    (cfg / "mimeapps.list").write_text("[Default Applications]\n" + defaults)
+    # This uses a real stock GNOME system-helper route: the two distro
+    # dispatchers call GIO's desktop association, not a BROWSER fallback.
+    # No real user associations, browser profile or desktop apps are used.
+    dispatch_env = {**env, "PATH": "/usr/bin:/bin", "XDG_CURRENT_DESKTOP": "GNOME", "DESKTOP_SESSION": "gnome",
+                    "XDG_DATA_HOME": str(applications.parent), "XDG_DATA_DIRS": str(applications.parent),
+                    "XDG_CONFIG_HOME": str(cfg), "XDG_CONFIG_DIRS": str(cfg),
+                    "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH": "1"}
+    for relative in ("/usr/bin/xdg-open", "/usr/bin/xdg-email", "/usr/bin/gio"):
+        info = Path(relative).lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o7022
+                and info.st_mode & 0o111,
+                "The disposable URI proof does not have the declared system association helpers.")
+    for helper in ("/usr/bin/xdg-open", "/usr/bin/xdg-email"):
+        ownership = subprocess.run(["/usr/bin/dpkg-query", "--search", helper], env={"LC_ALL": "C"},
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   timeout=4, check=True)
+        require(ownership.stdout == f"xdg-utils: {helper}\n".encode("ascii"),
+                "The release runtime URI helper does not belong to its declared package.")
+    for mime in types:
+        xdg = subprocess.run(["/usr/bin/xdg-mime", "query", "default", mime], env=dispatch_env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=4, check=True)
+        require(xdg.stdout == (app_id + "\n").encode("ascii"),
+                "The distro association does not select the inert desktop witness.")
+    subprocess.run(["/usr/bin/python3", "-I", "-c",
+                    "from gi.repository import Gio; import sys; "
+                    "assert all(Gio.AppInfo.get_default_for_uri_scheme(s).get_id() == sys.argv[1] for s in sys.argv[2:])",
+                    app_id, *schemes], env=dispatch_env, timeout=5, check=True)
+    return dispatch_env
+
+
+def verify_desktop_open_uri_dispatches(observations, frames):
+    require(isinstance(frames, list) and len(frames) == len(observations) == len(OPEN_URI_PROBES)
+            and all(isinstance(row, list) and len(row) == 4 for row in frames)
+            and len({row[0] for row in frames}) == len({row[2] for row in frames}) == len(OPEN_URI_PROBES),
+            "The installed URI receipt does not have four unique dispatches.")
+    for (probe, _, _, _), (observed_probe, method, pid), frame in zip(OPEN_URI_PROBES, observations, frames):
+        require(probe == observed_probe and method == "tools/call" and frame[:2] == [pid, method]
+                and frame[3] == "relai_desktop:open_uri",
+                "The installed URI receipt does not match the observed authorized request.")
+
+
+def prove_installed_desktop_open_uri(home, env, token, owner, archive, lifecycle, work):
+    require_disposable_ci()
+    require(RELEASE_INPUT and lifecycle in ("fresh", "upgrade") and isinstance(work, str)
+            and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", work),
+            "The URI verification requires a real Read-bound Work and selected release DEB.")
+    pin, service_sha = owner
+    same_owner_file(CANONICAL_RELEASE_OWNER, pin, service_sha)
+    meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "native-installed-fixture", "version": "1.0.0"},
+            "io.modelcontextprotocol/clientCapabilities": {}}
+    with tempfile.TemporaryDirectory(prefix="uri-associations-", dir=home) as temp:
+        root = Path(temp)
+        owned_env = prepare_inert_uri_associations(root, env)
+        state, project = home / ".rel-ai-mcp", (home / "isolated-project" if lifecycle == "fresh"
+                                                 else home.parent / "saved-project")
+
+        def verify(node_pid):
+            identity = process_identity(node_pid)
+            observations = []
+
+            def call(number, uri, *, credential=token, bound=False, denied=False, missing_owner=False):
+                positive = not denied
+                arguments = {"action": "open_uri", "uri": uri}
+                # For HTTPS exercise actual Work-inferred alias, not explicit
+                # workspace + Work; independent http/mail also have authority.
+                arguments.update({"work_id": work} if bound else {"independent": True, "workspace": PROJECT_ALIAS})
+                payload = {"jsonrpc": "2.0", "id": number, "method": "tools/call", "params": {
+                    "name": "relai_desktop", "arguments": arguments, "_meta": meta}}
+                observed = {}
+                prior = preexisting_action_children(node_pid) if positive else ()
+                require(process_identity(node_pid) == identity, "The app-owned URI service changed before the call.")
+                status, body = request_with_action_observation(
+                    lambda: local_service_request("POST", "/mcp", token=credential, payload=payload),
+                    lambda: observe_owned_read_child(node_pid, pin, service_sha, observed, prior_children=prior),
+                    observed, expected_owners=int(positive))
+                require_action_child_witnesses(observed, int(positive), number, status=status, response=body)
+                require(process_identity(node_pid) == identity, "The app-owned URI service changed during the call.")
+                if number in (815, 816):
+                    require(status == 401 and "result" not in json.loads(body),
+                            "A missing or wrong bearer reached the installed URI action.")
+                    return
+                if not body.startswith(b"{"):
+                    sse = [line[5:].strip() for line in body.splitlines() if line.startswith(b"data:")]
+                    require(len(sse) == 1, "Unexpected ordinary URI response framing.")
+                    body = sse[0]
+                reply = json.loads(body)
+                result = reply.get("result", {})
+                value = result.get("structuredContent", {})
+                require(status == 200 and reply.get("id") == number, "The URI action returned another request.")
+                if not positive:
+                    require(result.get("isError") is True and not value.get("ok")
+                            and not any(key in value for key in ("platform", "uri"))
+                            and (not missing_owner or value.get("errorCode") == "NATIVE_ACTION_UNAVAILABLE"),
+                            "A rejected URI action was accepted or divulged an extra receipt.")
+                    return
+                require(not result.get("isError") and all(value.get(key) == expected for key, expected in
+                        {"ok": True, "workspace": PROJECT_ALIAS, "action": "open_uri", "platform": "linux"}.items())
+                        and not any(key in value for key in ("uri", "work_id", "argv")),
+                        "The installed URI action altered its immediate compact result.")
+                observations.append((number, "tools/call", next(iter(observed))[0]))
+
+            with disposable_computer_stop_policy(state, project):
+                call(815, OPEN_URI_PROBES[0][2], credential=None, denied=True)
+                wrong = ("f" if token[0] != "f" else "0") + token[1:]
+                call(816, OPEN_URI_PROBES[0][2], credential=wrong, denied=True)
+                call(817, "file:///not-an-authorized-uri", denied=True)
+                call(819, "javascript:void(0)", denied=True)
+                if WITHHELD_OBSERVER_ORIGIN is not None:
+                    with withheld_deb_owner(node_pid, owner):
+                        call(818, OPEN_URI_PROBES[0][2], denied=True, missing_owner=True)
+                require(not any(tuple(root.glob(pattern)) for pattern in ("open-*", "claim-*", "duplicate-*")),
+                        "A refused URI reached its desktop handler.")
+                for number, _scheme, uri, helper_uri in OPEN_URI_PROBES:
+                    call(number, uri, bound=number == 812)
+                    marker = root / f"open-{number}.json"
+                    deadline = time.monotonic() + 6
+                    while not marker.is_file():
+                        require(time.monotonic() < deadline, "The inert selected desktop URI handler did not record the launch.")
+                        time.sleep(0.02)
+                    require(json.loads(marker.read_text()) == [helper_uri],
+                            "The installed URI helper changed the stock canonicalized URI.")
+                require(len(tuple(root.glob("open-*"))) == len(OPEN_URI_PROBES),
+                        "Unexpected extra URI desktop receipt.")
+            return observations
+
+        observed, receipt = prove_installed_saved_profile(home, owned_env, token, verify)
+        verify_desktop_open_uri_dispatches(observed, receipt.get("read_frames"))
+        require(len(tuple(root.glob("claim-*"))) == len(OPEN_URI_PROBES) and not tuple(root.glob("duplicate-*")),
+                "The drained disposable URI handler observed an extra effect.")
+    same_owner_file(CANONICAL_RELEASE_OWNER, pin, service_sha)
+    verifier = runpy.run_path(str(Path(__file__).with_name("verify-linux-native-deb-upgrade.py")))
+    archive_sha = verifier["verify_build_artifact"](archive)
+    print("RELAI_INSTALLED_DEB_DESKTOP_OPEN_URI_DISPATCH=" + json.dumps({
+        "lifecycle": lifecycle, "verifiedProbes": [number for number, _, _, _ in OPEN_URI_PROBES],
+        "productionDispatch": {"entrypoint": "installed-production-default", "method": "tools/call",
+            "transport": "streamable-http", "routedBinding": "relai_desktop:open_uri", "handler": "rust",
+            "implementationCrate": "relai-mcp", "usedLegacyFallback": False,
+            "serviceSha256": service_sha, "releaseArtifactSha256": archive_sha}
+    }, separators=(",", ":")), flush=True)
+
+
 def prove_installed_workspace_queue(home, env, project, token, owner, archive_extract, archive, lifecycle):
     require_disposable_ci()
     require(RELEASE_INPUT and lifecycle in ("fresh", "upgrade"), "Invalid installed queue verification role.")
@@ -5367,51 +5613,14 @@ def prove_installed_workspace_queue(home, env, project, token, owner, archive_ex
     # A sequential normal launch of the same profile; leave the original
     # traced supervisor, its fixed receipt bound and every canonical row intact.
     clean_env = {key: value for key, value in env.items() if key != "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH"}
-    with (disposable_workspace_queue_alias(home, clean_env, project, lifecycle),
-          subprocess.Popen(supervisor_command(), env=clean_env, stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=None, cwd=home) as supervisor):
-        pidfd, window, close_requested = None, None, False
-        try:
-            require(select.select([supervisor.stdout], [], [], 5)[0], "The queue verifier did not launch the installed app.")
-            start = json.loads(supervisor.stdout.readline(256))
-            pid = start["pid"]
-            pidfd = os.pidfd_open(pid)
-            require(process_identity(pid) == (supervisor.pid, start["start_ticks"])
-                    and os.path.samefile(f"/proc/{pid}/exe", BINARY), "The queue verifier observed another desktop.")
-            deadline = time.monotonic() + 35
-            while time.monotonic() < deadline:
-                require(app_is_alive(pidfd), "The installed app exited before the queue proof.")
-                windows = managed_windows(clean_env)
-                if len(windows) == 1 and windows[0][1] == pid:
-                    window = windows[0][0]
-                    try:
-                        service = prove_owned_http_service(pid, token)
-                        break
-                    except (RuntimeError, OSError, ValueError):
-                        pass
-                time.sleep(0.1)
-            else:
-                raise RuntimeError("The ordinary installed service did not become available for the queue proof.")
-            prove_installed_local_bearer_requests(service, token)
-            prove_installed_public_catalog_requests(service, token, catalog)
-            prove_workspace_queue_calls(service, token, project, owner)
-            request_normal_close(pid, pidfd, clean_env, window)
-            close_requested = True
-            require(supervisor.wait(timeout=CLOSE_TIMEOUT_S + DRAIN_TIMEOUT_S + 1) == 0,
-                    "The installed queue verification did not drain normally.")
-            receipt = read_supervisor_receipt(supervisor.stdout)
-            require(receipt.get("code") == 0 and receipt.get("rust_bootstraps") == 0,
-                    "The queue proof did not close the original saved-profile service.")
-            require_service_port_closed()
-        finally:
-            try:
-                if window is not None and not close_requested and app_is_alive(pidfd):
-                    request_normal_close(pid, pidfd, clean_env, window)
-                    supervisor.wait(timeout=CLOSE_TIMEOUT_S + DRAIN_TIMEOUT_S + 1)
-            finally:
-                terminate(supervisor)
-                if pidfd is not None:
-                    os.close(pidfd)
+
+    def verify(service):
+        prove_installed_local_bearer_requests(service, token)
+        prove_installed_public_catalog_requests(service, token, catalog)
+        prove_workspace_queue_calls(service, token, project, owner)
+
+    with disposable_workspace_queue_alias(home, clean_env, project, lifecycle):
+        prove_installed_saved_profile(home, clean_env, token, verify)
     archive_sha = digest(archive)
     print(f"RELAI_INSTALLED_DEB_WORKSPACE_QUEUE={lifecycle} archive={archive_sha} sha256={queue_sha} "
           "owned-bearer cross-alias-wait cancelled-before-effect admitted-drained", flush=True)
@@ -6396,7 +6605,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     prove_selected_deb_browser_start(call, node_pid, owner, fresh, work)
     prove_selected_deb_browser_tabs(call, node_pid, owner, fresh, work, project, state)
     prove_selected_deb_computer_approve(call, tool, project, state, node_pid, owner, displays_work=fresh)
-    return observations, pending_start, pending_exec
+    return (observations, pending_start, pending_exec), fresh
 
 
 def app_is_alive(pidfd):
@@ -6982,7 +7191,7 @@ def main():
                         read_owner = selected_deb_read_owner(home, args.archive_extract)
                         if args.release_input:
                             require(read_owner is not None, "The ordinary DEB must select canonical Rust Read.")
-                            observations = prove_selected_deb_read(service_pid, token, project, read_owner, config_dir)
+                            observations, uri_work = prove_selected_deb_read(service_pid, token, project, read_owner, config_dir)
                         prove_project_folder(pid, pidfd, project, folder_receipt)
                         restored = prove_duplicate_activation(pid, pidfd, env, home)
                         wait_for_ui(pid, pidfd)
@@ -7011,6 +7220,7 @@ def main():
                             os.close(pidfd)
                         terminate(supervisor)
                 if args.release_input:
+                    prove_installed_desktop_open_uri(home, env, token, read_owner, args.archive, "fresh", uri_work)
                     prove_installed_workspace_queue(home, env, project, token, read_owner, args.archive_extract, args.archive, "fresh")
                 prove_pristine_setup(home / 'pristine', env)
             finally:

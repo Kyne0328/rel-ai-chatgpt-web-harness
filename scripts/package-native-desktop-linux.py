@@ -912,6 +912,37 @@ def verify_released_browser_close_tab_payload(resources):
                 "The installed Browser Close Tab owner must be the canonical action.")
 
 
+OPEN_URI_OWNER = "src/desktop/openUriOwner.js"
+OPEN_URI_RETIRED = "src/desktop/legacyOpenUri.js"
+OPEN_URI_HOST = "src/mcp/installedDesktopOpenUri.js"
+
+
+def desktop_open_uri_release_modules():
+    return {
+        OPEN_URI_OWNER: b"export { openDesktopUri } from '../mcp/installedDesktopOpenUri.js';\n",
+        OPEN_URI_RETIRED: None,
+    }
+
+
+def verify_released_desktop_open_uri_payload(resources):
+    rows = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
+    for relative, expected in (
+        (OPEN_URI_OWNER, desktop_open_uri_release_modules()[OPEN_URI_OWNER]),
+        (OPEN_URI_HOST, (ROOT / OPEN_URI_HOST).read_bytes()),
+    ):
+        target = resources / relative
+        require(target.is_file() and not target.is_symlink() and target.resolve(strict=True) == target
+                and target.stat().st_nlink == 1 and not target.stat().st_mode & 0o111
+                and target.read_bytes() == expected
+                and [entry for entry in rows if entry["path"] == relative] == [
+                    {"path": relative, "bytes": len(expected), "sha256": hashlib.sha256(expected).hexdigest(),
+                     "executable": False}],
+                "The release DEB URI launcher does not bind the selected canonical action.")
+    require(not os.path.lexists(resources / OPEN_URI_RETIRED)
+            and all(entry["path"] != OPEN_URI_RETIRED for entry in rows),
+            "The release DEB still contains the legacy desktop URI owner.")
+
+
 def computer_displays_release_modules():
     return {
         "src/computer/displaysOwner.js": b"export { computerDisplays } from '../mcp/installedComputerDisplays.js';\n",
@@ -1445,6 +1476,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                       **browser_upload_release_modules(),
                                       **browser_screenshot_release_modules(),
                                       **computer_status_release_modules(), **computer_displays_release_modules(),
+                                      **desktop_open_uri_release_modules(),
                                       **draft_pr_release_modules(), **commit_release_modules(),
                                       **push_release_modules(),
                                       **restore_release_modules(), **edit_release_modules()})
@@ -1654,6 +1686,12 @@ def main():
         _build_package(args, version, sources, epoch=epoch, contract=contract)
 
 
+def desktop_role_dependencies(contract):
+    # The ordinary Debian release owns HTTP/HTTPS and mailto through the
+    # same OS entrypoints as Electron; generic/candidate package roles do not.
+    return {"xdg-utils"} if contract["release"] else set()
+
+
 def _build_package(args, version, sources, *, epoch, contract):
     desktop_glibc, desktop_deps = dependencies(args.binary, desktop=True)
     mcp_glibc, mcp_deps = dependencies(args.mcp, desktop=False)
@@ -1665,7 +1703,8 @@ def _build_package(args, version, sources, *, epoch, contract):
                                                 headless_role="The read-only Config Doctor")
         glibc_versions.append(doctor_glibc)
     glibc = max(glibc_versions, key=lambda v: tuple(map(int, v.split("."))))
-    depends = ", ".join([f"libc6 (>= {glibc})", *sorted(desktop_deps | mcp_deps | resource_deps | doctor_deps)])
+    depends = ", ".join([f"libc6 (>= {glibc})", *sorted(
+        desktop_deps | mcp_deps | resource_deps | doctor_deps | desktop_role_dependencies(contract))])
     executables = {contract["binary"], contract["mcp_binary"]} | {
         relative for relative, source in sources.items()
         if relative.startswith(f"{contract['resource_root']}/") and stat.S_IMODE(source.stat().st_mode) & 0o111
@@ -1763,6 +1802,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_browser_upload_payload(extracted / contract["resource_root"])
             verify_released_computer_status_payload(extracted / contract["resource_root"])
             verify_released_computer_displays_payload(extracted / contract["resource_root"])
+            verify_released_desktop_open_uri_payload(extracted / contract["resource_root"])
             verify_released_compose_payload(extracted / contract["resource_root"])
             verify_released_inspect_readiness_payload(extracted / contract["resource_root"])
             verify_released_diagnostics_payload(extracted / contract["resource_root"])

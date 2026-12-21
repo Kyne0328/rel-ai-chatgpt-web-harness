@@ -58,6 +58,8 @@ pub enum InstalledTool {
     Compose,
     #[serde(rename = "relai_computer")]
     Computer,
+    #[serde(rename = "relai_desktop")]
+    Desktop,
     #[serde(rename = "relai_inspect")]
     Inspect,
     #[serde(rename = "relai_validate")]
@@ -1657,6 +1659,11 @@ fn observed_read(
             ("tools/call", "relai_browser:interact"),
         InstalledRequest::Call { tool: InstalledTool::Compose, .. } =>
             ("tools/call", "relai_compose:default"),
+        #[cfg(target_os = "linux")]
+        InstalledRequest::Call { tool: InstalledTool::Desktop, arguments, .. }
+            if transport == InstalledTransport::AuthenticatedHttp
+                && arguments.get("action").and_then(Value::as_str) == Some("open_uri") =>
+            ("tools/call", "relai_desktop:open_uri"),
         InstalledRequest::Call {
             tool: InstalledTool::Computer, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("status") =>
@@ -1883,6 +1890,8 @@ mod computer_batch;
 #[cfg(target_os = "linux")]
 mod computer_status;
 #[cfg(target_os = "linux")]
+mod open_uri;
+#[cfg(target_os = "linux")]
 mod inspect_readiness;
 #[cfg(target_os = "linux")]
 mod inspect_impact;
@@ -1933,6 +1942,12 @@ fn serve_frame(
         .ok()
         .and_then(|value| Frame::parse(&value))
         .filter(|frame| {
+            if let InstalledRequest::Call { tool: InstalledTool::Desktop, arguments, .. } = &frame.request
+                && (transport != InstalledTransport::AuthenticatedHttp
+                    || arguments.get("action").and_then(Value::as_str) != Some("open_uri"))
+            {
+                return false;
+            }
             let unit = matches!(&frame.request,
                 InstalledRequest::Call { tool: InstalledTool::Validate, arguments, .. }
                 if arguments.get("action").and_then(Value::as_str) == Some("checks-unit"))
@@ -2559,6 +2574,36 @@ mod tests {
                     }})
                 );
             }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn desktop_open_uri_witness_requires_exact_http_action_and_matching_go() {
+        for (allowed, matching) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut frame = request();
+            frame["traceDispatch"] = json!(true);
+            frame["request"] = json!({"method":"tools/call","tool":"relai_desktop",
+                "arguments":{"action":"open_uri","workspace":"p","uri":"https://unit.invalid/"}});
+            let role = if allowed { InstalledTransport::AuthenticatedHttp } else { InstalledTransport::Stdio };
+            let run = json!({"version":VERSION,"requestId":if matching {frame["requestId"].clone()} else {
+                json!("508cb257-3619-40ef-8a33-506ffd421746") }, "runAdmitted":true});
+            let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+            let mut out = Vec::new();
+            serve_installed_action(&mut Cursor::new(format!("{frame}\n{run}\n")), &mut out, role, |_, _, _| {
+                let seen = seen.clone();
+                InstalledAction::Ready(InstalledPreparedAction {
+                    scope: InstalledPreparedScope {workspace_alias:"p".into(),work_id:None,work_phase:WorkPhase::Host,clear_revision:None},
+                    execute: Box::new(move |_, started| {
+                        seen.set(seen.get() + 1);
+                        started.started()?;
+                        Ok(json!({"ok":true}))
+                    }),
+                })
+            }).unwrap();
+            let output = String::from_utf8(out).unwrap();
+            assert_eq!(seen.get(), u8::from(allowed && matching));
+            assert_eq!(output.matches("relai_desktop:open_uri").count(), usize::from(allowed && matching));
         }
     }
 

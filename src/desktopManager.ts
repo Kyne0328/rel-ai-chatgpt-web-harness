@@ -3,9 +3,9 @@ import * as fs from 'node:fs';
 import { assertComputerControlEnabled } from './computer/computerPolicy.ts';
 import {
   assertDesktopClipboardSize,
-  normalizeApplication,
-  normalizeDesktopUri
+  normalizeApplication
 } from './contracts/desktopValidation.js';
+import { openDesktopUri } from './desktop/openUriOwner.js';
 import { resolveWorkspaceSourcePath } from './workspaceSources.js';
 
 type DesktopWorkspace = {
@@ -45,9 +45,9 @@ async function runDesktopAction(
   context.signal?.throwIfAborted?.();
   assertComputerControlEnabled(config);
   const bridge = nativeDesktopBridge;
-  if (!bridge) throw new Error('Structured desktop operations require the Rel.AI desktop launcher.');
-
   const action = String(args.action || '').trim();
+  if (action === 'open_uri') return openDesktopUri(workspace, config, args, context, bridge);
+  if (!bridge) throw new Error('Structured desktop operations require the Rel.AI desktop launcher.');
   const base = { ok: true, workspace: String(workspace.alias || ''), action };
   let request: Record<string, unknown>;
   let publicResult: Record<string, unknown> = {};
@@ -58,12 +58,6 @@ async function runDesktopAction(
       const safe = resolveDesktopPath(workspace, args.path);
       request = { action, path: safe.absolutePath };
       publicResult = { path: safe.relativePath, kind: safe.kind };
-      break;
-    }
-    case 'open_uri': {
-      const uri = normalizeDesktopUri(args.uri);
-      request = { action, uri };
-      publicResult = { uri };
       break;
     }
     case 'launch_application': {

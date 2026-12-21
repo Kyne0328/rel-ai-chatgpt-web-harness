@@ -580,7 +580,7 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
         owner = smoke["selected_deb_read_owner"](home, native_extract)
         require(owner is not None, "The ordinary DEB must select canonical Rust Read.")
         # New post-adoption Work only. Never reseal a pre-upgrade Work ID.
-        observations = smoke["prove_selected_deb_read"](node_pid, token, project, owner, state)
+        observations, uri_work = smoke["prove_selected_deb_read"](node_pid, token, project, owner, state)
 
         deadline = time.monotonic() + 10
         while True:
@@ -609,6 +609,8 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
         smoke["require_service_port_closed"]()
         require_profile_unchanged(state, before_profile, "Installed native GUI and local service")
         smoke["report_installed_read"](observations, receipt, owner, native_deb, "upgrade")
+        smoke["prove_installed_desktop_open_uri"](home, env, token, owner, native_deb, "upgrade", uri_work)
+        require_profile_unchanged(state, before_profile, "Installed Desktop Open URI verification")
         smoke["prove_installed_workspace_queue"](home, env, project, token, owner, native_extract, native_deb, "upgrade")
         require_profile_unchanged(state, before_profile, "Installed Workspace Queue verification")
     finally:
