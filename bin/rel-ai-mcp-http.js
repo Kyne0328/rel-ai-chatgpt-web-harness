@@ -4,7 +4,9 @@ import { startStandaloneHttpServer } from '../src/httpServer.ts';
 import {
   classifyHttpShutdownOwnerSteps, registerHttpCliShutdownSignals, recordHttpCliShutdownProgress
 } from '../src/http/close-server.js';
+// relai-package: legacy-local-setup begin
 import { initializeLocalSetup } from '../src/localSetup.js';
+// relai-package: legacy-local-setup end
 
 function parsePort(value) {
   const port = Number(value);
@@ -21,8 +23,10 @@ const program = new Command()
   .option('--port <port>', 'Bind port. Default: 3333', parsePort)
   .option('--token <token>', 'Bearer token. Prefer REL_AI_MCP_TOKEN.')
   .option('--allow-no-auth', 'Disable auth for local testing only.')
+  // relai-package: legacy-local-setup begin
   .option('--initialize-local', 'Create a fresh local-only config and bearer credential, then exit.')
   .option('--fresh-work-writer', 'With --initialize-local only: enroll a new private Linux Work writer profile.')
+  // relai-package: legacy-local-setup end
   .option('--no-profile-write', 'Do not update the saved connector profile (connection.json).')
   .showHelpAfterError();
 
@@ -30,6 +34,7 @@ program.addHelpText('after', '\nExample:\n  REL_AI_MCP_TOKEN=... rel-ai-mcp-http
 program.parse(process.argv);
 
 const parsed = program.opts();
+// relai-package: legacy-local-setup begin
 if (parsed.freshWorkWriter && !parsed.initializeLocal) {
   console.error('[rel-ai-mcp-http] fresh Work writer enrollment requires --initialize-local.');
   process.exit(1);
@@ -58,6 +63,7 @@ if (parsed.initializeLocal) {
     process.exit(1);
   }
 }
+// relai-package: legacy-local-setup end
 let server;
 let stopping = null;
 const parentControlled = process.env.REL_AI_MCP_PARENT_CONTROL === '1';

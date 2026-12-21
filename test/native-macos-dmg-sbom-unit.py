@@ -391,6 +391,66 @@ def exercise_workspace_queue():
         denied()
 
 
+def exercise_local_setup_owner():
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    with tempfile.TemporaryDirectory(prefix="relai-mac-local-setup-") as name:
+        service = Path(name).resolve()
+        entry, owner = service / driver.HTTP_CLI, service / driver.NODE_LOCAL_SETUP
+        stock_entry = (ROOT / driver.HTTP_CLI).read_bytes()
+        stock_owner = (ROOT / driver.NODE_LOCAL_SETUP).read_bytes()
+        write(entry, stock_entry)
+        write(owner, stock_owner)
+
+        def receipt():
+            return {"files": [{"path": path.relative_to(service).as_posix(), "bytes": path.stat().st_size,
+                               "sha256": digest(path), "executable": False}
+                              for path in service.rglob("*") if path.is_file()]}
+
+        def denied(inventory, release_input):
+            try:
+                driver.verify_local_setup_owner(service, inventory, release_input=release_input)
+            except SystemExit:
+                return
+            raise AssertionError("Mac service accepted mismatched local setup ownership.")
+
+        old = receipt()
+        driver.verify_local_setup_owner(service, old, release_input=False)
+        denied(old, True)
+
+        # Model the three retired spans without the packaging regex. An
+        # inventory reissued over a tampered start/drain path must not pass.
+        discarded = False
+        selected = []
+        for line in stock_entry.splitlines(keepends=True):
+            marker = line.strip()
+            if marker == b"// relai-package: legacy-local-setup begin":
+                assert not discarded
+                discarded = True
+            elif marker == b"// relai-package: legacy-local-setup end":
+                assert discarded
+                discarded = False
+            elif not discarded:
+                selected.append(line)
+        exact = b"".join(selected)
+        assert not discarded and b"initializeLocal" not in exact
+        assert b"startStandaloneHttpServer(" in exact and b"closeStandaloneWorkTransport()" in exact
+        owner_row = next(row for row in old["files"] if row["path"] == driver.NODE_LOCAL_SETUP)
+        owner.unlink()
+        write(entry, exact)
+        current = receipt()
+        driver.verify_local_setup_owner(service, current, release_input=True)
+        denied(current, False)
+        denied({"files": current["files"] + [owner_row]}, True)
+        write(entry, exact.replace(b"closeStandaloneWorkTransport()", b"closeNoop()"))
+        denied(receipt(), True)
+        write(entry, exact)
+        owner.symlink_to(service / "missing")
+        denied(current, True)
+
+
 def exercise_mutation_health():
     """Inventory tamper control; actual ABI and behavior are proved during the native install."""
     spec = importlib.util.spec_from_file_location(
@@ -702,6 +762,7 @@ def exercise(arch):
 if __name__ == "__main__":
     exercise_hdiutil_failure_diagnostic()
     exercise_workspace_queue()
+    exercise_local_setup_owner()
     exercise_mutation_health()
     exercise_desktop_bridges()
     for platform_arch in ("arm64", "x64"):

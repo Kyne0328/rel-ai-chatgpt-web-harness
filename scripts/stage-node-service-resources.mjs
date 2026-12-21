@@ -313,6 +313,28 @@ async function stageMacMutationHealth(destination) {
   await writeFile(owner, mutationHealthOwnerDeclaration(receipt.sha256, 'macos-native'), { mode:0o644 });
 }
 
+async function retireMacNodeLocalSetup(destination) {
+  const relativeOwner = 'src/localSetup.js';
+  const entry = join(destination, manifest.serviceEntry);
+  const owner = join(destination, relativeOwner);
+  const source = readFileSync(join(root, manifest.serviceEntry));
+  if (!readFileSync(entry).equals(source) || !readFileSync(owner).equals(readFileSync(join(root, relativeOwner)))) {
+    fail('expected the exact stock HTTP CLI and local bootstrap before macOS release staging');
+  }
+  let count = 0;
+  const selected = source.toString('utf8').replace(
+    /^ *\/\/ relai-package: legacy-local-setup begin\n[\s\S]*?^ *\/\/ relai-package: legacy-local-setup end\n/gmu,
+    () => { count += 1; return ''; }
+  );
+  if (count !== 3 || /legacy-local-setup|initializeLocal|--initialize-local|--fresh-work-writer|localSetup\.js/u.test(selected)) {
+    fail('the macOS HTTP CLI still contains a legacy local bootstrap route');
+  }
+  // The ordinary native app commits its own profile before creating this
+  // listener. Other package roles still need the stock CLI and initializer.
+  await writeFile(entry, selected);
+  await unlink(owner);
+}
+
 async function main() {
   const { platform, arch, destination, retireGitAdmission } = parseArgs();
   const sourcePackage = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -354,6 +376,7 @@ async function main() {
   if (platform === 'darwin' && process.env.RELAI_BUILD_MACOS_RELEASE_INPUT === '1') {
     await stageMacWorkspaceQueue(destination);
     await stageMacMutationHealth(destination);
+    await retireMacNodeLocalSetup(destination);
     const { LOCAL_MCP_BEARER_WASM_PATH, PUBLIC_TOOL_CATALOG_WASM_PATH } =
       await import('./build-work-history-wasm.mjs');
     const { stageConfiguredLocalBearer } = await import('./packaged-local-mcp-bearer.mjs');

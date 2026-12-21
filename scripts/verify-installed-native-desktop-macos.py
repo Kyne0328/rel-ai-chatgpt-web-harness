@@ -30,6 +30,8 @@ LEGAL = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md")
 SERVICE_ROOT = Path("Contents/Resources/relai-service")
 SERVICE_RECEIPT = SERVICE_ROOT / "relai-service-runtime.json"
 SERVICE_PORT = 3333
+HTTP_CLI = "bin/rel-ai-mcp-http.js"
+NODE_LOCAL_SETUP = "src/localSetup.js"
 QUEUE_OWNER = "src/workspaceQueueState.js"
 QUEUE_WASM = "bin/relai-native/workspace-queue/project.wasm"
 MUTATION_HEALTH_OWNER = "src/mutationHealthOwner.js"
@@ -221,6 +223,26 @@ def mutation_health_declaration(digest):
             b"export const projectServiceMutationHealth = facts => service(facts, DIAGNOSTICS_SHA256);\n")
 
 
+def verify_local_setup_owner(service_root, receipt, *, release_input):
+    entry = measure_service_file(service_root, receipt, HTTP_CLI, 32 * 1024)
+    stock = (REPO / HTTP_CLI).read_bytes()
+    if not release_input:
+        require(entry == stock and measure_service_file(service_root, receipt, NODE_LOCAL_SETUP, 64 * 1024)
+                == (REPO / NODE_LOCAL_SETUP).read_bytes(),
+                "The candidate changed the standalone local setup CLI or initializer.")
+        return
+
+    selected, count = re.subn(
+        rb"(?ms)^ *// relai-package: legacy-local-setup begin\n.*?^ *// relai-package: legacy-local-setup end\n",
+        b"", stock)
+    require(count == 3 and entry == selected
+            and not any(value in entry for value in (
+                b"legacy-local-setup", b"initializeLocal", b"--initialize-local", b"--fresh-work-writer", b"localSetup.js"))
+            and not os.path.lexists(service_root / NODE_LOCAL_SETUP)
+            and all(row.get("path") != NODE_LOCAL_SETUP for row in receipt["files"] if isinstance(row, dict)),
+            "The Mac release must omit the Node local setup owner and only its private CLI route.")
+
+
 def verify_mutation_health(service_root, receipt, *, release_input):
     owner = measure_service_file(service_root, receipt, MUTATION_HEALTH_OWNER, 16 * 1024)
     stock = (REPO / MUTATION_HEALTH_OWNER).read_bytes()
@@ -314,6 +336,7 @@ def service_expected_files(app, *, verify=True, release_input=False):
     require(isinstance(receipt, dict), "The packaged service receipt is not an object.")
     verify_workspace_queue(service_root, receipt, release_input=release_input)
     verify_mutation_health(service_root, receipt, release_input=release_input)
+    verify_local_setup_owner(service_root, receipt, release_input=release_input)
     verify_local_bearer(service_root, receipt, release_input=release_input)
     verify_public_catalog(service_root, receipt, release_input=release_input)
     verify_desktop_bridges(service_root, receipt, release_input=release_input)
@@ -968,7 +991,19 @@ def prove_installed_git_and_close(child, probe, log_path, identity):
     press("RELAI_MACOS_INSTALLED_GIT_VERIFIED_AND_CLOSED", "git-close", expected)
 
 
-def prove_pristine_local_setup(work, executable, service_root, probe):
+def prove_node_local_setup_absent(node, entry, env, home, state):
+    require(not os.path.lexists(state), "The disposable bootstrap refusal fixture is not pristine.")
+    for flag in ("--initialize-local", "--fresh-work-writer"):
+        attempt = subprocess.run([node, entry, flag], cwd=home, env=env,
+                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=8, check=False)
+        expected = f"error: unknown option '{flag}'".encode("ascii")
+        require(attempt.returncode == 1 and not attempt.stdout and len(attempt.stderr) < 16 * 1024
+                and attempt.stderr.splitlines()[:1] == [expected]
+                and not os.path.lexists(state) and port_closed(SERVICE_PORT),
+                "The installed Mac HTTP CLI did not refuse a retired bootstrap flag without changing state.")
+
+
+def prove_pristine_local_setup(work, executable, service_root, probe, *, release_input):
     home = (work / "pristine-profile").resolve()
     home.mkdir(mode=0o700)
     tmp = home / "tmp"
@@ -985,6 +1020,8 @@ def prove_pristine_local_setup(work, executable, service_root, probe):
     service_node = service_root / "node-runtime/node"
     service_entry = service_root / "bin/rel-ai-mcp-http.js"
     require(port_closed(SERVICE_PORT), "The disposable pristine service port is already occupied.")
+    if release_input:
+        prove_node_local_setup_absent(service_node, service_entry, env, home, state)
     log_path = work / "pristine-stderr.log"
     with log_path.open("w") as app_log:
         child = subprocess.Popen([executable], cwd=home, env=env, stdin=subprocess.DEVNULL,
@@ -1038,6 +1075,10 @@ def prove_pristine_local_setup(work, executable, service_root, probe):
                 child.wait(timeout=5)
     print("RELAI_MACOS_INSTALLED_PRISTINE_LOCAL_SETUP=explicit-start rust-bootstrap bearer-required exit=0",
           flush=True)
+    if release_input:
+        print(f"RELAI_MACOS_INSTALLED_NODE_LOCAL_SETUP=absent arch={native_node_arch()} "
+              f"entrySha256={sha(service_entry)} node-flags-refused no-profile-writes rust-start-preserved",
+              flush=True)
 
 
 def inspect_electron_stock_bundle(bundle, version, description):
@@ -1519,7 +1560,7 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
     # Also exercise the exact sealed release bundle on a separate, pristine
     # profile before it can be exported. The stock replacement above still
     # verifies that its original, separately seeded profile stays unchanged.
-    prove_pristine_local_setup(work, executable, service_root, probe)
+    prove_pristine_local_setup(work, executable, service_root, probe, release_input=release_input)
     if release_input:
         queue_digest, mutation_health_digest = prove_installed_workspace_queue(
             work, executable, service_root, probe, staged_binding)
