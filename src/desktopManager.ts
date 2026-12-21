@@ -1,10 +1,8 @@
 import * as fs from 'node:fs';
 
 import { assertComputerControlEnabled } from './computer/computerPolicy.ts';
-import {
-  assertDesktopClipboardSize,
-  normalizeApplication
-} from './contracts/desktopValidation.js';
+import { assertDesktopClipboardSize } from './contracts/desktopValidation.js';
+import { launchDesktopApplication } from './desktop/launchApplicationOwner.js';
 import { openDesktopPath } from './desktop/openPathOwner.js';
 import { revealDesktopPath } from './desktop/revealPathOwner.js';
 import { openDesktopUri } from './desktop/openUriOwner.js';
@@ -48,6 +46,7 @@ async function runDesktopAction(
   assertComputerControlEnabled(config);
   const bridge = nativeDesktopBridge;
   const action = String(args.action || '').trim();
+  if (action === 'launch_application') return launchDesktopApplication(workspace, config, args, context, bridge);
   if (action === 'open_uri') return openDesktopUri(workspace, config, args, context, bridge);
   if (action === 'open_path') return openDesktopPath(workspace, config, args, context, bridge, () => resolveDesktopPath(workspace, args.path));
   if (action === 'reveal_path') {
@@ -59,12 +58,6 @@ async function runDesktopAction(
   let publicResult: Record<string, unknown> = {};
 
   switch (action) {
-    case 'launch_application': {
-      const application = normalizeApplication(args.application);
-      request = { action, application };
-      publicResult = { application };
-      break;
-    }
     case 'clipboard_read':
       request = { action };
       break;

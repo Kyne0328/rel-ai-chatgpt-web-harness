@@ -182,8 +182,12 @@ impl Launch {
         before_dispatch: impl FnOnce() -> Result<(), &'static str>,
     ) -> Result<(), &'static str> {
         spawn_association(
-            self.command(), self.scheme.helper(), self.stamp,
-            UNAVAILABLE, UNKNOWN, before_dispatch,
+            self.command(),
+            self.scheme.helper(),
+            self.stamp,
+            UNAVAILABLE,
+            UNKNOWN,
+            before_dispatch,
         )
     }
 }
@@ -257,15 +261,139 @@ impl PathLaunch {
         before_dispatch: impl FnOnce() -> Result<(), &'static str>,
     ) -> Result<(), &'static str> {
         spawn_association(
-            self.command()?, XDG_OPEN, self.stamp,
-            OPEN_PATH_UNAVAILABLE, OPEN_PATH_UNKNOWN, before_dispatch,
+            self.command()?,
+            XDG_OPEN,
+            self.stamp,
+            OPEN_PATH_UNAVAILABLE,
+            OPEN_PATH_UNKNOWN,
+            before_dispatch,
         )
+    }
+}
+
+const GTK_LAUNCH: &str = "/usr/bin/gtk-launch";
+const APP_UNAVAILABLE: &str = "NATIVE_DESKTOP_APPLICATION_UNAVAILABLE";
+const APP_UNKNOWN: &str = "NATIVE_DESKTOP_APPLICATION_OUTCOME_UNKNOWN";
+const APP_FAILED: &str = "NATIVE_DESKTOP_APPLICATION_FAILED";
+
+/// gtk-launch resolves the original single desktop ID, with or without
+/// .desktop. As in stock Electron, success requires the launcher's exit 0,
+/// not merely successfully spawning the helper. Never invoke a shell.
+pub(super) struct ApplicationLaunch {
+    application: String,
+    stamp: Stamp,
+}
+
+impl ApplicationLaunch {
+    fn allowed(id: &str) -> bool {
+        !id.is_empty()
+            && id.encode_utf16().count() <= 200
+            && relai_config_domain::config::trim(id) == id
+            && !id.starts_with('-')
+            && !id
+                .bytes()
+                .any(|b| b.is_ascii_control() || matches!(b, b'/' | b'\\' | b':'))
+    }
+
+    pub(super) fn prepare(application: &str) -> Result<Self, &'static str> {
+        if !Self::allowed(application) {
+            return Err("AUTHORIZATION_DENIED");
+        }
+        Ok(Self {
+            application: application.to_owned(),
+            stamp: system_stamp(Path::new(GTK_LAUNCH)).map_err(|_| APP_UNAVAILABLE)?,
+        })
+    }
+
+    fn command(&self) -> Command {
+        let mut command = association_command(GTK_LAUNCH);
+        command.arg(&self.application);
+        command
+    }
+
+    pub(super) fn launch_once(
+        self,
+        before_dispatch: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        let mut command = self.command();
+        if system_stamp(Path::new(GTK_LAUNCH)).map_err(|_| APP_UNAVAILABLE)? != self.stamp {
+            return Err(APP_UNAVAILABLE);
+        }
+        let owner = std::process::id();
+        // SAFETY: only libc syscalls and OS error construction in the forked
+        // child. Do not leave a waiting launcher behind if its owner dies.
+        // The death signal is cleared by Linux on fork, not set on the app.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() as u32 != owner {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+        before_dispatch()?;
+        let mut child = command.spawn().map_err(|_| APP_FAILED)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(status)) if status.code().is_some() => return Err(APP_FAILED),
+                Ok(Some(_)) => return Err(APP_UNKNOWN),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(APP_UNKNOWN);
+                }
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn application_id_is_a_single_literal_and_requires_stock_utf16_limits() {
+        for id in [
+            "org.example.Inert",
+            "org.example.Inert.desktop",
+            "A ; $B",
+            "Named App",
+        ] {
+            assert!(ApplicationLaunch::allowed(id));
+            let launch = ApplicationLaunch {
+                application: id.into(),
+                stamp: (0, 0, 0, 0, 0, 0, 0),
+            };
+            let command = launch.command();
+            assert_eq!(command.get_program(), "/usr/bin/gtk-launch");
+            assert_eq!(command.get_args().collect::<Vec<_>>(), [id]);
+        }
+        for id in [
+            "",
+            " a",
+            "\u{feff}a",
+            "a ",
+            "--help",
+            "./a",
+            "a\\b",
+            "a:b",
+            "a\0b",
+            "a\nb",
+            "a\u{7f}b",
+        ] {
+            assert!(!ApplicationLaunch::allowed(id));
+        }
+        assert!(ApplicationLaunch::allowed(&"😀".repeat(100)));
+        assert!(!ApplicationLaunch::allowed(&"😀".repeat(101)));
+    }
 
     #[test]
     fn only_the_single_admitted_uri_and_desktop_association_env_reach_the_fixed_program() {

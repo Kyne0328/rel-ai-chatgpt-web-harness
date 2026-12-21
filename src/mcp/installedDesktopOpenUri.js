@@ -1,8 +1,8 @@
 import { assertComputerControlEnabled } from '../computer/computerPolicy.ts';
-import { normalizeDesktopUri } from '../contracts/desktopValidation.js';
+import { normalizeApplication, normalizeDesktopUri } from '../contracts/desktopValidation.js';
 import { installedActionTransport } from './installedActionProtocol.ts';
 
-// Only this action's OS helpers get the original Tauri service display and
+// Only the OS launch helpers get the original Tauri service display and
 // desktop association inputs, never arbitrary request env, BROWSER, or PATH.
 const DISPLAY_KEYS = [
   'DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR',
@@ -29,19 +29,29 @@ export function ownedOpenUriStartupEnvironment() {
 
 export async function openDesktopUri(workspace, config, args, context, _bridge) {
   const registration = await import('../desktop/openUriOwner.js');
+  requireTurn(registration.openDesktopUri === openDesktopUri && args.action === 'open_uri');
+  return launchAssociation(workspace, config, args, context, 'open_uri', 'uri', normalizeDesktopUri);
+}
+
+export async function launchDesktopApplication(workspace, config, args, context, _bridge) {
+  const registration = await import('../desktop/launchApplicationOwner.js');
+  requireTurn(registration.launchDesktopApplication === launchDesktopApplication && args.action === 'launch_application');
+  return launchAssociation(workspace, config, args, context, 'launch_application', 'application', normalizeApplication);
+}
+
+async function launchAssociation(workspace, config, args, context, action, key, normalize) {
   const {alias} = workspace, {principal,signal} = context;
   const work = String(context.taskId || '').trim() || null;
-  requireTurn(registration.openDesktopUri === openDesktopUri && args.action === 'open_uri'
-    && installedActionTransport(principal) === 'authenticated-http' && !context.isolatedExecution
+  requireTurn(installedActionTransport(principal) === 'authenticated-http' && !context.isolatedExecution
     && typeof alias === 'string' && context.authorizedWorkspaces?.includes(alias)
     && (!args.work_id || String(args.work_id).trim() === work));
   signal?.throwIfAborted();
-  const uri = normalizeDesktopUri(args.uri);
+  const item = normalize(args[key]);
   const {observeTaskHistoryClearRevision} = await import('../taskHistoryStorage.ts');
   const epoch = () => work ? Number(observeTaskHistoryClearRevision(config)) : null;
   const clearRevision = epoch();
   requireTurn(!work || (Number.isSafeInteger(clearRevision) && clearRevision >= 0));
-  const input = Object.freeze({action:'open_uri',workspace:alias,uri,work_id:work,clearRevision});
+  const input = Object.freeze({action,workspace:alias,[key]:item,work_id:work,clearRevision});
   function verifyLaunch() {
     signal?.throwIfAborted();
     assertComputerControlEnabled(config);
@@ -49,17 +59,18 @@ export async function openDesktopUri(workspace, config, args, context, _bridge) 
     requireTurn(context.principal === principal && installedActionTransport(principal) === 'authenticated-http'
       && workspace.alias === alias && context.authorizedWorkspaces?.includes(alias)
       && (String(context.taskId || '').trim() || null) === work && epoch() === clearRevision
-      && normalizeDesktopUri(args.uri) === uri);
+      && !context.isolatedExecution && (!args.work_id || String(args.work_id).trim() === work)
+      && args.action === action && normalize(args[key]) === item);
   }
   verifyLaunch();
-  const {invokeInstalledDesktopOpenUri} = await import('./installedRustActions.ts');
-  return invokeInstalledDesktopOpenUri(config,input,context,{
+  const {invokeInstalledDesktopAssociation} = await import('./installedRustActions.ts');
+  return invokeInstalledDesktopAssociation(config,input,context,{
     verifyLaunch,
     async exchange() { requireTurn(false); },
     async drain() {},
     async finish(body) {
       requireTurn(Object.keys(body).length === 5 && body.ok === true && body.workspace === alias
-        && body.action === 'open_uri' && body.platform === 'linux' && body.uri === uri);
+        && body.action === action && body.platform === 'linux' && body[key] === item);
       return body;
     }
   });

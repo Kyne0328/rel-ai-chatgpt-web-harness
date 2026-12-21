@@ -614,6 +614,8 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
         smoke["prove_installed_desktop_reveal"](home, env, project, state, token, owner, native_deb, "upgrade", uri_work)
         smoke["prove_installed_desktop_open_path"](home, env, token, owner, native_deb, "upgrade", uri_work)
         require_profile_unchanged(state, before_profile, "Installed Desktop Reveal verification")
+        smoke["prove_installed_desktop_application"](home, env, token, owner, native_deb, "upgrade", uri_work)
+        require_profile_unchanged(state, before_profile, "Installed Desktop Launch Application verification")
         smoke["prove_installed_workspace_queue"](home, env, project, token, owner, native_extract, native_deb, "upgrade")
         require_profile_unchanged(state, before_profile, "Installed Workspace Queue verification")
     finally:

@@ -1,8 +1,8 @@
-//! The already-queued, authenticated Debian desktop URI operation owns one
-//! single launch. Public data provides a normalized URI only.
+//! The authenticated Debian desktop queue admits one system association.
+//! Public data provides only a normalized URI or a plain application ID.
 #[path = "open_uri_launcher.rs"]
 pub(super) mod launcher;
-use launcher::{Launch, UNAVAILABLE};
+use launcher::{ApplicationLaunch, Launch, UNAVAILABLE};
 
 use super::{InstalledAction, InstalledPreparedAction, InstalledPreparedScope, WorkPhase};
 use crate::live_read::LiveReadProfile;
@@ -67,12 +67,17 @@ pub(super) fn owned_debian_desktop() -> bool {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Intent {
-    action: String,
     workspace: String,
     #[serde(rename = "work_id")]
     work_id: Option<String>,
     clear_revision: Option<u64>,
-    uri: String,
+}
+
+// Remove exactly one target before decoding the common owner scope. Extra
+// keys, including a second target (even null), fail deny_unknown_fields.
+enum Association {
+    Uri(Launch),
+    Application(ApplicationLaunch),
 }
 
 impl Intent {
@@ -117,16 +122,23 @@ impl Intent {
 }
 
 impl LiveReadProfile {
-    pub fn prepare_installed_open_uri(
+    pub fn prepare_installed_association(
         self,
-        args: Map<String, Value>,
+        mut args: Map<String, Value>,
         principal: &str,
         aliases: BTreeSet<String>,
     ) -> Result<InstalledAction, &'static str> {
+        let (action, key) = match args.remove("action").as_ref().and_then(Value::as_str) {
+            Some("open_uri") => ("open_uri", "uri"),
+            Some("launch_application") => ("launch_application", "application"),
+            _ => return Err("AUTHORIZATION_DENIED"),
+        };
+        let Some(Value::String(target)) = args.remove(key) else {
+            return Err("AUTHORIZATION_DENIED");
+        };
         let intent: Intent =
             serde_json::from_value(Value::Object(args)).map_err(|_| UNAVAILABLE)?;
-        if intent.action != "open_uri"
-            || !fingerprint_valid(principal)
+        if !fingerprint_valid(principal)
             || !aliases.contains(&intent.workspace)
             || intent.work_id.is_some() != intent.clear_revision.is_some()
         {
@@ -135,7 +147,11 @@ impl LiveReadProfile {
         self.with_verified_state(|file, state, config| {
             intent.verify_scope(principal, file, state, config)
         })?;
-        let launch = Launch::prepare(&intent.uri)?;
+        let launch = if action == "launch_application" {
+            Association::Application(ApplicationLaunch::prepare(&target)?)
+        } else {
+            Association::Uri(Launch::prepare(&target)?)
+        };
         let principal = principal.to_owned();
         Ok(InstalledAction::Ready(InstalledPreparedAction {
             scope: InstalledPreparedScope {
@@ -145,14 +161,18 @@ impl LiveReadProfile {
                 clear_revision: intent.clear_revision,
             },
             execute: Box::new(move |_, channel| {
-                launch.spawn_once(|| {
+                let before = || {
                     self.with_verified_state(|file, state, config| {
                         intent.verify_scope(&principal, file, state, config)
                     })?;
                     channel.started()
-                })?;
+                };
+                match launch {
+                    Association::Uri(uri) => uri.spawn_once(before)?,
+                    Association::Application(app) => app.launch_once(before)?,
+                }
                 Ok(
-                    json!({"ok":true,"workspace":intent.workspace,"action":"open_uri","uri":intent.uri,"platform":"linux"}),
+                    json!({"ok":true,"workspace":intent.workspace,"action":action,(key):target,"platform":"linux"}),
                 )
             }),
         }))

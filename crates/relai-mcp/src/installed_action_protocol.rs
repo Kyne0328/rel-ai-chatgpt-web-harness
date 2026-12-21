@@ -1667,6 +1667,11 @@ fn observed_read(
         #[cfg(target_os = "linux")]
         InstalledRequest::Call { tool: InstalledTool::Desktop, arguments, .. }
             if transport == InstalledTransport::AuthenticatedHttp
+                && arguments.get("action").and_then(Value::as_str) == Some("launch_application") =>
+            ("tools/call", "relai_desktop:launch_application"),
+        #[cfg(target_os = "linux")]
+        InstalledRequest::Call { tool: InstalledTool::Desktop, arguments, .. }
+            if transport == InstalledTransport::AuthenticatedHttp
                 && arguments.get("action").and_then(Value::as_str) == Some("reveal_path") =>
             ("tools/call", "relai_desktop:reveal_path"),
         #[cfg(target_os = "linux")]
@@ -1956,7 +1961,7 @@ fn serve_frame(
         .filter(|frame| {
             if let InstalledRequest::Call { tool: InstalledTool::Desktop, arguments, .. } = &frame.request
                 && (transport != InstalledTransport::AuthenticatedHttp
-                    || !matches!(arguments.get("action").and_then(Value::as_str), Some("open_uri" | "open_path" | "reveal_path")))
+                    || !matches!(arguments.get("action").and_then(Value::as_str), Some("open_uri" | "open_path" | "reveal_path" | "launch_application")))
             {
                 return false;
             }
@@ -2592,7 +2597,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn desktop_launch_witness_requires_exact_http_action_and_matching_go() {
-        for action in ["open_uri", "reveal_path", "open_path"] {
+        for action in ["open_uri", "reveal_path", "open_path", "launch_application"] {
             for (allowed, matching) in [(true, true), (true, false), (false, true), (false, false)] {
                 let mut frame = request();
                 frame["traceDispatch"] = json!(true);

@@ -263,8 +263,8 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                     InstalledRequest::Call {
                         tool: InstalledTool::Desktop, arguments, ..
                     } if mode == InstalledTransport::AuthenticatedHttp
-                        && arguments.get("action").and_then(serde_json::Value::as_str) == Some("open_uri") =>
-                        profile.prepare_installed_open_uri(arguments, fingerprint, aliases),
+                        && matches!(arguments.get("action").and_then(serde_json::Value::as_str), Some("open_uri" | "launch_application")) =>
+                        profile.prepare_installed_association(arguments, fingerprint, aliases),
                     InstalledRequest::Call {
                         tool: InstalledTool::Desktop, arguments, ..
                     } if mode == InstalledTransport::AuthenticatedHttp

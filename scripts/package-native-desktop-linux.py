@@ -963,6 +963,23 @@ def verify_released_desktop_open_uri_payload(resources):
                                            desktop_open_uri_release_modules(), "URI")
 
 
+APPLICATION_OWNER = "src/desktop/launchApplicationOwner.js"
+APPLICATION_RETIRED = "src/desktop/legacyLaunchApplication.js"
+APPLICATION_HOST = OPEN_URI_HOST
+
+
+def desktop_application_release_modules():
+    return {
+        APPLICATION_OWNER: b"export { launchDesktopApplication } from '../mcp/installedDesktopOpenUri.js';\n",
+        APPLICATION_RETIRED: None,
+    }
+
+
+def verify_released_desktop_application_payload(resources):
+    verify_released_desktop_action_payload(resources, APPLICATION_OWNER, APPLICATION_HOST, APPLICATION_RETIRED,
+                                           desktop_application_release_modules(), "Launch Application")
+
+
 def verify_released_desktop_action_payload(resources, owner, host, retired, replacements, role):
     rows = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
     for relative, expected in (
@@ -1518,6 +1535,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                       **desktop_open_uri_release_modules(),
                                       **desktop_reveal_release_modules(),
                                       **desktop_open_path_release_modules(),
+                                      **desktop_application_release_modules(),
                                       **draft_pr_release_modules(), **commit_release_modules(),
                                       **push_release_modules(),
                                       **restore_release_modules(), **edit_release_modules()})
@@ -1728,9 +1746,9 @@ def main():
 
 
 def desktop_role_dependencies(contract):
-    # The ordinary Debian release owns HTTP/HTTPS and mailto through the
-    # same OS entrypoints as Electron; generic/candidate package roles do not.
-    return {"xdg-utils"} if contract["release"] else set()
+    # Only the release owns desktop associations and gtk-launch. Name the
+    # executable's package explicitly, even on systems without recommends.
+    return {"xdg-utils", "libgtk-3-bin"} if contract["release"] else set()
 
 
 def _build_package(args, version, sources, *, epoch, contract):
@@ -1846,6 +1864,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_desktop_open_uri_payload(extracted / contract["resource_root"])
             verify_released_desktop_reveal_payload(extracted / contract["resource_root"])
             verify_released_desktop_open_path_payload(extracted / contract["resource_root"])
+            verify_released_desktop_application_payload(extracted / contract["resource_root"])
             verify_released_compose_payload(extracted / contract["resource_root"])
             verify_released_inspect_readiness_payload(extracted / contract["resource_root"])
             verify_released_diagnostics_payload(extracted / contract["resource_root"])

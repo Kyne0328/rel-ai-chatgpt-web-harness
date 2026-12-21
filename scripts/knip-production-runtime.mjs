@@ -53,7 +53,7 @@ import { inspectReferences } from '../src/mcp/installedInspectReferences.js';
 import { inspectReadiness } from '../src/mcp/installedInspectReadiness.js';
 // The native Debian package replaces src/desktop/openUriOwner.js at staging.
 import { openDesktopPath, revealDesktopPath } from '../src/mcp/installedDesktopReveal.js';
-import { openDesktopUri } from '../src/mcp/installedDesktopOpenUri.js';
+import { launchDesktopApplication, openDesktopUri } from '../src/mcp/installedDesktopOpenUri.js';
 
 void createDesktopGitVersionProbe;
 void forgetPersistentBrowserSite;
@@ -109,6 +109,7 @@ void inspectDefinition;
 void inspectImpact;
 void inspectImplementation;
 void openDesktopUri;
+void launchDesktopApplication;
 void revealDesktopPath;
 void openDesktopPath;
 
