@@ -1,7 +1,7 @@
 //! The already-queued, authenticated Debian desktop URI operation owns one
 //! single launch. Public data provides a normalized URI only.
 #[path = "open_uri_launcher.rs"]
-mod launcher;
+pub(super) mod launcher;
 use launcher::{Launch, UNAVAILABLE};
 
 use super::{InstalledAction, InstalledPreparedAction, InstalledPreparedScope, WorkPhase};
@@ -21,6 +21,11 @@ use std::{
 
 const NODE: &str = "/usr/libexec/rel-ai-mcp-launcher/resources/node-runtime/node";
 const DESKTOP: &str = "/usr/bin/rel-ai-mcp";
+
+pub(super) fn association_display() -> bool {
+    std::env::var_os("DISPLAY").is_some_and(|s| !s.is_empty())
+        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty())
+}
 
 pub(super) fn owned_debian_desktop() -> bool {
     fn installed_process(pid: u32, expected: &str) -> bool {
@@ -79,8 +84,7 @@ impl Intent {
         config: &Value,
     ) -> Result<(), &'static str> {
         if !owned_debian_desktop()
-            || !(std::env::var_os("DISPLAY").is_some_and(|s| !s.is_empty())
-                || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty()))
+            || !association_display()
             || config["computerControl"]["enabled"].as_bool() != Some(true)
             || crate::workspace::resolve(config, &self.workspace)
                 .map_err(|_| UNAVAILABLE)?

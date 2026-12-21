@@ -451,8 +451,12 @@ function isDesktopReveal(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_desktop' && request.arguments.action === 'reveal_path';
 }
 
+function isDesktopOpenPath(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_desktop' && request.arguments.action === 'open_path';
+}
+
 function isDesktopLaunch(request: InstalledRequest): boolean {
-  return isDesktopOpenUri(request) || isDesktopReveal(request);
+  return isDesktopOpenUri(request) || isDesktopReveal(request) || isDesktopOpenPath(request);
 }
 
 function isDesktopOpenUri(request: InstalledRequest): boolean {
@@ -679,7 +683,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_ui:network' | 'relai_ui:console' | 'relai_ui:start' | 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:start' | 'relai_process:stop' | 'relai_publish:commit' | 'relai_publish:push' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:restore' | 'relai_edit:default' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_compose:default' | 'relai_computer:status' | 'relai_computer:batch' | 'relai_computer:displays' | 'relai_desktop:open_uri' | 'relai_desktop:reveal_path' | 'relai_computer:stop' | 'relai_computer:approve_app' | 'relai_computer:revoke_app' | 'relai_ui:stop' | 'relai_ui:viewport' | 'relai_ui:interact' | 'relai_ui:navigate' | 'relai_ui:screenshot' | 'relai_ui:snapshot' | 'relai_ui:reload' | 'relai_browser:status' | 'relai_browser:tabs' | 'relai_browser:start' | 'relai_browser:download' | 'relai_browser:upload' | 'relai_browser:snapshot' | 'relai_browser:screenshot' | 'relai_browser:interact' | 'relai_browser:open_tab' | 'relai_browser:stop' | 'relai_browser:navigate' | 'relai_browser:handoff' | 'relai_browser:resume' | 'relai_browser:close_tab' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_ui:network' | 'relai_ui:console' | 'relai_ui:start' | 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:start' | 'relai_process:stop' | 'relai_publish:commit' | 'relai_publish:push' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:restore' | 'relai_edit:default' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_compose:default' | 'relai_computer:status' | 'relai_computer:batch' | 'relai_computer:displays' | 'relai_desktop:open_uri' | 'relai_desktop:reveal_path' | 'relai_desktop:open_path' | 'relai_computer:stop' | 'relai_computer:approve_app' | 'relai_computer:revoke_app' | 'relai_ui:stop' | 'relai_ui:viewport' | 'relai_ui:interact' | 'relai_ui:navigate' | 'relai_ui:screenshot' | 'relai_ui:snapshot' | 'relai_ui:reload' | 'relai_browser:status' | 'relai_browser:tabs' | 'relai_browser:start' | 'relai_browser:download' | 'relai_browser:upload' | 'relai_browser:snapshot' | 'relai_browser:screenshot' | 'relai_browser:interact' | 'relai_browser:open_tab' | 'relai_browser:stop' | 'relai_browser:navigate' | 'relai_browser:handoff' | 'relai_browser:resume' | 'relai_browser:close_tab' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -723,6 +727,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isComputerStatus(request) ? 'relai_computer:status'
     : isComputerBatch(request) ? 'relai_computer:batch'
     : isDesktopReveal(request) ? 'relai_desktop:reveal_path'
+    : isDesktopOpenPath(request) ? 'relai_desktop:open_path'
     : isDesktopOpenUri(request) ? 'relai_desktop:open_uri'
     : isComputerDisplays(request) ? 'relai_computer:displays'
     : isComputerStop(request) ? 'relai_computer:stop'
@@ -1391,15 +1396,17 @@ export function invokeInstalledDesktopOpenUri(
   return invokeInstalledDesktopLaunch('open_uri', config, args, context, host);
 }
 
-export function invokeInstalledDesktopReveal(
+export function invokeInstalledDesktopPath(
   config: Record<string, unknown>, args: Record<string, unknown>,
   context: Context & {taskId?: string; authorizedWorkspaces?: string[]}, host: ObservationTurn
 ) {
-  return invokeInstalledDesktopLaunch('reveal_path', config, args, context, host);
+  const action = args.action;
+  if (action !== 'reveal_path' && action !== 'open_path') throw refusal('AUTHORIZATION_DENIED');
+  return invokeInstalledDesktopLaunch(action, config, args, context, host);
 }
 
 async function invokeInstalledDesktopLaunch(
-  action: 'open_uri' | 'reveal_path',
+  action: 'open_uri' | 'reveal_path' | 'open_path',
   config: Record<string, unknown>, args: Record<string, unknown>,
   context: Context & {taskId?: string; authorizedWorkspaces?: string[]}, host: ObservationTurn
 ) {
@@ -1427,7 +1434,8 @@ async function invokeInstalledDesktopLaunch(
   } catch (error) {
     // A lost owner acknowledgement cannot establish absence of an OS launch.
     if (sent) throw refusal(action === 'reveal_path'
-      ? 'NATIVE_DESKTOP_REVEAL_OUTCOME_UNKNOWN' : 'NATIVE_DESKTOP_OPEN_URI_OUTCOME_UNKNOWN');
+      ? 'NATIVE_DESKTOP_REVEAL_OUTCOME_UNKNOWN' : action === 'open_path'
+        ? 'NATIVE_DESKTOP_OPEN_PATH_OUTCOME_UNKNOWN' : 'NATIVE_DESKTOP_OPEN_URI_OUTCOME_UNKNOWN');
     throw error;
   } finally { detach(); }
 }
@@ -2063,6 +2071,7 @@ async function invokeInstalledAction(
     : browserInteract ? 'NATIVE_BROWSER_INTERACT_UNAVAILABLE'
     : computerBatch ? 'NATIVE_COMPUTER_BATCH_UNAVAILABLE'
     : isDesktopReveal(request) ? 'NATIVE_DESKTOP_REVEAL_UNAVAILABLE'
+    : isDesktopOpenPath(request) ? 'NATIVE_DESKTOP_OPEN_PATH_UNAVAILABLE'
     : desktopLaunch ? 'NATIVE_DESKTOP_OPEN_URI_UNAVAILABLE'
     : computerDisplays ? 'NATIVE_COMPUTER_DISPLAYS_UNAVAILABLE'
       : computerStop ? 'NATIVE_COMPUTER_STOP_UNAVAILABLE'
@@ -2150,7 +2159,7 @@ async function invokeInstalledAction(
       // Execute the descriptor verified at startup and hashed for this
       // invocation. There is no PATH lookup, shell, or fallback child.
       const child = spawn(`/proc/${process.pid}/fd/${binary.fd}`, ['--installed-mcp-action', role], {
-        env: profileEnvironment(computerDisplays, isDesktopOpenUri(request), isDesktopReveal(request)), shell: false, stdio: ['pipe', 'pipe', 'ignore'],
+        env: profileEnvironment(computerDisplays, isDesktopOpenUri(request) || isDesktopOpenPath(request), isDesktopReveal(request)), shell: false, stdio: ['pipe', 'pipe', 'ignore'],
         signal: context.signal, timeout:diagnostics || checks || httpProbe || readiness || commit || uiStart || uiInteract || browserDownload || browserUpload || browserInteract || computerBatch ? 0 : timeout, killSignal: 'SIGKILL'
       });
       let closed = false;

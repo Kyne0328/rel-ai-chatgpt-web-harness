@@ -3,12 +3,15 @@
 use std::{
     fs,
     os::unix::{fs::MetadataExt, process::CommandExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 pub(super) const UNAVAILABLE: &str = "NATIVE_DESKTOP_OPEN_URI_UNAVAILABLE";
 const UNKNOWN: &str = "NATIVE_DESKTOP_OPEN_URI_OUTCOME_UNKNOWN";
+const OPEN_PATH_UNAVAILABLE: &str = "NATIVE_DESKTOP_OPEN_PATH_UNAVAILABLE";
+const OPEN_PATH_UNKNOWN: &str = "NATIVE_DESKTOP_OPEN_PATH_OUTCOME_UNKNOWN";
+const XDG_OPEN: &str = "/usr/bin/xdg-open";
 const ASSOCIATION_ENV: &[&str] = &[
     "HOME",
     "DISPLAY",
@@ -61,7 +64,7 @@ impl Scheme {
 
     const fn helper(self) -> &'static str {
         match self {
-            Self::Web => "/usr/bin/xdg-open",
+            Self::Web => XDG_OPEN,
             Self::Mail => "/usr/bin/xdg-email",
         }
     }
@@ -169,21 +172,8 @@ impl Launch {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(self.scheme.helper());
-        command
-            .arg(&self.argument)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("MM_NOTTTY", "1")
-            .envs(
-                ASSOCIATION_ENV
-                    .iter()
-                    .filter_map(|key| std::env::var_os(key).map(|value| (*key, value))),
-            )
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0);
+        let mut command = association_command(self.scheme.helper());
+        command.arg(&self.argument);
         command
     }
 
@@ -191,17 +181,85 @@ impl Launch {
         self,
         before_dispatch: impl FnOnce() -> Result<(), &'static str>,
     ) -> Result<(), &'static str> {
-        if system_stamp(Path::new(self.scheme.helper()))? != self.stamp {
-            return Err(UNAVAILABLE);
+        spawn_association(
+            self.command(), self.scheme.helper(), self.stamp,
+            UNAVAILABLE, UNKNOWN, before_dispatch,
+        )
+    }
+}
+
+fn association_command(helper: &'static str) -> Command {
+    let mut command = Command::new(helper);
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("MM_NOTTTY", "1")
+        .envs(
+            ASSOCIATION_ENV
+                .iter()
+                .filter_map(|key| std::env::var_os(key).map(|value| (*key, value))),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    command
+}
+
+fn spawn_association(
+    mut command: Command,
+    helper: &'static str,
+    stamp: Stamp,
+    unavailable: &'static str,
+    unknown: &'static str,
+    before_dispatch: impl FnOnce() -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    if system_stamp(Path::new(helper)).map_err(|_| unavailable)? != stamp {
+        return Err(unavailable);
+    }
+    before_dispatch()?;
+    // Success means the fixed OS association helper started; not that the
+    // selected app opened the item. Never retry or claim rollback.
+    let _association = command.spawn().map_err(|_| unknown)?;
+    Ok(())
+}
+
+/// This launcher only receives the original name of a separately pinned
+/// configured item. Do not substitute a physical path or /proc fd name: the
+/// desktop association consumes the lexical filename. Downstream handlers
+/// resolve that pathname after dispatch, as with stock OpenPath.
+pub(in crate::installed_action_protocol) struct PathLaunch {
+    path: PathBuf,
+    stamp: Stamp,
+}
+
+impl PathLaunch {
+    pub(in crate::installed_action_protocol) fn prepare(path: &Path) -> Result<Self, &'static str> {
+        if !path.is_absolute() || path.parent().is_none() {
+            return Err(OPEN_PATH_UNAVAILABLE);
         }
-        let mut command = self.command();
-        before_dispatch()?;
-        // Match stock: success means that the helper was started, not that
-        // the browser/email client finished. There is no retry or shell.
-        // The scoped MCP owner then exits; the detached OS association can
-        // outlive it and is reaped by the desktop's session/init.
-        let _association = command.spawn().map_err(|_| UNKNOWN)?;
-        Ok(())
+        Ok(Self {
+            path: path.to_owned(),
+            stamp: system_stamp(Path::new(XDG_OPEN)).map_err(|_| OPEN_PATH_UNAVAILABLE)?,
+        })
+    }
+
+    fn command(&self) -> Result<Command, &'static str> {
+        let mut command = association_command(XDG_OPEN);
+        command
+            .arg(&self.path)
+            .current_dir(self.path.parent().ok_or(OPEN_PATH_UNAVAILABLE)?);
+        Ok(command)
+    }
+
+    pub(in crate::installed_action_protocol) fn spawn_once(
+        self,
+        before_dispatch: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        spawn_association(
+            self.command()?, XDG_OPEN, self.stamp,
+            OPEN_PATH_UNAVAILABLE, OPEN_PATH_UNKNOWN, before_dispatch,
+        )
     }
 }
 
@@ -241,6 +299,21 @@ mod tests {
         ] {
             assert!(!env.contains_key(std::ffi::OsStr::new(name)));
         }
+    }
+
+    #[test]
+    fn open_path_preserves_the_original_single_argument_and_its_parent() {
+        let path = PathBuf::from("/inert/workspace/a # folder/link %.txt");
+        let launch = PathLaunch {
+            path: path.clone(),
+            stamp: (0, 0, 0, 0, 0, 0, 0),
+        };
+        let command = launch.command().unwrap();
+        assert_eq!(command.get_program(), "/usr/bin/xdg-open");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [path.as_os_str()]);
+        assert_eq!(command.get_current_dir(), path.parent());
+        assert!(PathLaunch::prepare(Path::new("relative")).is_err());
+        assert!(PathLaunch::prepare(Path::new("/")).is_err());
     }
 
     #[test]

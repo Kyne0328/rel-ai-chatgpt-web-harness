@@ -929,6 +929,23 @@ def verify_released_desktop_reveal_payload(resources):
                                            desktop_reveal_release_modules(), "Reveal")
 
 
+OPEN_PATH_OWNER = "src/desktop/openPathOwner.js"
+OPEN_PATH_RETIRED = "src/desktop/legacyOpenPath.js"
+OPEN_PATH_HOST = REVEAL_HOST
+
+
+def desktop_open_path_release_modules():
+    return {
+        OPEN_PATH_OWNER: b"export { openDesktopPath } from '../mcp/installedDesktopReveal.js';\n",
+        OPEN_PATH_RETIRED: None,
+    }
+
+
+def verify_released_desktop_open_path_payload(resources):
+    verify_released_desktop_action_payload(resources, OPEN_PATH_OWNER, OPEN_PATH_HOST, OPEN_PATH_RETIRED,
+                                           desktop_open_path_release_modules(), "Open Path")
+
+
 OPEN_URI_OWNER = "src/desktop/openUriOwner.js"
 OPEN_URI_RETIRED = "src/desktop/legacyOpenUri.js"
 OPEN_URI_HOST = "src/mcp/installedDesktopOpenUri.js"
@@ -1500,6 +1517,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                       **computer_status_release_modules(), **computer_displays_release_modules(),
                                       **desktop_open_uri_release_modules(),
                                       **desktop_reveal_release_modules(),
+                                      **desktop_open_path_release_modules(),
                                       **draft_pr_release_modules(), **commit_release_modules(),
                                       **push_release_modules(),
                                       **restore_release_modules(), **edit_release_modules()})
@@ -1827,6 +1845,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_computer_displays_payload(extracted / contract["resource_root"])
             verify_released_desktop_open_uri_payload(extracted / contract["resource_root"])
             verify_released_desktop_reveal_payload(extracted / contract["resource_root"])
+            verify_released_desktop_open_path_payload(extracted / contract["resource_root"])
             verify_released_compose_payload(extracted / contract["resource_root"])
             verify_released_inspect_readiness_payload(extracted / contract["resource_root"])
             verify_released_diagnostics_payload(extracted / contract["resource_root"])

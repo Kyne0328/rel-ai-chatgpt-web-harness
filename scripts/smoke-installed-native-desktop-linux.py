@@ -840,6 +840,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
     b"RELAI_DEB_COMPUTER_BATCH_DISPATCH=": ("relai_computer:batch", 2),
     b"RELAI_DEB_DESKTOP_REVEAL_DISPATCH=": ("relai_desktop:reveal_path", 2),
+    b"RELAI_DEB_DESKTOP_OPEN_PATH_DISPATCH=": ("relai_desktop:open_path", 2),
     b"RELAI_DEB_DESKTOP_OPEN_URI_DISPATCH=": ("relai_desktop:open_uri", 4),
     b"RELAI_DEB_COMPUTER_DISPLAYS_DISPATCH=": ("relai_computer:displays", 2),
     b"RELAI_DEB_COMPUTER_STOP_DISPATCH=": ("relai_computer:stop", 1),
@@ -1326,6 +1327,7 @@ SUPERVISOR_V12_ROUTES = (
     ("tools/call", "relai_browser:download"), ("tools/call", "relai_computer:batch"),
     ("tools/call", "relai_desktop:open_uri"),
     ("tools/call", "relai_desktop:reveal_path"),
+    ("tools/call", "relai_desktop:open_path"),
 )
 SUPERVISOR_V12_MAX_ROWS = SUPERVISOR_V11_MAX_ROWS + 12
 # Only dense V12 receipts need this strictly bounded private representation.
@@ -1497,7 +1499,7 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
         row_bits = SUPERVISOR_ROW_BITS + 1 - group_bits
         if delta_pids:
             route_table += SUPERVISOR_V12_ROUTES
-            require(len(set(route_table)) == len(route_table) == 83, "The installed action receipt was ambiguous.")
+            require(len(set(route_table)) == len(route_table) == 84, "The installed action receipt was ambiguous.")
             max_rows, row_bits = SUPERVISOR_V12_MAX_ROWS, 122 + route_bits
             if v13_wire:
                 min_rows, max_rows = SUPERVISOR_V13_MIN_ROWS, SUPERVISOR_V13_MAX_ROWS
@@ -2040,6 +2042,9 @@ def selected_deb_read_owner(home, archive_extract):
     verify_reveal = packager["verify_released_desktop_reveal_payload"]
     verify_reveal(archive_resources)
     verify_reveal(SERVICE_ROOT)
+    verify_open_path = packager["verify_released_desktop_open_path_payload"]
+    verify_open_path(archive_resources)
+    verify_open_path(SERVICE_ROOT)
 
     binary = SERVICE_ROOT.parent / "relai-mcp"
     manifest = binary.with_name("installed-actions.json")
@@ -5452,7 +5457,7 @@ with (root / ("open-" + probe + ".tmp")).open("x") as out:
 """
 
 
-def prepare_inert_uri_associations(root, env):
+def prepare_inert_uri_associations(root, env, open_paths=()):
     require_disposable_ci()
     applications = root / "data" / "applications"
     applications.mkdir(parents=True, mode=0o700)
@@ -5461,12 +5466,17 @@ def prepare_inert_uri_associations(root, env):
     app_id = "relai-fixture-open-uri.desktop"
     recorder = root / "record.py"
     recorder.write_text(OPEN_URI_RECEIPT)
-    (root / "expected.json").write_text(json.dumps({helper_uri: probe for probe, _, _, helper_uri in OPEN_URI_PROBES}))
-    schemes = tuple(dict.fromkeys(scheme for _, scheme, _, _ in OPEN_URI_PROBES))
-    types = tuple("x-scheme-handler/" + scheme for scheme in schemes)
+    if open_paths:
+        expected = {str(target): probe for probe, target in open_paths}
+        schemes, types, field = (), ("text/plain", "inode/directory"), "%f"
+    else:
+        expected = {helper_uri: probe for probe, _, _, helper_uri in OPEN_URI_PROBES}
+        schemes = tuple(dict.fromkeys(scheme for _, scheme, _, _ in OPEN_URI_PROBES))
+        types, field = tuple("x-scheme-handler/" + scheme for scheme in schemes), "%u"
+    (root / "expected.json").write_text(json.dumps(expected))
     (applications / app_id).write_text(
         '[Desktop Entry]\nType=Application\nName=Inert URI witness\nDBusActivatable=false\n'
-        + f'Exec=/usr/bin/python3 -I "{recorder}" %u\nMimeType=' + ";".join(types) + ";\nNoDisplay=true\n")
+        + f'Exec=/usr/bin/python3 -I "{recorder}" {field}\nMimeType=' + ";".join(types) + ";\nNoDisplay=true\n")
     defaults = "".join(f"{kind}={app_id};\n" for kind in types)
     (applications / "mimeinfo.cache").write_text("[MIME Cache]\n" + defaults)
     (cfg / "mimeapps.list").write_text("[Default Applications]\n" + defaults)
@@ -5498,6 +5508,11 @@ def prepare_inert_uri_associations(root, env):
                     "from gi.repository import Gio; import sys; "
                     "assert all(Gio.AppInfo.get_default_for_uri_scheme(s).get_id() == sys.argv[1] for s in sys.argv[2:])",
                     app_id, *schemes], env=dispatch_env, timeout=5, check=True)
+    if open_paths:
+        subprocess.run(["/usr/bin/python3", "-I", "-c",
+                        "from gi.repository import Gio; import sys; "
+                        "assert all(Gio.AppInfo.get_default_for_type(t, False).get_id() == sys.argv[1] for t in sys.argv[2:])",
+                        app_id, *types], env=dispatch_env, timeout=5, check=True)
     return dispatch_env
 
 
@@ -5512,7 +5527,27 @@ def verify_desktop_open_uri_dispatches(observations, frames):
                 "The installed URI receipt does not match the observed authorized request.")
 
 
+def verify_desktop_open_path_dispatches(observations, frames):
+    binding = "relai_desktop:open_path"
+    require(isinstance(frames, list) and len(frames) == len(observations) == 2
+            and all(isinstance(row, list) and len(row) == 4 for row in frames)
+            and len({row[0] for row in frames}) == len({row[2] for row in frames}) == 2,
+            "The installed Open Path receipt did not have two unique dispatches.")
+    for probe, (observed_probe, method, pid), frame in zip((821, 822), observations, frames):
+        require(probe == observed_probe and method == "tools/call" and frame[:2] == [pid, method]
+                and frame[3] == binding, "The installed Open Path receipt did not match its request.")
+
+
 def prove_installed_desktop_open_uri(home, env, token, owner, archive, lifecycle, work):
+    prove_installed_desktop_association(home, env, token, owner, archive, lifecycle, work)
+
+
+def prove_installed_desktop_open_path(home, env, token, owner, archive, lifecycle, work):
+    with isolated_reveal_session(home, env) as dispatch_env:
+        prove_installed_desktop_association(home, dispatch_env, token, owner, archive, lifecycle, work, open_path=True)
+
+
+def prove_installed_desktop_association(home, env, token, owner, archive, lifecycle, work, *, open_path=False):
     require_disposable_ci()
     require(RELEASE_INPUT and lifecycle in ("fresh", "upgrade") and isinstance(work, str)
             and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", work),
@@ -5524,17 +5559,33 @@ def prove_installed_desktop_open_uri(home, env, token, owner, archive, lifecycle
             "io.modelcontextprotocol/clientCapabilities": {}}
     with tempfile.TemporaryDirectory(prefix="uri-associations-", dir=home) as temp:
         root = Path(temp)
-        owned_env = prepare_inert_uri_associations(root, env)
         state, project = home / ".rel-ai-mcp", (home / "isolated-project" if lifecycle == "fresh"
                                                  else home.parent / "saved-project")
+        path_probes = ()
+        action, argument, marker_name = "open_uri", "uri", "OPEN_URI"
+        probes, auth_ids = OPEN_URI_PROBES, (815, 816)
+        if open_path:
+            action, argument, marker_name = "open_path", "path", "OPEN_PATH"
+            directory = project / "Open # fixture"
+            directory.mkdir(mode=0o700)
+            leaf = directory / "plain.txt"
+            leaf.write_text("Inert file association fixture.\n")
+            alias = directory / "original %.txt"
+            alias.symlink_to(leaf.name)
+            path_probes = ((821, alias), (822, directory))
+            probes = tuple((number, "file" if number == 821 else "directory",
+                            target.relative_to(project).as_posix(), str(target)) for number, target in path_probes)
+            auth_ids = (823, 824)
+        owned_env = prepare_inert_uri_associations(root, env, path_probes)
+        binding = "relai_desktop:" + action
 
         def verify(node_pid):
             identity = process_identity(node_pid)
             observations = []
 
-            def call(number, uri, *, credential=token, bound=False, denied=False, missing_owner=False):
+            def call(number, item, *, credential=token, bound=False, denied=False, missing_owner=False, kind=None):
                 positive = not denied
-                arguments = {"action": "open_uri", "uri": uri}
+                arguments = {"action": action, argument: item}
                 # For HTTPS exercise actual Work-inferred alias, not explicit
                 # workspace + Work; independent http/mail also have authority.
                 arguments.update({"work_id": work} if bound else {"independent": True, "workspace": PROJECT_ALIAS})
@@ -5549,7 +5600,7 @@ def prove_installed_desktop_open_uri(home, env, token, owner, archive, lifecycle
                     observed, expected_owners=int(positive))
                 require_action_child_witnesses(observed, int(positive), number, status=status, response=body)
                 require(process_identity(node_pid) == identity, "The app-owned URI service changed during the call.")
-                if number in (815, 816):
+                if number in auth_ids:
                     require(status == 401 and "result" not in json.loads(body),
                             "A missing or wrong bearer reached the installed URI action.")
                     return
@@ -5563,51 +5614,65 @@ def prove_installed_desktop_open_uri(home, env, token, owner, archive, lifecycle
                 require(status == 200 and reply.get("id") == number, "The URI action returned another request.")
                 if not positive:
                     require(result.get("isError") is True and not value.get("ok")
-                            and not any(key in value for key in ("platform", "uri"))
+                            and not any(key in value for key in ("platform", argument))
                             and (not missing_owner or value.get("errorCode") == "NATIVE_ACTION_UNAVAILABLE"),
                             "A rejected URI action was accepted or divulged an extra receipt.")
                     return
-                require(not result.get("isError") and all(value.get(key) == expected for key, expected in
-                        {"ok": True, "workspace": PROJECT_ALIAS, "action": "open_uri", "platform": "linux"}.items())
-                        and not any(key in value for key in ("uri", "work_id", "argv")),
+                expected = {"ok": True, "workspace": PROJECT_ALIAS, "action": action, "platform": "linux"}
+                if open_path:
+                    expected["kind"] = kind
+                require(not result.get("isError") and all(value.get(key) == expected_value
+                        for key, expected_value in expected.items())
+                        and not any(key in value for key in (argument, "work_id", "argv", "inode")),
                         "The installed URI action altered its immediate compact result.")
                 observations.append((number, "tools/call", next(iter(observed))[0]))
 
             with disposable_computer_stop_policy(state, project):
-                call(815, OPEN_URI_PROBES[0][2], credential=None, denied=True)
+                target = probes[0][2]
+                call(auth_ids[0], target, credential=None, denied=True)
                 wrong = ("f" if token[0] != "f" else "0") + token[1:]
-                call(816, OPEN_URI_PROBES[0][2], credential=wrong, denied=True)
-                call(817, "file:///not-an-authorized-uri", denied=True)
-                call(819, "javascript:void(0)", denied=True)
+                call(auth_ids[1], target, credential=wrong, denied=True)
+                if open_path:
+                    call(825, "../outside-open-path", denied=True)
+                else:
+                    call(817, "file:///not-an-authorized-uri", denied=True)
+                    call(819, "javascript:void(0)", denied=True)
                 if WITHHELD_OBSERVER_ORIGIN is not None:
                     with withheld_deb_owner(node_pid, owner):
-                        call(818, OPEN_URI_PROBES[0][2], denied=True, missing_owner=True)
+                        call(826 if open_path else 818, target, denied=True, missing_owner=True)
                 require(not any(tuple(root.glob(pattern)) for pattern in ("open-*", "claim-*", "duplicate-*")),
                         "A refused URI reached its desktop handler.")
-                for number, _scheme, uri, helper_uri in OPEN_URI_PROBES:
-                    call(number, uri, bound=number == 812)
+                for number, kind, item, helper_value in probes:
+                    call(number, item, bound=number in (812, 821), kind=kind)
                     marker = root / f"open-{number}.json"
                     deadline = time.monotonic() + 6
                     while not marker.is_file():
                         require(time.monotonic() < deadline, "The inert selected desktop URI handler did not record the launch.")
                         time.sleep(0.02)
-                    require(json.loads(marker.read_text()) == [helper_uri],
+                    require(json.loads(marker.read_text()) == [helper_value],
                             "The installed URI helper changed the stock canonicalized URI.")
-                require(len(tuple(root.glob("open-*"))) == len(OPEN_URI_PROBES),
+                require(len(tuple(root.glob("open-*"))) == len(probes),
                         "Unexpected extra URI desktop receipt.")
             return observations
 
         observed, receipt = prove_installed_saved_profile(home, owned_env, token, verify)
-        verify_desktop_open_uri_dispatches(observed, receipt.get("read_frames"))
-        require(len(tuple(root.glob("claim-*"))) == len(OPEN_URI_PROBES) and not tuple(root.glob("duplicate-*")),
+        frames = receipt.get("read_frames")
+        if open_path:
+            verify_desktop_open_path_dispatches(observed, frames)
+            alias.unlink()
+            leaf.unlink()
+            directory.rmdir()
+        else:
+            verify_desktop_open_uri_dispatches(observed, frames)
+        require(len(tuple(root.glob("claim-*"))) == len(probes) and not tuple(root.glob("duplicate-*")),
                 "The drained disposable URI handler observed an extra effect.")
     same_owner_file(CANONICAL_RELEASE_OWNER, pin, service_sha)
     verifier = runpy.run_path(str(Path(__file__).with_name("verify-linux-native-deb-upgrade.py")))
     archive_sha = verifier["verify_build_artifact"](archive)
-    print("RELAI_INSTALLED_DEB_DESKTOP_OPEN_URI_DISPATCH=" + json.dumps({
-        "lifecycle": lifecycle, "verifiedProbes": [number for number, _, _, _ in OPEN_URI_PROBES],
+    print(f"RELAI_INSTALLED_DEB_DESKTOP_{marker_name}_DISPATCH=" + json.dumps({
+        "lifecycle": lifecycle, "verifiedProbes": [number for number, _, _, _ in probes],
         "productionDispatch": {"entrypoint": "installed-production-default", "method": "tools/call",
-            "transport": "streamable-http", "routedBinding": "relai_desktop:open_uri", "handler": "rust",
+            "transport": "streamable-http", "routedBinding": binding, "handler": "rust",
             "implementationCrate": "relai-mcp", "usedLegacyFallback": False,
             "serviceSha256": service_sha, "releaseArtifactSha256": archive_sha}
     }, separators=(",", ":")), flush=True)
@@ -7482,6 +7547,7 @@ def main():
                 if args.release_input:
                     prove_installed_desktop_open_uri(home, env, token, read_owner, args.archive, "fresh", uri_work)
                     prove_installed_desktop_reveal(home, env, project, config_dir, token, read_owner, args.archive, "fresh", uri_work)
+                    prove_installed_desktop_open_path(home, env, token, read_owner, args.archive, "fresh", uri_work)
                     prove_installed_workspace_queue(home, env, project, token, read_owner, args.archive_extract, args.archive, "fresh")
                 prove_pristine_setup(home / 'pristine', env)
             finally:

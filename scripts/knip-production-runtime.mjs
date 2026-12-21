@@ -52,7 +52,7 @@ import { inspectHover, inspectDefinition, inspectImplementation } from '../src/m
 import { inspectReferences } from '../src/mcp/installedInspectReferences.js';
 import { inspectReadiness } from '../src/mcp/installedInspectReadiness.js';
 // The native Debian package replaces src/desktop/openUriOwner.js at staging.
-import { revealDesktopPath } from '../src/mcp/installedDesktopReveal.js';
+import { openDesktopPath, revealDesktopPath } from '../src/mcp/installedDesktopReveal.js';
 import { openDesktopUri } from '../src/mcp/installedDesktopOpenUri.js';
 
 void createDesktopGitVersionProbe;
@@ -110,6 +110,7 @@ void inspectImpact;
 void inspectImplementation;
 void openDesktopUri;
 void revealDesktopPath;
+void openDesktopPath;
 
 /**
  * @typedef {import('../src/repo/gitStatus.ts').GitAheadBehind} GitAheadBehind

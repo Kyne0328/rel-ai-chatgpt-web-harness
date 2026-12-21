@@ -5,6 +5,7 @@ import {
   assertDesktopClipboardSize,
   normalizeApplication
 } from './contracts/desktopValidation.js';
+import { openDesktopPath } from './desktop/openPathOwner.js';
 import { revealDesktopPath } from './desktop/revealPathOwner.js';
 import { openDesktopUri } from './desktop/openUriOwner.js';
 import { resolveWorkspaceSourcePath } from './workspaceSources.js';
@@ -48,6 +49,7 @@ async function runDesktopAction(
   const bridge = nativeDesktopBridge;
   const action = String(args.action || '').trim();
   if (action === 'open_uri') return openDesktopUri(workspace, config, args, context, bridge);
+  if (action === 'open_path') return openDesktopPath(workspace, config, args, context, bridge, () => resolveDesktopPath(workspace, args.path));
   if (action === 'reveal_path') {
     return revealDesktopPath(workspace, config, args, context, bridge, () => resolveDesktopPath(workspace, args.path));
   }
@@ -57,12 +59,6 @@ async function runDesktopAction(
   let publicResult: Record<string, unknown> = {};
 
   switch (action) {
-    case 'open_path': {
-      const safe = resolveDesktopPath(workspace, args.path);
-      request = { action, path: safe.absolutePath };
-      publicResult = { path: safe.relativePath, kind: safe.kind };
-      break;
-    }
     case 'launch_application': {
       const application = normalizeApplication(args.application);
       request = { action, application };
