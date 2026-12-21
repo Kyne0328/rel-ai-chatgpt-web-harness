@@ -88,6 +88,7 @@ AX_ALLOWED_DIAGNOSTICS = (
     "Hosted osascript process lacks existing Accessibility permission; not requesting it.",
     "Could not request normal close on the installed app’s native Close button.",
     "Could not press Start local service in the installed app.",
+    "Could not press Stop local service in the installed app.",
     "Could not open Troubleshooting in the installed app.",
     "Could not repeat the installed Git check.",
     "Installed WKWebView did not expose the expected Git check or control.",
@@ -256,8 +257,9 @@ def verify_connector_publish_owner(service_root, receipt, *, release_input):
             rb".*?^ *// relai-package: legacy-connection-publish end\n", b"", stock)
         require(count == expected and entry == selected
                 and not any(value in entry for value in (b"legacy-connection-publish",
-                                                         b"writeConnectionProfile", b"writeLaunchEnv", b"const writeProfile")),
-                "The Mac release must omit only the Node connector and launch credential writers.")
+                                                         b"writeConnectionProfile", b"writeLaunchEnv",
+                                                         b"clearConnectionState", b"const writeProfile")),
+                "The Mac release must omit only the Node connector writers and Electron logout effect.")
 
 
 def verify_mutation_health(service_root, receipt, *, release_input):
@@ -1070,33 +1072,53 @@ def prove_pristine_local_setup(work, executable, service_root, probe, *, release
                     "The installed local setup did not record the owned loopback service.")
             if release_input:
                 require(saved == {"host": "127.0.0.1", "port": SERVICE_PORT, "tunnelId": "",
-                                  "tunnelProvider": "openai-secure-mcp", "configPath": str(config)}
-                        and not os.path.lexists(profile.with_suffix(".json.bak")),
-                        "The connector profile was not the sole native first-run publication.")
-                profile_identity, profile_sha = profile.lstat(), sha(profile)
-                require(not os.path.lexists(credentials.with_name(".env.bak")),
-                        "Native first-run credentials unexpectedly have a Node backup.")
-                credentials_identity, credentials_sha = credentials.lstat(), sha(credentials)
+                                  "tunnelProvider": "openai-secure-mcp", "configPath": str(config)},
+                        "The connector profile was not the native first-run publication.")
+                controls = {path: (path.lstat(), sha(path)) for path in (config, credentials, profile)}
+
+                def verify_pristine_controls():
+                    for path, (info, digest) in controls.items():
+                        current = path.lstat()
+                        require(os.path.samestat(current, info) and current.st_mode == info.st_mode
+                                and current.st_uid == info.st_uid and sha(path) == digest,
+                                "Native local-service controls replaced or changed a saved file.")
+                    require(not any(os.path.lexists(path.with_name(path.name + ".bak"))
+                                    for path in (credentials, profile)),
+                            "Native local-service controls backed up connection data.")
+
+                verify_pristine_controls()
             secret = credentials.read_text()
             match = re.search(r'^REL_AI_MCP_TOKEN="?([A-Za-z0-9_-]{43})"?$', secret, re.M)
             require(match is not None and "REL_AI_MCP_LOCAL_ONLY=1" in secret.splitlines(),
                     "The installed local setup did not save a private local-only bearer.")
             service_pid = prove_owned_http_service(child.pid, service_node, service_entry, service_root,
                                                    native_node_arch(), match[1], phase="pristine",
-                                                   desktop_process=child, desktop_log=log_path)
+                                                   desktop_process=child, selected_bearer=release_input,
+                                                   desktop_log=log_path)
+            if release_input:
+                stop = run(*probe, str(child.pid), "stop-local", timeout=45)
+                require(stop.stdout.strip() == "RELAI_MACOS_PRISTINE_STOP_PRESSED",
+                        "The installed macOS app did not accept native Stop.")
+                wait_service_stopped(service_node, service_entry, service_pid)
+                require(child.poll() is None, "Native Stop must leave the dashboard open.")
+                verify_pristine_controls()
+                ready = run(*probe, str(child.pid), "start-ready", timeout=45)
+                require(ready.stdout.strip() == "RELAI_MACOS_PRISTINE_START_VISIBLE",
+                        "The drained native app did not return to Start.")
+                restarted = run(*probe, str(child.pid), "start-local", timeout=45)
+                require(restarted.stdout.strip() == "RELAI_MACOS_PRISTINE_START_PRESSED",
+                        "The drained native app did not admit a normal restart.")
+                service_pid = prove_owned_http_service(child.pid, service_node, service_entry, service_root,
+                                                       native_node_arch(), match[1], phase="pristine-restart",
+                                                       desktop_process=child, selected_bearer=True, desktop_log=log_path)
+                verify_pristine_controls()
             closed = run(*probe, str(child.pid), "close-running", timeout=45)
             require(closed.stdout.strip() == "RELAI_MACOS_PRISTINE_RUNNING_AND_CLOSED" and
                     child.wait(timeout=12) == 0,
                     "The installed macOS app did not show Running and close normally.")
             wait_service_stopped(service_node, service_entry, service_pid)
             if release_input:
-                require(os.path.samestat(profile.lstat(), profile_identity) and sha(profile) == profile_sha
-                        and not os.path.lexists(profile.with_suffix(".json.bak")),
-                        "The normal service rewrote the pristine Rust connector profile.")
-                require(os.path.samestat(credentials.lstat(), credentials_identity)
-                        and sha(credentials) == credentials_sha
-                        and not os.path.lexists(credentials.with_name(".env.bak")),
-                        "The normal service rewrote the pristine Rust launch credentials.")
+                verify_pristine_controls()
             require(completed_git_checks(log_path) == 0, "Pristine local setup performed an unsolicited Git check.")
             with log_path.open("rb") as output:
                 owner_marker = b"[relai-desktop] pristine local setup committed by Rust"
@@ -1116,6 +1138,9 @@ def prove_pristine_local_setup(work, executable, service_root, probe, *, release
         print(f"RELAI_MACOS_INSTALLED_NODE_LOCAL_SETUP=absent arch={native_node_arch()} "
               f"entrySha256={sha(service_entry)} node-flags-refused no-profile-writes rust-start-preserved",
               flush=True)
+        print(f"RELAI_MACOS_INSTALLED_NATIVE_SERVICE_CONTROL=rust arch={native_node_arch()} "
+              "native-stop drained same-bearer-restart native-close connector-and-credentials-unchanged "
+              "electron-logout-handler-absent", flush=True)
 
 
 def inspect_electron_stock_bundle(bundle, version, description):

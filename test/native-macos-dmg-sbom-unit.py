@@ -504,7 +504,14 @@ def exercise_connector_publish_owner():
         denied(True)
         write(service / listener, selected[listener])
         readers = "src/connectionProfile.js"
-        assert b"clearConnectionState" in selected[readers] and b"generateToken" in selected[readers]
+        assert b"clearConnectionState" not in selected[readers]
+        assert b"generateToken" in selected[readers]
+        # Reissuing an inventory for a selected module carrying the old
+        # logout body still fails, even when its readers are unmodified.
+        old_logout = stocks[readers].split(b"export function clearConnectionState()", 1)[1].split(
+            b"// relai-package: legacy-connection-publish end", 1)[0]
+        write(service / readers, selected[readers] + b"export function clearConnectionState()" + old_logout)
+        denied(True)
         writer = next(line for line in stocks[readers].splitlines(keepends=True)
                       if line.startswith(b"export function writeLaunchEnv("))
         write(service / readers, selected[readers] + writer)

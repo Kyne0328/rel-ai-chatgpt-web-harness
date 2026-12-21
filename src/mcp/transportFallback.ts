@@ -7,12 +7,16 @@ import {
 } from '@modelcontextprotocol/server';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+// relai-package: legacy-node-stdio begin
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+// relai-package: legacy-node-stdio end
 import { combineAbortSignals } from '../abortSignals.js';
 import { withTaskHistoryPersistenceBarrier } from '../taskHistoryStore.ts';
 import {
   DEFAULT_FALLBACK_GRACE_MS,
+  // relai-package: legacy-node-stdio begin
   acknowledgeFallbackCompletionDelivery,
+  // relai-package: legacy-node-stdio end
   acknowledgeFallbackCompletionNotice,
   acknowledgeFallbackDelivery,
   enableFallbackCompletionNotice,
@@ -746,6 +750,7 @@ function isPlainObject(value: any) {
   return prototype === Object.prototype || prototype === null;
 }
 
+// relai-package: legacy-node-stdio begin
 function createFallbackAwareStdioTransport(options: any = {}) {
   const transport = options.transport || new StdioServerTransport();
   const sessionController = new AbortController();
@@ -837,8 +842,11 @@ function createFallbackAwareStdioTransport(options: any = {}) {
 
   return wrapper;
 }
+// relai-package: legacy-node-stdio end
 
 export {
+  // relai-package: legacy-node-stdio begin
   createFallbackAwareStdioTransport,
+  // relai-package: legacy-node-stdio end
   handleTransportFallbackRequest
 };

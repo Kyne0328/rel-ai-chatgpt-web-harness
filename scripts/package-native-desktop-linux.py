@@ -386,6 +386,51 @@ def verify_released_connector_publish_payload(resources):
     return digests
 
 
+NODE_STDIO_MODULES = {"src/core/mcp-runtime.ts": 6, "src/mcp/transportFallback.ts": 4}
+NODE_STDIO_ENTRIES = ("src/server.js", "src/server.ts")
+NODE_STDIO_FORBIDDEN = (*NODE_STDIO_ENTRIES, "bin/rel-ai-mcp.js", "src/server.runtime.js",
+                        "src/core/mcp-runtime.runtime.js", "src/mcp/transportFallback.runtime.js")
+NODE_STDIO_LIMIT = 64 * 1024
+NODE_STDIO_MARKERS = (b"legacy-node-stdio", b"startMcpStdio", b"serveStdio", b"StdioServerTransport",
+                      b"createFallbackAwareStdioTransport", b"@modelcontextprotocol/server/stdio")
+
+
+def released_deb_node_stdio_modules():
+    # Rust owns installed Debian stdio. Keep HTTP's SDK, principal binding,
+    # HTTP request routing and shutdown; omit only the old Node entry.
+    selected = dict.fromkeys(NODE_STDIO_ENTRIES)
+    for relative, expected in NODE_STDIO_MODULES.items():
+        stock = (ROOT / relative).read_bytes()
+        payload, count = re.subn(
+            rb"(?ms)^ *// relai-package: legacy-node-stdio begin\n"
+            rb".*?^ *// relai-package: legacy-node-stdio end\n", b"", stock)
+        require(count == expected and 0 < len(payload) < len(stock) <= NODE_STDIO_LIMIT
+                and not any(marker in payload for marker in NODE_STDIO_MARKERS),
+                "The release may omit only the marked Node stdio code.")
+        selected[relative] = payload
+    return selected
+
+
+def verify_released_node_stdio_payload(resources):
+    rows = json.loads((resources / "relai-service-runtime.json").read_bytes()).get("files")
+    require(isinstance(rows, list)
+            and all(not os.path.lexists(resources / relative) for relative in NODE_STDIO_FORBIDDEN)
+            and not any(row.get("path") in NODE_STDIO_FORBIDDEN for row in rows),
+            "The Debian archive retained a Node stdio entry.")
+    for relative, expected in released_deb_node_stdio_modules().items():
+        if expected is None:
+            continue
+        file = resources / relative
+        info = file.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+                and file.resolve(strict=True) == file and info.st_size == len(expected)
+                and file.read_bytes() == expected
+                and [row for row in rows if row.get("path") == relative] == [
+                    {"path": relative, "bytes": len(expected), "sha256": hashlib.sha256(expected).hexdigest(),
+                     "executable": False}],
+                "The Debian archive retained Node stdio code or changed its HTTP transport.")
+
+
 def apply_release_action_modules(directory, resource_root, binary, receipt, replacements):
     """Preflight every changed release action module against its original sealed bytes."""
     require(resource_root == release_contract()["resource_root"] and binary is not None and receipt is not None
@@ -416,7 +461,12 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
         if connector:
             require(data == released_deb_connector_publish_modules()[relative],
                     "The connector resource may only omit the exact stock publication blocks.")
+        node_stdio = relative in NODE_STDIO_MODULES or relative in NODE_STDIO_ENTRIES
+        if node_stdio:
+            require(data == released_deb_node_stdio_modules()[relative],
+                    "The Node stdio resource may only omit the exact stock stdio blocks.")
         replacement_limit = (LOCAL_SETUP_HTTP_LIMIT if http_entry else CONNECTOR_PUBLISH_LIMIT if connector else
+                             NODE_STDIO_LIMIT if node_stdio else
                              WORK_STATUS_ADAPTER_LIMIT if relative == WORK_STATUS_ADAPTER else 4096)
         require(file.is_relative_to(root) and file.resolve(strict=True) == file and file.is_file()
                 and file.stat().st_nlink == 1 and not file.stat().st_mode & 0o111
@@ -1735,10 +1785,12 @@ def stage_service_resources(directory, resource_root, *, package_role,
         # this product role. The package omits the private Node initializer.
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      {LOCAL_SETUP_HTTP_ENTRY: released_deb_http_entry(), NODE_LOCAL_SETUP: None,
-                                      **released_deb_connector_publish_modules()})
+                                      **released_deb_connector_publish_modules(),
+                                      **released_deb_node_stdio_modules()})
         root = Path(directory).resolve(strict=True)
         verify_released_local_setup_payload(root)
         verify_released_connector_publish_payload(root)
+        verify_released_node_stdio_payload(root)
         stage_released_workspace_queue(directory, resource_root, canonical_binary, canonical_receipt)
         stage_released_mutation_health(directory, resource_root, canonical_binary, canonical_receipt)
         stage_released_system_git_version(directory, resource_root, canonical_binary, canonical_receipt)
@@ -2066,6 +2118,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             resource = contract["resource_root"]
             verify_released_local_setup_payload(extracted / resource)
             verify_released_connector_publish_payload(extracted / resource)
+            verify_released_node_stdio_payload(extracted / resource)
             verify_released_workspace_queue_payload(extracted / resource,
                 sources[f"{resource}/{WORKSPACE_QUEUE_MODULE}"].read_bytes(),
                 sources[f"{resource}/{WORKSPACE_QUEUE_ARTIFACT}"].read_bytes())

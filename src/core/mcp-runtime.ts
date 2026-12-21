@@ -1,10 +1,14 @@
+// relai-package: legacy-node-stdio begin
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
+// relai-package: legacy-node-stdio end
 import { timingSafeEqual } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import { tunnelLocalToken } from '../mcp/tunnelIdentity.js';
 import { readConfig } from '../config.js';
 import { scheduleLocalTransportEvent } from '../localAnalytics.ts';
+// relai-package: legacy-node-stdio begin
 import { createRelaiCoreRuntime } from './runtime.ts';
+// relai-package: legacy-node-stdio end
 import { createLocalAdminPolicy } from '../mcp/authorizationPolicy.ts';
 import { MCP_AUTH_MODE, type McpAuthMode } from '../contracts/mcp.ts';
 import { mcpConnectionManager } from '../mcp/connectionManager.js';
@@ -13,12 +17,29 @@ import {
   MCP_PROTOCOL_VERSION,
   validateJsonRpcRequestEnvelope
 } from '../mcp/protocol.js';
-import { createHttpPrincipal, createStdioPrincipal, principalFingerprint } from '../mcp/principal.ts';
-import { bindInstalledHttpPrincipal, bindInstalledStdioPrincipal, installedActionTransport } from '../mcp/installedActionProtocol.ts';
+import {
+  createHttpPrincipal,
+  // relai-package: legacy-node-stdio begin
+  createStdioPrincipal,
+  // relai-package: legacy-node-stdio end
+  principalFingerprint,
+} from '../mcp/principal.ts';
+import {
+  bindInstalledHttpPrincipal,
+  // relai-package: legacy-node-stdio begin
+  bindInstalledStdioPrincipal,
+  // relai-package: legacy-node-stdio end
+  installedActionTransport,
+} from '../mcp/installedActionProtocol.ts';
 import { handleMcpEventRequest } from '../mcp/events.ts';
 import { buildToolManifest } from '../mcp/toolManifest.js';
 import { acknowledgeFallbackCompletionDelivery } from '../mcp/fallbackExecutions.js';
-import { createFallbackAwareStdioTransport, handleTransportFallbackRequest } from '../mcp/transportFallback.ts';
+import {
+  handleTransportFallbackRequest,
+  // relai-package: legacy-node-stdio begin
+  createFallbackAwareStdioTransport,
+  // relai-package: legacy-node-stdio end
+} from '../mcp/transportFallback.ts';
 import { createRelaiMcpServer, SERVER_INSTANCE_ID } from '../mcpServer.ts';
 import {
   measurePerformancePhase,
@@ -210,6 +231,7 @@ function mcpTraceCarrier(headers: Record<string, unknown>, metadata: Record<stri
   return carrier;
 }
 
+// relai-package: legacy-node-stdio begin
 export async function startMcpStdio(): Promise<unknown> {
   const coreRuntime = createRelaiCoreRuntime({ownsProcessWorkWriter:true});
   coreRuntime.start();
@@ -288,3 +310,4 @@ export async function startMcpStdio(): Promise<unknown> {
   };
   return handle;
 }
+// relai-package: legacy-node-stdio end

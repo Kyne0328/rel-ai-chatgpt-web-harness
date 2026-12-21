@@ -606,7 +606,8 @@ class DebReadOwnership(unittest.TestCase):
                     "SYSTEM_GIT_VERSION_MODULE", "LOCAL_SETUP_HTTP_ENTRY", "NODE_LOCAL_SETUP",
                     "ELECTRON_IPC_CONTRACT", "OPEN_URI_OWNER", "OPEN_URI_RETIRED", "OPEN_URI_HOST",
                     "REVEAL_OWNER", "REVEAL_RETIRED", "REVEAL_HOST", "OPEN_PATH_OWNER", "OPEN_PATH_RETIRED",
-                    "APPLICATION_OWNER", "APPLICATION_RETIRED")), *PACKAGE["NODE_CONNECTOR_PUBLISH"]):
+                    "APPLICATION_OWNER", "APPLICATION_RETIRED")), *PACKAGE["NODE_CONNECTOR_PUBLISH"],
+                    *PACKAGE["NODE_STDIO_MODULES"], *PACKAGE["NODE_STDIO_ENTRIES"]):
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
             data = (ROOT / relative).read_bytes()
@@ -2882,6 +2883,43 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaisesRegex(SystemExit, "retained a Node connector publisher"):
             verify(self.stage)
 
+    def test_debian_release_removes_only_legacy_node_stdio_ownership(self):
+        self.apply()
+        selected = PACKAGE["released_deb_node_stdio_modules"]()
+        replace = PACKAGE["apply_release_action_modules"]
+        verify = PACKAGE["verify_released_node_stdio_payload"]
+        old = {relative: (self.stage / relative).read_bytes() for relative in selected}
+        receipt = self.runtime.read_bytes()
+        runtime = "src/core/mcp-runtime.ts"
+        fallback = "src/mcp/transportFallback.ts"
+        self.assertIn(b"export async function startMcpStdio", old[runtime])
+        self.assertIn(b"function createFallbackAwareStdioTransport", old[fallback])
+        self.assertIn(b"export function createMcpServerForRequest", selected[runtime])
+        self.assertIn(b"return handleTransportFallbackRequest", selected[runtime])
+        self.assertIn(b"async function handleTransportFallbackRequest", selected[fallback])
+        self.assertIn(b"export {", selected[fallback])
+        self.assertNotIn(b"@modelcontextprotocol/server/stdio", selected[runtime] + selected[fallback])
+        bad = {**selected, fallback: selected[fallback] + b"// unrelated HTTP edit\n"}
+        with self.assertRaisesRegex(SystemExit, "exact stock stdio blocks"):
+            replace(self.stage, self.resource_root, self.binary, self.owner_receipt, bad)
+        self.assertEqual(self.runtime.read_bytes(), receipt)
+        for relative, payload in old.items():
+            self.assertEqual((self.stage / relative).read_bytes(), payload)
+        replace(self.stage, self.resource_root, self.binary, self.owner_receipt, selected)
+        verify(self.stage)
+        (self.stage / runtime).write_bytes(old[runtime])
+        with self.assertRaisesRegex(SystemExit, "retained Node stdio code"):
+            verify(self.stage)
+        (self.stage / runtime).write_bytes(selected[runtime])
+        for relative in PACKAGE["NODE_STDIO_FORBIDDEN"]:
+            with self.subTest(restored=relative):
+                legacy_entry = self.stage / relative
+                legacy_entry.write_bytes(old.get(relative, b"legacy compiled stdio fixture"))
+                with self.assertRaisesRegex(SystemExit, "retained a Node stdio entry"):
+                    verify(self.stage)
+                legacy_entry.unlink()
+        verify(self.stage)
+
     def test_same_layout_appimage_keeps_unselected_payload_and_cannot_disable_deb_verification(self):
         self.seed_mutation_health()
         self.seed_history()
@@ -3516,6 +3554,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 self.assertEqual(health_asset.read_bytes(), health_payload)
                 PACKAGE["verify_released_local_setup_payload"](self.stage)
                 PACKAGE["verify_released_connector_publish_payload"](self.stage)
+                PACKAGE["verify_released_node_stdio_payload"](self.stage)
                 self.assertEqual(PACKAGE["verify_released_system_git_version_payload"](
                     self.stage, git_binary.read_bytes(), git_manifest.read_bytes()), git_receipt)
                 self.assertEqual(bearer_owner.read_bytes(), bearer_declaration)
@@ -3539,6 +3578,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_mutation_health_payload"](self.stage, health_declaration, health_payload)
         PACKAGE["verify_released_local_setup_payload"](self.stage)
         PACKAGE["verify_released_connector_publish_payload"](self.stage)
+        PACKAGE["verify_released_node_stdio_payload"](self.stage)
         self.assertNotIn(self.resource_root + "/" + PACKAGE["NODE_LOCAL_SETUP"], files)
         self.assertIn(self.resource_root + "/" + PACKAGE["LOCAL_BEARER_WASM"], files)
         PACKAGE["verify_released_local_bearer_payload"](self.stage, bearer_payload)

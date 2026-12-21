@@ -44,6 +44,7 @@ BACKEND_SMOKE = ROOT / "rust-port/backend/tests/backend-smoke.py"
 GRANTED_READ_SMOKE = ROOT / "rust-port/backend/tests/backend-granted-read-smoke.py"
 INSTALLED_DESKTOP_SMOKE = ROOT / "scripts/smoke-installed-native-desktop-linux.py"
 DOCTOR_SMOKE = ROOT / "scripts/check-config-doctor-platform.py"
+DEB_PACKAGER = ROOT / "scripts/package-native-desktop-linux.py"
 
 
 class UpgradeFailure(RuntimeError):
@@ -404,6 +405,8 @@ def run_installed_smoke(home, state, expected_version):
     require_regular(NATIVE_DESKTOP, executable=True)
     require_regular(NATIVE_MCP, executable=True)
     service_sha = sha256(NATIVE_MCP)
+    verify_no_node_stdio = runpy.run_path(str(DEB_PACKAGER))["verify_released_node_stdio_payload"]
+    verify_no_node_stdio(NATIVE_MCP.parent / "resources")
     smoke_env = {
         "HOME": str(home),
         "XDG_CONFIG_HOME": str(home / "config"),
@@ -434,6 +437,7 @@ def run_installed_smoke(home, state, expected_version):
         timeout=180,
     )
     require(sha256(NATIVE_MCP) == service_sha, "Installed native service changed during smoke")
+    print(f"RELAI_INSTALLED_DEB_STDIO=rust-canonical sha256={service_sha} legacy-relai-node-stdio=absent", flush=True)
 
 
 def cleanup_step(label, callback, *args):

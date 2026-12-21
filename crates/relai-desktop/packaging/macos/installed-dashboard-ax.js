@@ -84,7 +84,7 @@ function run(argv) {
   const mode = argv.length === 1 ? 'projects' : argv[1];
   const gitResult = mode === 'git-again' || mode === 'git-close';
   if (argv.length !== (gitResult ? 3 : mode === 'projects' ? 1 : 2) || !Number.isInteger(pid) || pid <= 1 ||
-      !['projects', 'project-folder', 'git-open', 'git-again', 'git-close', 'start-ready', 'start-local', 'close-running', 'queue-close'].includes(mode) ||
+      !['projects', 'project-folder', 'git-open', 'git-again', 'git-close', 'start-ready', 'start-local', 'stop-local', 'close-running', 'queue-close'].includes(mode) ||
       (gitResult && !/^git version [0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:\.(?:rc)?[0-9]{1,4})?$/.test(argv[2]))) {
     throw new Error('Invalid owned child PID or proof mode.');
   }
@@ -105,6 +105,15 @@ function run(argv) {
             throw new Error('Could not press Start local service in the installed app.');
           }
           return 'RELAI_MACOS_PRISTINE_START_PRESSED';
+        }
+      } else if (mode === 'stop-local') {
+        const stop = findWebControl(window, 'AXButton', 'Stop local service', pid);
+        const enabled = stop ? attribute(stop, 'AXEnabled') : null;
+        if (stop && enabled !== null && ObjC.unwrap(enabled) === true) {
+          if ($.AXUIElementPerformAction(stop, $('AXPress')) !== 0) {
+            throw new Error('Could not press Stop local service in the installed app.');
+          }
+          return 'RELAI_MACOS_PRISTINE_STOP_PRESSED';
         }
       } else if (mode === 'projects') {
         if (hasProjectAndHealth(window)) return 'RELAI_MACOS_INSTALLED_PROJECTS_VERIFIED';

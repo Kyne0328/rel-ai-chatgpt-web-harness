@@ -338,6 +338,7 @@ async function retireMacNodeLocalSetup(destination) {
 async function retireMacNodeConnectorPublish(destination) {
   // Native Start always launches HTTP with --no-profile-write; Rust alone
   // publishes the connector and creates launch credentials on first setup.
+  // Electron's destructive logout is not part of native Start/Stop.
   // The signed listener still reads existing credentials and tunnel settings.
   const selected = [];
   for (const [relative, expected] of [['src/httpServer.ts', 3], ['src/connectionProfile.js', 2]]) {
@@ -349,8 +350,9 @@ async function retireMacNodeConnectorPublish(destination) {
       /^ *\/\/ relai-package: legacy-connection-publish begin\n[\s\S]*?^ *\/\/ relai-package: legacy-connection-publish end\n/gmu,
       () => { count += 1; return ''; }
     );
-    if (count !== expected || /legacy-connection-publish|writeConnectionProfile|writeLaunchEnv|const writeProfile\b/u.test(bytes)) {
-      fail('the macOS HTTP resources still contain a legacy connector publisher');
+    if (count !== expected
+        || /legacy-connection-publish|writeConnectionProfile|writeLaunchEnv|clearConnectionState|const writeProfile\b/u.test(bytes)) {
+      fail('the macOS HTTP resources still contain a legacy connector writer or logout effect');
     }
     selected.push([staged, bytes]);
   }

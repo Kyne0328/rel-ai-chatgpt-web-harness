@@ -94,7 +94,20 @@ assert.match(nativeLinuxWorkflow, /uses:\s+\.\/\.github\/actions\/work-history-t
   'the Linux producer must prepare the existing locked WASM toolchain before generating assets');
 assert.match(nativeLinuxWorkflow, /npm_config_build_from_source=true\s+npm rebuild node-pty/,
   'the Linux producer must build the pinned native PTY addon before staging');
-assert.doesNotMatch(nativeLinuxPackager, /electron-package|electron\/|release\.yml|fallback/i,
+// These three complete data declarations only name Node stdio code that the
+// archive verifier must reject. Never exempt a reference in executable code.
+const retiredStdioDeclarations = [
+  'NODE_STDIO_MODULES = {"src/core/mcp-runtime.ts": 6, "src/mcp/transportFallback.ts": 4}',
+  '                        "src/core/mcp-runtime.runtime.js", "src/mcp/transportFallback.runtime.js")',
+  '                      b"createFallbackAwareStdioTransport", b"@modelcontextprotocol/server/stdio")'
+];
+const packagerLines = nativeLinuxPackager.split(/\r?\n/);
+for (const declaration of retiredStdioDeclarations) {
+  assert.equal(packagerLines.filter(line => line === declaration).length, 1,
+    'the Debian stdio retirement declarations must remain exact and unique');
+}
+assert.doesNotMatch(packagerLines.filter(line => !retiredStdioDeclarations.includes(line)).join('\n'),
+  /electron-package|electron\/|release\.yml|fallback/i,
   'the Linux native package must not route through Electron, stock release, or PATH fallback');
 assert.equal(nativeResourceManifest.nodeExecutable, 'node-runtime/node');
 assert.equal(nativeResourceManifest.serviceEntry, 'bin/rel-ai-mcp-http.js');
