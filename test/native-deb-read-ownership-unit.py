@@ -606,7 +606,7 @@ class DebReadOwnership(unittest.TestCase):
                     "SYSTEM_GIT_VERSION_MODULE", "LOCAL_SETUP_HTTP_ENTRY", "NODE_LOCAL_SETUP",
                     "ELECTRON_IPC_CONTRACT", "OPEN_URI_OWNER", "OPEN_URI_RETIRED", "OPEN_URI_HOST",
                     "REVEAL_OWNER", "REVEAL_RETIRED", "REVEAL_HOST", "OPEN_PATH_OWNER", "OPEN_PATH_RETIRED",
-                    "APPLICATION_OWNER", "APPLICATION_RETIRED")), *PACKAGE["NODE_CONNECTOR_PUBLISH"],
+                    "APPLICATION_OWNER", "APPLICATION_RETIRED", "DESKTOP_DISPATCH")), *PACKAGE["NODE_CONNECTOR_PUBLISH"],
                     *PACKAGE["NODE_STDIO_MODULES"], *PACKAGE["NODE_STDIO_ENTRIES"]):
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -1552,13 +1552,38 @@ timeout() {
                 with self.assertRaises(RuntimeError):
                     DECLARED(declaration, json.dumps(receipt).encode())
 
+    def test_release_desktop_dispatcher_omits_electron_bridge_without_changing_preflight(self):
+        relative = PACKAGE["DESKTOP_DISPATCH"]
+        module = self.stage / relative
+        stock = module.read_bytes()
+        selected = PACKAGE["desktop_dispatch_release_module"]()
+        for marker in (b"configureDesktopNativeBridge", b"nativeDesktopBridge", b"native.text",
+                       b"normalizeClipboardText", b"assertDesktopClipboardSize"):
+            self.assertIn(marker, stock)
+            self.assertNotIn(marker, selected)
+        self.assertIn(stock.split(b"function resolveDesktopPath(")[1].split(b"function normalizeClipboardText(")[0],
+                      selected)
+        for marker in (b"context.signal?.throwIfAborted?.();", b"assertComputerControlEnabled(config);",
+                       b"'Structured desktop operations require the Rel.AI desktop launcher.'"):
+            self.assertIn(marker, selected)
+        for owner in (b"launchDesktopApplication", b"openDesktopUri", b"openDesktopPath", b"revealDesktopPath"):
+            self.assertIn(owner + b"(workspace, config, args, context, null", selected)
+        apply_modules = PACKAGE["apply_release_action_modules"]
+        apply_modules(self.stage, self.resource_root, self.binary, self.owner_receipt, {relative: selected})
+        verify = PACKAGE["verify_released_desktop_dispatcher"]
+        self.assertEqual(verify(self.stage), hashlib.sha256(selected).hexdigest())
+        module.write_bytes(stock)
+        with self.assertRaisesRegex(SystemExit, "still has its Electron bridge"):
+            verify(self.stage)
+
     def test_installed_gate_compares_exact_archive_before_selector_probe(self):
         displays = self.seed_computer_displays()
         self.apply()
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                PACKAGE["computer_displays_release_modules"]())
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
-                                               dict.fromkeys(PACKAGE["ELECTRON_DESKTOP_BRIDGES"]))
+                                               {**dict.fromkeys(PACKAGE["ELECTRON_DESKTOP_BRIDGES"]),
+                                                PACKAGE["DESKTOP_DISPATCH"]: PACKAGE["desktop_dispatch_release_module"]()})
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                PACKAGE["desktop_open_uri_release_modules"]())
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
@@ -1572,7 +1597,8 @@ timeout() {
         uri_modules = tuple(self.stage / PACKAGE[key] for key in ("OPEN_URI_OWNER", "OPEN_URI_HOST", "REVEAL_OWNER", "REVEAL_HOST", "OPEN_PATH_OWNER", "APPLICATION_OWNER"))
         self.binary.chmod(0o700)
         archive = self.root / "archive"
-        for file in (selector, display_host, *uri_modules, *(file for file, _ in displays.values()),
+        dispatcher = self.stage / PACKAGE["DESKTOP_DISPATCH"]
+        for file in (selector, display_host, dispatcher, *uri_modules, *(file for file, _ in displays.values()),
                      self.module, self.runtime, self.binary, self.owner_receipt):
             copied = archive / file.relative_to("/")
             copied.parent.mkdir(parents=True, exist_ok=True)

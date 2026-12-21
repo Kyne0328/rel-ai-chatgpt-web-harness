@@ -2023,6 +2023,9 @@ def selected_deb_read_owner(home, archive_extract):
     verify_no_electron = packager["verify_released_desktop_bridges_absent"]
     verify_no_electron(archive_resources)
     verify_no_electron(SERVICE_ROOT)
+    verify_dispatcher = packager["verify_released_desktop_dispatcher"]
+    require(verify_dispatcher(SERVICE_ROOT) == verify_dispatcher(archive_resources),
+            "The installed desktop dispatcher differs from the exact release archive.")
     probe = home / "read-selector"
     probe.mkdir(mode=0o700)
     selected = subprocess.run([
@@ -5840,6 +5843,33 @@ def prove_installed_desktop_association(home, env, token, owner, archive, lifecy
                 wrong = ("f" if token[0] != "f" else "0") + token[1:]
                 call(auth_ids[1], target, credential=wrong, denied=True)
                 if application:
+                    # Clipboard remains unsupported by the selected Debian
+                    # desktop. Observe only public refusals on this test's
+                    # private display; do not seed or query its clipboard.
+                    clip_error = "Structured desktop operations require the Rel.AI desktop launcher."
+                    for action_name in ("clipboard_read", "clipboard_write"):
+                        arguments = {"action": action_name, "independent": True, "workspace": PROJECT_ALIAS}
+                        if action_name == "clipboard_write":
+                            arguments["text"] = "inert fixture sentinel (never written)"
+                        for offset, credential in enumerate((None, wrong, token)):
+                            number = 8510 + 3 * int(action_name == "clipboard_write") + offset
+                            payload = {"jsonrpc": "2.0", "id": number, "method": "tools/call", "params": {
+                                "name": "relai_desktop", "arguments": arguments, "_meta": meta}}
+                            status, body = local_service_request("POST", "/mcp", token=credential, payload=payload)
+                            if credential != token:
+                                require(status == 401 and "result" not in json.loads(body),
+                                        "Clipboard was reached without the app's credential.")
+                                continue
+                            frames = [line[5:].strip() for line in body.splitlines() if line.startswith(b"data:")]
+                            require(body.startswith(b"{") or len(frames) == 1,
+                                    "Unexpected unavailable Clipboard response framing.")
+                            reply = json.loads(body if body.startswith(b"{") else frames[0])
+                            result = reply.get("result", {})
+                            content = result.get("structuredContent", {})
+                            require(status == 200 and reply.get("id") == number and result.get("isError") is True
+                                    and content.get("ok") is False and content.get("error") == clip_error
+                                    and not any(name in content for name in ("text", "textLength", "platform")),
+                                    "The installed Debian dispatcher changed its Clipboard refusal.")
                     call(835, "../invalid-app", denied=True)
                     call(836, "--help", denied=True)
                     # Nonexistent app: real Rust owner, real launcher nonzero,

@@ -1645,6 +1645,45 @@ ELECTRON_GIT_VERSION_BRIDGE = "src/core/desktopGitVersionProbe.js"
 ELECTRON_IPC_CONTRACT = "src/contracts/desktop.ts"
 ELECTRON_DESKTOP_BRIDGES = (ELECTRON_PROJECT_BRIDGE, ELECTRON_IPC_CONTRACT)
 
+DESKTOP_DISPATCH = "src/desktopManager.ts"
+DESKTOP_STOCK_DISPATCH_SHA = "1d81198a1d83d2b133d0718cb6f9adac3b065ee4877c3d0f003785b227a9f59c"
+DESKTOP_UNAVAILABLE = b"  if (!bridge) throw new Error('Structured desktop operations require the Rel.AI desktop launcher.');\n"
+
+
+def desktop_dispatch_release_module():
+    stock = (ROOT / DESKTOP_DISPATCH).read_bytes()
+    require(hashlib.sha256(stock).hexdigest() == DESKTOP_STOCK_DISPATCH_SHA,
+            "The selected Debian desktop dispatcher changed its verified stock inputs.")
+    declarations, register, body = stock.partition(b"type NativeDesktopResult =")
+    _, invoke, body = body.partition(b"async function runDesktopAction(")
+    dispatch, deny, body = body.partition(DESKTOP_UNAVAILABLE)
+    _, selector, body = body.partition(b"function resolveDesktopPath(")
+    preflight, normalize, _ = body.partition(b"function normalizeClipboardText(")
+    require(all((register, invoke, deny, selector, normalize))
+            and dispatch.count(b"context, bridge") == 4,
+            "The selected Debian desktop dispatcher has unexpected owner calls.")
+    return (declarations.replace(b"import { assertDesktopClipboardSize } from './contracts/desktopValidation.js';\n", b"")
+            + invoke + dispatch.replace(b"  const bridge = nativeDesktopBridge;\n", b"")
+            .replace(b"context, bridge", b"context, null")
+            + deny.replace(b"if (!bridge) ", b"") + b"}\n\n"
+            + selector + preflight + b"export { runDesktopAction };\n")
+
+
+def verify_released_desktop_dispatcher(resources):
+    selected = desktop_dispatch_release_module()
+    file = resources / DESKTOP_DISPATCH
+    info = file.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+            and file.resolve(strict=True) == file and len(selected) == info.st_size
+            and file.read_bytes() == selected, "The installed desktop dispatcher still has its Electron bridge.")
+    receipt = json.loads((resources / "relai-service-runtime.json").read_bytes())
+    sha = hashlib.sha256(selected).hexdigest()
+    require([entry for entry in receipt["files"] if entry["path"] == DESKTOP_DISPATCH] == [
+        {"path": DESKTOP_DISPATCH, "bytes": len(selected), "sha256": sha, "executable": False}
+    ], "The installed desktop dispatcher does not match the packaged inventory.")
+    return sha
+
+
 
 SYSTEM_GIT_VERSION_MODULE = "src/core/diagnosticsGitVersionOwner.js"
 SYSTEM_GIT_PROBE_DIR = "bin/relai-native/linux-x64"
@@ -1854,7 +1893,9 @@ def stage_service_resources(directory, resource_root, *, package_role,
         # Native dashboard commands are registered by Tauri. The Electron
         # launch adapters and IPC channel registry have no standalone consumer.
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
-                                     dict.fromkeys(ELECTRON_DESKTOP_BRIDGES))
+                                     {**dict.fromkeys(ELECTRON_DESKTOP_BRIDGES),
+                                      DESKTOP_DISPATCH: desktop_dispatch_release_module()})
+        verify_released_desktop_dispatcher(Path(directory).resolve(strict=True))
         # Materialize from the actual final release registries, then retire
         # only the stock public projection and its otherwise unused compactor.
         stage_released_public_catalog(directory, resource_root, canonical_binary, canonical_receipt)
@@ -2115,6 +2156,7 @@ def _build_package(args, version, sources, *, epoch, contract):
         if contract["release"]:
             verify_released_read_payload(extracted / contract["resource_root"])
             verify_released_desktop_bridges_absent(extracted / contract["resource_root"])
+            verify_released_desktop_dispatcher(extracted / contract["resource_root"])
             resource = contract["resource_root"]
             verify_released_local_setup_payload(extracted / resource)
             verify_released_connector_publish_payload(extracted / resource)
