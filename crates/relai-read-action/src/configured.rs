@@ -189,6 +189,40 @@ impl HeldSource {
     }
 }
 
+/// A Reveal observes identity only; no file contents cross into the action.
+pub struct ConfiguredRevealPath {
+    raw_source: PathBuf,
+    source: HeldSource,
+    selection: PathBuf,
+    physical: PathBuf,
+    entry: File,
+    target: (u64, u64, bool),
+}
+
+impl ConfiguredRevealPath {
+    /// Pass a duplicate of the retained, identity-only O_PATH descriptor to
+    /// the desktop portal. Never reopen an unchecked pathname for this handoff.
+    pub fn portal_target(&self) -> Result<std::os::fd::BorrowedFd<'_>, &'static str> {
+        self.verify()?;
+        Ok(std::os::fd::AsFd::as_fd(&self.entry))
+    }
+
+    pub fn verify(&self) -> Result<&Path, &'static str> {
+        let in_source = self.physical.strip_prefix(&self.source.physical).map_err(|_| OUTSIDE)?;
+        let in_source = if in_source.as_os_str().is_empty() { Path::new(".") } else { in_source };
+        let stamp = |m: fs::Metadata| (m.dev(), m.ino(), m.is_dir());
+        if !self.source.still_names(&self.raw_source)
+            || fs::canonicalize(&self.selection).as_ref().ok() != Some(&self.physical)
+            || self.entry.metadata().map(stamp).ok() != Some(self.target)
+            || linux::pin_reveal_entry(&self.source.dir, in_source)
+                .and_then(|fd| fd.metadata()).map(stamp).ok() != Some(self.target)
+        {
+            return Err(OUTSIDE);
+        }
+        Ok(&self.selection)
+    }
+}
+
 /// The primary configured descriptor remains pinned from Rust admission
 /// through queueing, actual Read and disclosure. It cannot be reselected by
 /// the transport while an action waits for its execution permit.
@@ -224,6 +258,57 @@ impl ConfiguredReadRoot {
         }
     }
 
+
+    /// Pin the stock-authorized configured selector without reading the item.
+    pub fn prepare_reveal_path(
+        &self,
+        configured: &Value,
+        profile: &File,
+        private_paths: &[PathBuf],
+        name: &str,
+        identity: (u64, u64, bool),
+    ) -> Result<ConfiguredRevealPath, &'static str> {
+        self.verify(profile)?;
+        let sources = roots(configured)?;
+        let (index, relative) = match name.strip_prefix("source:") {
+            Some(suffix) => {
+                let (digits, path) = suffix.split_once('/').unwrap_or((suffix, "."));
+                let number = digits.parse::<usize>().ok()
+                    .filter(|n| *n >= 2 && n.to_string() == digits).ok_or(OUTSIDE)?;
+                (number - 1, path)
+            }
+            None => (0, name),
+        };
+        if !(1..=512).contains(&relative.encode_utf16().count())
+            || relative.contains([':', '\\', '\0'])
+            || relative.split('/').any(|part| part.is_empty() || part == "..")
+            || sources.first() != Some(&self.raw) {
+            return Err(OUTSIDE);
+        }
+        let raw_source = sources.get(index).ok_or(OUTSIDE)?.clone();
+        let source = HeldSource::open(&raw_source, (index == 0).then_some(self.primary.physical.as_path()), &self.profile)?;
+        let selection = relai_config_domain::lexical_absolute(&source.physical.join(relative));
+        if !selection.starts_with(&source.physical) { return Err(OUTSIDE); }
+        let physical = fs::canonicalize(&selection).map_err(|_| OUTSIDE)?;
+        let in_source = physical.strip_prefix(&source.physical).map_err(|_| OUTSIDE)?;
+        let protected = direct::protected_paths(&self.profile, private_paths)?;
+        // Keep the host's existing sensitive-item classification. Here, pin
+        // physical containment and exclude independently private owner data.
+        if protected.iter().any(|p| selection.starts_with(p) || physical.starts_with(p)) {
+            return Err(OUTSIDE);
+        }
+        let in_source = if in_source.as_os_str().is_empty() { Path::new(".") } else { in_source };
+        let entry = linux::pin_reveal_entry(&source.dir, in_source).map_err(|_| OUTSIDE)?;
+        let meta = entry.metadata().map_err(|_| OUTSIDE)?;
+        if !(meta.is_file() || meta.is_dir())
+            || (meta.dev(), meta.ino(), meta.is_dir()) != identity {
+            return Err(OUTSIDE);
+        }
+        let selected = ConfiguredRevealPath { raw_source, source, selection, physical, entry, target: identity };
+        selected.verify()?;
+        self.verify(profile)?;
+        Ok(selected)
+    }
 
     /// The mutation owner must use this same primary, not merely a freshly
     /// resolved directory with the same spelling.
@@ -652,4 +737,47 @@ impl ConfiguredReadRoot {
             blob,
         })
     }
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_reveal_pins_exact_file_directory_secondary_and_refuses_replacement() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("primary");
+    let secondary = tmp.path().join("secondary");
+    let state = tmp.path().join("state");
+    let outside = tmp.path().join("outside");
+    for path in [&primary, &secondary, &state] {
+        fs::create_dir(path).unwrap();
+    }
+    let subdirectory = secondary.join("reveal # directory");
+    fs::create_dir(&subdirectory).unwrap();
+    let leaf = primary.join("file.txt");
+    fs::write(&leaf, b"old immutable test item").unwrap();
+    fs::write(&outside, b"not a configured workspace item").unwrap();
+    symlink(&outside, primary.join("escape.txt")).unwrap();
+    let inside_alias = primary.join("inside.txt");
+    symlink(&leaf, &inside_alias).unwrap();
+    let profile = linux::pin(&state).unwrap();
+    let config = serde_json::json!({"path": primary, "sourcePaths": [secondary]});
+    let root = ConfiguredReadRoot::admit(&config, &primary, &profile).unwrap();
+    let identity = |path: &Path| {
+        let metadata = fs::metadata(path).unwrap();
+        (metadata.dev(), metadata.ino(), metadata.is_dir())
+    };
+    let prepare = |label, stamp| root.prepare_reveal_path(&config, &profile, &[], label, stamp);
+    let exact = prepare("file.txt", identity(&leaf)).unwrap();
+    assert_eq!(exact.verify().unwrap(), leaf);
+    assert_eq!(prepare("inside.txt", identity(&leaf)).unwrap().verify().unwrap(), inside_alias);
+    assert_eq!(
+        prepare("source:2/reveal # directory", identity(&subdirectory)).unwrap().verify().unwrap(),
+        subdirectory
+    );
+    assert!(prepare("file.txt", identity(&subdirectory)).is_err());
+    assert!(prepare("escape.txt", identity(&outside)).is_err());
+    assert!(prepare("../outside", identity(&outside)).is_err());
+    fs::rename(&leaf, primary.join("displaced.txt")).unwrap();
+    fs::write(&leaf, b"new different item at exactly the same name").unwrap();
+    assert!(exact.verify().is_err());
 }

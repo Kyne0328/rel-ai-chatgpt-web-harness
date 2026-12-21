@@ -67,7 +67,7 @@ mod large_range_scan;
 mod configured;
 #[cfg(target_os = "linux")]
 pub use configured::{
-    ArtifactRequest, ConfiguredReadRoot, DIRECT_ALIAS, DirectReadScope, SnapshotPaths,
+    ArtifactRequest, ConfiguredReadRoot, ConfiguredRevealPath, DIRECT_ALIAS, DirectReadScope, SnapshotPaths,
     MAX_CONFIGURED_ARTIFACT_BYTES, profile_is_exclusive_to_service,
 };
 #[cfg(target_os = "linux")]

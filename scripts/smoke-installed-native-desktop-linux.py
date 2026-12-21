@@ -317,7 +317,7 @@ BROWSER_UPLOAD_DENIALS = {
 
 
 def require_withheld_reply(reply, kind, *, probe_id=None, expected_work_id=None):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "push", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-displays", "computer-batch", "computer-displays-unapproved", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "browser-tabs", "browser-tabs-task", "browser-download", "browser-download-task", "browser-upload", "browser-upload-task", "browser-stop", "browser-stop-task", "browser-snapshot", "browser-snapshot-task", "browser-open-tab", "browser-open-tab-task", "browser-handoff", "browser-handoff-task", "browser-handoff-user", "browser-resume", "browser-resume-task", "browser-resume-handoff", "browser-start", "browser-screenshot", "browser-screenshot-task", "browser-screenshot-user", "browser-wait-user", "browser-interact", "browser-interact-task", "browser-interact-user", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "ui-network", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "push", "edit", "desktop-reveal", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-displays", "computer-batch", "computer-displays-unapproved", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "browser-tabs", "browser-tabs-task", "browser-download", "browser-download-task", "browser-upload", "browser-upload-task", "browser-stop", "browser-stop-task", "browser-snapshot", "browser-snapshot-task", "browser-open-tab", "browser-open-tab-task", "browser-handoff", "browser-handoff-task", "browser-handoff-user", "browser-resume", "browser-resume-task", "browser-resume-handoff", "browser-start", "browser-screenshot", "browser-screenshot-task", "browser-screenshot-user", "browser-wait-user", "browser-interact", "browser-interact-task", "browser-interact-user", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "ui-network", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     # Only the hard-coded harness probe ID, allowlisted refusal kind, and
     # fixed shape label reach CI. Do not include values or keys from the reply.
     probe = probe_id if type(probe_id) is int and 1 <= probe_id <= 9999 else "unknown"
@@ -349,6 +349,11 @@ def require_withheld_reply(reply, kind, *, probe_id=None, expected_work_id=None)
             text_only = False
         shape = None if text_only else "non-text-content"
     require(shape is None, envelope_failure("Unexpected withheld tool response.", shape))
+    if kind == "desktop-reveal":
+        require(probe in (807, 808, 809) and (probe != 808 or value.get("errorCode") == "NATIVE_ACTION_UNAVAILABLE")
+                and not any(key in value for key in ("platform", "kind", "device", "inode", "uri")),
+                "Refused Reveal disclosed a native selection or did not fail at the pinned owner.")
+        return
     if kind == "process-start":
         require(not any(key in value for key in ("pid", "processId", "readiness", "reused", "input", "stdoutTail", "stderrTail"))
                 and "managed-log-tail" not in json.dumps(reply),
@@ -834,6 +839,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_BROWSER_INTERACT_DISPATCH=": ("relai_browser:interact", 2),
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
     b"RELAI_DEB_COMPUTER_BATCH_DISPATCH=": ("relai_computer:batch", 2),
+    b"RELAI_DEB_DESKTOP_REVEAL_DISPATCH=": ("relai_desktop:reveal_path", 2),
     b"RELAI_DEB_DESKTOP_OPEN_URI_DISPATCH=": ("relai_desktop:open_uri", 4),
     b"RELAI_DEB_COMPUTER_DISPLAYS_DISPATCH=": ("relai_computer:displays", 2),
     b"RELAI_DEB_COMPUTER_STOP_DISPATCH=": ("relai_computer:stop", 1),
@@ -1319,6 +1325,7 @@ SUPERVISOR_V12_ROUTES = (
     ("tools/call", "relai_browser:interact"), ("tools/call", "relai_browser:upload"),
     ("tools/call", "relai_browser:download"), ("tools/call", "relai_computer:batch"),
     ("tools/call", "relai_desktop:open_uri"),
+    ("tools/call", "relai_desktop:reveal_path"),
 )
 SUPERVISOR_V12_MAX_ROWS = SUPERVISOR_V11_MAX_ROWS + 12
 # Only dense V12 receipts need this strictly bounded private representation.
@@ -1490,7 +1497,7 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
         row_bits = SUPERVISOR_ROW_BITS + 1 - group_bits
         if delta_pids:
             route_table += SUPERVISOR_V12_ROUTES
-            require(len(set(route_table)) == len(route_table) == 82, "The installed action receipt was ambiguous.")
+            require(len(set(route_table)) == len(route_table) == 83, "The installed action receipt was ambiguous.")
             max_rows, row_bits = SUPERVISOR_V12_MAX_ROWS, 122 + route_bits
             if v13_wire:
                 min_rows, max_rows = SUPERVISOR_V13_MIN_ROWS, SUPERVISOR_V13_MAX_ROWS
@@ -2030,6 +2037,9 @@ def selected_deb_read_owner(home, archive_extract):
     verify_uri = packager["verify_released_desktop_open_uri_payload"]
     verify_uri(archive_resources)
     verify_uri(SERVICE_ROOT)
+    verify_reveal = packager["verify_released_desktop_reveal_payload"]
+    verify_reveal(archive_resources)
+    verify_reveal(SERVICE_ROOT)
 
     binary = SERVICE_ROOT.parent / "relai-mcp"
     manifest = binary.with_name("installed-actions.json")
@@ -5603,6 +5613,256 @@ def prove_installed_desktop_open_uri(home, env, token, owner, archive, lifecycle
     }, separators=(",", ":")), flush=True)
 
 
+# Only a new, private, non-activating test bus is permitted. This keeps
+# both file selection endpoints inert even if the host has its own portal.
+@contextmanager
+def isolated_reveal_session(home, env):
+    require_disposable_ci()
+    with tempfile.TemporaryDirectory(dir=home, prefix="reveal-bus-") as directory:
+        config = Path(directory) / "session.conf"
+        config.write_text('<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>'
+                          '<auth>EXTERNAL</auth><policy context="default">'
+                          '<allow own="*"/><allow send_destination="*"/>'
+                          '<allow receive_sender="*"/></policy></busconfig>')
+        with subprocess.Popen(["/usr/bin/dbus-daemon", "--nofork", "--nopidfile",
+                               "--print-address=1", "--config-file=" + str(config)],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env={"HOME": directory, "PATH": "/usr/bin:/bin"}) as daemon:
+            try:
+                require(select.select([daemon.stdout], [], [], 5)[0], "No private Reveal bus.")
+                address = daemon.stdout.readline(256).decode("ascii").strip()
+                require(re.fullmatch(r"unix:(?:abstract|path)=/tmp/dbus-[a-zA-Z0-9]+,guid=[0-9a-f]{32}", address)
+                        and address != env.get("DBUS_SESSION_BUS_ADDRESS") and daemon.poll() is None,
+                        "The Reveal session is not an isolated, inert bus.")
+                yield {**env, "DBUS_SESSION_BUS_ADDRESS": address, "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH": "1"}
+            finally:
+                terminate(daemon)
+
+
+REVEAL_RECORDER = r"""
+import fcntl, json, os, pathlib, re, sys, time
+from gi.repository import Gio, GLib
+home = pathlib.Path(sys.argv[1])
+portal = sys.argv[2] == "portal"
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+owner = "org.freedesktop.portal.Desktop" if portal else "org.freedesktop.FileManager1"
+location = "/org/freedesktop/portal/desktop" if portal else "/org/freedesktop/FileManager1"
+node = Gio.DBusNodeInfo.new_for_xml(
+    '<node><interface name="org.freedesktop.portal.OpenURI">'
+    '<property name="version" type="u" access="read"/><method name="OpenDirectory">'
+    '<arg type="s" direction="in"/><arg type="h" direction="in"/><arg type="a{sv}" direction="in"/>'
+    '<arg type="o" direction="out"/></method></interface></node>' if portal else
+    '<node><interface name="org.freedesktop.FileManager1"><method name="ShowItems">'
+    '<arg type="as" direction="in"/><arg type="s" direction="in"/>'
+    '</method></interface></node>')
+def show(connection, sender, path, interface, method, parameters, invocation):
+    pid = connection.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
+        "org.freedesktop.DBus", "GetConnectionUnixProcessID", GLib.Variant("(s)", (sender,)),
+        GLib.VariantType.new("(u)"), Gio.DBusCallFlags.NONE, 600, None).unpack()[0]
+    deadline = time.monotonic() + 1.4
+    while not (home / ("observe-" + str(pid))).is_file() and time.monotonic() < deadline:
+        time.sleep(.01)
+    if not (home / ("observe-" + str(pid))).is_file():
+        invocation.return_dbus_error("org.freedesktop.FileManager1.Failed", "Unobserved fixture sender")
+        return
+    args = parameters.unpack()
+    if portal:
+        parent, handle, options = args
+        assert parent == "" and handle == 0 and set(options) == {"handle_token"}
+        token = options["handle_token"]
+        assert re.fullmatch(r"relai_[0-9a-f]{32}", token)
+        request = location + "/request/" + sender[1:].replace(".", "_") + "/" + token
+        files = invocation.get_message().get_unix_fd_list()
+        assert files.get_length() == 1
+        fd = files.get(handle)
+        try:
+            info = os.fstat(fd)
+            assert fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_PATH
+            args = [info.st_dev, info.st_ino]
+        finally:
+            os.close(fd)
+    with (home / ("item-" + str(pid))).open("x") as out:
+        json.dump([path, interface, method, args], out)
+    if portal:
+        invocation.return_value(GLib.Variant("(o)", (request,)))
+        connection.emit_signal(sender, request, "org.freedesktop.portal.Request", "Response",
+                               GLib.Variant("(ua{sv})", (0, {})))
+    else:
+        invocation.return_value(GLib.Variant("()", ()))
+def version(connection, sender, path, interface, name):
+    assert portal and name == "version" and interface == "org.freedesktop.portal.OpenURI"
+    current = 3 if (home / "enable-v3").is_file() else 2
+    (home / ("version-" + str(current))).touch(exist_ok=True)
+    return GLib.Variant("u", current)
+registration = bus.register_object(location, node.interfaces[0], show, version if portal else None, None)
+lease = Gio.bus_own_name_on_connection(bus, owner, Gio.BusNameOwnerFlags.DO_NOT_QUEUE,
+    lambda *_: print("ready", flush=True), lambda *_: sys.exit(1))
+assert registration and lease
+GLib.MainLoop().run()
+"""
+
+
+@contextmanager
+def record_reveal(witness, bus_env, endpoint):
+    with subprocess.Popen(["/usr/bin/python3", "-I", "-c", REVEAL_RECORDER, str(witness), endpoint],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          env=bus_env) as recorder:
+        try:
+            require(select.select([recorder.stdout], [], [], 5)[0] and recorder.stdout.readline(32) == b"ready\n",
+                    "Inert Reveal endpoint could not own its disposable bus name.")
+            yield
+            require(recorder.poll() is None, "The inert Reveal endpoint stopped unexpectedly.")
+        finally:
+            terminate(recorder)
+
+
+def prove_deb_desktop_reveal(project, state, node_pid, owner, work, token, bus_env):
+    require_disposable_ci()
+    pin, binary_sha = owner
+    identity = process_identity(node_pid)
+    observations = []
+    meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "native-installed-fixture", "version": "1.0.0"},
+            "io.modelcontextprotocol/clientCapabilities": {}}
+    require(isinstance(work, str) and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", work),
+            "Reveal requires the real post-adoption Work returned and bound by ordinary Read.")
+    with (disposable_computer_stop_policy(state, project),
+          tempfile.TemporaryDirectory(prefix="reveal-", dir=state.parent) as temporary):
+        witness = Path(temporary)
+        folder = project / "Reveal # folder"
+        folder.mkdir(mode=0o700)
+        leaf = folder / "exact synthetic.txt"
+        leaf.write_bytes(b"FileManager1 selection fixture.\n")
+        outside = state.parent / "outside-reveal"
+        outside.write_text("Outside configured sources.\n")
+        link = folder / "escape.txt"
+        link.symlink_to(outside)
+
+        def call(number, path, *, credential=token, work_id=None):
+            positive = number in (804, 805)
+            expected = int(positive)
+            arguments = {"action": "reveal_path", "path": path}
+            if work_id is None:
+                arguments.update(workspace=PROJECT_ALIAS, independent=True)
+            else:
+                # Resolve the bound alias from genuine Work, not the request.
+                arguments["work_id"] = work_id
+            payload = {"jsonrpc": "2.0", "id": number, "method": "tools/call", "params": {
+                "name": "relai_desktop", "arguments": arguments, "_meta": meta}}
+            require(process_identity(node_pid) == identity, "The separately observed Reveal service changed.")
+            observed = {}
+            prior = preexisting_action_children(node_pid) if positive else ()
+
+            def observe():
+                observe_owned_read_child(node_pid, pin, binary_sha, observed, prior_children=prior)
+                if positive and list(observed.values()) == [True]:
+                    pid, _ = next(iter(observed))
+                    (witness / ("observe-" + str(pid))).touch(exist_ok=True)
+
+            status, response = request_with_action_observation(
+                lambda: local_service_request("POST", "/mcp", token=credential, payload=payload),
+                observe, observed, expected_owners=expected)
+            require_action_child_witnesses(observed, expected, number, status=status, response=response)
+            require(process_identity(node_pid) == identity, "The Reveal service changed during its request.")
+            if number in (806, 810):
+                require(status == 401 and "result" not in json.loads(response),
+                        "A missing or wrong bearer reached installed Reveal.")
+                return None
+            if not response.startswith(b"{"):
+                frames = [line[5:].strip() for line in response.splitlines() if line.startswith(b"data:")]
+                require(len(frames) == 1, "Unexpected installed Reveal response framing.")
+                response = frames[0]
+            reply = json.loads(response)
+            require(status == 200 and reply.get("id") == number, "The installed Reveal returned another request.")
+            if not positive:
+                require_withheld_reply(reply, "desktop-reveal", probe_id=number)
+                return None
+            result = reply.get("result", {})
+            require("error" not in reply and isinstance(result, dict) and not result.get("isError"),
+                    "The selected installed Reveal request did not complete under normal profile rules.")
+            observations.append((number, "tools/call", next(iter(observed))[0]))
+            return result
+
+        file_label = leaf.relative_to(project).as_posix()
+        try:
+            with (record_reveal(witness, bus_env, "file-manager"),
+                  record_reveal(witness, bus_env, "portal")):
+                call(806, file_label, credential=None)
+                wrong = ("f" if token[0] != "f" else "0") + token[1:]
+                call(810, file_label, credential=wrong)
+                call(807, "../outside-reveal")
+                call(809, link.relative_to(project).as_posix())
+                if WITHHELD_OBSERVER_ORIGIN is not None:
+                    with withheld_deb_owner(node_pid, owner):
+                        call(808, file_label)
+                require(not tuple(witness.glob("item-*")), "A denied Reveal reached its desktop endpoint.")
+
+                def selected(number, target, kind, work_id, effect):
+                    result = call(number, target.relative_to(project).as_posix(), work_id=work_id)
+                    body = result["structuredContent"]
+                    expected = {"ok": True, "workspace": PROJECT_ALIAS, "action": "reveal_path",
+                                "kind": kind, "platform": "linux"}
+                    require(all(body.get(key) == value for key, value in expected.items())
+                            and not any(key in body for key in ("path", "work_id", "uri", "device", "inode", "root")),
+                            "The installed Reveal did not preserve its compact public result.")
+                    request_id, _, sender = observations[-1]
+                    require(request_id == number and json.loads((witness / ("item-" + str(sender))).read_bytes())
+                            == effect, "The native caller did not select the authorized item by the expected route.")
+
+                # Both endpoints are alive. Old portal versions lack OpenDirectory;
+                # no item can have reached the portal when ShowItems is selected.
+                selected(804, folder, "directory", None, ["/org/freedesktop/FileManager1",
+                         "org.freedesktop.FileManager1", "ShowItems", [[folder.as_uri()], ""]])
+                require((witness / "version-2").is_file(), "Reveal skipped the obsolete portal preflight.")
+                (witness / "enable-v3").touch(exist_ok=False)
+                info = leaf.stat()
+                selected(805, leaf, "file", work, ["/org/freedesktop/portal/desktop",
+                         "org.freedesktop.portal.OpenURI", "OpenDirectory", [info.st_dev, info.st_ino]])
+                require((witness / "version-3").is_file(), "Reveal skipped the current portal preflight.")
+                require(len(tuple(witness.glob("item-*"))) == 2, "Reveal issued another selection.")
+            require(leaf.read_bytes() == b"FileManager1 selection fixture.\n" and link.is_symlink(),
+                    "Reveal changed its disposable filesystem fixture.")
+        finally:
+            link.unlink(missing_ok=True)
+            leaf.unlink(missing_ok=True)
+            folder.rmdir()
+            outside.unlink(missing_ok=True)
+    return observations
+
+
+def verify_desktop_reveal_dispatches(observations, frames):
+    binding = "relai_desktop:reveal_path"
+    require(isinstance(frames, list) and len(frames) == len(observations) == 2
+            and all(isinstance(row, list) and len(row) == 4 for row in frames)
+            and len({row[0] for row in frames}) == len({row[2] for row in frames}) == 2,
+            "The installed Reveal receipt did not have two unique dispatches.")
+    for probe, (observed_probe, method, pid), frame in zip((804, 805), observations, frames):
+        require(probe == observed_probe and method == "tools/call" and frame[:2] == [pid, method]
+                and frame[3] == binding, "The installed Reveal receipt did not match its authorized request.")
+
+
+def prove_installed_desktop_reveal(home, env, project, state, token, owner, archive, lifecycle, work):
+    require_disposable_ci()
+    require(RELEASE_INPUT and lifecycle in ("fresh", "upgrade"), "Invalid installed Reveal verification role.")
+    pin, binary_sha = owner
+    same_owner_file(CANONICAL_RELEASE_OWNER, pin, binary_sha)
+    with isolated_reveal_session(home, env) as dispatch_env:
+        observed, receipt = prove_installed_saved_profile(
+            home, dispatch_env, token,
+            lambda service: prove_deb_desktop_reveal(project, state, service, owner, work, token, dispatch_env))
+    verify_desktop_reveal_dispatches(observed, receipt.get("read_frames"))
+    same_owner_file(CANONICAL_RELEASE_OWNER, pin, binary_sha)
+    verifier = runpy.run_path(str(Path(__file__).with_name("verify-linux-native-deb-upgrade.py")))
+    archive_sha = verifier["verify_build_artifact"](archive)
+    print("RELAI_INSTALLED_DEB_DESKTOP_REVEAL_DISPATCH=" + json.dumps({
+        "lifecycle": lifecycle, "verifiedProbes": [804, 805], "productionDispatch": {
+            "entrypoint": "installed-production-default", "method": "tools/call", "transport": "streamable-http",
+            "routedBinding": "relai_desktop:reveal_path", "handler": "rust", "implementationCrate": "relai-mcp",
+            "usedLegacyFallback": False, "serviceSha256": binary_sha, "releaseArtifactSha256": archive_sha
+        }
+    }, separators=(",", ":")), flush=True)
+
+
 def prove_installed_workspace_queue(home, env, project, token, owner, archive_extract, archive, lifecycle):
     require_disposable_ci()
     require(RELEASE_INPUT and lifecycle in ("fresh", "upgrade"), "Invalid installed queue verification role.")
@@ -7221,6 +7481,7 @@ def main():
                         terminate(supervisor)
                 if args.release_input:
                     prove_installed_desktop_open_uri(home, env, token, read_owner, args.archive, "fresh", uri_work)
+                    prove_installed_desktop_reveal(home, env, project, config_dir, token, read_owner, args.archive, "fresh", uri_work)
                     prove_installed_workspace_queue(home, env, project, token, read_owner, args.archive_extract, args.archive, "fresh")
                 prove_pristine_setup(home / 'pristine', env)
             finally:

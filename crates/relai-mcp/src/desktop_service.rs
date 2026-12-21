@@ -559,6 +559,7 @@ const OBSERVED_BROWSER_NAVIGATE: &str = "RELAI_DEB_BROWSER_NAVIGATE_DISPATCH=";
 const OBSERVED_BROWSER_RESUME: &str = "RELAI_DEB_BROWSER_RESUME_DISPATCH=";
 const OBSERVED_COMPUTER_STATUS: &str = "RELAI_DEB_COMPUTER_STATUS_DISPATCH=";
 const OBSERVED_COMPUTER_BATCH: &str = "RELAI_DEB_COMPUTER_BATCH_DISPATCH=";
+const OBSERVED_DESKTOP_REVEAL: &str = "RELAI_DEB_DESKTOP_REVEAL_DISPATCH=";
 const OBSERVED_DESKTOP_OPEN_URI: &str = "RELAI_DEB_DESKTOP_OPEN_URI_DISPATCH=";
 const OBSERVED_COMPUTER_DISPLAYS: &str = "RELAI_DEB_COMPUTER_DISPLAYS_DISPATCH=";
 const OBSERVED_COMPUTER_STOP: &str = "RELAI_DEB_COMPUTER_STOP_DISPATCH=";
@@ -682,6 +683,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_computer:status", "tools/call") => OBSERVED_COMPUTER_STATUS,
         ("relai_computer:batch", "tools/call") => OBSERVED_COMPUTER_BATCH,
         ("relai_computer:displays", "tools/call") => OBSERVED_COMPUTER_DISPLAYS,
+        ("relai_desktop:reveal_path", "tools/call") => OBSERVED_DESKTOP_REVEAL,
         ("relai_desktop:open_uri", "tools/call") => OBSERVED_DESKTOP_OPEN_URI,
         ("relai_computer:stop", "tools/call") => OBSERVED_COMPUTER_STOP,
         ("relai_computer:approve_app", "tools/call") => OBSERVED_COMPUTER_APPROVE,

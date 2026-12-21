@@ -912,6 +912,23 @@ def verify_released_browser_close_tab_payload(resources):
                 "The installed Browser Close Tab owner must be the canonical action.")
 
 
+REVEAL_OWNER = "src/desktop/revealPathOwner.js"
+REVEAL_RETIRED = "src/desktop/legacyRevealPath.js"
+REVEAL_HOST = "src/mcp/installedDesktopReveal.js"
+
+
+def desktop_reveal_release_modules():
+    return {
+        REVEAL_OWNER: b"export { revealDesktopPath } from '../mcp/installedDesktopReveal.js';\n",
+        REVEAL_RETIRED: None,
+    }
+
+
+def verify_released_desktop_reveal_payload(resources):
+    verify_released_desktop_action_payload(resources, REVEAL_OWNER, REVEAL_HOST, REVEAL_RETIRED,
+                                           desktop_reveal_release_modules(), "Reveal")
+
+
 OPEN_URI_OWNER = "src/desktop/openUriOwner.js"
 OPEN_URI_RETIRED = "src/desktop/legacyOpenUri.js"
 OPEN_URI_HOST = "src/mcp/installedDesktopOpenUri.js"
@@ -925,10 +942,15 @@ def desktop_open_uri_release_modules():
 
 
 def verify_released_desktop_open_uri_payload(resources):
+    verify_released_desktop_action_payload(resources, OPEN_URI_OWNER, OPEN_URI_HOST, OPEN_URI_RETIRED,
+                                           desktop_open_uri_release_modules(), "URI")
+
+
+def verify_released_desktop_action_payload(resources, owner, host, retired, replacements, role):
     rows = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
     for relative, expected in (
-        (OPEN_URI_OWNER, desktop_open_uri_release_modules()[OPEN_URI_OWNER]),
-        (OPEN_URI_HOST, (ROOT / OPEN_URI_HOST).read_bytes()),
+        (owner, replacements[owner]),
+        (host, (ROOT / host).read_bytes()),
     ):
         target = resources / relative
         require(target.is_file() and not target.is_symlink() and target.resolve(strict=True) == target
@@ -937,10 +959,10 @@ def verify_released_desktop_open_uri_payload(resources):
                 and [entry for entry in rows if entry["path"] == relative] == [
                     {"path": relative, "bytes": len(expected), "sha256": hashlib.sha256(expected).hexdigest(),
                      "executable": False}],
-                "The release DEB URI launcher does not bind the selected canonical action.")
-    require(not os.path.lexists(resources / OPEN_URI_RETIRED)
-            and all(entry["path"] != OPEN_URI_RETIRED for entry in rows),
-            "The release DEB still contains the legacy desktop URI owner.")
+                f"The release DEB {role} launcher does not bind the selected canonical action.")
+    require(not os.path.lexists(resources / retired)
+            and all(entry["path"] != retired for entry in rows),
+            f"The release DEB still contains the legacy desktop {role} owner.")
 
 
 def computer_displays_release_modules():
@@ -1477,6 +1499,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                       **browser_screenshot_release_modules(),
                                       **computer_status_release_modules(), **computer_displays_release_modules(),
                                       **desktop_open_uri_release_modules(),
+                                      **desktop_reveal_release_modules(),
                                       **draft_pr_release_modules(), **commit_release_modules(),
                                       **push_release_modules(),
                                       **restore_release_modules(), **edit_release_modules()})
@@ -1803,6 +1826,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_computer_status_payload(extracted / contract["resource_root"])
             verify_released_computer_displays_payload(extracted / contract["resource_root"])
             verify_released_desktop_open_uri_payload(extracted / contract["resource_root"])
+            verify_released_desktop_reveal_payload(extracted / contract["resource_root"])
             verify_released_compose_payload(extracted / contract["resource_root"])
             verify_released_inspect_readiness_payload(extracted / contract["resource_root"])
             verify_released_diagnostics_payload(extracted / contract["resource_root"])

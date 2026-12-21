@@ -22,7 +22,7 @@ use std::{
 const NODE: &str = "/usr/libexec/rel-ai-mcp-launcher/resources/node-runtime/node";
 const DESKTOP: &str = "/usr/bin/rel-ai-mcp";
 
-fn owned_debian_desktop() -> bool {
+pub(super) fn owned_debian_desktop() -> bool {
     fn installed_process(pid: u32, expected: &str) -> bool {
         let path = format!("/proc/{pid}/exe");
         let Some((exe, installed)) = fs::metadata(&path)

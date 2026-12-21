@@ -5,6 +5,7 @@ import {
   assertDesktopClipboardSize,
   normalizeApplication
 } from './contracts/desktopValidation.js';
+import { revealDesktopPath } from './desktop/revealPathOwner.js';
 import { openDesktopUri } from './desktop/openUriOwner.js';
 import { resolveWorkspaceSourcePath } from './workspaceSources.js';
 
@@ -47,14 +48,16 @@ async function runDesktopAction(
   const bridge = nativeDesktopBridge;
   const action = String(args.action || '').trim();
   if (action === 'open_uri') return openDesktopUri(workspace, config, args, context, bridge);
+  if (action === 'reveal_path') {
+    return revealDesktopPath(workspace, config, args, context, bridge, () => resolveDesktopPath(workspace, args.path));
+  }
   if (!bridge) throw new Error('Structured desktop operations require the Rel.AI desktop launcher.');
   const base = { ok: true, workspace: String(workspace.alias || ''), action };
   let request: Record<string, unknown>;
   let publicResult: Record<string, unknown> = {};
 
   switch (action) {
-    case 'open_path':
-    case 'reveal_path': {
+    case 'open_path': {
       const safe = resolveDesktopPath(workspace, args.path);
       request = { action, path: safe.absolutePath };
       publicResult = { path: safe.relativePath, kind: safe.kind };
@@ -99,16 +102,20 @@ function resolveDesktopPath(workspace: DesktopWorkspace, value: unknown): {
   absolutePath: string;
   relativePath: string;
   kind: 'file' | 'directory';
+  device: string;
+  inode: string;
 } {
   const raw = String(value || '').trim();
   if (!raw) throw new Error('Desktop path is required.');
   const safe = resolveWorkspaceSourcePath(workspace, raw, { operation: 'read', label: 'Desktop path' });
   if (!fs.existsSync(safe.absolutePath)) throw new Error(`Desktop path does not exist: ${safe.relativePath}`);
-  const stat = fs.statSync(safe.absolutePath);
+  const stat = fs.statSync(safe.absolutePath, { bigint: true });
   if (!stat.isFile() && !stat.isDirectory()) throw new Error(`Desktop path must be a file or directory: ${safe.relativePath}`);
   return {
     absolutePath: safe.absolutePath,
     relativePath: safe.relativePath,
+    device: String(stat.dev),
+    inode: String(stat.ino),
     kind: stat.isDirectory() ? 'directory' : 'file'
   };
 }

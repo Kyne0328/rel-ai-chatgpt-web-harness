@@ -58,6 +58,15 @@ pub fn pin(root: &Path) -> io::Result<File> {
     )
 }
 
+pub(super) fn pin_reveal_entry(root: &File, relative: &Path) -> io::Result<File> {
+    open_at(
+        root.as_raw_fd(),
+        relative.as_os_str().as_bytes(),
+        libc::O_PATH | libc::O_CLOEXEC,
+        BENEATH | NO_MAGICLINKS | NO_SYMLINKS | NO_XDEV,
+    )
+}
+
 type FileStamp = (u64, u64, u64, u64, i64, i64, i64, i64);
 
 fn stable(m: &fs::Metadata) -> FileStamp {

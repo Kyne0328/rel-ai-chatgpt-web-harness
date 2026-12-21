@@ -265,6 +265,11 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                     } if mode == InstalledTransport::AuthenticatedHttp
                         && arguments.get("action").and_then(serde_json::Value::as_str) == Some("open_uri") =>
                         profile.prepare_installed_open_uri(arguments, fingerprint, aliases),
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Desktop, arguments, ..
+                    } if mode == InstalledTransport::AuthenticatedHttp
+                        && arguments.get("action").and_then(serde_json::Value::as_str) == Some("reveal_path") =>
+                        profile.prepare_installed_reveal(arguments, fingerprint, aliases),
                     InstalledRequest::Call { tool: InstalledTool::Compose, arguments, .. } =>
                         profile.prepare_installed_compose(arguments, fingerprint, aliases),
                     InstalledRequest::Call {

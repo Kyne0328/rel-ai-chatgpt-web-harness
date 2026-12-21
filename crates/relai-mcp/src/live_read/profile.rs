@@ -200,6 +200,17 @@ impl LiveReadProfile {
         Ok(())
     }
 
+    pub(crate) fn prepare_reveal_target(
+        &self, profile: &File, config: &Value, alias: &str, path: &str, identity: (u64, u64, bool),
+    ) -> Result<(relai_read_action::ConfiguredReadRoot, relai_read_action::ConfiguredRevealPath), &'static str> {
+        let workspace = crate::workspace::resolve(config, alias).map_err(|_| NOT_READY)?;
+        if workspace.alias != alias { return Err(NOT_READY); }
+        let configured = &config["workspaces"][alias];
+        let root = relai_read_action::ConfiguredReadRoot::admit(configured, &workspace.root, profile)?;
+        let target = root.prepare_reveal_path(configured, profile, &self.private_paths, path, identity)?;
+        Ok((root, target))
+    }
+
     pub(crate) fn with_browser_upload(
         &self,
         alias: &str,
