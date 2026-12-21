@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { spawn } from 'node:child_process';
-import { syncBuiltinESMExports } from 'node:module';
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import { initializeLocalSetup } from '../src/localSetup.js';
 import { claimLinuxLocalSetup } from '../src/localSetupClaim.js';
 
@@ -200,4 +200,112 @@ test('setup claim dedupes a held directory and refuses a stale cross-directory c
     assert.equal(locate(replacementPath).ino,replacement.ino);
     assert.equal(fs.readFileSync(replacementPath,'utf8'),'inert foreign replacement');
   } finally { fs.rmSync(root,{recursive:true,force:true}); }
+});
+
+test('the selected plain setup adapter drains its exact child before releasing an uncertain turn', {
+  skip:process.platform!=='linux', timeout:20_000
+}, async ({mock}) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'relai-plain-setup-owner-'));
+  const key = 'relai.fixture.plain-setup-child';
+  const fixture = Symbol.for(key);
+  const subject = new URL('../src/mcp/installedPlainLocalSetup.js?inert-child=',import.meta.url).href;
+  const substitution = exports => 'data:text/javascript,' + encodeURIComponent(
+    `const active=()=>globalThis[Symbol.for(${JSON.stringify(key)})];\n` + exports
+  );
+  const hooks = registerHooks({resolve(specifier,context,next) {
+    if (context.parentURL?.startsWith(subject)) {
+      if (specifier === 'node:child_process') {
+        return {url:substitution('export const spawn=(...args)=>active().spawn(...args);'),shortCircuit:true};
+      }
+      if (specifier === '../nativeOrdinaryRead.js') {
+        return {url:substitution('export const openInstalledActionOwner=(...args)=>active().open(...args);'),shortCircuit:true};
+      }
+    }
+    return next(specifier,context);
+  }});
+  const program = `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    const { REL_AI_MCP_STATE_DIR:state, REL_AI_MCP_CONFIG:config } = process.env;
+    const credentials = path.join(state,'.env');
+    fs.mkdirSync(state,{mode:0o700});
+    fs.writeFileSync(config,'inert config',{flag:'wx',mode:0o600});
+    fs.writeFileSync(credentials,'inert credential',{flag:'wx',mode:0o600});
+    const identity = file => {
+      const stat = fs.statSync(file,{bigint:true});
+      return {device:String(stat.dev),inode:String(stat.ino)};
+    };
+    const mode = process.argv[1];
+    if(mode === 'success') {
+      console.log(JSON.stringify({ok:true,files:{config:identity(config),credentials:identity(credentials)}}));
+    } else {
+      process.stdout.write(mode === 'overflow' ? 'x'.repeat(4097) : 'awaiting owner close');
+      setInterval(()=>{},60000);
+    }
+  `;
+  let child, reaped;
+  try {
+    for (const mode of ['success','overflow','timeout']) {
+      if (mode === 'timeout') mock.timers.enable({apis:['setTimeout']});
+      const home = path.join(root,mode), state = path.join(home,'state');
+      const config = path.join(state,'config.json'), credentials = path.join(state,'.env');
+      fs.mkdirSync(home,{mode:0o700});
+      let launches = 0, released = 0, signal, childClosed = false;
+      const output = Promise.withResolvers(), closed = Promise.withResolvers();
+      child = undefined;
+      reaped = undefined;
+      globalThis[fixture] = {
+        async open(authority) {
+          assert.deepEqual(authority,{workspaces:{}});
+          return {fd:91, async close() {
+            assert.equal(childClosed,true,'the executable descriptor must outlive the child');
+            assert.equal(released++,0);
+          }};
+        },
+        spawn(exec,args,options) {
+          assert.equal(launches++,0);
+          assert.equal(exec,`/proc/${process.pid}/fd/91`);
+          assert.deepEqual(args,['--initialize-plain-local-stdio']);
+          assert.deepEqual(options,{cwd:'/',shell:false,stdio:['ignore','pipe','ignore'],
+            env:{REL_AI_MCP_CONFIG:config,REL_AI_MCP_STATE_DIR:state}});
+          child = spawn(process.execPath,['--input-type=module','--eval',program,mode],options);
+          reaped = closed.promise;
+          child.once('close',(_code,why) => { signal = why; childClosed = true; closed.resolve(true); });
+          child.stdout.once('data',output.resolve);
+          return child;
+        }
+      };
+      const {initializePlainLocalHttpSetup} = await import(subject + mode);
+      const result = withState(home,() => initializePlainLocalHttpSetup());
+      if (mode === 'success') {
+        const identity = file => {
+          const stat = fs.statSync(file,{bigint:true});
+          return {device:String(stat.dev),inode:String(stat.ino)};
+        };
+        const receipt = await result;
+        assert.deepEqual(receipt,{ok:true,files:{config:identity(config),credentials:identity(credentials)}});
+        assert.equal(signal,null);
+      } else {
+        const refused = assert.rejects(result,{message:'Installed local setup is unavailable.'});
+        if (mode === 'timeout') {
+          await Promise.race([output.promise,result]);
+          assert.equal(released,0,'a still-running owner keeps custody before the deadline');
+          mock.timers.tick(8_000);
+        }
+        await refused;
+        assert.equal(signal,'SIGKILL');
+      }
+      assert.equal(launches,1);
+      assert.equal(released,1);
+      assert.deepEqual(fs.readdirSync(state).sort(),['.env','config.json']);
+      assert.equal(fs.readFileSync(config,'utf8'),'inert config');
+      assert.equal(fs.readFileSync(credentials,'utf8'),'inert credential');
+    }
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await reaped;
+    hooks.deregister();
+    delete globalThis[fixture];
+    fs.rmSync(root,{recursive:true,force:true});
+  }
 });
