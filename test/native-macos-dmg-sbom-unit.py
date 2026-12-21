@@ -703,6 +703,17 @@ def exercise_service_assembly(arch):
             assert result.stdout == f"RELAI_MACOS_NATIVE_SERVICE_STAGED=rust {binding}\n"
 
         root = prepare("good")
+        # The independent verifier compares the carried browser assets and
+        # notices with the exact npm dependency already installed by CI.
+        monaco = Path("node_modules/monaco-editor")
+        sources = ROOT / monaco
+        browser = sources / "min/vs"
+        files = [sources / name for name in ("package.json", "LICENSE", "ThirdPartyNotices.txt")]
+        files.extend(path for path in browser.rglob("*") if path.is_file()
+                     and path.suffix not in (".map", ".ts", ".cts", ".mts")
+                     and not {".test", ".tests", "test", "tests", ".bin"}.intersection(path.relative_to(browser).parts))
+        for source in files:
+            write(root / monaco / source.relative_to(sources), source.read_bytes())
         invoke(root)
         driver.verify_service(root, arch=arch)  # Independent JS verifier, no --smoke.
         artifact, helper = root / prebuild / "pty.node", root / prebuild / "spawn-helper"

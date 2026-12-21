@@ -32,6 +32,16 @@ for (const arch of ['arm64', 'x64']) {
   }
   assert.equal(omittedPackageResource('node_modules/node-pty/lib/index.js', darwin), false);
 }
+const monaco = { packageName: 'monaco-editor' };
+for (const file of ['dev', 'dev/vs/loader.js', 'esm', 'esm/vs/editor/editor.main.js']) {
+  assert.equal(omittedPackageResource('node_modules/monaco-editor/' + file, monaco), true);
+}
+for (const file of ['package.json', 'LICENSE', 'ThirdPartyNotices.txt', 'min', 'min/vs', 'min/vs/loader.js',
+  'min/vs/language/typescript/ts.worker.js']) {
+  assert.equal(omittedPackageResource('node_modules/monaco-editor/' + file, monaco), false);
+}
+assert.equal(omittedPackageResource('node_modules/other/node_modules/monaco-editor/esm', monaco), false);
+
 const linuxPty = { packageName: 'node-pty', platform: 'linux', arch: 'x64' };
 assert.equal(omittedPackageResource('node_modules/node-pty/prebuilds/darwin-arm64', linuxPty), true);
 assert.equal(omittedPackageResource('node_modules/node-pty/build/Release/pty.node', linuxPty), false);

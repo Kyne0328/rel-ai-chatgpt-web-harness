@@ -5075,6 +5075,28 @@ def mutation_health_dashboard_observer(token):
     sessions = [value.split(";", 1)[0] for value in cookies
                 if re.fullmatch(r"relai_dashboard_session=[A-Za-z0-9_-]{43}", value.split(";", 1)[0])]
     require(status == 200 and len(sessions) == 1, "The normal app service did not issue a dashboard session.")
+    # Monaco browser data is public static content on the same listener.
+    # Exercise the real loader and worker URLs without changing their auth.
+    monaco = SERVICE_ROOT / "node_modules/monaco-editor"
+    require(not any(os.path.lexists(monaco / directory) for directory in ("dev", "esm")),
+            "The ordinary Debian package retained an unused Monaco build tree.")
+    for asset in ("loader.js", "editor/editor.main.js", "editor/editor.worker.js",
+                  "language/css/css.worker.js", "language/html/html.worker.js",
+                  "language/json/json.worker.js", "language/typescript/ts.worker.js"):
+        source = monaco / "min/vs" / asset
+        require(source.is_file() and source.resolve(strict=True) == source
+                and 0 < source.stat().st_size <= 16 * 1024 * 1024,
+                "The ordinary Debian package is missing a bounded Monaco browser asset.")
+        expected = source.read_bytes()
+        with closing(HTTPConnection(LOOPBACK, SERVICE_PORT, timeout=5)) as connection:
+            connection.request("GET", "/vendor/monaco/" + asset, headers={"Connection": "close"})
+            response = connection.getresponse()
+            require(response.status == 200
+                    and response.headers.get("Content-Type") == "application/javascript; charset=utf-8"
+                    and response.headers.get("Cache-Control") == "private, max-age=60"
+                    and response.read(len(expected) + 1) == expected,
+                    "The installed dashboard changed the public Monaco asset contract.")
+
     routes = ("/api/dashboard/v10?limit=1", "/api/diagnostics?workspace=" + PROJECT_ALIAS)
     system_git_version = subprocess.check_output(["/usr/bin/git", "--version"], env={"LC_ALL": "C"},
                                                 timeout=5, text=True).strip()

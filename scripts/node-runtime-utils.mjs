@@ -160,8 +160,13 @@ function linuxTypeScriptLibraries(provider) {
 }
 
 function omittedPackageResource(path, { packageName, platform, arch } = {}) {
-  if (packageName !== 'node-pty') return false;
   const normalized = path.replaceAll('\\', '/');
+  // The native HTTP service serves Monaco as browser data from min/vs.
+  // Preserve that tree and the package notices, not alternative build trees.
+  if (packageName === 'monaco-editor') {
+    return /^node_modules\/monaco-editor\/(dev|esm)(\/|$)/.test(normalized);
+  }
+  if (packageName !== 'node-pty') return false;
   // Darwin native payloads are staged exclusively by the Rust receipt owner.
   if (platform === 'darwin') return /(^|\/)prebuilds(\/|$)/.test(normalized);
   const prebuildMarker = normalized.indexOf('prebuilds/');

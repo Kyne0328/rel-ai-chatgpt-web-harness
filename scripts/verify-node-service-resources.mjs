@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { darwinNodePtySpawnHelper, linuxTypeScriptLibraries, sevenZipRuntimeDirectory, targetKey, verifyStagedNode } from './node-runtime-utils.mjs';
+import {
+  darwinNodePtySpawnHelper, linuxTypeScriptLibraries, omittedPackageResource, sevenZipRuntimeDirectory,
+  targetKey, verifyStagedNode
+} from './node-runtime-utils.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const serviceManifestPath = join(root, 'vendor/node-runtime/service-resources.json');
@@ -59,6 +62,32 @@ function nodePtyArtifact(platform, arch) {
   return `node_modules/node-pty/prebuilds/${target}/pty.node`;
 }
 
+async function verifyMonacoBrowserAssets(receipt) {
+  const name = 'monaco-editor';
+  const base = 'node_modules/' + name;
+  const source = join(root, base);
+  const version = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8')).version;
+  const lock = JSON.parse(readFileSync(join(root, serviceManifest.dependencyLock), 'utf8'));
+  if (!version || lock.packages?.[base]?.version !== version) fail('Monaco does not match the locked runtime package');
+  const entries = receipt.files.filter(item => item.path.startsWith(base + '/'));
+  if (entries.some(item => omittedPackageResource(item.path, { packageName:name }))) {
+    fail('unused Monaco build trees are present in the native package');
+  }
+  // Preserve the full AMD browser tree, subject only to the common staging
+  // omissions for declarations, source maps, tests and CLI shims.
+  const found = (await listFiles(join(source, 'min', 'vs'))).filter(file =>
+    !/\.(?:map|ts|cts|mts)$|(^|\/)(?:\.?tests?|\.bin)(\/|$)/.test(file));
+  if (!found.includes('loader.js') || !found.includes('editor/editor.main.js')) fail('missing locked Monaco browser bundle');
+  const assets = found.map(file => 'min/vs/' + file);
+  const carried = new Map(entries.map(item => [item.path.slice(base.length + 1), item]));
+  if (entries.filter(item => item.path.startsWith(base + '/min/vs/')).length !== assets.length) {
+    fail('staged Monaco AMD assets differ from the complete locked browser tree');
+  }
+  for (const file of ['package.json', 'LICENSE', 'ThirdPartyNotices.txt', ...assets]) {
+    if (carried.get(file)?.sha256 !== sha256(join(source, file))) fail('staged Monaco browser data or notices changed');
+  }
+}
+
 async function verify(directory, platform, arch) {
   if (!existsSync(directory) || !statSync(directory).isDirectory()) fail(`resource root is missing: ${directory}`);
   const receiptPath = join(directory, 'relai-service-runtime.json');
@@ -97,6 +126,7 @@ async function verify(directory, platform, arch) {
   if (platform === 'linux' && arch === 'x64') {
     linuxTypeScriptLibraries(join(directory, 'node_modules/@typescript/typescript-linux-x64'));
   }
+  await verifyMonacoBrowserAssets(receipt);
   const nativePtyPath = nodePtyArtifact(platform, arch);
   if (!files.includes(nativePtyPath)) fail(`pinned node-pty native artifact is missing: ${nativePtyPath}`);
   const ptyPrebuilds = files.filter(file => file.startsWith('node_modules/node-pty/prebuilds/'));
