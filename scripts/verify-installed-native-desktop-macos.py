@@ -53,6 +53,9 @@ GIT_CHECKED = b"[relai-desktop] system Git check completed"
 DESKTOP_GIT_BRIDGE = "src/core/desktopGitVersionProbe.js"
 DESKTOP_PROJECT_BRIDGE = "src/http/desktop-project-rust-bridge.js"
 ELECTRON_IPC_CONTRACT = "src/contracts/desktop.ts"
+ELECTRON_DESKTOP_OPERATIONS = "src/core/desktop-operations.ts"
+CORE_BARREL = "src/core/index.ts"
+CORE_PACKAGE = "src/core/package.json"
 PROJECT_FOLDER_ACCEPTED = b"[relai-desktop] configured project folder accepted"
 SERVICE_STAGER = REPO / "scripts/stage-node-service-resources.mjs"
 SERVICE_VERIFIER = REPO / "scripts/verify-node-service-resources.mjs"
@@ -338,6 +341,7 @@ def verify_desktop_bridges(service_root, receipt, *, release_input):
         (DESKTOP_GIT_BRIDGE, "Git bridge", 16 * 1024),
         (DESKTOP_PROJECT_BRIDGE, "Projects bridge", 16 * 1024),
         (ELECTRON_IPC_CONTRACT, "IPC registry", 32 * 1024),
+        (ELECTRON_DESKTOP_OPERATIONS, "operations adapter", 16 * 1024),
     ):
         if release_input:
             require(not os.path.lexists(service_root / relative)
@@ -348,6 +352,23 @@ def verify_desktop_bridges(service_root, receipt, *, release_input):
                     and measure_service_file(service_root, receipt, relative, limit)
                     == (REPO / relative).read_bytes(),
                     f"The unselected Mac candidate changed the legacy desktop {role}.")
+    barrel = measure_service_file(service_root, receipt, CORE_BARREL, 4096)
+    metadata = measure_service_file(service_root, receipt, CORE_PACKAGE, 4096)
+    stock_barrel, stock_metadata = ((REPO / relative).read_bytes() for relative in (CORE_BARREL, CORE_PACKAGE))
+    if not release_input:
+        require(barrel == stock_barrel and metadata == stock_metadata,
+                "The unselected Mac candidate changed the desktop operations registrations.")
+        return
+    expected_barrel = (b"export { createRelaiCoreRuntime } from './runtime.ts';\n"
+                       b"export type { CoreShutdownResult, RelaiCoreRuntime, RelaiCoreRuntimeOptions } from './runtime.ts';\n")
+    info = json.loads(stock_metadata)
+    exports = info.get("exports", {})
+    require(barrel == expected_barrel and stock_barrel.startswith(expected_barrel)
+            and exports.pop("./desktop-operations", None) == "./desktop-operations.ts",
+            "The native Mac release did not remove only the desktop operations barrel export.")
+    expected_metadata = (json.dumps(info, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    require(metadata == expected_metadata,
+            "The native Mac release changed the legacy desktop operations package registration.")
 
 
 def service_expected_files(app, *, verify=True, release_input=False):

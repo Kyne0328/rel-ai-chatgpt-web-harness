@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
-import { mkdtemp, rename, rm, mkdir, cp, chmod } from 'node:fs/promises';
+import { createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { mkdtemp, rename, rm, mkdir, cp, chmod, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -227,6 +227,46 @@ function withoutLegacyGitAdmission(manifest, lock) {
   return { ...manifest, dependencies, bundleDependencies: roots.filter(name => name !== 'simple-git') };
 }
 
+// The signed native Mac app has no Electron utility or IPC dispatcher.
+// Drop only its orphaned adapter and the two local private registrations;
+// ordinary HTTP still uses the underlying analytics, onboarding and task code.
+async function retireMacElectronDesktopOperations(destination, rootDir) {
+  const staged = ['src/core/desktop-operations.ts', 'src/core/index.ts', 'src/core/package.json']
+    .map(relative => {
+      const path = join(destination, relative);
+      const info = lstatSync(path);
+      if (!info.isFile() || info.nlink !== 1 || (info.mode & 0o111) || info.size < 1 || info.size > 16 * 1024
+          || realpathSync(path) !== path) {
+        fail('expected ordinary Mac desktop adapter and registration inputs');
+      }
+      const bytes = readFileSync(path);
+      if (bytes.length !== info.size || !bytes.equals(readFileSync(join(rootDir, relative)))) {
+        fail('expected exact Mac desktop adapter and registration inputs');
+      }
+      return { path, bytes };
+    });
+  const [adapter, barrel, metadata] = staged;
+  const nativeBarrel = "export { createRelaiCoreRuntime } from './runtime.ts';\n"
+    + "export type { CoreShutdownResult, RelaiCoreRuntime, RelaiCoreRuntimeOptions } from './runtime.ts';\n";
+  const stockBarrel = barrel.bytes.toString('utf8');
+  if (!stockBarrel.startsWith(nativeBarrel)
+      || !/^export \{\n(?:  [A-Za-z][A-Za-z0-9]*,?\n)+\} from '\.\/desktop-operations\.ts';\n$/u
+        .test(stockBarrel.slice(nativeBarrel.length))) {
+    fail('expected only the stock Mac desktop adapter barrel export');
+  }
+  const info = JSON.parse(metadata.bytes.toString('utf8'));
+  const options = info.exports;
+  if (info.name !== '@rel-ai/core' || info.private !== true || info.type !== 'module'
+      || !options || Object.keys(options).length !== 3 || options['.'] !== './index.ts'
+      || options['./runtime'] !== './runtime.ts' || options['./desktop-operations'] !== './desktop-operations.ts') {
+    fail('expected only the stock Mac desktop adapter package export');
+  }
+  delete options['./desktop-operations'];
+  await writeFile(barrel.path, nativeBarrel);
+  await writeFile(metadata.path, JSON.stringify(info, null, 2) + '\n');
+  await unlink(adapter.path);
+}
+
 function darwinNodePtySpawnHelper(arch) {
   return `node_modules/node-pty/prebuilds/darwin-${arch}/spawn-helper`;
 }
@@ -245,6 +285,7 @@ export {
   linuxTypeScriptLibraries,
   omittedPackageResource,
   retiredGitAdmissionPath,
+  retireMacElectronDesktopOperations,
   withoutLegacyGitAdmission,
   manifestPath,
   readManifest,

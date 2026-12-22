@@ -5,8 +5,8 @@ import { chmod, cp, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  linuxTypeScriptLibraries, omittedPackageResource, retiredGitAdmissionPath, sevenZipRuntimeDirectory,
-  stagePinnedNode, targetKey, withoutLegacyGitAdmission
+  linuxTypeScriptLibraries, omittedPackageResource, retiredGitAdmissionPath, retireMacElectronDesktopOperations,
+  sevenZipRuntimeDirectory, stagePinnedNode, targetKey, withoutLegacyGitAdmission
 } from './node-runtime-utils.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -426,6 +426,7 @@ async function main() {
     await unlink(join(destination, 'src/http/desktop-project-rust-bridge.js'));
     // Only the Electron main process registers channels from this registry.
     await unlink(join(destination, 'src/contracts/desktop.ts'));
+    await retireMacElectronDesktopOperations(destination, root);
   }
   const files = await listFiles(destination);
   await scanForElectron(destination, files);

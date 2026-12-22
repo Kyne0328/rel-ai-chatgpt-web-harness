@@ -603,14 +603,18 @@ def exercise_desktop_bridges():
             (driver.DESKTOP_GIT_BRIDGE, "Git bridge"),
             (driver.DESKTOP_PROJECT_BRIDGE, "Projects bridge"),
             (driver.ELECTRON_IPC_CONTRACT, "IPC registry"),
+            (driver.ELECTRON_DESKTOP_OPERATIONS, "operations adapter"),
         )
         stock = {"files": []}
         omitted = {"files": []}
-        for relative, _ in bridges:
+        def row(relative):
             target = service / relative
-            write(target, (ROOT / relative).read_bytes())
-            stock["files"].append({"path": relative, "bytes": target.stat().st_size,
-                                   "sha256": digest(target), "executable": False})
+            return {"path": relative, "bytes": target.stat().st_size, "sha256": digest(target), "executable": False}
+
+        registrations = (driver.CORE_BARREL, driver.CORE_PACKAGE)
+        for relative in [*(path for path, _ in bridges), *registrations]:
+            write(service / relative, (ROOT / relative).read_bytes())
+            stock["files"].append(row(relative))
         verify = driver.verify_desktop_bridges
 
         def denied(receipt, role, *, release_input=True):
@@ -630,11 +634,46 @@ def exercise_desktop_bridges():
         write(registry, (ROOT / driver.ELECTRON_IPC_CONTRACT).read_bytes())
         denied(stock, "Git bridge")
         denied(omitted, "Git bridge")
+        # Exercise the actual package transform on a disposable complete
+        # input, without running Cargo, staging Node, or launching a service.
+        command = [driver.build_node(), "--input-type=module", "--eval",
+                   "import {retireMacElectronDesktopOperations} from './scripts/node-runtime-utils.mjs';"
+                   "await retireMacElectronDesktopOperations(process.argv[1],process.argv[2]);", service, ROOT]
+        adapter = service / driver.ELECTRON_DESKTOP_OPERATIONS
+        barrel = service / driver.CORE_BARREL
+        metadata = service / driver.CORE_PACKAGE
+        source_adapter, source_barrel, source_metadata = (path.read_bytes() for path in (adapter, barrel, metadata))
+        metadata.write_bytes(source_metadata + b" ")
+        refusal = driver.subprocess.run(command, cwd=ROOT, capture_output=True, check=False, timeout=10)
+        assert refusal.returncode == 1 and b"expected exact Mac desktop adapter and registration inputs" in refusal.stderr
+        assert (adapter.read_bytes(), barrel.read_bytes(), metadata.read_bytes()) == (
+            source_adapter, source_barrel, source_metadata + b" ")
+        metadata.write_bytes(source_metadata)
+        driver.run(*command, cwd=ROOT, timeout=10)
+        assert not adapter.exists()
+        assert (ROOT / driver.ELECTRON_DESKTOP_OPERATIONS).read_bytes() == source_adapter
+        assert (ROOT / driver.CORE_BARREL).read_bytes() == source_barrel
+        assert (ROOT / driver.CORE_PACKAGE).read_bytes() == source_metadata
         for relative, _ in bridges:
-            (service / relative).unlink()
-        for (_, role), row in zip(bridges, stock["files"], strict=True):
-            denied({"files": [row]}, role)
+            if relative != driver.ELECTRON_DESKTOP_OPERATIONS:
+                (service / relative).unlink()
+        for (_, role), old_row in zip(bridges, stock["files"][:len(bridges)], strict=True):
+            denied({"files": [old_row]}, role)
+        omitted["files"] = [row(relative) for relative in registrations]
         verify(service, omitted, release_input=True)
+        # A receipt recomputed over reintroduced stock registrations is not
+        # proof of retirement. Each restored registration is refused.
+        for relative in registrations:
+            target = service / relative
+            selected = target.read_bytes()
+            target.write_bytes((ROOT / relative).read_bytes())
+            try:
+                verify(service, {"files": [row(path) for path in registrations]}, release_input=True)
+            except SystemExit as error:
+                assert "desktop operations" in str(error)
+            else:
+                raise AssertionError("The Mac release accepted a legacy desktop operations registration.")
+            target.write_bytes(selected)
         git_bridge = service / driver.DESKTOP_GIT_BRIDGE
         write(git_bridge, (ROOT / driver.DESKTOP_GIT_BRIDGE).read_bytes())
         denied(stock, "Projects bridge", release_input=False)
