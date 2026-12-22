@@ -250,7 +250,7 @@ async function retireMacElectronDesktopOperations(destination, rootDir) {
     + "export type { CoreShutdownResult, RelaiCoreRuntime, RelaiCoreRuntimeOptions } from './runtime.ts';\n";
   const stockBarrel = barrel.bytes.toString('utf8');
   if (!stockBarrel.startsWith(nativeBarrel)
-      || !/^export \{\n(?:  [A-Za-z][A-Za-z0-9]*,?\n)+\} from '\.\/desktop-operations\.ts';\n$/u
+      || !/^export \{\n(?: {2}[A-Za-z][A-Za-z0-9]*,?\n)+\} from '\.\/desktop-operations\.ts';\n$/u
         .test(stockBarrel.slice(nativeBarrel.length))) {
     fail('expected only the stock Mac desktop adapter barrel export');
   }
