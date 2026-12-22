@@ -2251,7 +2251,8 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                     continue
                 if direct_git:
                     require(fixed_git_probe in FIXED_GIT_OBSERVATION_PROBES, message)
-                args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+                argv_snapshot = (proc / "cmdline").read_bytes()
+                args = argv_snapshot.rstrip(b"\0").split(b"\0")
                 after = (proc / "exe").stat()
                 if process_identity(child_pid) != (node_pid, started):
                     continue
@@ -2260,12 +2261,32 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                     if not direct_git:
                         # PPID/start survive exec; discard the inherited argv
                         # and read it again after the Git executable is visible.
-                        args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+                        argv_snapshot = (proc / "cmdline").read_bytes()
                         rechecked = (proc / "exe").stat()
                         if process_identity(child_pid) != (node_pid, started):
                             continue
                         require((rechecked.st_dev, rechecked.st_ino) == git_inode,
                                 message + " Executable changed while sampled.")
+                    # Linux can publish /proc/PID/exe during exec before
+                    # the new argument range is readable. Retry only an empty
+                    # snapshot, never a complete unexpected command. Pin all
+                    # retries to this exact child and system Git executable.
+                    for _ in range(24):
+                        if argv_snapshot:
+                            break
+                        os.sched_yield()
+                        try:
+                            argv_snapshot = (proc / "cmdline").read_bytes()
+                            sampled = (proc / "exe").stat()
+                            identity = process_identity(child_pid)
+                        except (FileNotFoundError, ProcessLookupError):
+                            raise RuntimeError(message + " Argument shape: argv-unavailable.") from None
+                        require(identity == (node_pid, started)
+                                and (sampled.st_dev, sampled.st_ino) == git_inode,
+                                message + " Executable or process changed while sampled.")
+                    require(argv_snapshot, message + " Argument shape: argv-unavailable.")
+                    require(argv_snapshot.endswith(b"\0"), message + " Argument shape: argv-malformed.")
+                    args = argv_snapshot[:-1].split(b"\0")
                     hardened = hardened_fixed_git_argv(args)
                     if fixed_git_probe == 490:
                         require(hardened and args[11:] in (
@@ -2278,8 +2299,7 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                     # Work integrity reconciliation remains a direct Node v1.
                     status = args[11:] == [b"--no-optional-locks", b"status", b"--porcelain=v1",
                                            b"-z", b"--branch", b"--untracked-files=normal"]
-                    shape = ("argv-unavailable" if args == [b""] else
-                             "hardening-mismatch" if not hardened else
+                    shape = ("hardening-mismatch" if not hardened else
                              "non-status" if args[11:13] != [b"--no-optional-locks", b"status"] else
                              "status-version" if args[13:14] != [b"--porcelain=v1"] else
                              "status-scope")

@@ -7804,6 +7804,57 @@ class DebReadDispatch(unittest.TestCase):
                                                 self.assertNotIn(private, reason)
                                     self.assertEqual(samples, expected_samples)
                                     self.assertEqual(observed, {})
+                            if args in (["remote"], ["push", "origin", "fixture"]):
+                                # Keep real child identity: only its argument
+                                # read simulates the kernel exec window.
+                                exe = Path(f"/proc/{direct.pid}/exe")
+                                cmdline = exe.with_name("cmdline")
+                                orig_read, orig_stat = Path.read_bytes, Path.stat
+                                for probe, blanks, mode, count, rejection in (
+                                    (490, 2, None, 3, None if args == ["remote"] else "push-preflight"),
+                                    (490, 30, None, 25, "argv-unavailable"),
+                                    (490, 0, None, 1, None if args == ["remote"] else "push-preflight"),
+                                    (490, 1, "exit", 2, "argv-unavailable"),
+                                    (490, 1, "replace", 2, "changed while sampled"),
+                                    (490, 0, "malformed", 1, "argv-malformed"),
+                                    (490, 0, "nul-only", 1, "push-preflight"),
+                                    (497, 1, None, 0, "launched directly"),
+                                ):
+                                    with self.subTest(git_probe=probe, blanks=blanks, mode=mode,
+                                                      expected_reads=count, rejection=rejection):
+                                        reads = 0
+
+                                        def sampled_read(file):
+                                            nonlocal reads
+                                            if file == cmdline:
+                                                reads += 1
+                                                if mode == "exit" and reads > blanks:
+                                                    raise FileNotFoundError
+                                                if reads <= blanks:
+                                                    return b""
+                                                if mode == "malformed":
+                                                    return orig_read(file)[:-1]
+                                                if mode == "nul-only":
+                                                    return b"\0"
+                                            return orig_read(file)
+
+                                        def sampled_stat(file, *pos, **kwargs):
+                                            if file == exe and mode == "replace" and reads > blanks:
+                                                return orig_stat(Path(sys.executable))
+                                            return orig_stat(file, *pos, **kwargs)
+
+                                        combined = dict(forbidden_direct_git=pin, prior_children=(original,),
+                                                        fixed_git_probe=probe)
+                                        with mock.patch.object(Path, "read_bytes", sampled_read), mock.patch.object(Path, "stat", sampled_stat):
+                                            if rejection is None:
+                                                observe(node, pin, pin_hash, observed, **combined)
+                                            else:
+                                                with self.assertRaisesRegex(RuntimeError, rejection) as refusal:
+                                                    observe(node, pin, pin_hash, observed, **combined)
+                                                self.assertNotIn("fixture", str(refusal.exception))
+                                                self.assertNotIn("core.hooksPath", str(refusal.exception))
+                                        self.assertEqual(reads, count)
+                                        self.assertEqual(observed, {})
                         finally:
                             direct.kill()
                             direct.wait(timeout=2)
