@@ -268,6 +268,52 @@ def exercise_hdiutil_failure_diagnostic():
             f"macOS candidate tool hdiutil failed (mode=installed-smoke, phase={phase}, exit 1).")
 
 
+def exercise_service_state_diagnostic():
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    node_path = Path("/synthetic/private-node")
+    entry_path = Path("/synthetic/private-entry")
+    node = SimpleNamespace(resolve=lambda **_: node_path)
+    entry = SimpleNamespace(resolve=lambda **_: entry_path)
+    command = f"{node_path} {entry_path} --no-profile-write"
+    token = "synthetic-private-bearer"
+    change = "The installed service changed during state verification. "
+    evidence = change + "RELAI_MACOS_INSTALLED_SERVICE_STATE_EVIDENCE="
+    for pids, images, commands, expected in (
+        ([10, 12], {10: node_path, 12: entry_path}, {10: command}, None),
+        ([], {}, {}, evidence + "expected-not-enumerated matches-none"),
+        ([10], {10: None}, {}, evidence + "expected-image-unavailable matches-none"),
+        ([10], {10: entry_path}, {}, evidence + "expected-image-mismatch matches-none"),
+        ([10], {10: node_path}, {10: ""}, evidence + "expected-command-unavailable matches-none"),
+        ([10], {10: node_path}, {10: token}, evidence + "expected-command-mismatch matches-none"),
+        ([11], {11: node_path}, {11: command}, evidence + "expected-not-enumerated matches-different"),
+        ([10, 11], {10: node_path, 11: node_path}, {10: command, 11: command},
+         evidence + "expected-matched matches-multiple"),
+        ([10], {10: node_path}, {10: f"{command} --allow-no-auth"},
+         evidence + "expected-command-mismatch matches-none"),
+        ([10], {10: node_path}, {10: f"{node_path} {entry_path}"},
+         "The installed native service was not started with its existing no-profile-write restriction."),
+        ([10], {10: node_path}, {10: f"{node_path} {entry_path} {token} --no-profile-write"},
+         "The installed service exposed the synthetic bearer in its command line."),
+    ):
+        output = io.StringIO()
+        with redirect_stdout(output), patch.object(driver, "direct_children", return_value=pids) as enumerate_children, \
+                patch.object(driver, "process_image", side_effect=images.__getitem__) as sample_image, \
+                patch.object(driver, "process_command", side_effect=commands.__getitem__) as sample_command:
+            try:
+                assert driver.owned_service_children(2, node, entry, forbidden=token, expected_pid=10) == [10]
+            except SystemExit as error:
+                assert expected is not None and str(error) == expected
+            else:
+                assert expected is None
+            assert output.getvalue() == ""
+            enumerate_children.assert_called_once_with(2)
+            assert sample_image.call_count == len(pids)
+            assert sample_command.call_count == len(commands)
+
+
 def exercise_native_inputs(arch):
     # Execute the same pre-seal driver used by both ordinary and candidate
     # packages. These minimal Mach-O headers are data only, never executed.
@@ -899,6 +945,7 @@ def exercise(arch):
 
 if __name__ == "__main__":
     exercise_hdiutil_failure_diagnostic()
+    exercise_service_state_diagnostic()
     exercise_workspace_queue()
     exercise_local_setup_owner()
     exercise_connector_publish_owner()

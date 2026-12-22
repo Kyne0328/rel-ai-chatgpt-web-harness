@@ -688,15 +688,21 @@ def process_image(pid):
         return None
 
 
-def owned_service_children(parent_pid, node, entry, *, forbidden=None):
+def owned_service_children(parent_pid, node, entry, *, forbidden=None, expected_pid=None):
     node_text = str(node.resolve(strict=True))
     entry_text = str(entry.resolve(strict=True))
     node_image = node.resolve(strict=True)
     children = []
+    expected_state = "not-enumerated"
     for child_pid in direct_children(parent_pid):
-        if process_image(child_pid) != node_image:
+        image = process_image(child_pid)
+        if image != node_image:
+            if child_pid == expected_pid:
+                expected_state = "image-unavailable" if image is None else "image-mismatch"
             continue
         command = process_command(child_pid)
+        if child_pid == expected_pid:
+            expected_state = "command-mismatch" if command else "command-unavailable"
         # The native owner must exec the pinned absolute Node path directly.
         # A shell, PATH-resolved node, auth bypass, or different entry is not
         # an acceptable replacement for the installed service.
@@ -707,6 +713,17 @@ def owned_service_children(parent_pid, node, entry, *, forbidden=None):
             require(forbidden is None or forbidden not in command,
                     "The installed service exposed the synthetic bearer in its command line.")
             children.append(child_pid)
+            if child_pid == expected_pid:
+                expected_state = "matched"
+    if expected_pid is not None and children != [expected_pid]:
+        # Label only the observations already used by this fail-closed check.
+        # No additional process probes, PID, command, or path reaches the log.
+        matches = "multiple" if len(children) > 1 else "different" if children else "none"
+        raise SystemExit(
+            "The installed service changed during state verification. "
+            "RELAI_MACOS_INSTALLED_SERVICE_STATE_EVIDENCE="
+            f"expected-{expected_state} matches-{matches}"
+        )
     return children
 
 
@@ -1637,8 +1654,8 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
                 catalog_bytes, catalog_count = prove_owned_public_catalog(
                     child.pid, service_pid, service_node, service_entry, service_root, token, env)
             database = check_saved_service_state(roots, state, selected)
-            require(owned_service_children(child.pid, service_node, service_entry, forbidden=token) == [service_pid],
-                    "The installed service changed during state verification.")
+            owned_service_children(child.pid, service_node, service_entry,
+                                   forbidden=token, expected_pid=service_pid)
             if release_input:
                 prove_installed_project_folder(child, probe, log_path)
             prove_installed_git_and_close(child, probe, log_path, git_identity)
