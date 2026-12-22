@@ -885,8 +885,22 @@ def verify_released_restore_payload(resources):
                 "The installed Restore owner must be the canonical action.")
 
 
+UNIFIED_PATCH_OWNER = "src/bridge/unifiedPatchOwner.js"
+DEB_UNIFIED_PATCH_OWNER = (
+    b"// Selected Debian has no stock Unified Edit Git commands.\n"
+    b"async function retired() {\n"
+    b"  throw Object.assign(new Error('Legacy Unified Edit ownership was removed.'),\n"
+    b"    {code:'LEGACY_UNIFIED_EDIT_REMOVED',retryable:false,executed:false});\n"
+    b"}\n"
+    b"export { retired as authorizeStockUnifiedPatch, retired as inspectStockUnifiedPatch, retired as applyStockUnifiedPatch };\n"
+)
+
+
 def edit_release_modules():
-    return {"src/bridge/editOwner.js": b"export { executeEdit } from '../mcp/installedEdit.js';\n"}
+    return {
+        "src/bridge/editOwner.js": b"export { executeEdit } from '../mcp/installedEdit.js';\n",
+        UNIFIED_PATCH_OWNER: DEB_UNIFIED_PATCH_OWNER,
+    }
 
 
 def verify_released_edit_payload(resources):

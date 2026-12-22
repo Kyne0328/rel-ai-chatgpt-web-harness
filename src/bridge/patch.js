@@ -1,10 +1,11 @@
 import { captureNativeMutationPaths } from '../taskIntegrity.ts';
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { runProcess, summarizeCommand } from "../process.js";
+import { summarizeCommand } from "../process.js";
 import { resolveSafePath, writeTextFileSafe, fileSha256 } from "../safety.js";
 import { appendOperation, makeOperationId } from "../journal.js";
-import { assertPatchUpdateSafe, ensureGitRepo, inspectPatchPaths, inspectPatchResult, gitOperationOptions } from "../repo/gitOps.js";
+import { assertPatchUpdateSafe, inspectPatchResult, gitOperationOptions } from "../repo/gitOps.js";
+import { authorizeStockUnifiedPatch, inspectStockUnifiedPatch, applyStockUnifiedPatch } from "./unifiedPatchOwner.js";
 import { clampNumber } from "./limits.js";
 import { relaiVerify, hasRequestedChecks } from "./validation.js";
 import { relaiDiff } from "./review.js";
@@ -65,13 +66,13 @@ async function applyPatchResult(workspace, config, args, context, installedPatch
       throw new Error('Installed Edit worktree admission unavailable.');
     authorizeWorktree();
   } else {
-    await ensureGitRepo(workspace, config, context);
+    await authorizeStockUnifiedPatch(workspace, config, context);
   }
   const timeoutMs = clampNumber(args.timeoutMs, 1000, 86400000, 120000);
   const inspection = installedPatch !== undefined
     ? inspectPatchResult(workspace, patch, requireSettledEditPatchCheck(
       await nativePatch.check(patch, timeoutMs, INTERNAL_STATUS_MAX_BYTES)))
-    : await inspectPatchPaths(workspace, config, patch, timeoutMs, context);
+    : await inspectStockUnifiedPatch(workspace, config, patch, timeoutMs, context);
   const touchedPaths = inspection.touchedPaths;
   const check = inspection.check;
   const operationId = makeOperationId();
@@ -113,7 +114,7 @@ async function applyPatchResult(workspace, config, args, context, installedPatch
   Object.assign(context.mutationFacts, { mutationEffect: 'unknown', possibleChangedFiles: touchedPaths });
   const apply = await (installedPatch !== undefined
     ? nativePatch.apply(nativeTargets, timeoutMs)
-    : runProcess("git", ["apply", "-"], { cwd: workspace.path, input: patch, ...applyOptions }, config)).catch(error => {
+    : applyStockUnifiedPatch(workspace, config, patch, applyOptions)).catch(error => {
     if (error?.executed === false) {
       Object.assign(context.mutationFacts, { mutationEffect: 'none', changedFiles: [], possibleChangedFiles: [] });
       Object.assign(error, { handlerResult: { ok: false, workspace: workspace.alias, mutationEffect: 'none', changedFiles: [], error: 'Patch execution was not started.' } });

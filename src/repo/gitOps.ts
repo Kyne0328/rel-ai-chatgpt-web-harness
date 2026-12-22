@@ -8,7 +8,7 @@ import { readSessionPolicy } from "../policyResolver.js";
 import { taskOwnedChangedFiles, taskCommitOwnership, readTaskIntegrity } from "../taskIntegrity.ts";
 import { runReadOnlyProcess, summarizeCommand } from "../process.js";
 import { resolveSafePath, isSecretPath } from "../safety.js";
-import { INTERNAL_STATUS_MAX_BYTES, parseGitStatus, gitStatusEntryPaths } from "./gitStatus.js";
+import { parseGitStatus, gitStatusEntryPaths } from "./gitStatus.js";
 import type { GitStatusEntry, GitStatusOwner, ParsedGitStatus } from "./gitStatus.ts";
 import { checkGitRepository } from './gitRepositoryOwner.js';
 import { gitStatusReceiptBudget, makeGitStatusReceipt } from './gitStatusReceipt.js';
@@ -199,16 +199,6 @@ async function ensureGitRepo(workspace: RepoWorkspace, _config: RepoConfig, cont
   const options = gitOperationOptions(context, 30000);
   const isRepository = await checkGitRepository(workspace.path, { timeoutMs: options.timeout, signal: options.signal });
   if (!isRepository) throw new Error(`Workspace '${workspace.alias}' is not a git work tree.`);
-}
-
-async function inspectPatchPaths(workspace: RepoWorkspace, config: RepoConfig, patch: string, timeoutMs = 120000, context: RepoArgs = {}) {
-  const check = await runReadOnlyProcess("git", ["apply", "--check", "--numstat", "-z", "--summary", "--recount", "-"], {
-    cwd: workspace.path,
-    input: patch,
-    ...gitOperationOptions(context, timeoutMs),
-    maxOutputBytes: INTERNAL_STATUS_MAX_BYTES
-  }, config);
-  return inspectPatchResult(workspace, patch, check);
 }
 
 function inspectPatchResult(workspace: RepoWorkspace, patch: string, check: Awaited<ReturnType<typeof runReadOnlyProcess>>) {
@@ -520,4 +510,4 @@ async function assertWorkspaceRepositoryRoot(workspace: RepoWorkspace, config: R
 }
 
 export {
-  gitOperationOptions, completeStagedPaths, workspaceGitStatus, workspaceDirtyPaths, relaiGitCommit, relaiGitPush, relaiGitDraftPr, classifyStatusOwnership, assertPatchUpdateSafe, ensureGitRepo, inspectPatchPaths, inspectPatchResult };
+  gitOperationOptions, completeStagedPaths, workspaceGitStatus, workspaceDirtyPaths, relaiGitCommit, relaiGitPush, relaiGitDraftPr, classifyStatusOwnership, assertPatchUpdateSafe, ensureGitRepo, inspectPatchResult };

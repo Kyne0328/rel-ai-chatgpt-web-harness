@@ -2050,28 +2050,44 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             verify(self.stage)
 
     def seed_edit(self):
-        relative = "src/bridge/editOwner.js"
-        data = (ROOT / relative).read_bytes()
-        file = self.stage / relative
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(data)
-        self.receipt["files"].append({"path": relative, "bytes": len(data),
-            "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        stock = {}
+        for relative in ("src/bridge/editOwner.js", PACKAGE["UNIFIED_PATCH_OWNER"]):
+            data = (ROOT / relative).read_bytes()
+            file = self.stage / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+            self.receipt["files"].append({"path": relative, "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+            stock[relative] = data
         self.write_runtime()
-        return relative, file, data
+        return stock
 
-    def test_edit_replaces_only_the_public_registration(self):
-        relative, file, data = self.seed_edit()
+    def test_edit_replaces_public_registration_and_stock_unified_git_bodies(self):
+        stock = self.seed_edit()
         modules = PACKAGE["edit_release_modules"]()
-        self.assertEqual(set(modules), {relative})
+        self.assertEqual(set(modules), set(stock))
+        shim = self.stage / PACKAGE["UNIFIED_PATCH_OWNER"]
+        self.assertIn(b'["apply", "--check",', shim.read_bytes())
+        self.assertIn(b'["apply", "-"]', shim.read_bytes())
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_edit_payload"]
         verify(self.stage)
-        self.assertEqual(file.read_bytes(), b"export { executeEdit } from '../mcp/installedEdit.js';\n")
-        self.assertNotIn(b"assertSupportedEditForm", file.read_bytes())
-        file.write_bytes(data)
-        with self.assertRaises(SystemExit):
-            verify(self.stage)
+        self.assertEqual((self.stage / "src/bridge/editOwner.js").read_bytes(),
+                         b"export { executeEdit } from '../mcp/installedEdit.js';\n")
+        self.assertNotIn(b"runProcess", shim.read_bytes())
+        self.assertNotIn(b"runReadOnlyProcess", shim.read_bytes())
+        inventory = json.loads((self.stage / "relai-service-runtime.json").read_bytes())["files"]
+        for relative, data in stock.items():
+            selected = modules[relative]
+            self.assertIn({"path": relative, "bytes": len(selected),
+                "sha256": hashlib.sha256(selected).hexdigest(), "executable": False}, inventory)
+            self.assertEqual((ROOT / relative).read_bytes(), data)
+            file = self.stage / relative
+            file.write_bytes(data)
+            with self.assertRaisesRegex(SystemExit, "installed Edit owner"):
+                verify(self.stage)
+            file.write_bytes(selected)
+        verify(self.stage)
 
     def seed_automation_status(self, resource, module="statusOwner.js"):
         relative = f"src/{resource}/{module}"
