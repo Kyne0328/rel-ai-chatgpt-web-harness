@@ -82,9 +82,16 @@ const runtimeBuildIdentity = snapshotBuildIdentity(await nativeBuildStatus(), PR
 // HTTP routes load dashboard/Work lazily. Explicitly make the selected
 // Windows HTTP module await the same snapshot before either launcher listens.
 function httpEntryBytes(sourceRoot) {
-  const source = ordinary(path.join(fs.realpathSync(sourceRoot), WINDOWS_RUNTIME_BUILD_STATUS_HTTP), 64 * 1024).toString('utf8');
-  const first = 'import * as http from "node:http";\n';
-  return Buffer.from(replaceOnce(source, first, "import './runtimeBuildIdentity.js';\n" + first));
+  const body = ordinary(path.join(fs.realpathSync(sourceRoot), WINDOWS_RUNTIME_BUILD_STATUS_HTTP), 64 * 1024);
+  const source = body.toString('utf8');
+  const first = 'import * as http from "node:http";';
+  const eol = source.startsWith(first + '\r\n') ? '\r\n' : source.startsWith(first + '\n') ? '\n' : null;
+  if (!eol || source.indexOf(first, first.length) !== -1 || source.includes('./runtimeBuildIdentity.js')) {
+    throw new Error('Windows runtime build status source contract changed.');
+  }
+  // Git may check out this TypeScript entry with CRLF. Match its first
+  // terminator for the preload, and leave every original byte intact.
+  return Buffer.concat([Buffer.from("import './runtimeBuildIdentity.js';" + eol), body]);
 }
 
 export function stageWindowsRuntimeBuildStatus(stagingRoot, sourceRoot) {

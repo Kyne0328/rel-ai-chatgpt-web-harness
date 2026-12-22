@@ -60,9 +60,10 @@ try {
   const stagedIdentityFile = path.join(staged, WINDOWS_RUNTIME_BUILD_IDENTITY);
   const { identity:changed, httpEntry } = verifyWindowsRuntimeBuildStatus(staged, source);
   const stagedHttp = path.join(staged, WINDOWS_RUNTIME_BUILD_STATUS_HTTP);
-  const preload = "import './runtimeBuildIdentity.js';\n";
-  assert.ok(httpEntry.toString('utf8').startsWith(preload));
-  assert.deepEqual(httpEntry.subarray(Buffer.byteLength(preload)), fs.readFileSync(path.join(source, WINDOWS_RUNTIME_BUILD_STATUS_HTTP)));
+  const originalHttp = fs.readFileSync(path.join(source, WINDOWS_RUNTIME_BUILD_STATUS_HTTP));
+  const firstEol = originalHttp.toString('utf8').match(/\r?\n/)[0];
+  const preload = "import './runtimeBuildIdentity.js';" + firstEol;
+  assert.deepEqual(httpEntry, Buffer.concat([Buffer.from(preload), originalHttp]));
   fs.appendFileSync(stagedHttp, '// changed startup\n');
   assert.throws(() => verifyWindowsRuntimeBuildStatus(staged, source), /Rust projection/);
   fs.writeFileSync(stagedHttp, httpEntry);
@@ -76,6 +77,38 @@ try {
   fs.appendFileSync(stagedIdentityFile, '// altered\n');
   assert.throws(() => verifyWindowsRuntimeBuildStatus(staged, source), /Rust projection/);
   fs.writeFileSync(stagedIdentityFile, changed);
+
+  function httpStageFixture(stockHttp) {
+    const fixture = fs.realpathSync(fs.mkdtempSync(path.join(root, 'windows-entry-')));
+    const sourceRoot = path.join(fixture, 'source'), packageRoot = path.join(fixture, 'package');
+    for (const side of [sourceRoot, packageRoot]) {
+      fs.mkdirSync(path.join(side, 'src'), { recursive:true });
+      for (const file of [WINDOWS_RUNTIME_BUILD_IDENTITY, WINDOWS_RETIRED_BUILD_PROVENANCE]) {
+        fs.copyFileSync(path.join(source, file), path.join(side, file));
+      }
+      fs.writeFileSync(path.join(side, WINDOWS_RUNTIME_BUILD_STATUS_HTTP), stockHttp);
+    }
+    return { sourceRoot, packageRoot };
+  }
+
+  const anchor = 'import * as http from "node:http";';
+  for (const eol of ['\n', '\r\n']) {
+    const stockHttp = Buffer.from(originalHttp.toString('utf8').replace(/\r?\n/g, eol));
+    const { sourceRoot, packageRoot } = httpStageFixture(stockHttp);
+    stageWindowsRuntimeBuildStatus(packageRoot, sourceRoot);
+    assert.deepEqual(verifyWindowsRuntimeBuildStatus(packageRoot, sourceRoot).httpEntry,
+      Buffer.concat([Buffer.from("import './runtimeBuildIdentity.js';" + eol), stockHttp]));
+  }
+  for (const invalid of [
+    Buffer.from(originalHttp.toString('utf8').replace(anchor, 'import http from "node:http";')),
+    Buffer.concat([originalHttp, Buffer.from('\n' + anchor + '\n')]),
+    Buffer.concat([Buffer.from(preload), originalHttp])
+  ]) {
+    const { sourceRoot, packageRoot } = httpStageFixture(invalid);
+    assert.throws(() => stageWindowsRuntimeBuildStatus(packageRoot, sourceRoot), /source contract changed/);
+    assert.deepEqual(fs.readFileSync(path.join(packageRoot, WINDOWS_RUNTIME_BUILD_STATUS_HTTP)), invalid);
+    assert.deepEqual(fs.readFileSync(path.join(packageRoot, WINDOWS_RETIRED_BUILD_PROVENANCE)), oldSource);
+  }
 
   // Execute the generated production module with the process boundary mocked.
   // The real Windows package test exercises the same module and exact PE.
