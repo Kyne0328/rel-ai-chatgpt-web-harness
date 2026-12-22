@@ -7,6 +7,8 @@ import { LOCAL_MCP_BEARER_OWNER, verifyPackagedWindowsLocalMcpBearer } from './p
 import {
   PUBLIC_TOOL_CATALOG_COMPACTOR, PUBLIC_TOOL_CATALOG_OWNER, verifyPackagedPublicToolCatalog
 } from './packaged-public-tool-catalog.mjs';
+import { WINDOWS_RUNTIME_BUILD_IDENTITY, WINDOWS_RUNTIME_BUILD_STATUS_HTTP, WINDOWS_RETIRED_BUILD_PROVENANCE,
+  verifyWindowsRuntimeBuildStatus } from './packaged-windows-runtime-build-status.mjs';
 
 // These package roots are authoring/type surfaces, not Electron runtime trees.
 const NON_ELECTRON_ROOTS = new Set(['examples', 'types']);
@@ -120,7 +122,8 @@ function digest(file) {
 }
 
 function assertPackagedRuntimeParity(options) {
-  const { sourceRoot, resourcesRoot, systemGitProbeSource, windowsPublicToolCatalog, windowsLocalMcpBearer } = options;
+  const { sourceRoot, resourcesRoot, systemGitProbeSource, windowsPublicToolCatalog,
+    windowsLocalMcpBearer, windowsRuntimeBuildStatus } = options;
   const mappings = assertRuntimeResourceMappings(options);
   if (systemGitProbeSource !== undefined) {
     assert.ok(options.platform === 'linux' && path.isAbsolute(systemGitProbeSource)
@@ -136,8 +139,15 @@ function assertPackagedRuntimeParity(options) {
       && ['src', 'bin'].every(name => mappings.some(mapping => mapping.relative === name)),
     'Local MCP bearer substitution requires the exact Windows runtime trees.');
   }
+  if (windowsRuntimeBuildStatus !== undefined) {
+    assert.ok(windowsRuntimeBuildStatus === true && options.platform === 'win32'
+      && mappings.some(mapping => mapping.relative === 'src'),
+    'Native build status substitution requires the exact Windows source resource tree.');
+  }
   const catalog = windowsPublicToolCatalog ? verifyPackagedPublicToolCatalog(resourcesRoot, sourceRoot) : null;
   const bearer = windowsLocalMcpBearer ? verifyPackagedWindowsLocalMcpBearer(resourcesRoot, sourceRoot) : null;
+  const windowsBuildStatus = windowsRuntimeBuildStatus
+    ? verifyWindowsRuntimeBuildStatus(resourcesRoot, sourceRoot) : null;
   const results = [];
   for (const mapping of mappings) {
     const expected = new Map();
@@ -184,6 +194,16 @@ function assertPackagedRuntimeParity(options) {
       const asset = path.posix.relative('bin', bearer.artifact.assetPath);
       assert.ok(!expected.has(asset), 'Windows local MCP bearer must not originate in the source bin tree.');
       expected.set(asset, bearer.bytes);
+    }
+    if (windowsBuildStatus && mapping.relative === 'src') {
+      assert.ok(expected.delete(path.posix.relative('src', WINDOWS_RETIRED_BUILD_PROVENANCE)),
+        'Windows runtime identity must retire the legacy build provenance source.');
+      const owner = path.posix.relative('src', WINDOWS_RUNTIME_BUILD_IDENTITY);
+      assert.ok(expected.has(owner), 'Windows runtime identity must replace the stock build owner.');
+      expected.set(owner, windowsBuildStatus.identity);
+      const httpEntry = path.posix.relative('src', WINDOWS_RUNTIME_BUILD_STATUS_HTTP);
+      assert.ok(expected.has(httpEntry), 'Windows HTTP must retain its exact startup entry.');
+      expected.set(httpEntry, windowsBuildStatus.httpEntry);
     }
     const packagedRoot = containedDirectory(resourcesRoot, mapping.relative);
     const actual = collectTree(packagedRoot);

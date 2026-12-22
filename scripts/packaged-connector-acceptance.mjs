@@ -15,6 +15,7 @@ import { resolveCurrentUnpacked } from './current-unpacked.mjs';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from './electron-platform.mjs';
 import { verifyPackagedPublicToolCatalog } from './packaged-public-tool-catalog.mjs';
 import { verifyPackagedWindowsLocalMcpBearer } from './packaged-local-mcp-bearer.mjs';
+import { verifyWindowsRuntimeBuildStatus } from './packaged-windows-runtime-build-status.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const releaseManifest = JSON.parse(fs.readFileSync(path.join(root, 'release-manifest.json'), 'utf8'));
@@ -31,7 +32,10 @@ const resources = path.join(packageDirectory, platformSpec.resourcesDirectory ||
 const packagedServer = path.join(resources, 'bin', 'rel-ai-mcp-http.js');
 assert.equal(fs.existsSync(packagedServer), true, `Packaged backend is missing from ${packageDirectory}. Build the unpacked app before connector acceptance.`);
 const windowsPublicCatalog = platform === 'win32' ? verifyPackagedPublicToolCatalog(resources, root) : null;
-if (platform === 'win32') verifyPackagedWindowsLocalMcpBearer(resources, root);
+if (platform === 'win32') {
+  verifyPackagedWindowsLocalMcpBearer(resources, root);
+  verifyWindowsRuntimeBuildStatus(resources, root);
+}
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-packaged-connector-'));
 const workspace = path.join(sandbox, 'workspace');
@@ -207,6 +211,10 @@ try {
   assert.equal(identity.buildId, packagedProvenance.sourceFingerprint.slice(0, 12));
   assert.ok(Number.isFinite(Date.parse(identity.startedAt)));
   assert.ok(identity.schemaDigest.length > 0);
+  if (platform === 'win32') {
+    assert.equal(identity.provenanceSchemaVersion, 1);
+    assert.deepEqual(status.runtime?.buildIdentity, identity, 'Windows Work status and dashboard must share the Rust build identity.');
+  }
   const boundedStatus = await mcp(primarySession, 'bounded-status', 'tools/call', { name: 'relai_work', arguments: {
     action: 'status', workspace: 'acceptance', work_id: taskId, maxResponseBytes: 2048
   } });

@@ -1,14 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildIdFromFingerprint, normalizeBuildProvenance, readRepositoryBuildState } from './buildProvenance.js';
+import { normalizeBuildProvenance, readRepositoryBuildState } from './buildProvenance.js';
 import { packageMetadata, packageRoot } from './packageMetadata.js';
 
 const repositoryComparisons = new Map();
+// relai-package: legacy-build-comparison-setup begin
 const pendingRepositoryComparisons = new Map();
 const MAX_SOURCE_COMPARISONS = 64;
+// relai-package: legacy-build-comparison-setup end
 
 const PROCESS_STARTED_AT = new Date(Date.now() - process.uptime() * 1000).toISOString();
 
+// relai-package: legacy-build-identity begin
 // Capture the package's provenance at module startup. Never replace the identity
 // of a running process because somebody rebuilds the package on disk.
 function createRuntimeBuildIdentityReader(options = {}) {
@@ -22,12 +25,18 @@ function createRuntimeBuildIdentityReader(options = {}) {
       if (provenance) break;
     } catch {}
   }
-  const startedAt = String(options.startedAt || PROCESS_STARTED_AT);
+  return snapshotBuildIdentity(provenance, String(options.startedAt || PROCESS_STARTED_AT));
+}
+
+const runtimeBuildIdentity = createRuntimeBuildIdentityReader({ resourcesPath: process.resourcesPath, packageRoot, expectedVersion: packageMetadata.version });
+// relai-package: legacy-build-identity end
+
+function snapshotBuildIdentity(provenance, startedAt) {
   let identity;
   return function readRuntimeBuildIdentity(schemaDigest = '') {
     if (!identity) identity = Object.freeze({
       state: provenance ? 'recorded' : 'unavailable',
-      buildId: provenance ? buildIdFromFingerprint(provenance.sourceFingerprint) : null,
+      buildId: provenance?.sourceFingerprint.slice(0, 12) || null,
       sourceRevision: provenance?.sourceRevision || null,
       dirty: provenance ? provenance.dirty : null,
       sourceFingerprint: provenance?.sourceFingerprint || null,
@@ -39,8 +48,6 @@ function createRuntimeBuildIdentityReader(options = {}) {
     return identity;
   };
 }
-
-const runtimeBuildIdentity = createRuntimeBuildIdentityReader({ resourcesPath: process.resourcesPath, packageRoot, expectedVersion: packageMetadata.version });
 
 function assessSourceParity(identity = {}, repositoryState) {
   // Release manifests and another package's build-provenance file do not
@@ -63,6 +70,7 @@ function assessSourceParity(identity = {}, repositoryState) {
   };
 }
 
+// relai-package: legacy-build-comparison begin
 // Explicit, potentially expensive operation. Normal status polling only reads
 // the result via cachedRepositoryBuildState. A match is timestamped evidence
 // about that measured snapshot, never a continuously current source attestation.
@@ -86,6 +94,8 @@ async function compareRuntimeBuildToRepository(identity, root, options = {}) {
   }
   return { ...assessSourceParity(identity, state), repositoryBuildState: state };
 }
+
+// relai-package: legacy-build-comparison end
 
 function cachedRepositoryBuildState(root) {
   return root ? repositoryComparisons.get(path.resolve(root)) : undefined;

@@ -155,7 +155,7 @@ for (const relativePath of ['preload.cjs', 'chatgpt-goal-helper.js', 'startup-ba
 
 const rootPackage = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const parityOptions = { sourceRoot: root, resourcesRoot, rootPackage, electronPackage, platform,
-  ...(platform === 'win32' ? { windowsPublicToolCatalog:true, windowsLocalMcpBearer:true } : {}) };
+  ...(platform === 'win32' ? { windowsPublicToolCatalog:true, windowsLocalMcpBearer:true, windowsRuntimeBuildStatus:true } : {}) };
 const systemGitProbeDirectory = path.posix.dirname(SYSTEM_GIT_PROBE_BINARY_PATH);
 assert.ok(!fs.lstatSync(path.join(root, systemGitProbeDirectory), { throwIfNoEntry: false }),
   'The source bin tree must not contain generated Linux native resources.');
@@ -345,6 +345,15 @@ async function verifyWindowsBuildStatus(profile, provenance) {
     assert.equal(native.status, 0);
     assert.equal(native.stderr, '');
     assert.deepEqual(JSON.parse(native.stdout), expected, 'The executable location, not cwd, must select provenance.');
+    const runtimeOwner = path.join(resourcesRoot, 'src', 'runtimeBuildIdentity.js');
+    const { runtimeBuildIdentity } = await import(pathToFileURL(runtimeOwner).href);
+    const identity = runtimeBuildIdentity('windows-packaged-build-identity');
+    assert.ok(Number.isFinite(Date.parse(identity.startedAt)));
+    assert.deepEqual(identity, { state:recorded.state, buildId:recorded.buildId,
+      sourceRevision:recorded.sourceRevision, dirty:recorded.sourceDirty,
+      sourceFingerprint:recorded.sourceFingerprint, builtAt:recorded.builtAt, startedAt:identity.startedAt,
+      schemaDigest:'windows-packaged-build-identity', provenanceSchemaVersion:1 });
+    assert.equal(runtimeBuildIdentity('different'), identity, 'The launched runtime must retain its first identity.');
     const extra = direct(receipt);
     assert.equal(extra.status, 1);
     assert.match(extra.stderr, /Usage: relai-mcp --stdio/);
@@ -359,6 +368,16 @@ async function verifyWindowsBuildStatus(profile, provenance) {
     fs.writeFileSync(file, original, { flag:'wx' });
     use(detached);
     assert.deepEqual(readBuildStatus({ app, resourcesPath:resourcesRoot }), unavailable);
+    const detachedSrc = path.join(detached, 'src');
+    fs.mkdirSync(detachedSrc);
+    fs.copyFileSync(runtimeOwner, path.join(detachedSrc, 'runtimeBuildIdentity.js'));
+    fs.copyFileSync(path.join(resourcesRoot, 'src', 'packageMetadata.js'), path.join(detachedSrc, 'packageMetadata.js'));
+    fs.copyFileSync(path.join(resourcesRoot, 'package.json'), path.join(detached, 'package.json'));
+    const detachedOwner = await import(pathToFileURL(path.join(detachedSrc, 'runtimeBuildIdentity.js')).href);
+    const unavailableRuntime = detachedOwner.runtimeBuildIdentity('windows-packaged-build-identity');
+    assert.equal(unavailableRuntime.state, 'unavailable', 'A valid legacy document cannot replace unavailable Rust.');
+    assert.equal(unavailableRuntime.sourceFingerprint, null);
+    assert.equal(unavailableRuntime.provenanceSchemaVersion, null);
     fs.copyFileSync(executable, binary, fs.constants.COPYFILE_EXCL);
     assert.ok(fs.readFileSync(binary).equals(fs.readFileSync(executable)), 'Detached Windows backend differs.');
     assert.deepEqual(readBuildStatus({ app }), expected);
@@ -376,6 +395,7 @@ async function verifyWindowsBuildStatus(profile, provenance) {
     assert.deepEqual(readBuildStatus({ app }), expected);
     assert.deepEqual(fs.readFileSync(receipt), original);
     console.log('RELAI_WINDOWS_BUILD_STATUS=rust verified-package version-bound fixed-input owner-withheld no-fallback restored');
+    console.log('RELAI_WINDOWS_RUNTIME_BUILD_IDENTITY=rust cached owner-withheld no-fallback node-provenance-absent');
   } finally {
     if (previous) Object.defineProperty(process, 'resourcesPath', previous);
     else delete process.resourcesPath;

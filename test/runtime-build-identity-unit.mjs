@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { stageWindowsRuntimeBuildStatus, verifyWindowsRuntimeBuildStatus,
+  WINDOWS_RETIRED_BUILD_PROVENANCE, WINDOWS_RUNTIME_BUILD_IDENTITY, WINDOWS_RUNTIME_BUILD_STATUS_HTTP } from '../scripts/packaged-windows-runtime-build-status.mjs';
 import { createRuntimeBuildIdentityReader, assessSourceParity } from '../src/runtimeBuildIdentity.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-runtime-identity-'));
@@ -40,6 +45,107 @@ try {
   assert.equal(unavailable.dirty, null, 'missing provenance must not be reported as a clean build');
   assert.equal(assessSourceParity(unavailable, provenance).status, 'unknown');
   console.log('Runtime build provenance is cached per launched process and source parity is separate from release/schema agreement.');
+
+  const source = fileURLToPath(new URL('..', import.meta.url));
+  const staged = fs.realpathSync(fs.mkdtempSync(path.join(root, 'windows-resources-')));
+  fs.mkdirSync(path.join(staged, 'src'));
+  const oldSource = fs.readFileSync(path.join(source, WINDOWS_RETIRED_BUILD_PROVENANCE));
+  for (const file of [WINDOWS_RUNTIME_BUILD_IDENTITY, WINDOWS_RUNTIME_BUILD_STATUS_HTTP,
+    WINDOWS_RETIRED_BUILD_PROVENANCE, 'src/packageMetadata.js']) {
+    fs.copyFileSync(path.join(source, file), path.join(staged, file));
+  }
+  fs.writeFileSync(path.join(staged, 'package.json'), JSON.stringify({ type:'module', version:provenance.version }));
+  fs.writeFileSync(path.join(staged, 'build-provenance.json'), JSON.stringify(provenance));
+  stageWindowsRuntimeBuildStatus(staged, source);
+  const stagedIdentityFile = path.join(staged, WINDOWS_RUNTIME_BUILD_IDENTITY);
+  const { identity:changed, httpEntry } = verifyWindowsRuntimeBuildStatus(staged, source);
+  const stagedHttp = path.join(staged, WINDOWS_RUNTIME_BUILD_STATUS_HTTP);
+  const preload = "import './runtimeBuildIdentity.js';\n";
+  assert.ok(httpEntry.toString('utf8').startsWith(preload));
+  assert.deepEqual(httpEntry.subarray(Buffer.byteLength(preload)), fs.readFileSync(path.join(source, WINDOWS_RUNTIME_BUILD_STATUS_HTTP)));
+  fs.appendFileSync(stagedHttp, '// changed startup\n');
+  assert.throws(() => verifyWindowsRuntimeBuildStatus(staged, source), /Rust projection/);
+  fs.writeFileSync(stagedHttp, httpEntry);
+  const oldFile = path.join(staged, WINDOWS_RETIRED_BUILD_PROVENANCE);
+  assert.deepEqual(changed, fs.readFileSync(stagedIdentityFile));
+  assert.equal(fs.existsSync(oldFile), false);
+  assert.deepEqual(fs.readFileSync(path.join(source, WINDOWS_RETIRED_BUILD_PROVENANCE)), oldSource);
+  fs.writeFileSync(oldFile, oldSource);
+  assert.throws(() => verifyWindowsRuntimeBuildStatus(staged, source), /legacy owner/);
+  fs.unlinkSync(oldFile);
+  fs.appendFileSync(stagedIdentityFile, '// altered\n');
+  assert.throws(() => verifyWindowsRuntimeBuildStatus(staged, source), /Rust projection/);
+  fs.writeFileSync(stagedIdentityFile, changed);
+
+  // Execute the generated production module with the process boundary mocked.
+  // The real Windows package test exercises the same module and exact PE.
+  const actualExec = childProcess.execFile;
+  let calls = 0;
+  let closedInputs = 0;
+  const native = {
+    state:'recorded', version:provenance.version, buildId:'c'.repeat(12), builtAt:stamp,
+    sourceRevision:'d'.repeat(40), sourceFingerprint:'c'.repeat(64), sourceDirty:false
+  };
+  let command;
+  let started;
+  let completeChild;
+  async function beforeNativeClose(url) {
+    const called = new Promise(resolve => { started = resolve; });
+    let settled = false;
+    const importing = import(url).finally(() => { settled = true; });
+    await Promise.race([called, importing.then(() => {
+      throw new Error('Packaged module skipped the native startup read.');
+    })]);
+    // The utility loop can proceed while the native child is outstanding, but
+    // the listener's existing ESM await must not get a placeholder owner.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false);
+    return { importing };
+  }
+  try {
+    childProcess.execFile = (...args) => {
+      calls++;
+      command = args.slice(0, 3);
+      completeChild = args[3];
+      started();
+      return { stdin:{ on() {}, end() { closedInputs++; } } };
+    };
+    syncBuiltinESMExports();
+    const stagedURL = pathToFileURL(stagedIdentityFile);
+    const testEntry = path.join(staged, 'src', 'startup-evaluation.mjs');
+    fs.writeFileSync(testEntry, httpEntry.toString('utf8').split('\n', 1)[0] + '\nexport const ready = true;');
+    const positive = await beforeNativeClose(pathToFileURL(testEntry).href);
+    completeChild(null, JSON.stringify(native), '');
+    assert.ok((await positive.importing).ready);
+    const owner = await import(stagedURL.href);
+    assert.deepEqual(command.slice(0, 2), [
+      path.join(staged, 'bin', 'relai-native', 'desktop-backend', 'relai-mcp.exe'), ['--desktop-build-status']
+    ]);
+    assert.equal(path.resolve(command[2].cwd), staged);
+    assert.equal(command[2].shell, false);
+    assert.equal(command[2].timeout, 4000);
+    assert.equal(command[2].killSignal, 'SIGKILL');
+    assert.equal(closedInputs, 1);
+    const nativeIdentity = owner.runtimeBuildIdentity('schema');
+    assert.equal(nativeIdentity.buildId, native.buildId);
+    assert.equal(nativeIdentity.dirty, false);
+    assert.equal(nativeIdentity.sourceRevision, native.sourceRevision);
+    assert.equal(nativeIdentity.provenanceSchemaVersion, 1);
+    assert.equal(owner.runtimeBuildIdentity('changed'), nativeIdentity);
+    assert.equal(calls, 1);
+    const negative = await beforeNativeClose(stagedURL.href + '?withheld');
+    completeChild(Object.assign(new Error('Synthetic deadline'), { killed:true, signal:'SIGKILL' }),
+      JSON.stringify(native), '');
+    const withoutOwner = await negative.importing;
+    assert.equal(withoutOwner.runtimeBuildIdentity('schema').state, 'unavailable');
+    assert.equal(withoutOwner.runtimeBuildIdentity('schema').sourceFingerprint, null);
+    assert.equal(calls, 2, 'a valid old provenance document must not cause another attempt or fallback');
+    assert.equal(closedInputs, 2);
+  } finally {
+    childProcess.execFile = actualExec;
+    syncBuiltinESMExports();
+  }
+  console.log('Windows staging retires the Node provenance reader and preserves the cached fixed Rust projection.');
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }

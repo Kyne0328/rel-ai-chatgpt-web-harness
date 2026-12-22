@@ -74,6 +74,9 @@ $desktopBackendRelative = 'resources\bin\relai-native\desktop-backend\relai-mcp.
 $desktopFiles = @{
     $desktopAsarRelative = $null
     $desktopBackendRelative = $null
+    'resources\src\runtimeBuildIdentity.js' = $null
+    'resources\src\httpServer.ts' = $null
+    'resources\build-provenance.json' = $null
 }
 foreach ($resourceRoot in @($Install, $Unpacked)) {
     $directory = $resourceRoot
@@ -104,6 +107,11 @@ if ($stamp.backend.sha256 -cne $desktopFiles[$desktopBackendRelative].Sha -or
 if ((Test-Path -LiteralPath (Join-Path $Install 'resources\src\tools\publicSchema.js')) -or
     (Test-Path -LiteralPath (Join-Path $Unpacked 'resources\src\tools\publicSchema.js'))) {
     throw 'The installed Windows catalog contains its superseded compactor.'
+}
+foreach ($resourceRoot in @($Install, $Unpacked)) {
+    if (Test-Path -LiteralPath (Join-Path $resourceRoot 'resources\src\buildProvenance.js')) {
+        throw 'The installed Windows runtime identity contains its superseded Node provenance reader.'
+    }
 }
 
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Rel.AI MCP.lnk'
@@ -273,6 +281,40 @@ function Test-Ready {
     } catch { return $false }
 }
 
+function Assert-OwnedRuntimeBuildIdentity {
+    try {
+        $dashboard = "http://127.0.0.1:$port/dashboard?token=$([uri]::EscapeDataString($token))"
+        $launch = Invoke-WebRequest -Uri $dashboard -NoProxy -SkipHttpErrorCheck -TimeoutSec 10 -SessionVariable ownedDashboard
+        if ($launch.StatusCode -ne 200) { throw 'missing dashboard session' }
+        $runtime = Invoke-WebRequest -Uri "http://127.0.0.1:$port/api/dashboard/v10" -NoProxy -SkipHttpErrorCheck -TimeoutSec 10 -WebSession $ownedDashboard
+        if ($runtime.StatusCode -ne 200 -or [Text.Encoding]::UTF8.GetByteCount($runtime.Content) -gt 1048576) {
+            throw 'missing dashboard runtime'
+        }
+    } catch { throw 'Could not read the installed utility-owned runtime build identity over the authenticated dashboard.' }
+    $compare = @'
+import fs from 'node:fs';
+import path from 'node:path';
+import {verifyWindowsRuntimeBuildStatus} from './scripts/packaged-windows-runtime-build-status.mjs';
+try {
+  const root = process.argv[1];
+  verifyWindowsRuntimeBuildStatus(root, process.cwd());
+  const response = JSON.parse(fs.readFileSync(0,'utf8'));
+  const id = response.runtime?.buildIdentity;
+  const status = JSON.parse(fs.readFileSync(path.join(root,'build-provenance.json'),'utf8'));
+  if (response.ok !== true || id?.state !== 'recorded' || id.provenanceSchemaVersion !== 1
+      || id.sourceFingerprint !== status.sourceFingerprint || id.buildId !== status.sourceFingerprint.slice(0,12)
+      || id.sourceRevision !== status.sourceRevision || id.builtAt !== status.builtAt || id.dirty !== status.dirty
+      || !Number.isFinite(Date.parse(id.startedAt)) || !/^[A-Za-z0-9_-]{43}$/.test(id.schemaDigest)) process.exit(1);
+  console.log('RELAI_WINDOWS_INSTALLED_RUNTIME_BUILD_IDENTITY=rust app-owned-http node-provenance-absent');
+} catch { process.exit(1); }
+'@
+    $receipt = $runtime.Content | & node --input-type=module --eval $compare (Join-Path $Install 'resources')
+    if ($LASTEXITCODE -ne 0 -or $receipt -cne 'RELAI_WINDOWS_INSTALLED_RUNTIME_BUILD_IDENTITY=rust app-owned-http node-provenance-absent') {
+        throw 'The app-owned runtime build identity did not match the exact installed Rust projection.'
+    }
+    return $receipt
+}
+
 function Assert-OwnedPublicToolCatalog {
     $reference = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\release-manifest.json') -Raw | ConvertFrom-Json
     $protocol = [string]$reference.protocolVersion
@@ -440,6 +482,7 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
             if ($turn -ceq 'foreground-shortcut') {
                 $catalogReceipt = Assert-OwnedPublicToolCatalog
                 Write-Host $catalogReceipt
+                Write-Host (Assert-OwnedRuntimeBuildIdentity)
             }
             $verifiedListener = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction Stop)
             if ($runtime.HasExited -or $serviceProcess.HasExited -or $verifiedListener.Count -ne 1 -or
