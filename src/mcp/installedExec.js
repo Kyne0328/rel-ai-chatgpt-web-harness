@@ -361,7 +361,8 @@ export async function executeEditPatchUnit({workspace,config,context,action,inpu
 // The existing installed Commit registration is the only caller. Targets are
 // normalized labels, not argv; Commit's Rust guest independently shapes Git.
 const COMMIT_INDEX_COMMANDS = new Set(['add','staged','record','reset-selected']);
-const COMMIT_READ_COMMANDS = new Set(['index-location','repository-root','staged','verify-head']);
+const COMMIT_STATUS_COMMANDS = new Set(['status','status-exact']);
+const COMMIT_READ_COMMANDS = new Set(['index-location','repository-root','staged','verify-head',...COMMIT_STATUS_COMMANDS]);
 export async function executeCommitCommand({workspace,config,context,options,verb,paths,message,index,
   coordinator,clearRevision,rootIdentity,gitStamp,verify,onGo}) {
   const observation = installedCommitCommandObservation(verb === 'record' ? onGo : undefined);
@@ -375,6 +376,7 @@ export async function executeCommitCommand({workspace,config,context,options,ver
       || COMMIT_INDEX_COMMANDS.has(verb) !== Boolean(index)
       || (verb === 'record') !== (typeof message === 'string')
       || typeof gitStamp !== 'function' || typeof verify !== 'function' || !Array.isArray(paths)
+      || (verb === 'status' && paths.length !== 0) || (verb === 'status-exact' && !(paths.length > 0 && paths.length <= 100))
       || paths.some(label => typeof label !== 'string' || !label || label.includes('\0'))) throw unavailable();
     const input = paths.length ? paths.join('\0') + '\0' : '';
     const targetBytes = Buffer.byteLength(input);
@@ -388,6 +390,9 @@ export async function executeCommitCommand({workspace,config,context,options,ver
       verb,message,index,verify,observation,targetBytes,targetSha256:createHash('sha256').update(input).digest('hex')
     }});
   } catch (error) {
+    // Keep the existing Git observation scheduler's unconfirmed-process
+    // evidence, rather than hiding it in the mutation-specific error.
+    if (COMMIT_STATUS_COMMANDS.has(verb) && error?.executed === true && error.terminationConfirmed === false) throw error;
     throw observation.failure(error);
   }
 }

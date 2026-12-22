@@ -319,13 +319,14 @@ async function currentGitBranch(workspace: RepoWorkspace, config: RepoConfig, co
 
 // ---- Git operations ----------------------------------------------------------
 
-async function workspaceGitStatus(workspace: RepoWorkspace, config: RepoConfig, args: RepoArgs = {}) {
+async function workspaceGitStatus(workspace: RepoWorkspace, config: RepoConfig, args: RepoArgs = {},
+  observe: typeof readGitObservation = readGitObservation) {
   const maxBytes = gitStatusReceiptBudget(args.maxBytes);
   let parsed: ParsedGitStatus;
   let statusError = '';
   try {
     const budget = gitOperationOptions(args, 30000);
-    parsed = await readGitStatus(workspace.path, { timeoutMs: budget.timeout, signal: budget.signal }, config);
+    parsed = await readGitStatus(workspace.path, { timeoutMs: budget.timeout, signal: budget.signal }, config, observe);
   } catch (error) {
     if (args.signal?.aborted) {
       if (args.signal.reason instanceof Error) throw args.signal.reason;
@@ -343,7 +344,7 @@ async function workspaceGitStatus(workspace: RepoWorkspace, config: RepoConfig, 
     const entries = new Map(parsed.entries.map(entry => [entry.path, entry]));
     for (let offset = 0; offset < missingPaths.length; offset += 100) {
       const budget = gitOperationOptions(args, 1500);
-      const exact = await readGitObservation(workspace.path, config, { paths: missingPaths.slice(offset, offset + 100), signal: budget.signal, timeoutMs: budget.timeout });
+      const exact = await observe(workspace.path, config, { paths: missingPaths.slice(offset, offset + 100), signal: budget.signal, timeoutMs: budget.timeout });
       if (exact.exitCode !== 0 || exact.stdoutTruncated) { statusError = exact.error || exact.stderr || 'Exact Git observation failed.'; break; }
       for (const entry of parseGitStatus(exact.stdout).entries) entries.set(entry.path, entry);
     }
@@ -358,7 +359,8 @@ async function workspaceGitStatus(workspace: RepoWorkspace, config: RepoConfig, 
 
 async function commitInput(
   workspace: RepoWorkspace, config: RepoConfig, args: RepoArgs = {}, context: RepoArgs = {},
-  observeRepository: (admittedContext: RepoArgs) => Promise<unknown> = admitted => ensureGitRepo(workspace, config, admitted)
+  observeRepository: (admittedContext: RepoArgs) => Promise<unknown> = admitted => ensureGitRepo(workspace, config, admitted),
+  observeStatus: (statusArgs: RepoArgs) => ReturnType<typeof workspaceGitStatus> = flags => workspaceGitStatus(workspace, config, flags)
 ) {
   context = { ...args, ...context };
   args = { ...args, signal: context.signal, deadlineAtMs: context.deadlineAtMs };
@@ -382,7 +384,7 @@ async function commitInput(
   // caller's Work lease, even if one of the supervised observations fails.
   const [repository, observed] = await Promise.allSettled([
     observeRepository(context),
-    workspaceGitStatus(workspace, config, { maxBytes: args.maxBytes, _taskOwnedPaths: paths, signal: context.signal, deadlineAtMs: context.deadlineAtMs })
+    observeStatus({ maxBytes: args.maxBytes, _taskOwnedPaths: paths, signal: context.signal, deadlineAtMs: context.deadlineAtMs })
   ] as const);
   if (repository.status === 'rejected') throw repository.reason;
   if (observed.status === 'rejected') throw observed.reason;

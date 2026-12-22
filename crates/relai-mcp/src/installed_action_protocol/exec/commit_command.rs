@@ -38,6 +38,8 @@ enum Verb {
     Record,
     VerifyHead,
     ResetSelected,
+    Status,
+    StatusExact,
 }
 
 #[derive(Deserialize)]
@@ -212,6 +214,18 @@ fn fixed_args(verb: Verb, paths: &str, message: Option<String>) -> Result<Vec<St
         Verb::IndexLocation if !scoped => vec!["rev-parse", "--git-path", "index"],
         Verb::RepositoryRoot if !scoped => vec!["rev-parse", "--show-toplevel"],
         Verb::VerifyHead if !scoped => vec!["rev-parse", "--verify", "HEAD"],
+        Verb::Status if !scoped => vec![
+            "--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch",
+            "--untracked-files=normal",
+        ],
+        // Only already-resolved literal leaves, with the same 100-per-turn
+        // bound as Commit's existing exact recovery. No directory scope.
+        Verb::StatusExact if scoped
+            && paths.split_terminator('\0').count() <= 100
+            && !paths.split_terminator('\0').any(|label| label.split('/').any(|part| part == ".")) => vec![
+                "--no-optional-locks", "status", "--porcelain=v1", "-z", "--branch",
+                "--untracked-files=all",
+            ],
         Verb::Add if !scoped => vec!["add", "-A"],
         Verb::Add => vec!["add"],
         Verb::Staged => vec!["diff", "--cached", "--name-only", "-z"],
@@ -613,6 +627,21 @@ mod tests {
                 &format!("{:x}",Sha256::digest(invalid.as_bytes()))).is_err());
         }
         assert!(read_paths(&b"a\0trailer"[..],2,&format!("{:x}",Sha256::digest(b"a\0"))).is_err());
+    }
+
+    #[test]
+    fn commit_status_only_accepts_the_normal_or_bounded_literal_forms() {
+        assert_eq!(fixed_args(Verb::Status, "", None).unwrap(),
+            ["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=normal"]);
+        assert_eq!(fixed_args(Verb::StatusExact, "dir/-work*.txt\0", None).unwrap(),
+            ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--branch", "--untracked-files=all",
+             "--", ":(literal)dir/-work*.txt"]);
+        let excessive: String = (0..101).map(|i| format!("file-{i}\0")).collect();
+        assert!(fixed_args(Verb::Status, "file\0", None).is_err());
+        assert!(fixed_args(Verb::Status, "", Some("--ignored".into())).is_err());
+        for labels in ["", "dir/./file\0", excessive.as_str()] {
+            assert!(fixed_args(Verb::StatusExact, labels, None).is_err());
+        }
     }
 
     #[test]

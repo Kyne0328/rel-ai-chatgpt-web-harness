@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import { beginGitIndexTransaction } from '../repo/gitIndexTransaction.ts';
 import { INTERNAL_STATUS_MAX_BYTES } from '../repo/gitStatus.js';
+import { readCommitGitObservation } from '../repo/gitObservation.js';
 import { runProcess, runReadOnlyProcess, summarizeCommand } from '../process.js';
 import { gitFileStamp } from './installedEditPatch.js';
 import { isSecretPath } from '../safety.js';
@@ -58,6 +59,18 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
     check(st.isDirectory() && st.dev === pin.dev && st.ino === pin.ino
       && root === fs.realpathSync.native(project.path));
   };
+  const observeStatus = options => {
+    if (!fixedDebianCommit) return workspaceGitStatus(project,config,options);
+    return workspaceGitStatus(project,config,options,(cwd,_config,probe) =>
+      readCommitGitObservation(cwd,probe,({signal,timeout,maxOutputBytes,paths}) => {
+        verify(signal);
+        return executeCommitCommand({workspace:project,config,
+          context:{...context,signal,deadlineAtMs:options.deadlineAtMs},
+          verb:paths ? 'status-exact' : 'status',paths:paths ?? [],message:null,index:null,gitStamp,
+          ...scope,verify:() => verify(signal),
+          options:{signal,timeout,maxOutputBytes,preserveOutputWhitespace:true}});
+      }));
+  };
   function failure(error) {
     if (!attempted && error?.code === 'PUBLISH_COMMIT_NOT_WORKTREE') {
       return new Error("Workspace '" + alias + "' is not a git work tree.");
@@ -95,7 +108,7 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
       input = await commitInput(project,config,args,{...context,signal},ctx => executeCommitWorktree({
         workspace:project,config,context:ctx,options:gitOperationOptions(ctx,30000),...scope,
         ...(fixedDebianCommit ? {gitStamp} : {})
-      }));
+      }),observeStatus);
       verify(signal);
       check(input.hasTaskOwnedScope === Boolean(workId) && (!workId || args._taskId === workId));
       const {statusBefore,hasTaskOwnedScope,explicitPaths,addAll,dryRun} = input;
@@ -270,8 +283,7 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
     check(phase === 'after' && applied);
     phase = 'done';
     try {
-      facts.statusAfter = await workspaceGitStatus(project,config,
-        {maxBytes:args.maxBytes,signal,deadlineAtMs:ctx.deadlineAtMs});
+      facts.statusAfter = await observeStatus({maxBytes:args.maxBytes,signal,deadlineAtMs:ctx.deadlineAtMs});
       return true;
     } catch (error) {
       observeTermination(error);

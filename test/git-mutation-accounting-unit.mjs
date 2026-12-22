@@ -7,6 +7,7 @@ import { relaiExec, readFilesystemStatusMap, changedFilesystemFiles } from '../s
 import { classifyStatusOwnership, workspaceGitStatus } from '../src/repo/gitOps.ts';
 import { recordTaskIntegrityEvent, readTaskIntegrity, taskCommitOwnership } from '../src/taskIntegrity.ts';
 import { readGitStatus } from '../src/repo/gitClient.ts';
+import { readCommitGitObservation } from '../src/repo/gitObservation.ts';
 import { parseGitStatus, statusMapFromOutput } from '../src/repo/gitStatus.ts';
 import { createValidationFingerprint } from '../src/bridge/validationPlan.js';
 import { buildGitBenchmarkLatencyBudgets } from './helpers/git-benchmark-latency.mjs';
@@ -77,6 +78,59 @@ try {
   fs.writeFileSync(path.join(repo, '.gitignore'), 'ignored/\n');
   git('add', '.');
   git('-c', 'user.name=Mutation Test', '-c', 'user.email=mutation@example.test', 'commit', '-m', 'initial');
+
+  // The selected Commit runs the same bounded scheduler with fixed units.
+  // A normal receipt sees the opaque parent; exact must restore the leaf
+  // without expanding to the unrelated child.
+  const scopedDir = path.join(repo, 'commit-opaque');
+  const selectedLeaf = 'commit-opaque/selected café.txt';
+  fs.mkdirSync(scopedDir);
+  fs.writeFileSync(path.join(repo, selectedLeaf), 'owned\n');
+  fs.writeFileSync(path.join(scopedDir, 'ambient.txt'), 'ambient\n');
+  const successfulStatus = stdout => ({stdout, stderr: '', exitCode: 0, executed: true,
+    timedOut: false, terminationConfirmed: true, stdoutTruncated: false});
+  const probes = [];
+  const exactStatus = await workspaceGitStatus(workspace, config, {_taskOwnedPaths: [selectedLeaf]},
+    (cwd, _cfg, options) => readCommitGitObservation(cwd, options, ({paths, signal, timeout, maxOutputBytes}) => {
+      signal.throwIfAborted();
+      probes.push(paths ?? null);
+      assert.equal(maxOutputBytes, paths ? 8 * 1024 * 1024 : 512 * 1024);
+      assert.equal(timeout, paths ? 1500 : 5000);
+      return Promise.resolve(successfulStatus(git('--no-optional-locks', 'status',
+        paths ? '--porcelain=v1' : '--porcelain=v2', '-z', '--branch',
+        paths ? '--untracked-files=all' : '--untracked-files=normal',
+        ...(paths ? ['--', ...paths.map(label => ':(literal)' + label)] : []))));
+    }));
+  assert.deepEqual(probes, [null, [selectedLeaf]]);
+  assert.deepEqual(exactStatus, await workspaceGitStatus(workspace, config, {_taskOwnedPaths: [selectedLeaf]}));
+  assert.deepEqual(exactStatus.changedFiles, [selectedLeaf]);
+  assert.equal(exactStatus.statusEntries.some(entry => entry.path === selectedLeaf && entry.untracked), true);
+  fs.rmSync(scopedDir, {recursive: true});
+
+  for (const uncertain of [
+    successfulStatus('## main'),
+    {...successfulStatus('## main\0'), stdoutTruncated: true},
+    {...successfulStatus('## main\0'), stdoutSpillTruncated: true},
+    {...successfulStatus('## main\0'), outputFinalizationTimedOut: true},
+  ]) {
+    const refused = await readCommitGitObservation(repo, {}, async () => uncertain);
+    assert.equal(refused.exitCode, -1);
+    assert.equal(refused.errorCode, 'GIT_OBSERVATION_INCOMPLETE');
+  }
+  const stoppedStatus = new AbortController();
+  stoppedStatus.abort(new Error('Cancel before Git status ownership.'));
+  await assert.rejects(readCommitGitObservation(repo, {signal: stoppedStatus.signal},
+    async () => assert.fail('A cancelled status opened its unit.')), /Cancel before Git status ownership/);
+
+  const suspendedRoot = path.join(root, 'suspended-status');
+  fs.mkdirSync(suspendedRoot);
+  const dangling = await readCommitGitObservation(suspendedRoot, {}, async () =>
+    ({...successfulStatus('## main\0'), terminationConfirmed: false}));
+  assert.equal(dangling.exitCode, -1);
+  assert.equal(dangling.terminationConfirmed, false);
+  const suspended = await readCommitGitObservation(suspendedRoot, {},
+    async () => assert.fail('Another unconfirmed status may still be running.'));
+  assert.match(suspended.error, /unconfirmed termination/);
 
   const { result: initial, counts: initialCounts } = await withGitProcessCounts(() => readGitStatus(repo));
   assert.equal(initial.repositoryHead, git('rev-parse', 'HEAD').trim());

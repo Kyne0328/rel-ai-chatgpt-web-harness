@@ -39,10 +39,36 @@ export function literalObservationPaths(cwd: string, paths: readonly string[]): 
   }))];
 }
 
-export async function readGitObservation(
+type CommitStatusUnit = (input: {
+  signal: AbortSignal; timeout: number; maxOutputBytes: number; paths?: readonly string[];
+}) => Promise<RunProcessResult>;
+
+export function readGitObservation(
   cwd: string,
   config: Parameters<typeof runProcess>[3] = {},
   options: ObservationOptions = {}
+): Promise<RunProcessResult> {
+  return observeGitStatus(cwd, config, options);
+}
+
+// Share the ordinary probe budget and suspension, but don't share responses
+// or send Git argv over the selected Commit's installed command channel.
+export function readCommitGitObservation(
+  cwd: string,
+  options: Pick<ObservationOptions, 'signal' | 'timeoutMs' | 'paths'>,
+  unit: CommitStatusUnit
+): Promise<RunProcessResult> {
+  return observeGitStatus(cwd, {}, {
+    signal: options.signal, timeoutMs: options.timeoutMs,
+    ...(options.paths ? {paths: options.paths} : {version: 2})
+  }, unit);
+}
+
+async function observeGitStatus(
+  cwd: string,
+  config: Parameters<typeof runProcess>[3],
+  options: ObservationOptions,
+  commitUnit?: CommitStatusUnit
 ): Promise<RunProcessResult> {
   let root = path.resolve(cwd);
   try { root = fs.realpathSync.native(root); } catch {}
@@ -96,9 +122,11 @@ export async function readGitObservation(
         return failedObservation('Git bookkeeping capacity is occupied.');
       }
       globalLease = await acquireHostResource('gitObservation', root, { signal, timeoutMs });
-      const result = await runOwnedReadOnlyProcess('git', args, {
-        cwd: root, signal, timeout: timeoutMs, maxOutputBytes, preserveOutputWhitespace: true
-      }, config);
+      const result = commitUnit
+        ? await commitUnit({signal, timeout: timeoutMs, maxOutputBytes, ...(files ? {paths: files} : {})})
+        : await runOwnedReadOnlyProcess('git', args, {
+          cwd: root, signal, timeout: timeoutMs, maxOutputBytes, preserveOutputWhitespace: true
+        }, config);
       if (result.executed && result.terminationConfirmed === false) {
         // Do not create more potentially runaway children while their predecessor
         // remains unconfirmed. Ordinary execution can still proceed without accounting.
@@ -108,7 +136,8 @@ export async function readGitObservation(
       // Process completion does not make cancelled, partial or unsettled
       // output usable. A later proof permits only a fresh observation.
       if (result.timedOut || result.cancelled || result.terminationConfirmed === false
-        || result.stdoutTruncated || result.stdoutSpillTruncated || result.outputFinalizationTimedOut) {
+        || result.stdoutTruncated || result.stdoutSpillTruncated || result.outputFinalizationTimedOut
+        || (commitUnit && result.exitCode === 0 && !result.stdout.endsWith('\0'))) {
         return internalReadOnlyProcessOutcome({
           ...result, observedExitCode: result.exitCode, exitCode: result.exitCode === 0 ? -1 : result.exitCode,
           errorCode: result.errorCode || 'GIT_OBSERVATION_INCOMPLETE',

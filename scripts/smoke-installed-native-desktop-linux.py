@@ -2273,14 +2273,14 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                             [b"rev-parse", b"--verify", b"HEAD"],
                         ), message + " Argument shape: push-preflight.")
                         continue
-                    # Commit result projection is v2; Work integrity reconciliation is v1.
-                    status = (args[11:13] == [b"--no-optional-locks", b"status"]
-                              and args[13:14] in ([b"--porcelain=v1"], [b"--porcelain=v2"])
-                              and args[14:] == [b"-z", b"--branch", b"--untracked-files=normal"])
+                    # Commit owns v2 and bounded literal v1. Only the separate
+                    # Work integrity reconciliation remains a direct Node v1.
+                    status = args[11:] == [b"--no-optional-locks", b"status", b"--porcelain=v1",
+                                           b"-z", b"--branch", b"--untracked-files=normal"]
                     shape = ("argv-unavailable" if args == [b""] else
                              "hardening-mismatch" if not hardened else
                              "non-status" if args[11:13] != [b"--no-optional-locks", b"status"] else
-                             "status-version" if args[13:14] not in ([b"--porcelain=v1"], [b"--porcelain=v2"]) else
+                             "status-version" if args[13:14] != [b"--porcelain=v1"] else
                              "status-scope")
                     require(hardened and status, message + f" Argument shape: {shape}.")
                     continue
@@ -2813,18 +2813,22 @@ def prove_deb_restore(call, tool, project, work, file, current, staged, git, nod
         print("RELAI_INSTALLED_DEB_RESTORE_OWNER_LOSS=same-app authenticated denied restored index-preserved", flush=True)
 
 
-COMMIT_FIXTURE_UNIFIED_PATCH = ("--- /dev/null\n+++ b/commit-owned.txt\n"
+COMMIT_FIXTURE_PATH = "commit-opaque/commit-owned.txt"
+COMMIT_FIXTURE_UNIFIED_PATCH = (f"--- /dev/null\n+++ b/{COMMIT_FIXTURE_PATH}\n"
                                 "@@ -0,0 +1 @@\n+Single local fixture change.\n")
 
 
 def prove_deb_commit(call, tool, project, work, file, current, staged, git, node_pid, owner):
     # Only the new local repository from issue_deb_review, with no remotes,
     # user identity, hooks, signing key, or network dependency from the host.
-    target = project / "commit-owned.txt"
+    target = project / COMMIT_FIXTURE_PATH
     require(not os.path.lexists(target) and file == project / "replay-notes.txt",
             "Commit requires fresh isolated fixture paths.")
     git("remote", expected=b"")
     old_head = git("rev-parse", "HEAD")
+    # Normal Git reports only the opaque untracked directory. Its exact
+    # Work-owned leaf requires the independent literal status guest.
+    target.parent.mkdir(mode=0o700)
     content = b"Single local fixture change.\n"
     # The ordinary EDIT setup still acquires precisely the one Work-owned
     # file. Its unified form separately observes the pinned Git worktree.
@@ -2841,7 +2845,7 @@ def prove_deb_commit(call, tool, project, work, file, current, staged, git, node
     require(edited.get("ok") is True and edited.get("workspace") == PROJECT_ALIAS
             and edited.get("work_id") == work and edited.get("operation") == "applyPatch"
             and edited.get("plannerPath") == "apply-update" and edited.get("mutationEffect") == "applied"
-            and edited.get("changedFiles") == [target.name]
+            and edited.get("changedFiles") == [COMMIT_FIXTURE_PATH]
             and not any(key in edited for key in ("sourceFormat", "touchedPaths", "writeId",
                                                    "updateText", "editWorktree", "coordinator", "rootIdentity")),
             "The installed unified Edit did not produce exactly its Work-owned target.")
@@ -2851,7 +2855,7 @@ def prove_deb_commit(call, tool, project, work, file, current, staged, git, node
                 and not any((project / ".git").glob("index.relai-*")),
                 "Local Commit left a visible lock or private index in a completed fixture turn.")
         return [digest(project / name) for name in
-                (".git/HEAD", ".git/refs/heads/main", ".git/config", ".git/index", target.name)]
+                (".git/HEAD", ".git/refs/heads/main", ".git/config", ".git/index", COMMIT_FIXTURE_PATH)]
 
     def unrelated():
         require(target.is_file() and not target.is_symlink() and target.read_bytes() == content
@@ -2863,7 +2867,7 @@ def prove_deb_commit(call, tool, project, work, file, current, staged, git, node
     unrelated()
     before = inventory()
     message = "One bounded local change"
-    args = {"work_id": work, "paths": [target.name, target.name], "message": message}
+    args = {"work_id": work, "paths": [COMMIT_FIXTURE_PATH, COMMIT_FIXTURE_PATH], "message": message}
     actual = {"name": "relai_publish", "arguments": args}
     call(488, "tools/call", actual, admitted=False)
     require(inventory() == before, "Unauthenticated Commit changed HEAD, the index or fixture.")
@@ -2876,10 +2880,16 @@ def prove_deb_commit(call, tool, project, work, file, current, staged, git, node
     for number, params in ((480, dry), (481, actual)):
         result = call(number, "tools/call", params, canonical=True)["structuredContent"]
         require(result.get("ok") is True and result.get("workspace") == PROJECT_ALIAS
-                and result.get("paths") == [target.name]
+                and result.get("paths") == [COMMIT_FIXTURE_PATH]
                 and not {"message", "dryRun", "work_id"}.intersection(result),
                 "Installed Commit did not select the exact local Work path.")
         unrelated()
+        status = result.get("statusBefore", {})
+        require(status.get("ok") is True and status.get("repositoryHead") == old_head.decode().strip()
+                and COMMIT_FIXTURE_PATH in status.get("changedFiles", [])
+                and any(entry.get("path") == COMMIT_FIXTURE_PATH and entry.get("untracked") is True
+                        for entry in status.get("statusEntries", [])),
+                "Commit did not recover the exact untracked leaf from the bounded status observation.")
         if number == 480:
             # HTTP prunes matching request echoes. Prove the dry-run by
             # effect and bytes; the live subject is read directly from Git.
@@ -2892,13 +2902,15 @@ def prove_deb_commit(call, tool, project, work, file, current, staged, git, node
             require(head != old_head and result.get("committed") is True
                     and result.get("head") == head.decode().strip()
                     and result.get("mutationEffect") == "applied" and result.get("indexReconciled") is True
+                    and result.get("statusAfter", {}).get("repositoryHead") == head.decode().strip()
+                    and COMMIT_FIXTURE_PATH not in result.get("statusAfter", {}).get("changedFiles", [])
                     and all(inventory()[i] == before[i] for i in (0, 2, 4)),
                     "Commit did not return the single published local HEAD or preserve its scope.")
             git("rev-parse", "HEAD^", expected=old_head)
             git("diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "HEAD",
-                expected=target.name.encode() + b"\0")
-            git("show", "HEAD:" + target.name, expected=content)
-            git("show", ":" + target.name, expected=content)
+                expected=COMMIT_FIXTURE_PATH.encode() + b"\0")
+            git("show", "HEAD:" + COMMIT_FIXTURE_PATH, expected=content)
+            git("show", ":" + COMMIT_FIXTURE_PATH, expected=content)
             git("log", "-1", "--format=%s", expected=message.encode() + b"\n")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_COMMIT_OWNER_LOSS=same-app authenticated denied restored scoped-index", flush=True)
@@ -6439,12 +6451,12 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             # producer may overlap, never an arbitrary pre-existing child.
             # The exact release fixture uses Ubuntu's stock system Git. This
             # applies to Draft, unified Edit, Commit and Push, including
-            # denials. Only exact admitted Commit status and local Push
+            # denials. Only exact Work status v1 and local Push
             # preflight may launch directly. No raw argv or paths leave the
             # observer, and an unsampled process is not proof.
             fixed_git_probe = request_id if request_id in FIXED_GIT_PROBES else None
             forbidden_git = Path("/usr/bin/git").stat() if fixed_git_probe is not None else None
-            unit_count = {330: 4, 331: 5, 481: 8, 490: 2}.get(request_id, 3 if edit_unit else 1)
+            unit_count = {330: 4, 331: 5, 480: 3, 481: 11, 490: 2}.get(request_id, 3 if edit_unit else 1)
             prior_children = (preexisting_action_children(node_pid)
                               if (canonical or forbidden_git is not None)
                               and finite_owner is None and pending_exec is None else ())

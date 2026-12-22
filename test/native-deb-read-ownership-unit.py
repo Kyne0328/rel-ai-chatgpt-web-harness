@@ -7668,7 +7668,7 @@ class DebReadDispatch(unittest.TestCase):
                         legacy.wait(timeout=2)
                         os.close(legacy_reader)
                         known.discard(str(legacy.pid))
-                    # Only admitted Commit status may run directly.
+                    # Only the admitted Commit probe's independent Work status v1 may run directly.
                     # Draft refs and effects remain forbidden even on success.
                     hardened = ["/usr/bin/echo", "-c", "core.hooksPath=/inert", "-c", "core.fsmonitor=false",
                                 "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "push.gpgSign=false"]
@@ -7679,14 +7679,15 @@ class DebReadDispatch(unittest.TestCase):
                     draft_inferred = [*draft_explicit[:-1], "main^{commit}"]
                     draft_branch = ["rev-parse", "--abbrev-ref", "HEAD"]
                     allowed = {
-                        480: (status_v1, status_v2),
-                        481: (status_v1, status_v2),
+                        480: (status_v1,),
+                        481: (status_v1,),
                         490: (["remote"], ["remote", "get-url", "--push", "--all", "origin"],
                               ["rev-parse", "--verify", "HEAD"]),
                     }
                     for args in (status_v1, status_v2, [*status_v1, "--ignored"],
                                  [*status_v1[:-1], "--untracked-files=all"],
                                  [*status_v2, "--", ":(literal)private-fixture.txt"],
+                                 [*status_v1[:-1], "--untracked-files=all", "--", ":(literal)private-fixture.txt"],
                                  draft_explicit, draft_inferred, draft_branch, [*draft_explicit, "--"],
                                  ["diff", "a...b"], ["diff", "--name-only", "-z", "a...b"],
                                  ["remote"], ["remote", "get-url", "--push", "--all", "origin"],
@@ -7777,8 +7778,8 @@ class DebReadDispatch(unittest.TestCase):
                     (121, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (330, [argv] + [[*argv, "--exec-stdio"]] * 4, 1, None),
                     (331, [argv] + [[*argv, "--exec-stdio"]] * 5, 1, None),
-                    (480, [argv, [*argv, "--exec-stdio"]], 1, None),
-                    (481, [argv] + [[*argv, "--exec-stdio"]] * 8, 1, None),
+                    (480, [argv] + [[*argv, "--exec-stdio"]] * 3, 1, None),
+                    (481, [argv] + [[*argv, "--exec-stdio"]] * 11, 1, None),
                     (485, [argv] + [[*argv, "--exec-stdio"]] * 3, 1, None),
                     (490, [argv] + [[*argv, "--exec-stdio"]] * 2, 1, None),
                     (432, [], 1, "zero"), (432, [[*argv, "--wrong-turn"]], 1, "wrong"),
@@ -7825,12 +7826,12 @@ class DebReadDispatch(unittest.TestCase):
 
                         status, response = request(send, sample, witnessed, expected_owners=expected,
                                                    diagnostic_units=diagnostic_units,
-                                                   unit_count={330: 4, 331: 5, 481: 8, 485: 3, 490: 2}.get(probe, 1))
+                                                   unit_count={330: 4, 331: 5, 480: 3, 481: 11, 485: 3, 490: 2}.get(probe, 1))
                         self.assertEqual((status, response), success)
                         self.assertNotIn(old_identity, witnessed)
                         if diagnostic_units is not None:
                             SMOKE["require_action_unit_witness"](witnessed, diagnostic_units, True,
-                                "Wrong live unit witness", unit_count={330: 4, 331: 5, 481: 8, 485: 3, 490: 2}.get(probe, 1))
+                                "Wrong live unit witness", unit_count={330: 4, 331: 5, 480: 3, 481: 11, 485: 3, 490: 2}.get(probe, 1))
                         if shape is None:
                             require_witness(witnessed, expected, probe, status=status, response=response)
                         else:
