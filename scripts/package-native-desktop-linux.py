@@ -562,6 +562,10 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
         if relative in DEB_DASHBOARD_BOOTSTRAP_INPUTS:
             require(data == dashboard_bootstrap_release_modules()[relative],
                     "Only the exact Electron dashboard bootstrap may be removed.")
+        browser_runtime = relative == DEB_BROWSER_RUNTIME
+        if browser_runtime or relative in DEB_ELECTRON_BROWSER_FILES:
+            require(data == browser_driver_release_modules()[relative],
+                    "Only the exact Electron Browser bridge and its two caller references may be removed.")
         core_metadata = core_desktop and relative == ELECTRON_CORE_METADATA
         changes_caller = relative in DEB_CHANGES_CALLERS
         if changes_caller:
@@ -572,6 +576,7 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
             require(data is None, "The Windows-only Computer helper may only be removed from Debian.")
         replacement_limit = (LOCAL_SETUP_HTTP_LIMIT if http_entry else CONNECTOR_PUBLISH_LIMIT if connector else
                              DEB_CHANGES_CALLER_LIMIT if changes_caller else
+                             DEB_BROWSER_RUNTIME_LIMIT if browser_runtime else
                              NODE_STDIO_LIMIT if node_stdio else DOCTOR_PRODUCT_UX_LIMIT if doctor_product_ux else
                              SYSTEM_GIT_VERSION_CALLER_LIMIT if git_version_callers else
                              WORK_STATUS_ADAPTER_LIMIT if relative == WORK_STATUS_ADAPTER else 4096)
@@ -762,6 +767,27 @@ def selected_work_status_adapter():
     require(isinstance(contents, str), "Unexpected Work Status shared adapter.")
     data = contents.encode("utf-8")
     require(0 < len(data) <= WORK_STATUS_ADAPTER_LIMIT, "Unexpected Work Status shared adapter size.")
+    # The Debian HTTP registration also bypasses this finite stdio projector.
+    # Keep the shared Read, Replay and Process authority byte-for-byte.
+    for stock, selected in (
+        (b"import { bindHealthProjection } from './bridge/legacyHttpHealth.js';\n", b""),
+        (b"// The HTTP caller owns target permission, request, redirects and cancellation.\n"
+         b"// The helper sees only an already-received, complete bounded response body.\n"
+         b"function nativeHttpHealthAvailable(config, context) {\n"
+         b"  return nativeReplayAvailable(config, context);\n}\n\n"
+         b"const projectNativeHttpHealth = bindHealthProjection({\n"
+         b"  VERSION, nativeHttpHealthAvailable, canAdmit: () => active < MAX_ACTIVE,\n"
+         b"  takeSlot: () => { active++; }, releaseSlot: () => { active--; },\n"
+         b"  assertLive, verifyPackagedHelper, runHelper, exactFields\n});\n\n", b""),
+        (b"mountIdentity, nativeHttpHealthAvailable, listLegacyProcesses, nativeReplayAvailable, "
+         b"projectNativeHttpHealth, projectNativeReplay,",
+         b"mountIdentity, listLegacyProcesses, nativeReplayAvailable, projectNativeReplay,"),
+    ):
+        require(data.count(stock) == 1, "Unexpected stock HTTP validation adapter boundary.")
+        data = data.replace(stock, selected, 1)
+    require(not re.search(rb"\b(?:bindHealthProjection|nativeHttpHealthAvailable|projectNativeHttpHealth)\b", data)
+            and b"legacyHttpHealth.js" not in data,
+            "A shared helper still refers to the retired HTTP validation projector.")
     return data
 
 
@@ -1039,6 +1065,50 @@ def verify_released_ui_stop_payload(resources):
         target = resources / relative
         require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
                 "The installed UI Stop owner must be the canonical action.")
+
+
+DEB_BROWSER_RUNTIME = "src/browser/browserRuntime.ts"
+DEB_PLAYWRIGHT_BROWSER_DRIVER = "src/browser/playwrightBrowserDriver.ts"
+DEB_ELECTRON_BROWSER_FILES = ("src/browser/browserDriver.ts", "src/browser/nativeBridge.ts")
+DEB_ELECTRON_BROWSER_FORBIDDEN = (*DEB_ELECTRON_BROWSER_FILES, "src/browser/browserDriver.runtime.js",
+                                  "src/browser/nativeBridge.runtime.js")
+DEB_BROWSER_RUNTIME_LIMIT = 64 * 1024
+
+
+def browser_driver_release_modules():
+    # Only Electron's utility supplied the private native bridge. The
+    # standalone Debian service has always selected the local driver.
+    stock = (ROOT / DEB_BROWSER_RUNTIME).read_bytes()
+    before = (b"import { clearBrowserProfileSession, launchBrowserDriver, type BrowserPageDriver, "
+              b"type BrowserPageResult, type LocalBrowserDriver, type StagedBrowserUpload } from './browserDriver.ts';\n")
+    after = (b"import { launchLocalBrowserDriver as launchBrowserDriver, type BrowserPageDriver, "
+             b"type BrowserPageResult, type LocalBrowserDriver, type StagedBrowserUpload } from './playwrightBrowserDriver.ts';\n")
+    clear = b"      await clearBrowserProfileSession(directory);\n"
+    require(stock.count(before) == stock.count(clear) == 1 and len(stock) <= DEB_BROWSER_RUNTIME_LIMIT,
+            "The selected Debian Browser runtime changed its old Electron bridge seam.")
+    runtime = stock.replace(before, after, 1).replace(clear, b"", 1)
+    require(not re.search(rb"(?:\./browserDriver\.ts|\./nativeBridge\.ts|clearBrowserProfileSession)", runtime),
+            "The Debian Browser runtime retained an Electron IPC dependency.")
+    return {**dict.fromkeys(DEB_ELECTRON_BROWSER_FILES), DEB_BROWSER_RUNTIME: runtime}
+
+
+def verify_released_browser_driver_payload(resources):
+    rows = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
+    require(not any(os.path.lexists(resources / path) for path in DEB_ELECTRON_BROWSER_FORBIDDEN)
+            and all(row["path"] not in DEB_ELECTRON_BROWSER_FORBIDDEN for row in rows),
+            "The Debian service retained an Electron Browser bridge resource.")
+    driver = DEB_PLAYWRIGHT_BROWSER_DRIVER
+    expected = {DEB_BROWSER_RUNTIME: browser_driver_release_modules()[DEB_BROWSER_RUNTIME],
+                driver: (ROOT / driver).read_bytes()}
+    for relative, data in expected.items():
+        file = resources / relative
+        info = file.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+                and file.resolve(strict=True) == file and 0 < info.st_size == len(data) <= DEB_BROWSER_RUNTIME_LIMIT
+                and file.read_bytes() == data and [row for row in rows if row["path"] == relative] == [
+                    {"path": relative, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                     "executable": False}],
+                "The Debian service changed the selected Browser runtime or its local driver.")
 
 
 def browser_start_release_modules():
@@ -1369,20 +1439,35 @@ def verify_released_inspect_readiness_payload(resources):
                 "The installed Inspect readiness owner must be the canonical action.")
 
 
+HTTP_PROBE_MODULE = "src/bridge/httpProbe.js"
+HTTP_PROBE_RETIRED = "src/bridge/legacyHttpHealth.js"
+
+
 def http_probe_release_modules():
     return {
-        "src/bridge/httpProbe.js": b"export { relaiHttpProbe } from '../mcp/installedHttpProbe.js';\n",
-        "src/bridge/legacyHttpHealth.js": (
-            b"export function bindHealthProjection() { return () => { throw new Error('LEGACY_HTTP_PROBE_OWNER_REMOVED'); }; }\n"
-        ),
+        HTTP_PROBE_MODULE: b"export { relaiHttpProbe } from '../mcp/installedHttpProbe.js';\n",
+        HTTP_PROBE_RETIRED: None,
     }
 
 
 def verify_released_http_probe_payload(resources):
-    for relative, data in http_probe_release_modules().items():
+    rows = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
+    require(not os.path.lexists(resources / HTTP_PROBE_RETIRED)
+            and all(row.get("path") != HTTP_PROBE_RETIRED for row in rows),
+            "The release archive retained the superseded HTTP validation projector.")
+    owners = {HTTP_PROBE_MODULE: http_probe_release_modules()[HTTP_PROBE_MODULE],
+              WORK_STATUS_ADAPTER: selected_work_status_adapter()}
+    for relative, data in owners.items():
         target = resources / relative
-        require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
-                "The installed HTTP probe must use only the canonical action.")
+        require(not target.is_symlink() and target.is_file(),
+                "The installed HTTP probe is missing its sealed canonical modules.")
+        info = target.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+                and target.resolve(strict=True) == target and info.st_size == len(data)
+                and target.read_bytes() == data and [row for row in rows if row.get("path") == relative] == [
+                    {"path": relative, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                     "executable": False}],
+                "The installed HTTP probe must use only the sealed canonical action.")
 
 
 CHECKS_MODULE = "src/bridge/validation.js"
@@ -2313,7 +2398,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                       **browser_status_release_modules(),
                                       **browser_tabs_release_modules(),
                                       **browser_open_tab_release_modules(),
-                                      **browser_start_release_modules(),
+                                      **browser_start_release_modules(), **browser_driver_release_modules(),
                                       **browser_close_tab_release_modules(),
                                       **browser_stop_release_modules(),
                                       **browser_handoff_release_modules(),
@@ -2364,6 +2449,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
         verify_released_desktop_bridges_absent(Path(directory).resolve(strict=True))
         verify_released_desktop_dispatcher(Path(directory).resolve(strict=True))
         verify_released_dashboard_bootstrap_payload(Path(directory).resolve(strict=True))
+        verify_released_browser_driver_payload(Path(directory).resolve(strict=True))
         # Materialize from the actual final release registries, then retire
         # only the stock public projection and its otherwise unused compactor.
         stage_released_public_catalog(directory, resource_root, canonical_binary, canonical_receipt)
@@ -2659,6 +2745,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_restore_payload(extracted / contract["resource_root"])
             verify_released_ui_stop_payload(extracted / contract["resource_root"])
             verify_released_browser_start_payload(extracted / contract["resource_root"])
+            verify_released_browser_driver_payload(extracted / contract["resource_root"])
             verify_released_browser_download_payload(extracted / contract["resource_root"])
             verify_released_browser_screenshot_payload(extracted / contract["resource_root"])
             verify_released_browser_status_payload(extracted / contract["resource_root"])

@@ -2053,9 +2053,16 @@ def selected_deb_read_owner(home, archive_extract):
     verify_no_electron = packager["verify_released_desktop_bridges_absent"]
     verify_no_electron(archive_resources)
     verify_no_electron(SERVICE_ROOT)
+    verify_browser_driver = packager["verify_released_browser_driver_payload"]
+    verify_browser_driver(archive_resources)
+    verify_browser_driver(SERVICE_ROOT)
     verify_dispatcher = packager["verify_released_desktop_dispatcher"]
     require(verify_dispatcher(SERVICE_ROOT) == verify_dispatcher(archive_resources),
             "The installed desktop dispatcher differs from the exact release archive.")
+    if declared:
+        verify_http_probe = packager["verify_released_http_probe_payload"]
+        verify_http_probe(archive_resources)
+        verify_http_probe(SERVICE_ROOT)
     probe = home / "read-selector"
     probe.mkdir(mode=0o700)
     selected = subprocess.run([

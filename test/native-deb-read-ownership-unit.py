@@ -610,7 +610,8 @@ class DebReadOwnership(unittest.TestCase):
                     *PACKAGE["NODE_LOCAL_SETUP_MODULES"], "src/localSetupClaim.js", *PACKAGE["NODE_CONNECTOR_PUBLISH"],
                     *PACKAGE["NODE_STDIO_MODULES"], *PACKAGE["NODE_STDIO_ENTRIES"],
                     *PACKAGE["SYSTEM_GIT_VERSION_CALLERS"], *PACKAGE["ELECTRON_CORE_DESKTOP"],
-                    *PACKAGE["DEB_DASHBOARD_BOOTSTRAP_INPUTS"]):
+                    *PACKAGE["DEB_DASHBOARD_BOOTSTRAP_INPUTS"], *PACKAGE["DEB_ELECTRON_BROWSER_FILES"],
+                    PACKAGE["DEB_BROWSER_RUNTIME"], PACKAGE["DEB_PLAYWRIGHT_BROWSER_DRIVER"]):
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
             data = (ROOT / relative).read_bytes()
@@ -1594,7 +1595,12 @@ timeout() {
     def test_installed_gate_compares_exact_archive_before_selector_probe(self):
         displays = self.seed_computer_displays()
         self.seed_replay()
+        self.seed_http_probe()
+        self.seed_history()
         self.apply()
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
+                                               {**PACKAGE["http_probe_release_modules"](),
+                                                **PACKAGE["work_status_release_modules"]()})
         PACKAGE["declare_installed_replay_owner"](self.stage, self.resource_root, self.binary, self.owner_receipt)
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                PACKAGE["computer_displays_release_modules"]())
@@ -1611,6 +1617,8 @@ timeout() {
                                                PACKAGE["desktop_open_path_release_modules"]())
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                PACKAGE["desktop_application_release_modules"]())
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
+                                               PACKAGE["browser_driver_release_modules"]())
         selector = self.stage / "src/mcp/installedRustActions.ts"
         display_host = self.stage / "src/mcp/installedComputerDisplays.js"
         uri_modules = tuple(self.stage / PACKAGE[key] for key in ("OPEN_URI_OWNER", "OPEN_URI_HOST", "REVEAL_OWNER", "REVEAL_HOST", "OPEN_PATH_OWNER", "APPLICATION_OWNER"))
@@ -1620,13 +1628,26 @@ timeout() {
         core = tuple(self.stage / PACKAGE[key] for key in ("ELECTRON_CORE_BARREL", "ELECTRON_CORE_METADATA"))
         tidy = tuple(self.stage / relative for relative in PACKAGE["DEB_CHANGES_CALLERS"])
         project_handlers = self.stage / PACKAGE["DESKTOP_PROJECT_HTTP_ACTIONS"]
+        probe_modules = tuple(self.stage / PACKAGE[key] for key in ("HTTP_PROBE_MODULE", "WORK_STATUS_ADAPTER"))
+        browser_driver = tuple(self.stage / PACKAGE[key] for key in ("DEB_BROWSER_RUNTIME", "DEB_PLAYWRIGHT_BROWSER_DRIVER"))
         for file in (selector, display_host, dispatcher, project_handlers, *core, *uri_modules, *tidy,
+                     *probe_modules, *browser_driver,
                      *(file for file, _ in displays.values()), self.module, self.runtime, self.binary, self.owner_receipt):
             copied = archive / file.relative_to("/")
             copied.parent.mkdir(parents=True, exist_ok=True)
             copied.write_bytes(file.read_bytes())
         owner = SMOKE["selected_deb_read_owner"]
         real_stat = Path.stat
+        real_run = subprocess.run
+        probe = mock.Mock(return_value=mock.Mock(stdout=b"true"))
+
+        def fixture_selector_or_projection(argv, *args, **kwargs):
+            if (list(argv[:4]) == [SMOKE["SERVICE_NODE"], "--no-warnings", "--input-type=module", "-e"]
+                    and "isInstalledRustBinding('relai_read')" in argv[-1]):
+                return probe(argv, *args, **kwargs)
+            # The sealed HTTP projector check computes exact expected adapter
+            # bytes using the real packager helper. Mock the selector only.
+            return real_run(argv, *args, **kwargs)
 
         def fixture_package_stat(file, *args, **kwargs):
             # Unit-only package UID substitution; no host path, chown, binary
@@ -1637,7 +1658,7 @@ timeout() {
 
         with mock.patch.dict(owner.__globals__, RELEASE_INPUT=True, SERVICE_ROOT=self.stage), \
                 mock.patch.object(Path, "stat", fixture_package_stat), \
-                mock.patch.object(subprocess, "run", return_value=mock.Mock(stdout=b"true")) as probe:
+                mock.patch.object(subprocess, "run", side_effect=fixture_selector_or_projection):
             _, actual_sha = owner(self.root, archive)
             self.assertEqual(actual_sha, hashlib.sha256(self.binary.read_bytes()).hexdigest())
             self.assertEqual(probe.call_count, 1)
@@ -1663,6 +1684,16 @@ timeout() {
                             owner(self.root, archive)
                         probe.assert_not_called()
                     candidate.write_bytes(original)
+
+            relative = PACKAGE["HTTP_PROBE_RETIRED"]
+            retired = self.stage / relative
+            for path in (retired, archive / retired.relative_to("/")):
+                path.write_bytes((ROOT / relative).read_bytes())
+                with self.subTest(restored=str(path.relative_to(self.root))):
+                    with self.assertRaisesRegex(SystemExit, "superseded HTTP validation projector"):
+                        owner(self.root, archive)
+                    probe.assert_not_called()
+                path.unlink()
 
             relative = PACKAGE["ELECTRON_IPC_CONTRACT"]
             contract = self.stage / relative
@@ -1938,21 +1969,46 @@ await assert.rejects(artifact.readArtifactResource(), refused);
 
     def test_http_probe_requires_the_action_and_removes_the_bounded_legacy_projector(self):
         self.seed_http_probe()
+        self.seed_history()
         modules = PACKAGE["http_probe_release_modules"]()
-        self.assertEqual(set(modules), {"src/bridge/httpProbe.js", "src/bridge/legacyHttpHealth.js"})
-        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        owner, retired, adapter = (PACKAGE[key] for key in ("HTTP_PROBE_MODULE", "HTTP_PROBE_RETIRED",
+                                                          "WORK_STATUS_ADAPTER"))
+        self.assertEqual(set(modules), {owner, retired})
+        retired_bytes = (ROOT / retired).read_bytes()
+        original_adapter = (ROOT / adapter).read_bytes()
+        self.assertIn(b"bindHealthProjection", retired_bytes)
+        self.assertIn(b"nativeHttpHealthAvailable", original_adapter)
+        apply = PACKAGE["apply_release_action_modules"]
         verify = PACKAGE["verify_released_http_probe_payload"]
+        apply(self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        with self.assertRaisesRegex(SystemExit, "sealed canonical action"):
+            verify(self.stage)  # unselected shared adapter alone must not pass
+        apply(self.stage, self.resource_root, self.binary, self.owner_receipt, PACKAGE["work_status_release_modules"]())
         verify(self.stage)
-        self.assertEqual((self.stage / "src/bridge/httpProbe.js").read_bytes(),
+        self.assertEqual((self.stage / owner).read_bytes(),
                          b"export { relaiHttpProbe } from '../mcp/installedHttpProbe.js';\n")
-        stub = (self.stage / "src/bridge/legacyHttpHealth.js").read_bytes()
-        self.assertIn(b"LEGACY_HTTP_PROBE_OWNER_REMOVED", stub)
-        self.assertNotRegex(stub, rb"import|fetch|probeReceipt|runHelper")
-        for name, selected in modules.items():
+        self.assertFalse(os.path.lexists(self.stage / retired))
+        selected = (self.stage / adapter).read_bytes()
+        self.assertNotRegex(selected, rb"legacyHttpHealth|bindHealthProjection|projectNativeHttpHealth|nativeHttpHealthAvailable")
+        for survivor in (b"bindReplayProjection", b"nativeReplayAvailable", b"listLegacyProcesses", b"withPinnedRetainedSource"):
+            self.assertIn(survivor, selected)
+        for name, expected in ((owner, modules[owner]), (adapter, selected)):
             (self.stage / name).write_bytes((ROOT / name).read_bytes())
-            with self.assertRaises(SystemExit):
+            with self.assertRaisesRegex(SystemExit, "sealed canonical action"):
                 verify(self.stage)
-            (self.stage / name).write_bytes(selected)
+            (self.stage / name).write_bytes(expected)
+        (self.stage / retired).write_bytes(retired_bytes)
+        with self.assertRaisesRegex(SystemExit, "superseded HTTP validation projector"):
+            verify(self.stage)
+        (self.stage / retired).unlink()
+        sealed = self.runtime.read_bytes()
+        altered = json.loads(sealed)
+        altered["files"].append(next(row for row in self.receipt["files"] if row["path"] == retired))
+        self.runtime.write_text(json.dumps(altered))
+        with self.assertRaisesRegex(SystemExit, "superseded HTTP validation projector"):
+            verify(self.stage)
+        self.runtime.write_bytes(sealed)
+        verify(self.stage)
 
     def seed_draft_pr(self):
         seeded = {}
@@ -2176,6 +2232,82 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         file.write_bytes(data)
         with self.assertRaises(SystemExit):
             verify(self.stage)
+
+    def test_debian_browser_uses_only_local_driver_and_preserves_private_profiles(self):
+        modules = PACKAGE["browser_driver_release_modules"]()
+        removed = PACKAGE["DEB_ELECTRON_BROWSER_FILES"]
+        runtime = PACKAGE["DEB_BROWSER_RUNTIME"]
+        driver = PACKAGE["DEB_PLAYWRIGHT_BROWSER_DRIVER"]
+        stock = (ROOT / runtime).read_bytes()
+        self.assertEqual(set(modules), {*removed, runtime})
+        self.assertEqual(modules[runtime], re.sub(
+            rb"(?m)^      await clearBrowserProfileSession\(directory\);\n", b"",
+            stock.replace(b"clearBrowserProfileSession, launchBrowserDriver",
+                          b"launchLocalBrowserDriver as launchBrowserDriver").replace(
+                              b"from './browserDriver.ts';", b"from './playwrightBrowserDriver.ts';")))
+        for marker in (b"pendingProfiles.add(profileKey);", b"assertPersistentBrowserProfileSafe",
+                       b"await clearPersistentBrowserProfile(config, browserProfilePrincipalFingerprint(context.principal))"):
+            self.assertIn(marker, modules[runtime])
+        apply = PACKAGE["apply_release_action_modules"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt)
+        with self.assertRaisesRegex(SystemExit, "exact Electron Browser bridge"):
+            apply(*args, {**modules, runtime: stock})
+        apply(*args, modules)
+        verify = PACKAGE["verify_released_browser_driver_payload"]
+        verify(self.stage)
+        sealed = self.runtime.read_bytes()
+        for relative in PACKAGE["DEB_ELECTRON_BROWSER_FORBIDDEN"]:
+            self.assertIsNone(modules.get(relative))
+            file = self.stage / relative
+            self.assertFalse(os.path.lexists(file))
+            self.assertFalse(any(row["path"] == relative for row in json.loads(sealed)["files"]))
+            file.write_bytes(b"unused Electron resource fixture")
+            with self.assertRaisesRegex(SystemExit, "retained an Electron Browser bridge resource"):
+                verify(self.stage)
+            file.unlink()
+            inventory = json.loads(sealed)
+            inventory["files"].append({"path": relative})
+            self.runtime.write_text(json.dumps(inventory))
+            with self.assertRaisesRegex(SystemExit, "retained an Electron Browser bridge resource"):
+                verify(self.stage)
+            self.runtime.write_bytes(sealed)
+        self.assertEqual((self.stage / driver).read_bytes(), (ROOT / driver).read_bytes())
+        (self.stage / runtime).write_bytes(stock)
+        with self.assertRaisesRegex(SystemExit, "changed the selected Browser runtime"):
+            verify(self.stage)
+        (self.stage / runtime).write_bytes(modules[runtime])
+        verify(self.stage)
+
+        # Run the existing inert local-IO and private Browser profile tests
+        # with the exact packaged runtime and no access to either IPC file.
+        program = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {registerHooks} from 'node:module';
+import {pathToFileURL} from 'node:url';
+const [staged, src, test] = process.argv.slice(1).map(x => String(pathToFileURL(x)));
+const selected = fs.readFileSync(new URL(staged));
+let loads = 0;
+registerHooks({
+  resolve(specifier, context, next) {
+    const result = next(specifier, context);
+    assert.doesNotMatch(result.url, /\/browser\/(browserDriver|nativeBridge)\.ts(?:$|[?#])/);
+    return result;
+  },
+  load(url, context, next) {
+    if (url !== src) return next(url, context);
+    loads++;
+    return {format:'module-typescript', source:selected, shortCircuit:true};
+  },
+});
+await import(test);
+assert.equal(loads, 1);
+"""
+        completed = subprocess.run(["node", "--input-type=module", "-e", program, str(self.stage / runtime),
+                                    str((ROOT / runtime).resolve(strict=True)),
+                                    str((ROOT / "test/browser-local-io-unit.mjs").resolve(strict=True))],
+                                   capture_output=True, text=True, check=False, timeout=15)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
 
     def test_browser_download_replaces_only_its_public_registration(self):
         relative, file, data = self.seed_automation_status("browser", "downloadOwner.js")
@@ -4167,6 +4299,7 @@ assert.deepEqual(admit('/api/tools', cookie), {allowed:false,setCookie:undefined
             self.assertNotIn(f"{self.resource_root}/{retired}", files)
         PACKAGE["verify_released_desktop_bridges_absent"](self.stage)
         PACKAGE["verify_released_dashboard_bootstrap_payload"](self.stage)
+        PACKAGE["verify_released_browser_driver_payload"](self.stage)
         PACKAGE["verify_released_work_finish_payload"](self.stage)
 
     def test_cli_rejects_obsolete_candidate_owner_override(self):
