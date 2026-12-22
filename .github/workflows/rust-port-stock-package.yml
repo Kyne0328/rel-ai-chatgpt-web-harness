@@ -48,6 +48,7 @@ on:
       - 'test/read-issuer-admission-*.mjs'
       - 'test/service-cli-signal-lifecycle-*.mjs'
       - 'test/windows-stock-current-inventory-contract-unit.mjs'
+      - 'test/windows-process-job-artifact-unit.mjs'
       - 'test/native-*-unit.mjs'
       - 'test/plugin-package-unit.mjs'
       - 'test/process-cancellation-unit.mjs'

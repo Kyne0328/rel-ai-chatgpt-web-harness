@@ -50,10 +50,11 @@ function rejectsInput(label, mutate, expected) {
 }
 
 // The constructor keeps its real fixed package paths. Redirect only reads of
-// the four known artifact names, synchronously, and always restore the method.
+// the five known artifact names, synchronously, and always restore the method.
 // No public path override and no writes to shipped source/artifacts are needed.
-function constructWithFixture() {
+function constructWithFixture(platform = 'win32') {
   const originalOpen = fs.openSync;
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
   const reads = [];
   const redirects = new Map(names.map(name => [path.resolve(sourceDirectory, name), path.join(fixtureDirectory, name)]));
   fs.openSync = function(file, ...args) {
@@ -64,13 +65,17 @@ function constructWithFixture() {
     return originalOpen.call(this, target, ...args);
   };
   try {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: platform });
     return { job: new WindowsProcessJob(path.join(root, 'owned-job'), 'a'.repeat(64)), reads };
-  } finally { fs.openSync = originalOpen; }
+  } finally {
+    Object.defineProperty(process, 'platform', platformDescriptor);
+    fs.openSync = originalOpen;
+  }
 }
 
 function assertCompanion() {
   const { job, reads } = constructWithFixture();
-  assert.deepEqual(reads, names, 'the real constructor verifies all four artifacts');
+  assert.deepEqual(reads, names, 'the real Windows constructor verifies all five artifacts');
   assert.equal(job.executable, path.join(sourceDirectory, names[3]));
   assert.deepEqual(job.args, ['-RequestPath', path.join(job.directory, 'request.json'),
     '-ReceiptPath', path.join(job.directory, 'receipt.json'), '-ControlPath', path.join(job.directory, 'control.json')]);
@@ -131,6 +136,11 @@ try {
   assert.throws(() => verifyWindowsProcessJobArtifacts({ ...aot, projectSource: undefined }), /Missing native AOT build configuration/);
   assert.throws(() => verifyWindowsProcessJobArtifacts({ ...aot, projectSource: '<Changed />' }), /build configuration is stale/);
   writeFixture(aot);
+  for (const platform of ['linux', 'darwin']) {
+    const { job, reads } = constructWithFixture(platform);
+    assert.deepEqual(reads, [], `${platform} does not open Windows-only artifacts`);
+    assert.notEqual(job.executable, path.join(sourceDirectory, names[3]));
+  }
   assertCompanion();
   const archDescriptor = Object.getOwnPropertyDescriptor(process, 'arch');
   try {
