@@ -253,17 +253,21 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
         local dbus=dbus-session-bus-common_1.14.10-4ubuntu4.1_all.deb; \
         local systemd=systemd-dev_255.4-1ubuntu8.19_all.deb; \
         : "Only exact signed-plan rows with independently matched immutable Canonical bytes have a carrier"; \
-        case "$1 $2 $3 $4" in \
-            "$base/main/d/dbus/$dbus $dbus 80550 SHA256:aa88bf2f2107e7d948d0e01001b447fc6cae81b285a6e7daf33dcb62737de62f") \
+        case "${5:-none} $1 $2 $3 $4" in \
+            "empty-503 $base/main/d/dbus/$dbus $dbus 80550 SHA256:aa88bf2f2107e7d948d0e01001b447fc6cae81b285a6e7daf33dcb62737de62f") \
                 printf '%s' "https://launchpadlibrarian.net/742976066/$dbus" ;; \
-            "$base/main/s/systemd/$systemd $systemd 107504 SHA256:f476e942684b1dc5a17ddfc5f375047bcdfe50f9ef57a43dcd74a18c93906622") \
+            "empty-503 $base/main/s/systemd/$systemd $systemd 107504 SHA256:f476e942684b1dc5a17ddfc5f375047bcdfe50f9ef57a43dcd74a18c93906622") \
                 printf '%s' "https://launchpadlibrarian.net/883780410/$systemd" ;; \
+            "short-deadline $base/main/l/llvm-toolchain-20/libllvm20_20.1.2-0ubuntu1%7e24.04.3_amd64.deb libllvm20_1%3a20.1.2-0ubuntu1~24.04.3_amd64.deb 30574382 SHA256:f018e71c72c7a4742fb1aff9dc98b45586f42e6ea464d4918af7e3772b7f0658") \
+                printf '%s' "https://launchpadlibrarian.net/861041944/libllvm20_20.1.2-0ubuntu1~24.04.3_amd64.deb" ;; \
+            "short-deadline $base/main/w/webkit2gtk/libwebkit2gtk-4.1-0_2.52.6-0ubuntu0.24.04.2_amd64.deb libwebkit2gtk-4.1-0_2.52.6-0ubuntu0.24.04.2_amd64.deb 25528614 SHA256:0f0278776be4250283a2120e849f9d0d856d5f3e45e886e2ced92fa93f58a969") \
+                printf '%s' "https://launchpadlibrarian.net/883816542/libwebkit2gtk-4.1-0_2.52.6-0ubuntu0.24.04.2_amd64.deb" ;; \
             *) return 1 ;; \
         esac; \
     }; \
     fetch_declared_snapshot_file() { \
         local uri=$1 name=$2 size=$3 sha=$4 attempt status partial log target cause log_size retained partial_size; \
-        local request carrier clean_503=0; \
+        local request carrier trigger clean_503=0 clean_deadline=0; \
         local -a carrier_options=(); \
         local integrity='Hash Sum mismatch|unexpected size|Hashes of expected file'; \
         local unavailable='^  503  Service Unavailable( \[IP: [a-fA-F0-9.:]+ [0-9]+\])?$'; \
@@ -275,8 +279,11 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
             [[ ! -e "$partial" && ! -L "$partial" && ! -e "$partial.FAILED" && ! -L "$partial.FAILED" \
                && ! -e "$log" && ! -L "$log" ]] || return 1; \
             request=$uri; \
-            if ((attempt == 3 && clean_503 == 2)) \
-               && carrier=$(declared_snapshot_carrier "$uri" "$name" "$size" "$sha"); then \
+            trigger=none; \
+            if ((clean_503 == 2)); then trigger=empty-503; fi; \
+            if ((clean_deadline == 2)); then trigger=short-deadline; fi; \
+            if ((attempt == 3)) && [[ "$trigger" != none ]] \
+               && carrier=$(declared_snapshot_carrier "$uri" "$name" "$size" "$sha" "$trigger"); then \
                 request=$carrier; \
                 carrier_options=(-o Acquire::https::AllowRedirect=false); \
                 printf 'RELAI_DEB_APT_ARCHIVE_CARRIER package=%s attempt=%s source=canonical-librarian\n' "$name" "$attempt" >&2; \
@@ -320,6 +327,13 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
                && "$(grep -acE '^  [1-5][0-9]{2}  ' -- "$log")" == 1 ]]; then \
                 clean_503=$((clean_503 + 1)); \
             else clean_503=0; fi; \
+            : "Short deadlines can switch only the exact LLVM or WebKit row; never resume or reuse partial bytes"; \
+            if [[ "$cause" == deadline && "$retained" == short && ! -e "$partial.FAILED" && ! -L "$partial.FAILED" ]] \
+               && head -c 16385 -- "$log" 2>/dev/null \
+                  | LC_ALL=C awk -v integrity="$integrity" \
+                      '{bytes+=length($0)+1} /^  [1-5][0-9][0-9]  / || $0 ~ integrity {bad=1} END {exit(bad || bytes>16384)}'; then \
+                clean_deadline=$((clean_deadline + 1)); \
+            else clean_deadline=0; fi; \
             rm -f -- "$partial" "$log" || return 1; \
             sleep "$attempt"; \
         done; \

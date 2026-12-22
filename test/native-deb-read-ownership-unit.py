@@ -1008,7 +1008,9 @@ fetch_declared_snapshot_file https://snapshot.ubuntu.com/fixture fixture.deb 8 "
         for uri, name, size, sha, carrier in records:
             exact = (uri, name, size, sha)
             lookup = definitions + 'declared_snapshot_carrier "$@"'
-            selected = shell(lookup, exact)
+            selected = shell(lookup, (*exact, "empty-503"))
+            rejected = shell(lookup, (*exact, "short-deadline"))
+            self.assertEqual((rejected.returncode, rejected.stdout, rejected.stderr), (1, b"", b""))
             self.assertEqual((selected.returncode, selected.stdout, selected.stderr), (0, carrier.encode(), b""))
             for mismatch in (
                 (uri.replace("20261205", "20261206"), name, size, sha),
@@ -1019,7 +1021,7 @@ fetch_declared_snapshot_file https://snapshot.ubuntu.com/fixture fixture.deb 8 "
                 (uri, name, str(int(size) + 1), sha),
                 (uri, name, size, "SHA256:" + "a" * 64),
             ):
-                denied = shell(lookup, mismatch)
+                denied = shell(lookup, (*mismatch, "empty-503"))
                 self.assertNotEqual(denied.returncode, 0, mismatch)
                 self.assertEqual((denied.stdout, denied.stderr), (b"", b""))
 
@@ -1078,6 +1080,116 @@ fetch_declared_snapshot_file "$1" "$2" "$3" "$4"
                 (root / "partial").mkdir()
                 value = "SHA256:" + "c" * 64 if case == "unknown-tuple" else digest
                 result = shell(body + stub, (uri, name, "8", value, carrier),
+                               cwd=tmp, env={**os.environ, "CASE": case})
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+                self.assertEqual((root / "attempts").read_text().splitlines(), attempts)
+                self.assertEqual(result.stderr.count(b"source=canonical-librarian"), int(carrier in attempts))
+                self.assertNotIn(b"PRIVATE_SENTINEL", result.stderr)
+                if success:
+                    self.assertEqual((root / name).read_bytes(), b"verified")
+                    self.assertEqual(list((root / "partial").iterdir()), [])
+                else:
+                    self.assertFalse((root / name).exists())
+
+    def test_clean_snapshot_uses_exact_carriers_only_after_two_short_deadlines(self):
+        runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
+        start = runtime.index("    declared_snapshot_carrier()")
+        end = runtime.index("    stage_declared_local_archive()", start)
+        definitions = runtime[start:end].replace(" \\\n", " ").replace("/var/cache/apt/archives", "$PWD")
+        origin = "https://snapshot.ubuntu.com/ubuntu/20261205T000000Z/pool/main/"
+        librarian = "https://launchpadlibrarian.net/"
+        webkit = "libwebkit2gtk-4.1-0_2.52.6-0ubuntu0.24.04.2_amd64.deb"
+        records = (
+            (f"{origin}l/llvm-toolchain-20/libllvm20_20.1.2-0ubuntu1%7e24.04.3_amd64.deb",
+             "libllvm20_1%3a20.1.2-0ubuntu1~24.04.3_amd64.deb", "30574382",
+             "SHA256:f018e71c72c7a4742fb1aff9dc98b45586f42e6ea464d4918af7e3772b7f0658",
+             f"{librarian}861041944/libllvm20_20.1.2-0ubuntu1~24.04.3_amd64.deb"),
+            (f"{origin}w/webkit2gtk/{webkit}", webkit, "25528614",
+             "SHA256:0f0278776be4250283a2120e849f9d0d856d5f3e45e886e2ced92fa93f58a969",
+             f"{librarian}883816542/{webkit}"),
+        )
+        for uri, name, size, sha, carrier in records:
+            with self.subTest(package=name):
+                self.check_short_deadline_carrier(definitions, uri, name, size, sha, carrier)
+
+    def check_short_deadline_carrier(self, definitions, uri, name, size, sha, carrier):
+        def shell(command, args, **kwargs):
+            return subprocess.run(["bash", "-euo", "pipefail", "-c", command, "bash", *args],
+                                  capture_output=True, timeout=5, check=False, **kwargs)
+
+        lookup = definitions + 'declared_snapshot_carrier "$@"'
+        exact = (uri, name, size, sha)
+        selected = shell(lookup, (*exact, "short-deadline"))
+        self.assertEqual((selected.returncode, selected.stdout, selected.stderr), (0, carrier.encode(), b""))
+        for mismatch in (
+            (*exact, "empty-503"),
+            (uri.replace("20261205", "20261206"), name, size, sha, "short-deadline"),
+            (uri.replace("/pool/main/", "/pool/universe/"), name, size, sha, "short-deadline"),
+            (uri + "?download=1", name, size, sha, "short-deadline"),
+            (uri, name.replace("_amd64.deb", "_all.deb"), size, sha, "short-deadline"),
+            *(((uri.replace("%7e", "~"), name, size, sha, "short-deadline"),) if "%7e" in uri else ()),
+            *(((uri, name.replace("%3a", ":"), size, sha, "short-deadline"),) if "%3a" in name else ()),
+            (uri, name, str(int(size) + 1), sha, "short-deadline"),
+            (uri, name, size, "SHA256:" + "a" * 64, "short-deadline"),
+        ):
+            rejected = shell(lookup, mismatch)
+            self.assertEqual((rejected.returncode, rejected.stdout, rejected.stderr), (1, b"", b""))
+
+        # Exercise the actual carrier selection and final size/SHA check on
+        # synthetic bytes, not a live download or the production package cache.
+        digest = "SHA256:" + hashlib.sha256(b"verified").hexdigest()
+        fixture = definitions.replace(f"{size} {sha}", f"8 {digest}")
+        stub = r'''
+timeout() {
+    local uri=${@: -3:1} path=${@: -2:1} attempt
+    attempt=${path##*-}
+    [[ "$1 $2 $3" == '--foreground --kill-after=5s 75s' ]] || return 98
+    [[ ! -e "$path" && ! -L "$path" && ! -e "$path.FAILED" && ! -L "$path.FAILED" ]] || return 98
+    printf '%s\n' "$uri" >>attempts
+    if [[ "$uri" == "$expected_carrier" ]]; then
+        [[ "$attempt" == 3 && " $* " == *" -o Acquire::https::AllowRedirect=false "* ]] || return 97
+        case "$CASE" in
+            redirect) echo '  303  See Other PRIVATE_SENTINEL'; return 100 ;;
+            corrupt) printf corrupt! >"$path"; return 0 ;;
+            short) printf verifie >"$path"; return 0 ;;
+            oversized) printf verified+ >"$path"; return 0 ;;
+            *) printf verified >"$path"; return 0 ;;
+        esac
+    fi
+    [[ "$uri" == "$expected_uri" && " $* " != *" -o Acquire::https::AllowRedirect=false "* ]] || return 96
+    ((attempt < 3)) || return 124
+    case "$CASE:$attempt" in
+        two-503:*|mixed:2) echo '  503  Service Unavailable'; return 100 ;;
+        snapshot-recovered:2) printf verified >"$path"; return 0 ;;
+        http-status:2) echo '  503  Service Unavailable PRIVATE_SENTINEL' ;;
+        corrupt-log:2) echo 'Hash Sum mismatch PRIVATE_SENTINEL' ;;
+        oversized-log:2) printf '%17000s\n' 'PRIVATE_SENTINEL' ;;
+        failed:2) printf corrupt >"$path.FAILED" ;;
+        dangling:2) ln -s absent "$path.FAILED" ;;
+        empty:2) : >"$path"; return 124 ;;
+    esac
+    printf partial >"$path"
+    return 124
+}
+sleep() { :; }
+expected_uri=$1
+expected_carrier=$5
+fetch_declared_snapshot_file "$1" "$2" "$3" "$4"
+'''
+        for case, success, attempts in (
+            ("exact", True, [uri, uri, carrier]), ("redirect", False, [uri, uri, carrier]),
+            ("snapshot-recovered", True, [uri] * 2),
+            ("corrupt", False, [uri, uri, carrier]), ("short", False, [uri, uri, carrier]),
+            ("oversized", False, [uri, uri, carrier]), ("corrupt-log", False, [uri] * 2),
+            *((case, False, [uri] * 3) for case in (
+                "unknown-tuple", "two-503", "mixed", "http-status", "oversized-log", "failed", "dangling", "empty",
+            )),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "partial").mkdir()
+                value = "SHA256:" + "c" * 64 if case == "unknown-tuple" else digest
+                result = shell(fixture + stub, (uri, name, "8", value, carrier),
                                cwd=tmp, env={**os.environ, "CASE": case})
                 self.assertEqual(result.returncode == 0, success, result.stderr)
                 self.assertEqual((root / "attempts").read_text().splitlines(), attempts)
