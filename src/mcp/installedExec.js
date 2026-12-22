@@ -344,6 +344,35 @@ export async function executeCommitCommand({workspace,config,context,options,ver
   }
 }
 
+// The Debian package replaces the two legacy standalone Git reads with this
+// typed, descriptor-pinned owner. Its only inputs are the approved commit pair.
+export async function executeDraftDiffUnit({workspace,config,context,commits,nameOnly,coordinator,
+  clearRevision,rootIdentity,gitStamp,verify}) {
+  if (INSTALLED_READ_OWNER !== 'linux-x64-deb-rust'
+    || installedActionTransport(context.principal) !== 'authenticated-http'
+    || workspace.directFilesystem === true || context.isolatedExecution
+    || typeof coordinator !== 'string' || typeof nameOnly !== 'boolean'
+    || typeof gitStamp !== 'function' || typeof verify !== 'function'
+    || !Array.isArray(commits) || commits.length !== 2
+    || commits.some(oid => typeof oid !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(oid))
+    || commits[0].length !== commits[1].length) throw unavailable('DRAFT_PR_UNAVAILABLE');
+  const {draftPr} = await import('./installedDraftPr.js');
+  const publicOwner = await import('../repo/publicDraftPr.js');
+  const diffOwner = await import('../repo/draftDiffOwner.js');
+  if (publicOwner.draftPr !== draftPr || diffOwner.runDraftDiffObservation !== executeDraftDiffUnit)
+    throw unavailable('DRAFT_PR_UNAVAILABLE');
+  verify();
+  const deadlineAtMs = Math.min(context.deadlineAtMs > 0 ? context.deadlineAtMs : Infinity, Date.now() + 60000);
+  const result = await runAdmittedCommand({workspace,config,context,args:{},invocation:{executable:'git'},
+    cwd:{absolutePath:workspace.path,relativePath:'.'},
+    options:{timeout:60000,signal:context.signal,deadlineAtMs,maxOutputBytes:2*1024*1024,
+      preserveOutputWhitespace:nameOnly,resourceOwner:workspace.alias}
+  },{clearRevision,rootIdentity,coordinator,gitStamp,draftDiff:{commits,nameOnly,verify}});
+  if (result.receiptMissing) throw unavailable('DRAFT_PR_UNAVAILABLE');
+  const {internalReadOnlyProcessOutcome} = await import('../process.js');
+  return internalReadOnlyProcessOutcome(result);
+}
+
 function executeGitWorktree(worktreeAction,{workspace,config,context,options,coordinator,clearRevision,rootIdentity,gitStamp}) {
   if (context.isolatedExecution || typeof coordinator !== 'string' || !coordinator) throw unavailable();
   const { signal, timeout } = options;
@@ -375,18 +404,19 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
   const clearRevision = revision();
   if (workId && (!Number.isSafeInteger(clearRevision) || clearRevision < 0)) throw unavailable('TASK_HISTORY_UNAVAILABLE');
   const scope = {workspaceAlias:workspace.alias,workId,workPhase:workId ? 'active' : 'independent',clearRevision};
-  const commit = unit?.commitCommand;
+  const commit = unit?.commitCommand, draftDiff = unit?.draftDiff;
   const live = () => {
     if (options.signal?.aborted || (options.deadlineAtMs > 0 && Date.now() >= options.deadlineAtMs)
       || clearRevision !== revision() || installedActionTransport(context.principal) !== role) return false;
     commit?.verify();
+    draftDiff?.verify();
     return true;
   };
   if (!live()) throw unavailable();
   const worktree = unit?.worktreeAction ? unit : null;
   const patch = unit?.editPatch;
   const ownedOutcome = commit?.observation ?? (patch?.action === 'edit-patch-apply' ? installedEditApplyObservation() : null);
-  const unsigned = Boolean(patch || commit) || ['commit-worktree','draft-pr-worktree','edit-worktree'].includes(worktree?.worktreeAction);
+  const unsigned = Boolean(patch || commit || draftDiff) || ['commit-worktree','draft-pr-worktree','edit-worktree'].includes(worktree?.worktreeAction);
   const rootIdentity = identity(workspace.path,unsigned), cwdIdentity = identity(cwd.absolutePath,unsigned);
   if (unit && (unit.clearRevision !== clearRevision
     || rootIdentity.some((value, i) => value !== unit.rootIdentity[i]))) throw unavailable('TASK_HISTORY_UNAVAILABLE');
@@ -414,13 +444,14 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
           ...(isolated ? {volume:isolated.volume} : {}),
           ...(options.deadlineAtMs > 0 ? {deadlineAtMs:Math.floor(options.deadlineAtMs)} : {})};
         let gitIdentity;
-        if (worktree || patch || commit) {
+        if (worktree || patch || commit || draftDiff) {
           if (!path.isAbsolute(host.git.executable)) throw unavailable();
           const stat = fs.statSync(host.git.executable,{bigint:true});
           if (!stat.isFile()) throw unavailable();
           gitIdentity = pushGitDescriptorIdentity(stat);
           if (patch && !patch.gitStamp(host.git.executable,gitFileStamp(stat))) throw unavailable('EDIT_PATCH_STALE');
-          if (unit?.gitStamp && !unit.gitStamp(host.git.executable,gitFileStamp(stat))) throw unavailable('PUBLISH_COMMIT_STALE');
+          if (unit?.gitStamp && !unit.gitStamp(host.git.executable,gitFileStamp(stat)))
+            throw unavailable(draftDiff || worktree?.worktreeAction === 'draft-pr-worktree' ? 'DRAFT_PR_UNAVAILABLE' : 'PUBLISH_COMMIT_STALE');
         }
         const frame = installedActionEnvelope(context.principal, patch ? {
           method:'tools/call',tool:'relai_edit',
@@ -431,6 +462,10 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
           arguments:{action:'commit-command',workspace:workspace.alias,workId,host,coordinator:unit.coordinator,
             gitIdentity,verb:commit.verb,message:commit.message,index:commit.index,
             targetBytes:commit.targetBytes,targetSha256:commit.targetSha256}
+        } : draftDiff ? {
+          method:'tools/call',tool:'relai_publish',
+          arguments:{action:'draft-diff',workspace:workspace.alias,workId,host,coordinator:unit.coordinator,
+            gitIdentity,commits:draftDiff.commits,nameOnly:draftDiff.nameOnly}
         } : worktree ? {
           method:'tools/call',tool:worktree.worktreeAction === 'edit-worktree' ? 'relai_edit' : 'relai_publish',
           arguments:{action:worktree.worktreeAction,
@@ -453,7 +488,7 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
     if (isolated) isolated.started = true;
     // The fixed observation must not acquire/clear a mutation journal.
     // Keep the exact leased options object and the supervised process group.
-    const launch = worktree || patch?.action === 'edit-patch-check' || COMMIT_READ_COMMANDS.has(commit?.verb)
+    const launch = worktree || draftDiff || patch?.action === 'edit-patch-check' || COMMIT_READ_COMMANDS.has(commit?.verb)
       ? runReadOnlyProcess : runProcess;
     const result = await launch(file,ownerArgs,owned,config);
     if (worktree) {

@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import { runReadOnlyProcess, summarizeCommand } from '../process.js';
 import { executeDraftPrWorktree, pushGitDescriptorIdentity } from './installedExec.js';
 import { invokeInstalledDraftPr } from './installedRustActions.ts';
+import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
+import { runDraftDiffObservation } from '../repo/draftDiffOwner.js';
 
 function requireProbe(ok) {
   if (!ok) throw Object.assign(new Error('Draft repository observation unavailable.'),
@@ -39,7 +41,14 @@ function draftObservations(project,config,args,context,workId,authorize,ops) {
   const text = key => String(args[key] || '').trim();
   const title = text('title'), body = text('body');
   const summary = {};
-  let step = 'open', root, pin, currentHead, currentBase, remotes, tracking, commits, range;
+  let step = 'open', root, pin, currentHead, currentBase, remotes, tracking, commits, scope, gitIdentity;
+  const gitStamp = (exe, stamp) => {
+    if (!gitIdentity) gitIdentity = [exe,stamp];
+    return gitIdentity[0] === exe && gitIdentity[1] === stamp;
+  };
+  const diff = (nameOnly,signal) => runDraftDiffObservation({
+    workspace:project,config,context:{...context,signal},commits,nameOnly,...scope,gitStamp,verify:() => verify(signal)
+  });
   const examined = new Set();
   function verify(signal) {
     signal.throwIfAborted();
@@ -57,9 +66,10 @@ function draftObservations(project,config,args,context,workId,authorize,ops) {
       keys(6);
       requireProbe(step === 'open' && input.alias === project.alias && input.workId === workId);
       const admitted = {...context,signal};
+      scope = {coordinator:input.coordinator,clearRevision:input.clearRevision,rootIdentity:pushGitDescriptorIdentity(pin)};
       const admission = await executeDraftPrWorktree({
-        workspace:project,config,context:admitted,options:gitOperationOptions(admitted,30000),
-        coordinator:input.coordinator,clearRevision:input.clearRevision,rootIdentity:pushGitDescriptorIdentity(pin)
+        workspace:project,config,context:admitted,options:gitOperationOptions(admitted,30000),...scope,
+        ...(INSTALLED_READ_OWNER === 'linux-x64-deb-rust' ? {gitStamp} : {})
       });
       step = 'refs';
       return {admission,base:args.base ? label(text('base')) : null,head:args.head ? label(text('head')) : null,
@@ -127,8 +137,7 @@ function draftObservations(project,config,args,context,workId,authorize,ops) {
       keys(3);
       requireProbe(step === 'resolved' && commits.length === 2 && commits[0] === input.base
         && commits[1] === input.head && commits.every(hash => /^[a-f0-9]{40,64}$/i.test(hash)));
-      range = input.base + '...' + input.head;
-      const result = await git(['diff',range],{timeout:60000,maxOutputBytes:2*1024*1024});
+      const result = await diff(false,signal);
       summary.diff = summarizeCommand(result);
       step = 'patch';
       return {complete:completeGitCommand(result),blank:!String(result.stdout || '').trim()};
@@ -136,9 +145,7 @@ function draftObservations(project,config,args,context,workId,authorize,ops) {
     if (input.step === 'draftFiles') {
       keys(1);
       requireProbe(step === 'patch');
-      const result = await git(['diff','--name-only','-z',range],{
-        timeout:60000,maxOutputBytes:2*1024*1024,preserveOutputWhitespace:true
-      });
+      const result = await diff(true,signal);
       summary.fileList = summarizeCommand(result);
       step = 'listed';
       return {complete:completeGitCommand(result),truncated:Boolean(result.stdoutTruncated),stdout:result.stdout || ''};

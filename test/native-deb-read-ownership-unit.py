@@ -7646,24 +7646,35 @@ class DebReadDispatch(unittest.TestCase):
                         legacy.wait(timeout=2)
                         os.close(legacy_reader)
                         known.discard(str(legacy.pid))
-                    # Normal Debian Commit may project status, but neither a
-                    # denied Commit nor a selected Git mutation has that exit.
+                    # Only admitted Commit status or Draft refs may run
+                    # directly; neither a denial nor a fixed effect may do so.
                     hardened = ["/usr/bin/echo", "-c", "core.hooksPath=/inert", "-c", "core.fsmonitor=false",
                                 "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "push.gpgSign=false"]
                     status_v2 = ["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch",
                                  "--untracked-files=normal"]
                     status_v1 = [*status_v2[:2], "--porcelain=v1", *status_v2[3:]]
+                    draft_explicit = ["rev-parse", "--revs-only", "--end-of-options", "HEAD~1^{commit}", "HEAD^{commit}"]
+                    draft_inferred = [*draft_explicit[:-1], "main^{commit}"]
+                    draft_branch = ["rev-parse", "--abbrev-ref", "HEAD"]
+                    allowed = {
+                        330: (draft_explicit,),
+                        331: (draft_inferred, draft_branch),
+                        480: (status_v1, status_v2),
+                        481: (status_v1, status_v2),
+                    }
                     for args in (status_v1, status_v2, [*status_v1, "--ignored"],
                                  [*status_v1[:-1], "--untracked-files=all"],
                                  [*status_v2, "--", ":(literal)private-fixture.txt"],
+                                 draft_explicit, draft_inferred, draft_branch, [*draft_explicit, "--"],
+                                 ["diff", "a...b"], ["diff", "--name-only", "-z", "a...b"],
                                  ["rev-parse", "--verify", "HEAD"], ["commit", "-m", "inert"]):
                         direct, reader = blocked_child([*hardened, *args])
                         known.add(str(direct.pid))
                         try:
                             observed = {}
-                            for probe in (None, 480, 481, 485, 486, 487, 488, 489):
-                                with self.subTest(git_probe=probe, ordinary_status=args in (status_v1, status_v2)):
-                                    if probe in (480, 481) and args in (status_v1, status_v2):
+                            for probe in (None, 330, 331, 338, 339, 480, 481, 485, 486, 487, 488, 489):
+                                with self.subTest(git_probe=probe, accepted_observation=args in allowed.get(probe, ())):
+                                    if args in allowed.get(probe, ()):
                                         observe(node, pin, pin_hash, observed, forbidden_direct_git=pin,
                                                 prior_children=(original,), fixed_git_probe=probe)
                                         self.assertEqual(observed, {})
@@ -7676,34 +7687,57 @@ class DebReadDispatch(unittest.TestCase):
                                             self.assertIn(f"Probe #{probe}.", reason)
                                         self.assertNotIn("private-fixture.txt", reason)
                                         self.assertNotIn("core.hooksPath", reason)
-                            if args == status_v1:
-                                # Model a forked Node child completing exec after the
-                                # sampler reads its inherited argv. PID/start are real.
-                                probe_exe = Path(f"/proc/{direct.pid}/exe")
-                                probe_argv = probe_exe.with_name("cmdline")
-                                parent_exe = Path(sys.executable).stat()
-                                orig_stat, orig_read = Path.stat, Path.read_bytes
-                                samples = {"exe": 0, "argv": 0}
+                            transitioning = (
+                                ([(480, None, None, {"exe": 3, "argv": 2})] if args == status_v1 else [])
+                                + ([(330, None, None, {"exe": 3, "argv": 2}),
+                                    (338, "launched directly", None, {"exe": 2, "argv": 1})]
+                                   if args == draft_explicit else [])
+                                + ([(331, None, None, {"exe": 3, "argv": 2})]
+                                   if args in (draft_inferred, draft_branch) else [])
+                                + ([(330, "draft-ref-scope", [*hardened, *draft_explicit], {"exe": 3, "argv": 2})]
+                                   if args == ["diff", "a...b"] else [])
+                            )
+                            for probe, rejection, inherited, expected_samples in transitioning:
+                                with self.subTest(exec_transition_probe=probe, rejection=rejection):
+                                    # Keep real PID/start and post-exec inode/argv.
+                                    # On the rejection test the stale inherited argv
+                                    # is itself allowlisted, so re-reading is mandatory.
+                                    probe_exe = Path(f"/proc/{direct.pid}/exe")
+                                    probe_argv = probe_exe.with_name("cmdline")
+                                    parent_exe = Path(sys.executable).stat()
+                                    orig_stat, orig_read = Path.stat, Path.read_bytes
+                                    samples = {"exe": 0, "argv": 0}
+                                    inherited_bytes = (b"\0".join(map(os.fsencode, inherited)) + b"\0"
+                                                       if inherited else b"node\0inherited-fixture-argv\0")
 
-                                def sampled_stat(file, *pos, **kwargs):
-                                    if file == probe_exe:
-                                        samples["exe"] += 1
-                                        if samples["exe"] == 1:
-                                            return parent_exe
-                                    return orig_stat(file, *pos, **kwargs)
+                                    def sampled_stat(file, *pos, **kwargs):
+                                        if file == probe_exe:
+                                            samples["exe"] += 1
+                                            if samples["exe"] == 1:
+                                                return parent_exe
+                                        return orig_stat(file, *pos, **kwargs)
 
-                                def sampled_read(file):
-                                    if file == probe_argv:
-                                        samples["argv"] += 1
-                                        if samples["argv"] == 1:
-                                            return b"node\0inherited-fixture-argv\0"
-                                    return orig_read(file)
+                                    def sampled_read(file):
+                                        if file == probe_argv:
+                                            samples["argv"] += 1
+                                            if samples["argv"] == 1:
+                                                return inherited_bytes
+                                        return orig_read(file)
 
-                                with mock.patch.object(Path, "stat", sampled_stat), mock.patch.object(Path, "read_bytes", sampled_read):
-                                    observe(node, pin, pin_hash, observed, forbidden_direct_git=pin,
-                                            prior_children=(original,), fixed_git_probe=480)
-                                self.assertEqual(samples, {"exe": 3, "argv": 2})
-                                self.assertEqual(observed, {})
+                                    with mock.patch.object(Path, "stat", sampled_stat), mock.patch.object(Path, "read_bytes", sampled_read):
+                                        if rejection is None:
+                                            observe(node, pin, pin_hash, observed, forbidden_direct_git=pin,
+                                                    prior_children=(original,), fixed_git_probe=probe)
+                                        else:
+                                            with self.assertRaisesRegex(RuntimeError, rejection) as refusal:
+                                                observe(node, pin, pin_hash, observed, forbidden_direct_git=pin,
+                                                        prior_children=(original,), fixed_git_probe=probe)
+                                            reason = str(refusal.exception)
+                                            self.assertIn(f"Probe #{probe}.", reason)
+                                            for private in ("a...b", "HEAD~1", "core.hooksPath", "inherited-fixture-argv"):
+                                                self.assertNotIn(private, reason)
+                                    self.assertEqual(samples, expected_samples)
+                                    self.assertEqual(observed, {})
                         finally:
                             direct.kill()
                             direct.wait(timeout=2)
@@ -8135,6 +8169,60 @@ class RetainedDebRead(unittest.TestCase):
 
 
 class WithheldObserverTests(unittest.TestCase):
+    def test_draft_diff_retirement_is_exact_for_the_sealed_debian_package(self):
+        replacements = PACKAGE["draft_pr_release_modules"]()
+        path = "src/repo/draftDiffOwner.js"
+        source = (ROOT / path).read_bytes()
+        self.assertIn(b"runReadOnlyProcess", source)
+        self.assertEqual(replacements[path],
+                         b"export { executeDraftDiffUnit as runDraftDiffObservation } from '../mcp/installedExec.js';\n")
+        with tempfile.TemporaryDirectory() as temp:
+            p = Path(temp)
+            resources = p / "resources"
+            declared = []
+            for relative in replacements:
+                body = (ROOT / relative).read_bytes()
+                target = resources / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(body)
+                declared.append({"path": relative, "bytes": len(body),
+                                 "sha256": hashlib.sha256(body).hexdigest(), "executable": False})
+            inventory = resources / "relai-service-runtime.json"
+            inventory.write_text(json.dumps({"schemaVersion": 1, "packageIdentity": "com.relai.mcp",
+                                             "platform": "linux", "arch": "x64", "files": declared}))
+            binary = p / "relai-mcp"
+            binary.write_bytes(b"inert canonical binary fixture")
+            receipt = PACKAGE["canonical_action_receipt"](p, binary)
+            PACKAGE["apply_release_action_modules"](resources, PACKAGE["release_contract"]()["resource_root"],
+                                                   binary, receipt, replacements)
+            PACKAGE["verify_released_draft_pr_payload"](resources)
+            self.assertEqual((resources / path).read_bytes(), replacements[path])
+            rows = json.loads(inventory.read_bytes())["files"]
+            self.assertIn({"path": path, "bytes": len(replacements[path]),
+                           "sha256": hashlib.sha256(replacements[path]).hexdigest(), "executable": False}, rows)
+            (resources / path).write_bytes(source)
+            with self.assertRaises(SystemExit):
+                PACKAGE["verify_released_draft_pr_payload"](resources)
+        self.assertEqual((ROOT / path).read_bytes(), source)
+
+    def test_admitted_draft_retains_only_the_two_ref_observations(self):
+        allowed = SMOKE["admitted_draft_node_ref"]
+        start = [b"/usr/bin/git", b"-c", b"core.hooksPath=/tmp/fixture-hooks",
+                 b"-c", b"core.fsmonitor=false", b"-c", b"commit.gpgSign=false",
+                 b"-c", b"tag.gpgSign=false", b"-c", b"push.gpgSign=false"]
+        explicit = [b"rev-parse", b"--revs-only", b"--end-of-options", b"HEAD~1^{commit}", b"HEAD^{commit}"]
+        inferred = explicit[:-1] + [b"main^{commit}"]
+        branch = [b"rev-parse", b"--abbrev-ref", b"HEAD"]
+        self.assertTrue(allowed(start + explicit, 330))
+        self.assertTrue(allowed(start + inferred, 331))
+        self.assertTrue(allowed(start + branch, 331))
+        self.assertFalse(allowed(start + branch, 330))
+        for probe in (None, 338, 339, 480, 481, 485, 486, 487, 488, 489):
+            self.assertFalse(allowed(start + explicit, probe))
+        for probe in (330, 331):
+            for args in ([b"diff", b"a...b"], [b"diff", b"--name-only", b"-z", b"a...b"], [b"remote"], explicit + [b"--"]):
+                self.assertFalse(allowed(start + args, probe))
+
     # These are guard/shape tests. No sudo, unshare, nsenter, mount, service
     # launcher, or mutation of the installed filesystem is executed here.
     root_row = b"21 1 8:1 / / rw - ext4 /dev/root rw\n"

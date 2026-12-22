@@ -260,6 +260,55 @@ pub(super) fn admit(arguments: Value, input: impl Read) -> Result<(Request, Admi
     Ok((request, Admission { git, index, argv }))
 }
 
+// Draft observes two local effects from the exact commit pair already
+// selected by its public owner, without access to Commit's mutating verbs.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DraftDiffUnit {
+    action: String,
+    workspace: String,
+    work_id: Option<String>,
+    coordinator: String,
+    git_identity: [String; 2],
+    host: Grant,
+    commits: [String; 2],
+    name_only: bool,
+}
+
+fn draft_diff_args(commits: [String; 2], name_only: bool) -> Result<Vec<String>, &'static str> {
+    if commits[0].len() != commits[1].len()
+        || commits.iter().any(|oid| !matches!(oid.len(), 40 | 64)
+            || !oid.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(INVALID);
+    }
+    let mut argv = vec!["diff".into()];
+    if name_only {
+        argv.extend(["--name-only".into(), "-z".into()]);
+    }
+    argv.push(format!("{}...{}", commits[0], commits[1]));
+    Ok(argv)
+}
+
+pub(super) fn admit_draft_diff(arguments: Value) -> Result<(Request, Admission), &'static str> {
+    let mut unit: DraftDiffUnit = serde_json::from_value(arguments).map_err(|_| INVALID)?;
+    if unit.action != "draft-diff" || !super::super::uuid(&unit.coordinator)
+        || unit.host.root_identity != unit.host.cwd_identity || unit.host.deadline_at_ms.is_none()
+        || unit.host.environment.keys().any(|key| unsafe_git_environment_key(key))
+    {
+        return Err(DENIED);
+    }
+    let argv = draft_diff_args(unit.commits, unit.name_only)?;
+    let git = PinnedGit::new(&mut unit.host, &unit.git_identity, "DRAFT_PR_UNAVAILABLE")?;
+    let request = Request {
+        workspace: unit.workspace, work_id: unit.work_id, command: None,
+        executable: Some("git".into()), argv: Vec::new(), cwd: ".".into(),
+        container_image: None, host: unit.host,
+    };
+    request.check()?;
+    Ok((request, Admission { git, index: None, argv }))
+}
+
 impl Admission {
     pub(super) fn bind(&self, req: &Request, command: &mut Command, cwd: RawFd) -> Result<(), &'static str> {
         self.git.bind(command)?;
@@ -330,6 +379,20 @@ mod tests {
                 &format!("{:x}",Sha256::digest(invalid.as_bytes()))).is_err());
         }
         assert!(read_paths(&b"a\0trailer"[..],2,&format!("{:x}",Sha256::digest(b"a\0"))).is_err());
+    }
+
+    #[test]
+    fn draft_diff_args_are_only_the_pinned_pair() {
+        for n in [40, 64] {
+            let a = "a".repeat(n);
+            let b = "b".repeat(n);
+            let range = format!("{a}...{b}");
+            assert_eq!(draft_diff_args([a.clone(), b.clone()], false).unwrap(), vec!["diff", &range]);
+            assert_eq!(draft_diff_args([a, b], true).unwrap(), vec!["diff", "--name-only", "-z", &range]);
+        }
+        assert!(draft_diff_args(["HEAD~1".into(), "HEAD".into()], false).is_err());
+        assert!(draft_diff_args(["a".repeat(40), "b".repeat(64)], true).is_err());
+        assert!(draft_diff_args(["a".repeat(40), "-".repeat(40)], false).is_err());
     }
 
     #[test]

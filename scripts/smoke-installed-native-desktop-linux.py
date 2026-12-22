@@ -2214,7 +2214,25 @@ def request_with_action_observation(send, observe, observed, *, expected_owners,
         return result
 
 
-FIXED_GIT_PROBES = frozenset((480, 481, 485, 486, 487, 488, 489))
+FIXED_GIT_PROBES = frozenset((330, 331, 338, 339, 480, 481, 485, 486, 487, 488, 489))
+FIXED_GIT_OBSERVATION_PROBES = frozenset((330, 331, 480, 481))
+
+
+def hardened_fixed_git_argv(args):
+    return (len(args) >= 11 and args[1] == b"-c" and args[2].startswith(b"core.hooksPath=")
+            and args[3:11] == [b"-c", b"core.fsmonitor=false", b"-c", b"commit.gpgSign=false",
+                               b"-c", b"tag.gpgSign=false", b"-c", b"push.gpgSign=false"])
+
+
+def admitted_draft_node_ref(args, probe):
+    # Draft may retain its exact ref observations, never either diff command.
+    if probe not in (330, 331) or not hardened_fixed_git_argv(args):
+        return False
+    argv = args[11:]
+    if probe == 331 and argv == [b"rev-parse", b"--abbrev-ref", b"HEAD"]:
+        return True
+    return argv == [b"rev-parse", b"--revs-only", b"--end-of-options", b"HEAD~1^{commit}",
+                    b"HEAD^{commit}" if probe == 330 else b"main^{commit}"]
 
 
 def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=False, diagnostic_units=None, owner_fds=None,
@@ -2243,13 +2261,13 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                 if process_identity(child_pid) != (node_pid, started):
                     continue
                 if direct_git:
-                    require(fixed_git_probe in (480, 481), message)
+                    require(fixed_git_probe in FIXED_GIT_OBSERVATION_PROBES, message)
                 args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
                 after = (proc / "exe").stat()
                 if process_identity(child_pid) != (node_pid, started):
                     continue
                 if (after.st_dev, after.st_ino) == git_inode:
-                    require(fixed_git_probe in (480, 481), message)
+                    require(fixed_git_probe in FIXED_GIT_OBSERVATION_PROBES, message)
                     if not direct_git:
                         # PPID/start survive exec; discard the inherited argv
                         # and read it again after the Git executable is visible.
@@ -2259,10 +2277,13 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                             continue
                         require((rechecked.st_dev, rechecked.st_ino) == git_inode,
                                 message + " Executable changed while sampled.")
+                    hardened = hardened_fixed_git_argv(args)
+                    if fixed_git_probe in (330, 331):
+                        shape = ("argv-unavailable" if args == [b""] else
+                                 "hardening-mismatch" if not hardened else "draft-ref-scope")
+                        require(admitted_draft_node_ref(args, fixed_git_probe), message + f" Argument shape: {shape}.")
+                        continue
                     # Commit result projection is v2; Work integrity reconciliation is v1.
-                    hardened = (len(args) >= 11 and args[1] == b"-c" and args[2].startswith(b"core.hooksPath=")
-                                and args[3:11] == [b"-c", b"core.fsmonitor=false", b"-c", b"commit.gpgSign=false",
-                                                   b"-c", b"tag.gpgSign=false", b"-c", b"push.gpgSign=false"])
                     status = (args[11:13] == [b"--no-optional-locks", b"status"]
                               and args[13:14] in ([b"--porcelain=v1"], [b"--porcelain=v2"])
                               and args[14:] == [b"-z", b"--branch", b"--untracked-files=normal"])
@@ -6419,12 +6440,13 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             # pair retains its stricter rule: only the exact already-pinned
             # producer may overlap, never an arbitrary pre-existing child.
             # The exact release fixture uses Ubuntu's stock system Git. This
-            # applies to unified Edit and Commit, including their denied
-            # requests. Only admitted Commit can project status. No raw argv or
-            # paths leave the observer, and an unsampled process is not proof.
+            # applies to Draft, unified Edit and Commit, including denied
+            # requests. Only the admitted fixed Commit status and Draft ref
+            # observations are allowed. No raw argv or paths leave the
+            # observer, and an unsampled process is not proof.
             fixed_git_probe = request_id if request_id in FIXED_GIT_PROBES else None
             forbidden_git = Path("/usr/bin/git").stat() if fixed_git_probe is not None else None
-            unit_count = 8 if request_id == 481 else 3 if edit_unit else 1
+            unit_count = 8 if request_id == 481 else 3 if edit_unit or draft_unit else 1
             prior_children = (preexisting_action_children(node_pid)
                               if (canonical or forbidden_git is not None)
                               and finite_owner is None and pending_exec is None else ())
@@ -6471,7 +6493,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     observed, diagnostic_units, canonical,
                     "Commit did not have its exact separate pinned command-stream guests." if commit_unit else
                     "Push did not have exactly one separate pinned worktree guest." if push_unit else
-                    "Draft PR did not have exactly one separate pinned worktree guest." if draft_unit else
+                    "Draft PR did not have its separate pinned worktree and two diff guests." if draft_unit else
                     "Unified Edit did not have exactly three separate pinned command-stream guests." if edit_unit else
                     "Validation did not have exactly one separate pinned check process.",
                     unit_count=unit_count)
