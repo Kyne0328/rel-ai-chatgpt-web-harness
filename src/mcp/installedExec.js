@@ -346,6 +346,7 @@ export async function executeCommitCommand({workspace,config,context,options,ver
 
 // The Debian package replaces the two legacy standalone Git reads with this
 // typed, descriptor-pinned owner. Its only inputs are the approved commit pair.
+/** @knipdynamic The selected Debian package generates this import when replacing the stock Git diff owner. */
 export async function executeDraftDiffUnit({workspace,config,context,commits,nameOnly,coordinator,
   clearRevision,rootIdentity,gitStamp,verify}) {
   if (INSTALLED_READ_OWNER !== 'linux-x64-deb-rust'

@@ -1896,15 +1896,17 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             (self.stage / name).write_bytes(selected)
 
     def seed_draft_pr(self):
-        relative = "src/repo/publicDraftPr.js"
-        data = (ROOT / relative).read_bytes()
-        file = self.stage / relative
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(data)
-        self.receipt["files"].append({"path": relative, "bytes": len(data),
-            "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        seeded = {}
+        for relative in ("src/repo/publicDraftPr.js", "src/repo/draftDiffOwner.js"):
+            data = (ROOT / relative).read_bytes()
+            file = self.stage / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+            self.receipt["files"].append({"path": relative, "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+            seeded[relative] = (file, data)
         self.write_runtime()
-        return relative, file, data
+        return seeded
 
     def seed_push(self):
         relative = "src/repo/publicPush.js"
@@ -1930,18 +1932,26 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
-    def test_draft_pr_replaces_only_the_public_registration(self):
-        relative, file, data = self.seed_draft_pr()
+    def test_draft_pr_replaces_only_registration_and_local_diff_owner(self):
+        seeded = self.seed_draft_pr()
         modules = PACKAGE["draft_pr_release_modules"]()
-        self.assertEqual(set(modules), {relative})
+        self.assertEqual(modules, {
+            "src/repo/publicDraftPr.js": b"export { draftPr } from '../mcp/installedDraftPr.js';\n",
+            "src/repo/draftDiffOwner.js":
+                b"export { executeDraftDiffUnit as runDraftDiffObservation } from '../mcp/installedExec.js';\n",
+        })
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_draft_pr_payload"]
         verify(self.stage)
-        self.assertEqual(file.read_bytes(), b"export { draftPr } from '../mcp/installedDraftPr.js';\n")
-        self.assertNotIn(b"buildPrBodyFromFiles", file.read_bytes())
-        file.write_bytes(data)
-        with self.assertRaises(SystemExit):
-            verify(self.stage)
+        for relative, (file, original) in seeded.items():
+            with self.subTest(relative=relative):
+                self.assertEqual(file.read_bytes(), modules[relative])
+                file.write_bytes(original)
+                try:
+                    with self.assertRaises(SystemExit):
+                        verify(self.stage)
+                finally:
+                    file.write_bytes(modules[relative])
 
     def seed_commit(self):
         relative = "src/repo/publicCommit.js"
