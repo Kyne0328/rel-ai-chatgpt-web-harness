@@ -2224,8 +2224,45 @@ def hardened_fixed_git_argv(args):
             and args[3:11] == [b"-c", b"core.fsmonitor=false", b"-c", b"commit.gpgSign=false",
                                b"-c", b"tag.gpgSign=false", b"-c", b"push.gpgSign=false"])
 
+def executable_witness_stamp(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mode, info.st_mtime_ns, info.st_ctime_ns)
+
+
+class CommitWitnessFiles:
+    """Bound live executable custody; never treat a held file as verified."""
+
+    def __init__(self, maximum):
+        self.maximum = maximum
+        self.files = []
+
+    def capture(self, executable, snapshot, target, key, owner_fds, launch_fd):
+        require(len(self.files) < self.maximum, "Commit exceeded the bounded live guest witness slots.")
+        duplicate = os.dup(executable.fileno())
+        try:
+            held = os.fdopen(duplicate, "rb")
+        except BaseException:
+            os.close(duplicate)
+            raise
+        self.files.append((held, snapshot, target, key, owner_fds, launch_fd))
+        target[key] = None  # Scheduling only. The witness assertions require True.
+
+    def verify(self, sha256):
+        for held, snapshot, target, key, owner_fds, launch_fd in self.files:
+            target[key] = (executable_witness_stamp(os.fstat(held.fileno())) == snapshot
+                           and hashlib.file_digest(held, "sha256").hexdigest() == sha256
+                           and executable_witness_stamp(os.fstat(held.fileno())) == snapshot)
+            if owner_fds is not None and target[key]:
+                owner_fds[key] = launch_fd
+
+    def close(self):
+        for held, *_ in self.files:
+            held.close()
+        self.files.clear()
+
+
 def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=False, diagnostic_units=None, owner_fds=None,
-                             pending_exec=None, prior_children=(), forbidden_direct_git=None, fixed_git_probe=None):
+                             pending_exec=None, prior_children=(), forbidden_direct_git=None, fixed_git_probe=None,
+                             commit_witness_files=None):
     expected = [b"--installed-mcp-action", b"authenticated-http"]
     if exec_owner:
         expected.append(b"--exec-stdio")
@@ -2321,13 +2358,24 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                 if diagnostic_units is not None and args[1:] == [*expected, b"--exec-stdio"]:
                     target = diagnostic_units
                     expected_argv = [*expected, b"--exec-stdio"]
-                exact = ((info.st_dev, info.st_ino, info.st_size, info.st_mode) ==
-                         (pin.st_dev, pin.st_ino, pin.st_size, pin.st_mode)
-                         and args[1:] == expected_argv
-                         and hashlib.file_digest(executable, "sha256").hexdigest() == sha256)
-                target[(child_pid, started)] = exact
+                matches = ((info.st_dev, info.st_ino, info.st_size, info.st_mode) ==
+                           (pin.st_dev, pin.st_ino, pin.st_size, pin.st_mode) and args[1:] == expected_argv)
+                key = (child_pid, started)
+                if commit_witness_files is not None:
+                    require(len(observed) + len(diagnostic_units) < commit_witness_files.maximum,
+                            "Commit exceeded the bounded live guest witness slots.")
+                    if matches:
+                        # Both identity and argv were measured live above.
+                        # Avoid hashing a large ELF while other short-lived
+                        # owned children are still entering and leaving /proc.
+                        commit_witness_files.capture(
+                            executable, executable_witness_stamp(info), target, key,
+                            owner_fds if target is observed else None, args[0])
+                        continue
+                exact = matches and hashlib.file_digest(executable, "sha256").hexdigest() == sha256
+                target[key] = exact
                 if owner_fds is not None and target is observed and exact:
-                    owner_fds[(child_pid, started)] = args[0]
+                    owner_fds[key] = args[0]
         except (FileNotFoundError, ProcessLookupError):
             continue  # Never infer a completed spawn from a vanished PID.
 
@@ -3511,11 +3559,23 @@ def unified_edit_uses_worktree_unit(request_id, method, params, *, canonical, ad
     return True
 
 
-def require_action_unit_witness(observed, units, canonical, message, *, unit_count=1):
+def require_action_unit_witness(observed, units, canonical, message, *, unit_count=1, commit_probe=None):
     units_pids = {pid for pid, _ in units}
-    require(list(units.values()) == ([True] * unit_count if canonical else [])
-            and len(units_pids) == len(units)
-            and not (units_pids & {pid for pid, _ in observed}), message)
+    overlap = bool(units_pids & {pid for pid, _ in observed})
+    expected = unit_count if canonical else 0
+    if list(units.values()) == [True] * expected and len(units_pids) == len(units) and not overlap:
+        return
+    if commit_probe is not None:
+        probe, status, response = commit_probe
+        if probe in (480, 481):
+            # Failure evidence only; report no PID, argv, path, or reply bytes.
+            count = lambda n: str(n) if n <= 12 else "13+"
+            message += (f" (probe={probe}, expected={expected}, observed={count(len(units))},"
+                        f" verified={count(sum(v is True for v in units.values()))},"
+                        f" duplicate={str(len(units_pids) != len(units)).lower()},"
+                        f" overlap={str(overlap).lower()},"
+                        f" response={action_child_reply_shape(status, response, probe)})")
+    raise RuntimeError(message)
 
 
 def validation_uses_check_unit(params):
@@ -6526,13 +6586,18 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                               if (canonical or forbidden_git is not None)
                               and finite_owner is None and pending_exec is None else ())
 
+            # Only the two admitted Commit probes defer full hashing.
+            # Their exact owner and command children must each be opened live.
+            commit_witness_files = CommitWitnessFiles(expected_owners + unit_count + 1) if commit_unit else None
+
             def observe():
                 nonlocal budget_seen
                 observe_owned_read_child(node_pid, pin, sha256, observed,
                                          exec_owner=params.get("name") == "relai_exec",
                                          diagnostic_units=diagnostic_units, owner_fds=owner_fds,
                                          pending_exec=pending_exec, prior_children=prior_children,
-                                         forbidden_direct_git=forbidden_git, fixed_git_probe=fixed_git_probe)
+                                         forbidden_direct_git=forbidden_git, fixed_git_probe=fixed_git_probe,
+                                         commit_witness_files=commit_witness_files)
                 if needs_ceiling and not budget_seen:
                     budget_seen = observed_search_ceiling(node_pid, observed)
 
@@ -6554,11 +6619,17 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             if (request_id == 290 and canonical and admitted and refusal is None and method == "tools/call"
                     and params.get("name") == "relai_inspect" and params.get("arguments", {}).get("action") == "definition"):
                 definition_running = (params["arguments"].get("work_id"), deadline)
-            status, response = request_with_action_observation(
-                lambda: local_service_request("POST", "/mcp", token=credential, payload=payload, **observation),
-                observe, observed, expected_owners=expected_owners, diagnostic_units=diagnostic_units,
-                fixture_lease=lease, definition_running=definition_running,
-                unit_count=unit_count)
+            try:
+                status, response = request_with_action_observation(
+                    lambda: local_service_request("POST", "/mcp", token=credential, payload=payload, **observation),
+                    observe, observed, expected_owners=expected_owners, diagnostic_units=diagnostic_units,
+                    fixture_lease=lease, definition_running=definition_running,
+                    unit_count=unit_count)
+                if commit_witness_files is not None:
+                    commit_witness_files.verify(sha256)
+            finally:
+                if commit_witness_files is not None:
+                    commit_witness_files.close()
             require(not needs_ceiling or budget_seen,
                     f"Missing the installed Search child address-space ceiling for request {request_id}.")
             require_action_child_witnesses(observed, expected_owners, request_id,
@@ -6572,7 +6643,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     "Draft PR did not have its separate pinned worktree, ref and paired diff guests." if draft_unit else
                     "Unified Edit did not have exactly three separate pinned command-stream guests." if edit_unit else
                     "Validation did not have exactly one separate pinned check process.",
-                    unit_count=unit_count)
+                    unit_count=unit_count,
+                    commit_probe=(request_id, status, response) if commit_unit else None)
         else:
             status, response = local_service_request("POST", "/mcp", token=credential, payload=payload,
                                                      **observation)

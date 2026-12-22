@@ -7670,6 +7670,67 @@ class DebReadDispatch(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux") and Path("/usr/bin/echo").is_file(),
                          "requires the Linux process descriptor interface and an inert ELF")
+    def test_commit_witnesses_latch_live_fds_but_require_verified_bytes_and_close(self):
+        witness_files = SMOKE["CommitWitnessFiles"]
+        stamp = SMOKE["executable_witness_stamp"]
+        assert_units = SMOKE["require_action_unit_witness"]
+        owner, key = {(101, 1): True}, (102, 1)
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "inert-commit-witness"
+            body = b"bounded guest witness"
+            path.write_bytes(body)
+            expected = hashlib.sha256(body).hexdigest()
+            for mode in ("exact", "changed", "wrong-digest"):
+                with self.subTest(mode=mode):
+                    path.write_bytes(body)
+                    files = witness_files(1)
+                    units, launch_fds = {}, {}
+                    with path.open("rb") as fd:
+                        files.capture(fd, stamp(os.fstat(fd.fileno())), units, key, launch_fds, b"private")
+                        held_fd = files.files[0][0].fileno()
+                        self.assertEqual(units, {key: None})
+                        self.assertEqual(launch_fds, {})
+                        with self.assertRaisesRegex(RuntimeError, "bounded live guest witness slots"):
+                            files.capture(fd, stamp(os.fstat(fd.fileno())), units, (103, 1), None, b"private")
+                    try:
+                        # A captured descriptor alone is not an approved witness
+                        # even if the exact HTTP request reports success.
+                        status = json.dumps({"id": 480, "result": {"isError": False, "structuredContent": {
+                            "ok": True, "private": "must-not-be-printed"}}}).encode()
+                        with self.assertRaisesRegex(RuntimeError, "probe=480.*verified=0.*response=tool-success") as err:
+                            assert_units(owner, units, True, "Commit witness", commit_probe=(480, 200, status))
+                        self.assertNotIn("must-not-be-printed", str(err.exception))
+                        self.assertNotIn(str(key), str(err.exception))
+                        if mode == "changed":
+                            file_stat = path.stat()
+                            os.utime(path, ns=(file_stat.st_atime_ns, file_stat.st_mtime_ns + 1000000))
+                        files.verify(("0" * 64) if mode == "wrong-digest" else expected)
+                        self.assertEqual(units, {key: mode == "exact"})
+                        self.assertEqual(launch_fds, {key: b"private"} if mode == "exact" else {})
+                        if mode == "exact":
+                            assert_units(owner, units, True, "Commit witness")
+                        else:
+                            with self.assertRaises(RuntimeError):
+                                assert_units(owner, units, True, "Commit witness")
+                    finally:
+                        files.close()
+                    with self.assertRaises(OSError):
+                        os.fstat(held_fd)
+
+    def test_commit_witness_failure_keeps_missing_extra_duplicate_and_overlap_distinct(self):
+        check = SMOKE["require_action_unit_witness"]
+        key, owner = (7, 1), {(9, 1): True}
+        for units, counts in (
+            ({}, "observed=0, verified=0, duplicate=false, overlap=false"),
+            ({key: True}, "observed=1, verified=1, duplicate=false, overlap=false"),
+            ({key: True, (7, 2): True}, "observed=2, verified=2, duplicate=true, overlap=false"),
+            ({key: True, (9, 1): True}, "observed=2, verified=2, duplicate=false, overlap=true"),
+            ({key: True, (8, 1): True, (10, 1): True}, "observed=3, verified=3, duplicate=false, overlap=false"),
+        ):
+            with self.subTest(counts=counts), self.assertRaisesRegex(RuntimeError, counts):
+                check(owner, units, True, "Commit witness", unit_count=2, commit_probe=(481, 503, b"private"))
+        check(owner, {key: True, (8, 1): True}, True, "Commit witness", unit_count=2)
+
     def test_armed_sampler_requires_new_exact_live_children_for_status_and_result(self):
         from threading import Event
 
