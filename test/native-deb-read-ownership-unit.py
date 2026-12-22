@@ -1617,7 +1617,7 @@ timeout() {
         archive = self.root / "archive"
         dispatcher = self.stage / PACKAGE["DESKTOP_DISPATCH"]
         core = tuple(self.stage / PACKAGE[key] for key in ("ELECTRON_CORE_BARREL", "ELECTRON_CORE_METADATA"))
-        tidy = tuple(self.stage / relative for relative in PACKAGE["DEB_TIDY_CALLERS"])
+        tidy = tuple(self.stage / relative for relative in PACKAGE["DEB_CHANGES_CALLERS"])
         project_handlers = self.stage / PACKAGE["DESKTOP_PROJECT_HTTP_ACTIONS"]
         for file in (selector, display_host, dispatcher, project_handlers, *core, *uri_modules, *tidy,
                      *(file for file, _ in displays.values()), self.module, self.runtime, self.binary, self.owner_receipt):
@@ -2427,6 +2427,40 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 verify(self.stage)
             file.unlink()
 
+    def seed_windows_computer_helpers(self):
+        for relative in PACKAGE["DEB_WINDOWS_COMPUTER_HELPERS"]:
+            data = (ROOT / relative).read_bytes()
+            file = self.stage / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+            self.receipt["files"].append({"path": relative, "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+
+    def test_release_windows_only_helpers_cannot_be_replaced_or_restored(self):
+        self.seed_windows_computer_helpers()
+        paths = PACKAGE["DEB_WINDOWS_COMPUTER_HELPERS"]
+        apply = PACKAGE["apply_release_action_modules"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt)
+        with self.assertRaisesRegex(SystemExit, "may only be removed"):
+            apply(*args, {paths[0]: b"not a removal"})
+        self.assertTrue(all((self.stage / path).is_file() for path in paths))
+        apply(*args, {**dict.fromkeys((*PACKAGE["ELECTRON_DESKTOP_BRIDGES"], *paths)),
+                      **PACKAGE["desktop_core_release_modules"](),
+                      PACKAGE["DESKTOP_PROJECT_HTTP_ACTIONS"]: PACKAGE["desktop_project_http_release_module"]()})
+        verify = PACKAGE["verify_released_desktop_bridges_absent"]
+        verify(self.stage)
+        restored = self.stage / paths[0]
+        restored.write_bytes((ROOT / paths[0]).read_bytes())
+        with self.assertRaisesRegex(SystemExit, "retained a Windows-only Computer helper"):
+            verify(self.stage)
+        restored.unlink()
+        receipt = json.loads(self.runtime.read_bytes())
+        receipt["files"].append({"path": paths[0]})
+        self.runtime.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(SystemExit, "retained a Windows-only Computer helper"):
+            verify(self.stage)
+
     def test_release_desktop_core_removes_only_its_electron_adapter_registration(self):
         replacements = PACKAGE["desktop_core_release_modules"]()
         adapter, barrel, metadata = PACKAGE["ELECTRON_CORE_DESKTOP"]
@@ -2660,7 +2694,7 @@ for (const [handler, search, status, body] of [
 
     def seed_replay(self):
         for relative in (PACKAGE["REPLAY_MODULE"], PACKAGE["REPLAY_CHECKSUM"], *PACKAGE["REPLAY_EFFECTS"],
-                         *PACKAGE["DEB_TIDY_CALLERS"], PACKAGE["REPLAY_PROJECTION"]):
+                         *PACKAGE["DEB_CHANGES_CALLERS"], PACKAGE["REPLAY_PROJECTION"]):
             data = (ROOT / relative).read_bytes() if relative.endswith((".js", ".ts")) else b"\0asm\1\0\0\0"
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -2748,50 +2782,52 @@ for (const [handler, search, status, body] of [
             self.assertIn(b"LEGACY_REPLAY_OWNER_REMOVED", file.read_bytes())
             self.assertEqual(entries[file.relative_to(self.stage).as_posix()]["sha256"],
                              hashlib.sha256(file.read_bytes()).hexdigest())
-        for relative in PACKAGE["TIDY_RETIRED"]:
+        self.assertEqual(set(PACKAGE["DEB_CHANGES_RETIRED"]),
+                         {*PACKAGE["TIDY_RETIRED"], "src/bridge/legacyPublicDiff.js"})
+        for relative in PACKAGE["DEB_CHANGES_RETIRED"]:
             file = self.stage / relative
             self.assertFalse(os.path.lexists(file))
             self.assertNotIn(relative, entries)
             file.write_bytes((ROOT / relative).read_bytes())
-            with self.assertRaisesRegex(SystemExit, "still contains a Node Tidy fallback module"):
+            with self.assertRaisesRegex(SystemExit, "still contains a superseded Node Changes module"):
                 verify(self.stage)
             file.unlink()
             receipt = self.runtime.read_bytes()
             runtime = json.loads(receipt)
             runtime["files"].append({"path": relative})
             self.runtime.write_text(json.dumps(runtime))
-            with self.assertRaisesRegex(SystemExit, "still contains a Node Tidy fallback module"):
+            with self.assertRaisesRegex(SystemExit, "still contains a superseded Node Changes module"):
                 verify(self.stage)
             self.runtime.write_bytes(receipt)
-        for relative in PACKAGE["DEB_TIDY_CALLERS"]:
+        for relative in PACKAGE["DEB_CHANGES_CALLERS"]:
             payload = (self.stage / relative).read_bytes()
             self.assertEqual(entries[relative]["sha256"], hashlib.sha256(payload).hexdigest())
             self.assertNotIn(b"workspaceTidy", payload)
             self.assertNotIn(b"legacyTidy", payload)
             self.assertNotEqual((ROOT / relative).read_bytes(), payload)
-        handler = (self.stage / PACKAGE["TIDY_HANDLER"]).read_bytes()
+        handler = (self.stage / PACKAGE["CHANGES_HANDLER"]).read_bytes()
         for operation in (b"Plan", b"Run"):
             self.assertIn(b"return invokeInstalledTidy" + operation + b"(config, workspace, args, context);", handler)
+        self.assertNotIn(b"legacyPublicDiff", handler)
+        self.assertIn(b"const reviewArgs = withTaskOwnedReviewContext(config, workspace, args, context);\n"
+                      b"    const { invokeInstalledDiff } = await import('../mcp/installedRustActions.ts');\n"
+                      b"    return invokeInstalledDiff(config, workspace, reviewArgs, context);", handler)
+        # Checkpoint still uses its private observed review; this is not a
+        # removal of the shared Node review or Git observation machinery.
+        stock_handler = (ROOT / PACKAGE["CHANGES_HANDLER"]).read_bytes()
+        private_review = rb"(?ms)^  reviewCheckpoint:.*?(?=^  \w+:|^\}\);)"
+        self.assertEqual(re.findall(private_review, handler), re.findall(private_review, stock_handler))
+        self.assertEqual(len(re.findall(private_review, handler)), 1)
         facts_path = PACKAGE["TIDY_OBSERVATIONS"]
         original = (ROOT / facts_path).read_bytes().partition(b"export async function readTidyFacts")[2]
         selected = (self.stage / facts_path).read_bytes().partition(b"export async function readTidyFacts")[2]
         self.assertEqual(selected, original.partition(b"\nasync function readTidyOwnership")[0])
-        caller = self.stage / PACKAGE["TIDY_HANDLER"]
+        caller = self.stage / PACKAGE["CHANGES_HANDLER"]
         current = caller.read_bytes()
-        caller.write_bytes((ROOT / PACKAGE["TIDY_HANDLER"]).read_bytes())
-        with self.assertRaisesRegex(SystemExit, "changed a sealed canonical Tidy caller"):
+        caller.write_bytes((ROOT / PACKAGE["CHANGES_HANDLER"]).read_bytes())
+        with self.assertRaisesRegex(SystemExit, "changed a sealed canonical Changes caller"):
             verify(self.stage)
         caller.write_bytes(current)
-        public_diff = self.stage / "src/bridge/legacyPublicDiff.js"
-        stub = public_diff.read_bytes()
-        self.assertIn(b"LEGACY_PUBLIC_DIFF_OWNER_REMOVED", stub)
-        self.assertNotIn(b"import", stub)
-        self.assertNotIn(b"relaiDiff", stub)
-        self.assertEqual(entries[PACKAGE["PUBLIC_DIFF"]]["sha256"], hashlib.sha256(stub).hexdigest())
-        public_diff.write_bytes((ROOT / PACKAGE["PUBLIC_DIFF"]).read_bytes())
-        with self.assertRaises(SystemExit):
-            verify(self.stage)
-        public_diff.write_bytes(stub)
         issuer = self.stage / "src/reviewCheckpointIssuer.js"
         sealed = issuer.read_bytes()
         self.assertIn(b"LEGACY_CHECKPOINT_OWNER_REMOVED", sealed)
@@ -3227,7 +3263,7 @@ for (const [handler, search, status, body] of [
         self.assertEqual(verify(self.stage), hashlib.sha256(selected).hexdigest())
         self.assertEqual((ROOT / relative).read_bytes(), stock)
 
-    def test_debian_release_retires_only_the_marked_connector_writer(self):
+    def test_debian_release_retires_only_the_marked_connector_writer_and_electron_http_entry(self):
         self.apply()
         selected = PACKAGE["released_deb_connector_publish_modules"]()
         replace = PACKAGE["apply_release_action_modules"]
@@ -3235,10 +3271,25 @@ for (const [handler, search, status, body] of [
         old = {relative: (self.stage / relative).read_bytes() for relative in selected}
         receipt = self.runtime.read_bytes()
         retained_names = (b"readLaunchEnv", b"readConnectionProfile", b"buildConnectionSummary")
+        http = PACKAGE["DEB_HTTP_SERVER"]
+        publication_only = {relative: re.sub(
+            rb"(?ms)^ *// relai-package: legacy-connection-publish begin\n"
+            rb".*?^ *// relai-package: legacy-connection-publish end\n", b"", payload)
+            for relative, payload in old.items()}
         for relative, payload in selected.items():
-            self.assertEqual(payload, re.sub(
-                rb"(?ms)^ *// relai-package: legacy-connection-publish begin\n"
-                rb".*?^ *// relai-package: legacy-connection-publish end\n", b"", old[relative]))
+            expected = publication_only[relative]
+            if relative == http:
+                expected, cuts = re.subn(
+                    rb"(?ms)^function startHttpServer\([^\n]+\n.*?^\}\n\n", b"", expected)
+                self.assertEqual(cuts, 1)
+                expected = expected.replace(b", startHttpServer,", b",", 1)
+                self.assertNotRegex(payload, rb"\bstartHttpServer\b")
+                self.assertIn(b"return createHttpServer(options,true);", payload)
+                self.assertIn(b"export { resolveHttpRequestTimeoutMs, startStandaloneHttpServer };", payload)
+                cli = (ROOT / PACKAGE["LOCAL_SETUP_HTTP_ENTRY"]).read_bytes()
+                self.assertIn(b"await import('../src/httpServer.ts')", cli)
+                self.assertIn(b"server = startStandaloneHttpServer(", cli)
+            self.assertEqual(payload, expected)
             for name in retained_names:
                 if relative == "src/connectionProfile.js":
                     self.assertIn(b"function " + name + b"(", payload)
@@ -3258,6 +3309,26 @@ for (const [handler, search, status, body] of [
 
         replace(self.stage, self.resource_root, self.binary, self.owner_receipt, selected)
         self.assertEqual(verify(self.stage), {path: hashlib.sha256(data).hexdigest() for path, data in selected.items()})
+        # Parse extracted TypeScript as ESM even without package.json.
+        server = self.stage / http
+        esm = self.root / "selected-standalone-http.mts"
+        esm.write_bytes(server.read_bytes())
+        syntax = subprocess.run(["node", "--check", esm], capture_output=True, text=True,
+                                check=False, timeout=5)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+
+        # Even with a matching receipt, a complete legacy Electron entry
+        # cannot be restored independently of the retired publisher.
+        selected_receipt = self.runtime.read_bytes()
+        server.write_bytes(publication_only[http])
+        changed = json.loads(selected_receipt)
+        http_row = next(row for row in changed["files"] if row["path"] == http)
+        http_row.update(bytes=len(publication_only[http]), sha256=hashlib.sha256(publication_only[http]).hexdigest())
+        self.runtime.write_text(json.dumps(changed))
+        with self.assertRaisesRegex(SystemExit, "retained a Node connector publisher or Electron HTTP entry"):
+            verify(self.stage)
+        server.write_bytes(selected[http])
+        self.runtime.write_bytes(selected_receipt)
         profile = self.stage / "src/connectionProfile.js"
         profile.write_bytes(old["src/connectionProfile.js"])
         with self.assertRaisesRegex(SystemExit, "retained a Node connector publisher"):
@@ -3343,6 +3414,7 @@ for (const [handler, search, status, body] of [
             self.assertEqual(before[Path(relative)], (ROOT / relative).read_bytes())
         for relative in PACKAGE["NODE_CONNECTOR_PUBLISH"]:
             self.assertIn(b"writeConnectionProfile", before[Path(relative)])
+        self.assertIn(b"function startHttpServer(", before[Path(PACKAGE["DEB_HTTP_SERVER"])])
         run = mock.Mock()
         with mock.patch.dict(STAGE.__globals__, run=run):
             STAGE(self.stage, self.resource_root, package_role="appimage")
@@ -3866,6 +3938,7 @@ for (const [handler, search, status, body] of [
         verify(self.stage)
 
     def test_pipeline_keeps_verifier_after_explicit_declaration(self):
+        self.seed_windows_computer_helpers()
         self.seed_history()
         self.seed_diagnostics()
         self.seed_checks()
@@ -4025,7 +4098,7 @@ for (const [handler, search, status, body] of [
         PACKAGE["verify_released_work_stop_payload"](self.stage)
         PACKAGE["verify_released_work_cancel_payload"](self.stage)
         PACKAGE["verify_released_compose_payload"](self.stage)
-        for retired in PACKAGE["ELECTRON_DESKTOP_BRIDGES"]:
+        for retired in (*PACKAGE["ELECTRON_DESKTOP_BRIDGES"], *PACKAGE["DEB_WINDOWS_COMPUTER_HELPERS"]):
             self.assertNotIn(f"{self.resource_root}/{retired}", files)
         PACKAGE["verify_released_desktop_bridges_absent"](self.stage)
         PACKAGE["verify_released_work_finish_payload"](self.stage)

@@ -405,14 +405,21 @@ def verify_released_doctor_product_ux(resources):
     return digest
 
 
-NODE_CONNECTOR_PUBLISH = {"src/httpServer.ts": 3, "src/connectionProfile.js": 2}
+DEB_HTTP_SERVER = "src/httpServer.ts"
+NODE_CONNECTOR_PUBLISH = {DEB_HTTP_SERVER: 3, "src/connectionProfile.js": 2}
+DEB_ELECTRON_HTTP_ENTRY = (
+    b"function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {\n"
+    b"  return createHttpServer(options,false);\n"
+    b"}\n\n"
+)
+DEB_ELECTRON_HTTP_EXPORT = b"export { resolveHttpRequestTimeoutMs, startHttpServer, startStandaloneHttpServer };\n"
 CONNECTOR_PUBLISH_LIMIT = 64 * 1024
 CONNECTOR_PUBLISH_MARKERS = (b"legacy-connection-publish", b"writeConnectionProfile", b"const writeProfile")
 
 
 def released_deb_connector_publish_modules():
-    # Match the signed Mac transformation exactly. These resources still
-    # contain the historical profile readers and unrelated cleanup policy.
+    # The publication cut matches the signed Mac transformation. Retain
+    # the historical readers and the exact standalone listener behavior.
     selected = {}
     for relative, expected in NODE_CONNECTOR_PUBLISH.items():
         stock = (ROOT / relative).read_bytes()
@@ -422,6 +429,17 @@ def released_deb_connector_publish_modules():
         require(count == expected and 0 < len(payload) < len(stock) <= CONNECTOR_PUBLISH_LIMIT
                 and not any(value in payload for value in CONNECTOR_PUBLISH_MARKERS),
                 "The release may omit only the marked Node connector publication code.")
+        if relative == DEB_HTTP_SERVER:
+            # Native Debian supervises the standalone CLI, never Electron's
+            # in-process listener. Do not change shared HTTP/Work ownership.
+            require(payload.count(DEB_ELECTRON_HTTP_ENTRY) == 1
+                    and payload.count(DEB_ELECTRON_HTTP_EXPORT) == 1,
+                    "The selected Debian HTTP entry changed its stock Electron entry points.")
+            payload = payload.replace(DEB_ELECTRON_HTTP_ENTRY, b"", 1).replace(
+                DEB_ELECTRON_HTTP_EXPORT,
+                b"export { resolveHttpRequestTimeoutMs, startStandaloneHttpServer };\n", 1)
+            require(not re.search(rb"\bstartHttpServer\b", payload),
+                    "The Debian service retained the Electron HTTP constructor.")
         selected[relative] = payload
     return selected
 
@@ -442,7 +460,7 @@ def verify_released_connector_publish_payload(resources):
         require(payload == expected and len(payload) == info.st_size
                 and [row for row in rows if row.get("path") == relative] == [
                     {"path": relative, "bytes": len(payload), "sha256": sha, "executable": False}],
-                "The release retained a Node connector publisher or altered unrelated HTTP/profile code.")
+                "The release retained a Node connector publisher or Electron HTTP entry, or altered unrelated HTTP/profile code.")
         digests[relative] = sha
     return digests
 
@@ -521,7 +539,7 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
         connector = relative in NODE_CONNECTOR_PUBLISH
         if connector:
             require(data == released_deb_connector_publish_modules()[relative],
-                    "The connector resource may only omit the exact stock publication blocks.")
+                    "The connector resource may only omit the exact stock publication blocks and Electron HTTP entry.")
         node_stdio = relative in NODE_STDIO_MODULES or relative in NODE_STDIO_ENTRIES
         if node_stdio:
             require(data == released_deb_node_stdio_modules()[relative],
@@ -542,18 +560,21 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
             require(data == desktop_project_http_release_module(),
                     "The desktop project handlers may only omit the exact Electron callbacks.")
         core_metadata = core_desktop and relative == ELECTRON_CORE_METADATA
-        tidy_caller = relative in DEB_TIDY_CALLERS
-        if tidy_caller:
-            require(data == released_deb_tidy_callers()[relative],
-                    "Only the exact Node Tidy fallbacks may be removed from a shared caller.")
+        changes_caller = relative in DEB_CHANGES_CALLERS
+        if changes_caller:
+            require(data == released_deb_changes_callers()[relative],
+                    "Only the exact Node Changes fallbacks may be removed from a shared caller.")
+        windows_computer_helper = relative in DEB_WINDOWS_COMPUTER_HELPERS
+        if windows_computer_helper:
+            require(data is None, "The Windows-only Computer helper may only be removed from Debian.")
         replacement_limit = (LOCAL_SETUP_HTTP_LIMIT if http_entry else CONNECTOR_PUBLISH_LIMIT if connector else
-                             DEB_TIDY_CALLER_LIMIT if tidy_caller else
+                             DEB_CHANGES_CALLER_LIMIT if changes_caller else
                              NODE_STDIO_LIMIT if node_stdio else DOCTOR_PRODUCT_UX_LIMIT if doctor_product_ux else
                              SYSTEM_GIT_VERSION_CALLER_LIMIT if git_version_callers else
                              WORK_STATUS_ADAPTER_LIMIT if relative == WORK_STATUS_ADAPTER else 4096)
         require(file.is_relative_to(root) and file.resolve(strict=True) == file and file.is_file()
                 and file.stat().st_nlink == 1 and not file.stat().st_mode & 0o111
-                and (generated or http_entry or core_metadata
+                and (generated or http_entry or core_metadata or windows_computer_helper
                      or (relative.startswith("src/") and file.suffix in (".js", ".ts")))
                 and (data is None or isinstance(data, bytes) and 0 < len(data) <= replacement_limit),
                 "Expected a regular staged action module.")
@@ -1450,18 +1471,19 @@ PUBLIC_DIFF = "src/bridge/legacyPublicDiff.js"
 TIDY_RUN = "src/bridge/legacyTidyRun.js"
 TIDY_PLAN = "src/bridge/legacyTidyPlan.js"
 TIDY_RETIRED = (TIDY_RUN, TIDY_PLAN)
+DEB_CHANGES_RETIRED = (*TIDY_RETIRED, PUBLIC_DIFF)
 TIDY_OBSERVATIONS = "src/bridge/tidy.js"
 TIDY_BARREL = "src/localRepoBridge.ts"
-TIDY_HANDLER = "src/tools/handlers.js"
-DEB_TIDY_CALLERS = (TIDY_HANDLER, TIDY_BARREL, TIDY_OBSERVATIONS)
-DEB_TIDY_CALLER_LIMIT = 64 * 1024
+CHANGES_HANDLER = "src/tools/handlers.js"
+DEB_CHANGES_CALLERS = (CHANGES_HANDLER, TIDY_BARREL, TIDY_OBSERVATIONS)
+DEB_CHANGES_CALLER_LIMIT = 64 * 1024
 REPLAY_EFFECTS = ("src/legacyReviewReplay.js", "src/bridge/legacyNativeReplay.js", CHECKPOINT_ISSUER, PUBLIC_DIFF, TIDY_RUN, TIDY_PLAN)
 DEB_REPLAY = b"export const INSTALLED_REPLAY_OWNER = 'linux-x64-deb-rust';\n"
 
 
-def released_deb_tidy_callers():
+def released_deb_changes_callers():
     selected = {}
-    for relative in DEB_TIDY_CALLERS:
+    for relative in DEB_CHANGES_CALLERS:
         stock = (ROOT / relative).read_bytes()
         payload = stock
         def replace(before, after=b""):
@@ -1469,7 +1491,17 @@ def released_deb_tidy_callers():
             require(payload.count(before) == 1, "Unexpected stock Tidy fallback boundary.")
             payload = payload.replace(before, after, 1)
 
-        if relative == TIDY_HANDLER:
+        if relative == CHANGES_HANDLER:
+            replace(b"import { legacyPublicDiff } from '../bridge/legacyPublicDiff.js';\n")
+            replace(
+                b"    if (isInstalledRustBinding('relai_changes', {action:'diff'})) {\n"
+                b"      const { invokeInstalledDiff } = await import('../mcp/installedRustActions.ts');\n"
+                b"      return invokeInstalledDiff(config, workspace, reviewArgs, context);\n"
+                b"    }\n"
+                b"    return legacyPublicDiff(workspace, config, reviewArgs, context);\n",
+                b"    const { invokeInstalledDiff } = await import('../mcp/installedRustActions.ts');\n"
+                b"    return invokeInstalledDiff(config, workspace, reviewArgs, context);\n",
+            )
             replace(b", workspaceTidyPlan, workspaceTidyRun,", b",")
             for operation, binding in (("Plan", "plan"), ("Run", "run")):
                 native = f"invokeInstalledTidy{operation}"
@@ -1500,20 +1532,20 @@ def released_deb_tidy_callers():
                     b"import { legacyTidyRun } from './legacyTidyRun.js';\n"
                     b'import * as path from "node:path";\n'
                     b"import { getStateDir } from '../statePaths.js';\n")
-        require(0 < len(payload) < len(stock) <= DEB_TIDY_CALLER_LIMIT
-                and not re.search(rb"\b(?:legacyTidyPlan|legacyTidyRun|workspaceTidyPlan|workspaceTidyRun|"
-                                  rb"readTidyOwnership|tidyPlanPath|validateTidyPlanId)\b", payload),
-                "The Debian package retained a Node Tidy fallback.")
+        require(0 < len(payload) < len(stock) <= DEB_CHANGES_CALLER_LIMIT
+                and not re.search(rb"\b(?:legacyPublicDiff|legacyTidyPlan|legacyTidyRun|workspaceTidyPlan|"
+                                  rb"workspaceTidyRun|readTidyOwnership|tidyPlanPath|validateTidyPlanId)\b", payload),
+                "The Debian package retained a retired Node Changes fallback.")
         selected[relative] = payload
     return selected
 
 
-def verify_released_tidy_payload(resources):
+def verify_released_changes_payload(resources):
     rows = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
-    require(not any(os.path.lexists(resources / relative) for relative in TIDY_RETIRED)
-            and all(row.get("path") not in TIDY_RETIRED for row in rows),
-            "The release archive still contains a Node Tidy fallback module.")
-    for relative, expected in released_deb_tidy_callers().items():
+    require(not any(os.path.lexists(resources / relative) for relative in DEB_CHANGES_RETIRED)
+            and all(row.get("path") not in DEB_CHANGES_RETIRED for row in rows),
+            "The release archive still contains a superseded Node Changes module.")
+    for relative, expected in released_deb_changes_callers().items():
         file = resources / relative
         info = file.lstat()
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
@@ -1521,7 +1553,7 @@ def verify_released_tidy_payload(resources):
                 and file.read_bytes() == expected and [row for row in rows if row.get("path") == relative] == [
                     {"path": relative, "bytes": len(expected), "sha256": hashlib.sha256(expected).hexdigest(),
                      "executable": False}],
-                "The release archive changed a sealed canonical Tidy caller.")
+                "The release archive changed a sealed canonical Changes caller.")
 
 
 def replay_release_modules():
@@ -1539,8 +1571,9 @@ def replay_release_modules():
                      "LEGACY_REPLAY_OWNER_REMOVED") in item["contents"]
                 for item, path in zip(stubs, REPLAY_EFFECTS)), "Unexpected Replay package tripwire.")
     return {REPLAY_MODULE: DEB_REPLAY, REPLAY_CHECKSUM: None, REPLAY_PROJECTION: None,
-            **{item["modulePath"]: item["contents"].encode() for item in stubs if item["modulePath"] not in TIDY_RETIRED},
-            **dict.fromkeys(TIDY_RETIRED), **released_deb_tidy_callers()}
+            **{item["modulePath"]: item["contents"].encode() for item in stubs
+               if item["modulePath"] not in DEB_CHANGES_RETIRED},
+            **dict.fromkeys(DEB_CHANGES_RETIRED), **released_deb_changes_callers()}
 
 
 def declare_installed_replay_owner(directory, resource_root, binary, receipt):
@@ -1550,7 +1583,7 @@ def declare_installed_replay_owner(directory, resource_root, binary, receipt):
 
 
 def verify_released_replay_payload(resources):
-    verify_released_tidy_payload(resources)
+    verify_released_changes_payload(resources)
     require(not os.path.lexists((resources / REPLAY_PROJECTION).parent),
             "The release archive still contains the old Replay projection.")
     for relative, expected in replay_release_modules().items():
@@ -1839,6 +1872,14 @@ ELECTRON_CORE_BARREL = "src/core/index.ts"
 ELECTRON_CORE_METADATA = "src/core/package.json"
 ELECTRON_CORE_DESKTOP = (ELECTRON_CORE_ADAPTER, ELECTRON_CORE_BARREL, ELECTRON_CORE_METADATA)
 ELECTRON_DESKTOP_BRIDGES = (ELECTRON_PROJECT_BRIDGE, ELECTRON_IPC_CONTRACT, ELECTRON_CORE_ADAPTER)
+# Keep the shared adapter facade, which refuses every platform effect off
+# Windows before helper launch. Its PowerShell resources have no Debian consumer.
+DEB_WINDOWS_COMPUTER_HELPERS = (
+    "src/computer/windows-app-capture.ps1",
+    "src/computer/windows-app-targets.ps1",
+    "src/computer/windows-graphics-capture.ps1",
+    "src/computer/windows-uia-helper.ps1",
+)
 
 
 def desktop_core_release_modules():
@@ -2069,6 +2110,9 @@ def verify_released_desktop_bridges_absent(resources):
     require(not any(os.path.lexists(resources / item) for item in ELECTRON_DESKTOP_BRIDGES)
             and all(row["path"] not in ELECTRON_DESKTOP_BRIDGES for row in inventory),
             "The native release archive retained an Electron desktop bridge or IPC contract.")
+    require(not any(os.path.lexists(resources / item) for item in DEB_WINDOWS_COMPUTER_HELPERS)
+            and all(row["path"] not in DEB_WINDOWS_COMPUTER_HELPERS for row in inventory),
+            "The native Debian release retained a Windows-only Computer helper.")
     selected = {**desktop_core_release_modules(),
                 DESKTOP_PROJECT_HTTP_ACTIONS: desktop_project_http_release_module()}
     for relative, data in selected.items():
@@ -2236,7 +2280,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
         # Native dashboard commands are registered by Tauri. The Electron
         # launch adapters and IPC channel registry have no standalone consumer.
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
-                                     {**dict.fromkeys(ELECTRON_DESKTOP_BRIDGES),
+                                     {**dict.fromkeys((*ELECTRON_DESKTOP_BRIDGES, *DEB_WINDOWS_COMPUTER_HELPERS)),
                                       **desktop_core_release_modules(),
                                       DESKTOP_DISPATCH: desktop_dispatch_release_module(),
                                       DESKTOP_PROJECT_HTTP_ACTIONS: desktop_project_http_release_module()})

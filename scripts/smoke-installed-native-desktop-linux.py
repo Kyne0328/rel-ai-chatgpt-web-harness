@@ -2038,9 +2038,9 @@ def selected_deb_read_owner(home, archive_extract):
     if not require_deb_read_selection(declared, selected.stdout):
         return None
 
-    verify_tidy = packager["verify_released_tidy_payload"]
-    verify_tidy(archive_resources)
-    verify_tidy(SERVICE_ROOT)
+    verify_changes = packager["verify_released_changes_payload"]
+    verify_changes(archive_resources)
+    verify_changes(SERVICE_ROOT)
 
     # Both hosted release-input lifecycles exercise Displays below with this
     # same service. Require the retired Node probe to be absent from the exact
