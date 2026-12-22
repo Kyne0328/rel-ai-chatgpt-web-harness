@@ -374,6 +374,43 @@ export async function executeDraftDiffUnit({workspace,config,context,commits,nam
   return internalReadOnlyProcessOutcome(result);
 }
 
+// Like the paired diff owner, this is a package-only fixed Git unit.
+const DRAFT_REF_KINDS = new Set(['current','remotes','symbolic','local','resolve','cached']);
+/** @knipdynamic The selected Debian package generates this import when replacing the stock Git ref owner. */
+export async function executeDraftRefUnit({workspace,config,context,probe,coordinator,
+  clearRevision,rootIdentity,gitStamp,verify}) {
+  if (INSTALLED_READ_OWNER !== 'linux-x64-deb-rust'
+    || installedActionTransport(context.principal) !== 'authenticated-http'
+    || workspace.directFilesystem === true || context.isolatedExecution
+    || typeof coordinator !== 'string' || typeof gitStamp !== 'function' || typeof verify !== 'function'
+    || !DRAFT_REF_KINDS.has(probe?.kind)) throw unavailable('DRAFT_PR_UNAVAILABLE');
+  const {draftPr} = await import('./installedDraftPr.js');
+  const publicOwner = await import('../repo/publicDraftPr.js');
+  const diffOwner = await import('../repo/draftDiffOwner.js');
+  if (publicOwner.draftPr !== draftPr || diffOwner.runDraftRefObservation !== executeDraftRefUnit)
+    throw unavailable('DRAFT_PR_UNAVAILABLE');
+  // This exactly follows Node's UTF-8 argv encoding for opaque UTF-16
+  // commit-ish strings; Draft's original response labels are untouched.
+  if (probe.kind === 'resolve') {
+    if (typeof probe.base !== 'string' || typeof probe.head !== 'string') throw unavailable('DRAFT_PR_UNAVAILABLE');
+    // Like the stock process boundary, an unexecutable argument fails before
+    // Git starts. Do not turn invalid text into an owner-loss error or echo it.
+    if (probe.base.includes('\0') || probe.head.includes('\0'))
+      throw new TypeError('A pull request reference must be a string without null bytes.');
+    probe = {kind:'resolve',base:Buffer.from(probe.base).toString('utf8'),head:Buffer.from(probe.head).toString('utf8')};
+  }
+  verify();
+  const deadlineAtMs = Math.min(context.deadlineAtMs > 0 ? context.deadlineAtMs : Infinity, Date.now() + 30000);
+  const result = await runAdmittedCommand({workspace,config,context,args:{},invocation:{executable:'git'},
+    cwd:{absolutePath:workspace.path,relativePath:'.'},
+    options:{timeout:30000,signal:context.signal,deadlineAtMs,
+      ...(probe.kind === 'resolve' && {maxOutputBytes:4096}),resourceOwner:workspace.alias}
+  },{clearRevision,rootIdentity,coordinator,gitStamp,draftRef:{probe,verify}});
+  if (result.receiptMissing) throw unavailable('DRAFT_PR_UNAVAILABLE');
+  const {internalReadOnlyProcessOutcome} = await import('../process.js');
+  return internalReadOnlyProcessOutcome(result);
+}
+
 function executeGitWorktree(worktreeAction,{workspace,config,context,options,coordinator,clearRevision,rootIdentity,gitStamp}) {
   if (context.isolatedExecution || typeof coordinator !== 'string' || !coordinator) throw unavailable();
   const { signal, timeout } = options;
@@ -405,19 +442,20 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
   const clearRevision = revision();
   if (workId && (!Number.isSafeInteger(clearRevision) || clearRevision < 0)) throw unavailable('TASK_HISTORY_UNAVAILABLE');
   const scope = {workspaceAlias:workspace.alias,workId,workPhase:workId ? 'active' : 'independent',clearRevision};
-  const commit = unit?.commitCommand, draftDiff = unit?.draftDiff;
+  const commit = unit?.commitCommand, draftDiff = unit?.draftDiff, draftRef = unit?.draftRef;
   const live = () => {
     if (options.signal?.aborted || (options.deadlineAtMs > 0 && Date.now() >= options.deadlineAtMs)
       || clearRevision !== revision() || installedActionTransport(context.principal) !== role) return false;
     commit?.verify();
     draftDiff?.verify();
+    draftRef?.verify();
     return true;
   };
   if (!live()) throw unavailable();
   const worktree = unit?.worktreeAction ? unit : null;
   const patch = unit?.editPatch;
   const ownedOutcome = commit?.observation ?? (patch?.action === 'edit-patch-apply' ? installedEditApplyObservation() : null);
-  const unsigned = Boolean(patch || commit || draftDiff) || ['commit-worktree','draft-pr-worktree','edit-worktree'].includes(worktree?.worktreeAction);
+  const unsigned = Boolean(patch || commit || draftDiff || draftRef) || ['commit-worktree','draft-pr-worktree','edit-worktree'].includes(worktree?.worktreeAction);
   const rootIdentity = identity(workspace.path,unsigned), cwdIdentity = identity(cwd.absolutePath,unsigned);
   if (unit && (unit.clearRevision !== clearRevision
     || rootIdentity.some((value, i) => value !== unit.rootIdentity[i]))) throw unavailable('TASK_HISTORY_UNAVAILABLE');
@@ -445,14 +483,14 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
           ...(isolated ? {volume:isolated.volume} : {}),
           ...(options.deadlineAtMs > 0 ? {deadlineAtMs:Math.floor(options.deadlineAtMs)} : {})};
         let gitIdentity;
-        if (worktree || patch || commit || draftDiff) {
+        if (worktree || patch || commit || draftDiff || draftRef) {
           if (!path.isAbsolute(host.git.executable)) throw unavailable();
           const stat = fs.statSync(host.git.executable,{bigint:true});
           if (!stat.isFile()) throw unavailable();
           gitIdentity = pushGitDescriptorIdentity(stat);
           if (patch && !patch.gitStamp(host.git.executable,gitFileStamp(stat))) throw unavailable('EDIT_PATCH_STALE');
           if (unit?.gitStamp && !unit.gitStamp(host.git.executable,gitFileStamp(stat)))
-            throw unavailable(draftDiff || worktree?.worktreeAction === 'draft-pr-worktree' ? 'DRAFT_PR_UNAVAILABLE' : 'PUBLISH_COMMIT_STALE');
+            throw unavailable(draftDiff || draftRef || worktree?.worktreeAction === 'draft-pr-worktree' ? 'DRAFT_PR_UNAVAILABLE' : 'PUBLISH_COMMIT_STALE');
         }
         const frame = installedActionEnvelope(context.principal, patch ? {
           method:'tools/call',tool:'relai_edit',
@@ -467,6 +505,10 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
           method:'tools/call',tool:'relai_publish',
           arguments:{action:'draft-diff',workspace:workspace.alias,workId,host,coordinator:unit.coordinator,
             gitIdentity,commits:draftDiff.commits,nameOnly:draftDiff.nameOnly}
+        } : draftRef ? {
+          method:'tools/call',tool:'relai_publish',
+          arguments:{action:'draft-ref',workspace:workspace.alias,workId,host,coordinator:unit.coordinator,
+            gitIdentity,probe:draftRef.probe}
         } : worktree ? {
           method:'tools/call',tool:worktree.worktreeAction === 'edit-worktree' ? 'relai_edit' : 'relai_publish',
           arguments:{action:worktree.worktreeAction,
@@ -489,7 +531,7 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
     if (isolated) isolated.started = true;
     // The fixed observation must not acquire/clear a mutation journal.
     // Keep the exact leased options object and the supervised process group.
-    const launch = worktree || draftDiff || patch?.action === 'edit-patch-check' || COMMIT_READ_COMMANDS.has(commit?.verb)
+    const launch = worktree || draftDiff || draftRef || patch?.action === 'edit-patch-check' || COMMIT_READ_COMMANDS.has(commit?.verb)
       ? runReadOnlyProcess : runProcess;
     const result = await launch(file,ownerArgs,owned,config);
     if (worktree) {

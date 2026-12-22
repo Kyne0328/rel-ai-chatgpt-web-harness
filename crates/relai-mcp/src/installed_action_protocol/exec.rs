@@ -424,6 +424,13 @@ fn prepare(request: InstalledRequest) -> Result<InstalledAction, &'static str> {
             commit = Some(owned);
             exec
         }
+        InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. }
+            if arguments.get("action").and_then(Value::as_str) == Some("draft-ref") =>
+        {
+            let (exec, owned) = commit_command::admit_draft_ref(Value::Object(arguments))?;
+            commit = Some(owned);
+            exec
+        }
         InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. } => {
             let (exec, probe) = push_worktree::admit(Value::Object(arguments))?;
             admission = Some(probe);

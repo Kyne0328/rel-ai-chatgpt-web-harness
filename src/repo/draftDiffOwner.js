@@ -7,3 +7,18 @@ export function runDraftDiffObservation({workspace,config,commits,nameOnly,conte
     ...(nameOnly && {preserveOutputWhitespace:true})
   },config);
 }
+
+export function runDraftRefObservation({workspace,config,context,probe}) {
+  let argv;
+  switch (probe.kind) {
+    case 'current': argv = ['rev-parse','--abbrev-ref','HEAD']; break;
+    case 'remotes': argv = ['remote']; break;
+    case 'symbolic': argv = ['symbolic-ref','--quiet','refs/remotes/' + probe.remote + '/HEAD']; break;
+    case 'local': argv = ['rev-parse','--verify','--quiet','refs/heads/' + probe.branch]; break;
+    case 'resolve': argv = ['rev-parse','--revs-only','--end-of-options',probe.base + '^{commit}',probe.head + '^{commit}']; break;
+    case 'cached': argv = ['rev-parse','--verify','--quiet',probe.tracking + '^{commit}']; break;
+    default: throw new TypeError('Unknown Draft reference observation.');
+  }
+  return runReadOnlyProcess('git',argv,{cwd:workspace.path,timeout:30000,signal:context.signal,
+    ...(probe.kind === 'resolve' && {maxOutputBytes:4096})},config);
+}

@@ -836,7 +836,9 @@ def verify_released_diagnostics_payload(resources):
 def draft_pr_release_modules():
     return {
         "src/repo/publicDraftPr.js": b"export { draftPr } from '../mcp/installedDraftPr.js';\n",
-        "src/repo/draftDiffOwner.js": b"export { executeDraftDiffUnit as runDraftDiffObservation } from '../mcp/installedExec.js';\n",
+        "src/repo/draftDiffOwner.js": (
+            b"export { executeDraftDiffUnit as runDraftDiffObservation, executeDraftRefUnit as runDraftRefObservation } from '../mcp/installedExec.js';\n"
+        ),
     }
 
 

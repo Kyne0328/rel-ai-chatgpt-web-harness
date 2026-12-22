@@ -1938,7 +1938,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertEqual(modules, {
             "src/repo/publicDraftPr.js": b"export { draftPr } from '../mcp/installedDraftPr.js';\n",
             "src/repo/draftDiffOwner.js":
-                b"export { executeDraftDiffUnit as runDraftDiffObservation } from '../mcp/installedExec.js';\n",
+                b"export { executeDraftDiffUnit as runDraftDiffObservation, executeDraftRefUnit as runDraftRefObservation } from '../mcp/installedExec.js';\n",
         })
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_draft_pr_payload"]
@@ -7656,8 +7656,8 @@ class DebReadDispatch(unittest.TestCase):
                         legacy.wait(timeout=2)
                         os.close(legacy_reader)
                         known.discard(str(legacy.pid))
-                    # Only admitted Commit status or Draft refs may run
-                    # directly; neither a denial nor a fixed effect may do so.
+                    # Only admitted Commit status may run directly.
+                    # Draft refs and effects remain forbidden even on success.
                     hardened = ["/usr/bin/echo", "-c", "core.hooksPath=/inert", "-c", "core.fsmonitor=false",
                                 "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "push.gpgSign=false"]
                     status_v2 = ["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch",
@@ -7667,8 +7667,6 @@ class DebReadDispatch(unittest.TestCase):
                     draft_inferred = [*draft_explicit[:-1], "main^{commit}"]
                     draft_branch = ["rev-parse", "--abbrev-ref", "HEAD"]
                     allowed = {
-                        330: (draft_explicit,),
-                        331: (draft_inferred, draft_branch),
                         480: (status_v1, status_v2),
                         481: (status_v1, status_v2),
                     }
@@ -7677,6 +7675,9 @@ class DebReadDispatch(unittest.TestCase):
                                  [*status_v2, "--", ":(literal)private-fixture.txt"],
                                  draft_explicit, draft_inferred, draft_branch, [*draft_explicit, "--"],
                                  ["diff", "a...b"], ["diff", "--name-only", "-z", "a...b"],
+                                 ["remote"], ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+                                 ["rev-parse", "--verify", "--quiet", "refs/heads/main"],
+                                 ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/branch^{commit}"],
                                  ["rev-parse", "--verify", "HEAD"], ["commit", "-m", "inert"]):
                         direct, reader = blocked_child([*hardened, *args])
                         known.add(str(direct.pid))
@@ -7699,13 +7700,11 @@ class DebReadDispatch(unittest.TestCase):
                                         self.assertNotIn("core.hooksPath", reason)
                             transitioning = (
                                 ([(480, None, None, {"exe": 3, "argv": 2})] if args == status_v1 else [])
-                                + ([(330, None, None, {"exe": 3, "argv": 2}),
+                                + ([(330, "launched directly", [*hardened, *draft_explicit], {"exe": 2, "argv": 1}),
                                     (338, "launched directly", None, {"exe": 2, "argv": 1})]
                                    if args == draft_explicit else [])
-                                + ([(331, None, None, {"exe": 3, "argv": 2})]
-                                   if args in (draft_inferred, draft_branch) else [])
-                                + ([(330, "draft-ref-scope", [*hardened, *draft_explicit], {"exe": 3, "argv": 2})]
-                                   if args == ["diff", "a...b"] else [])
+                                + ([(331, "launched directly", None, {"exe": 2, "argv": 1})]
+                                   if args == draft_branch else [])
                             )
                             for probe, rejection, inherited, expected_samples in transitioning:
                                 with self.subTest(exec_transition_probe=probe, rejection=rejection):
@@ -7760,8 +7759,8 @@ class DebReadDispatch(unittest.TestCase):
                 for probe, argv_rows, expected, shape in (
                     (43, [argv], 1, None), (432, [argv], 1, None), (250, [argv], 1, None),
                     (121, [argv, [*argv, "--exec-stdio"]], 1, None),
-                    (330, [argv, [*argv, "--exec-stdio"]], 1, None),
-                    (331, [argv, [*argv, "--exec-stdio"]], 1, None),
+                    (330, [argv] + [[*argv, "--exec-stdio"]] * 4, 1, None),
+                    (331, [argv] + [[*argv, "--exec-stdio"]] * 5, 1, None),
                     (480, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (481, [argv] + [[*argv, "--exec-stdio"]] * 8, 1, None),
                     (485, [argv] + [[*argv, "--exec-stdio"]] * 3, 1, None),
@@ -7810,12 +7809,12 @@ class DebReadDispatch(unittest.TestCase):
 
                         status, response = request(send, sample, witnessed, expected_owners=expected,
                                                    diagnostic_units=diagnostic_units,
-                                                   unit_count=8 if probe == 481 else 3 if probe == 485 else 1)
+                                                   unit_count={330: 4, 331: 5, 481: 8, 485: 3}.get(probe, 1))
                         self.assertEqual((status, response), success)
                         self.assertNotIn(old_identity, witnessed)
                         if diagnostic_units is not None:
                             SMOKE["require_action_unit_witness"](witnessed, diagnostic_units, True,
-                                "Wrong live unit witness", unit_count=8 if probe == 481 else 3 if probe == 485 else 1)
+                                "Wrong live unit witness", unit_count={330: 4, 331: 5, 481: 8, 485: 3}.get(probe, 1))
                         if shape is None:
                             require_witness(witnessed, expected, probe, status=status, response=response)
                         else:
@@ -8185,7 +8184,7 @@ class WithheldObserverTests(unittest.TestCase):
         source = (ROOT / path).read_bytes()
         self.assertIn(b"runReadOnlyProcess", source)
         self.assertEqual(replacements[path],
-                         b"export { executeDraftDiffUnit as runDraftDiffObservation } from '../mcp/installedExec.js';\n")
+                         b"export { executeDraftDiffUnit as runDraftDiffObservation, executeDraftRefUnit as runDraftRefObservation } from '../mcp/installedExec.js';\n")
         with tempfile.TemporaryDirectory() as temp:
             p = Path(temp)
             resources = p / "resources"
@@ -8215,23 +8214,11 @@ class WithheldObserverTests(unittest.TestCase):
                 PACKAGE["verify_released_draft_pr_payload"](resources)
         self.assertEqual((ROOT / path).read_bytes(), source)
 
-    def test_admitted_draft_retains_only_the_two_ref_observations(self):
-        allowed = SMOKE["admitted_draft_node_ref"]
-        start = [b"/usr/bin/git", b"-c", b"core.hooksPath=/tmp/fixture-hooks",
-                 b"-c", b"core.fsmonitor=false", b"-c", b"commit.gpgSign=false",
-                 b"-c", b"tag.gpgSign=false", b"-c", b"push.gpgSign=false"]
-        explicit = [b"rev-parse", b"--revs-only", b"--end-of-options", b"HEAD~1^{commit}", b"HEAD^{commit}"]
-        inferred = explicit[:-1] + [b"main^{commit}"]
-        branch = [b"rev-parse", b"--abbrev-ref", b"HEAD"]
-        self.assertTrue(allowed(start + explicit, 330))
-        self.assertTrue(allowed(start + inferred, 331))
-        self.assertTrue(allowed(start + branch, 331))
-        self.assertFalse(allowed(start + branch, 330))
-        for probe in (None, 338, 339, 480, 481, 485, 486, 487, 488, 489):
-            self.assertFalse(allowed(start + explicit, probe))
-        for probe in (330, 331):
-            for args in ([b"diff", b"a...b"], [b"diff", b"--name-only", b"-z", b"a...b"], [b"remote"], explicit + [b"--"]):
-                self.assertFalse(allowed(start + args, probe))
+    def test_no_draft_probe_accepts_a_direct_node_git_observation(self):
+        probes = SMOKE["FIXED_GIT_PROBES"]
+        limits = SMOKE["FIXED_GIT_OBSERVATION_PROBES"]
+        self.assertTrue({330, 331, 338, 339} <= probes)
+        self.assertEqual(limits, {480, 481})
 
     # These are guard/shape tests. No sudo, unshare, nsenter, mount, service
     # launcher, or mutation of the installed filesystem is executed here.

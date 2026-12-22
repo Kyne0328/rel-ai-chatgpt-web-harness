@@ -2,11 +2,11 @@
 // Git operations. Rust asks for observations, chooses refs, pins the commit
 // pair, parses NUL-delimited paths, and owns the complete draft decision.
 import fs from 'node:fs';
-import { runReadOnlyProcess, summarizeCommand } from '../process.js';
+import { summarizeCommand } from '../process.js';
 import { executeDraftPrWorktree, pushGitDescriptorIdentity } from './installedExec.js';
 import { invokeInstalledDraftPr } from './installedRustActions.ts';
 import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
-import { runDraftDiffObservation } from '../repo/draftDiffOwner.js';
+import { runDraftDiffObservation, runDraftRefObservation } from '../repo/draftDiffOwner.js';
 
 function requireProbe(ok) {
   if (!ok) throw Object.assign(new Error('Draft repository observation unavailable.'),
@@ -37,7 +37,7 @@ export async function draftPr(project,config,args,context,ops) {
 }
 
 function draftObservations(project,config,args,context,workId,authorize,ops) {
-  const {gitOperationOptions,currentGitBranch,configuredRemoteNames,completeGitCommand} = ops;
+  const {gitOperationOptions,configuredRemoteNames,completeGitCommand} = ops;
   const text = key => String(args[key] || '').trim();
   const title = text('title'), body = text('body');
   const summary = {};
@@ -58,8 +58,9 @@ function draftObservations(project,config,args,context,workId,authorize,ops) {
     requireProbe(st.isDirectory() && st.dev === pin.dev && st.ino === pin.ino);
   }
   async function observe(input,signal) {
-    const git = (argv,options = {}) => runReadOnlyProcess('git',argv,
-      {cwd:project.path,timeout:30000,signal,...options},config);
+    const ref = probe => runDraftRefObservation({
+      workspace:project,config,context:{...context,signal},probe,...scope,gitStamp,verify:() => verify(signal)
+    });
     const complete = result => completeGitCommand(result) && !result.stdoutTruncated && !result.stdoutSpillTruncated;
     const keys = count => requireProbe(Object.keys(input).length === count);
     if (input.step === 'draftOpen') {
@@ -80,14 +81,15 @@ function draftObservations(project,config,args,context,workId,authorize,ops) {
       const head = input.step === 'draftHead';
       requireProbe(step === 'refs' && (head ? !args.head && currentHead === undefined
         : !args.base && currentBase === undefined));
-      const value = await currentGitBranch(project,config,{signal});
+      const result = await ref({kind:'current'});
+      const value = complete(result) ? String(result.stdout || '').trim() : '';
       if (head) currentHead = value; else currentBase = value;
       return label(value);
     }
     if (input.step === 'draftRemotes') {
       keys(1);
       requireProbe(step === 'refs' && !args.base && !remotes);
-      const result = await git(['remote']);
+      const result = await ref({kind:'remotes'});
       // Preserve the stock host's locale collation. Origin preference and
       // selection from these labels belong to Rust, not this observation.
       remotes = result.exitCode === 0 ? configuredRemoteNames(result.stdout).sort((a,b) => a.localeCompare(b)) : [];
@@ -100,8 +102,7 @@ function draftObservations(project,config,args,context,workId,authorize,ops) {
         && !examined.has(ordinal) && typeof remote === 'string' && /^[A-Za-z0-9._/-]{1,200}$/.test(remote)
         && !remote.startsWith('-') && !remote.includes('..'));
       examined.add(ordinal);
-      const prefix = 'refs/remotes/' + remote + '/';
-      const value = await git(['symbolic-ref','--quiet',prefix + 'HEAD']);
+      const value = await ref({kind:'symbolic',remote});
       tracking = String(value.stdout || '').trim();
       return {complete:complete(value),value:tracking};
     }
@@ -110,7 +111,7 @@ function draftObservations(project,config,args,context,workId,authorize,ops) {
       requireProbe(step === 'refs' && !args.base && ['main','master'].includes(input.branch)
         && !examined.has(input.branch));
       examined.add(input.branch);
-      return (await git(['rev-parse','--verify','--quiet','refs/heads/' + input.branch])).exitCode === 0;
+      return (await ref({kind:'local',branch:input.branch})).exitCode === 0;
     }
     if (input.step === 'draftResolve') {
       keys(2);
@@ -120,8 +121,7 @@ function draftObservations(project,config,args,context,workId,authorize,ops) {
       const rev = Object.hasOwn(base,input.base) ? base[input.base] : null;
       const head = args.head ? text('head') : currentHead;
       requireProbe(typeof rev === 'string' && typeof head === 'string');
-      const result = await git(['rev-parse','--revs-only','--end-of-options',rev + '^{commit}',head + '^{commit}'],
-        {maxOutputBytes:4096});
+      const result = await ref({kind:'resolve',base:rev,head});
       summary.revisions = summarizeCommand(result);
       commits = String(result.stdout || '').trim().split(/\r?\n/);
       step = 'resolved';
@@ -131,7 +131,7 @@ function draftObservations(project,config,args,context,workId,authorize,ops) {
       keys(1);
       requireProbe(step === 'resolved' && typeof tracking === 'string');
       step = 'failed';
-      return (await git(['rev-parse','--verify','--quiet',tracking + '^{commit}'])).exitCode === 0;
+      return (await ref({kind:'cached',tracking})).exitCode === 0;
     }
     if (input.step === 'draftPatch') {
       keys(3);

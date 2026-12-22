@@ -291,22 +291,170 @@ fn draft_diff_args(commits: [String; 2], name_only: bool) -> Result<Vec<String>,
 }
 
 pub(super) fn admit_draft_diff(arguments: Value) -> Result<(Request, Admission), &'static str> {
-    let mut unit: DraftDiffUnit = serde_json::from_value(arguments).map_err(|_| INVALID)?;
-    if unit.action != "draft-diff" || !super::super::uuid(&unit.coordinator)
-        || unit.host.root_identity != unit.host.cwd_identity || unit.host.deadline_at_ms.is_none()
-        || unit.host.environment.keys().any(|key| unsafe_git_environment_key(key))
-    {
+    let unit: DraftDiffUnit = serde_json::from_value(arguments).map_err(|_| INVALID)?;
+    if unit.action != "draft-diff" {
         return Err(DENIED);
     }
     let argv = draft_diff_args(unit.commits, unit.name_only)?;
-    let git = PinnedGit::new(&mut unit.host, &unit.git_identity, "DRAFT_PR_UNAVAILABLE")?;
+    admit_draft_observation(
+        unit.workspace,
+        unit.work_id,
+        unit.coordinator,
+        unit.git_identity,
+        unit.host,
+        argv,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DraftRefUnit {
+    action: String,
+    workspace: String,
+    work_id: Option<String>,
+    coordinator: String,
+    git_identity: [String; 2],
+    host: Grant,
+    probe: DraftRefProbe,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum DraftRefProbe {
+    Current {},
+    Remotes {},
+    Symbolic { remote: String },
+    Local { branch: LocalBase },
+    Resolve { base: String, head: String },
+    Cached { tracking: String },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LocalBase {
+    Main,
+    Master,
+}
+
+fn draft_ref_args(probe: DraftRefProbe) -> Result<Vec<String>, &'static str> {
+    let exact = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect();
+    match probe {
+        DraftRefProbe::Current {} => Ok(exact(&["rev-parse", "--abbrev-ref", "HEAD"])),
+        DraftRefProbe::Remotes {} => Ok(exact(&["remote"])),
+        DraftRefProbe::Symbolic { remote } => {
+            if !(1..=200).contains(&remote.len())
+                || remote.starts_with('-')
+                || remote.contains("..")
+                || !remote
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+            {
+                return Err(INVALID);
+            }
+            Ok(exact(&[
+                "symbolic-ref",
+                "--quiet",
+                &format!("refs/remotes/{remote}/HEAD"),
+            ]))
+        }
+        DraftRefProbe::Local { branch } => Ok(exact(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            match branch {
+                LocalBase::Main => "refs/heads/main",
+                LocalBase::Master => "refs/heads/master",
+            },
+        ])),
+        // A public commit-ish may contain Git revision syntax, not process
+        // options. Preserve it as one argument after the fixed option boundary.
+        DraftRefProbe::Resolve { base, head } => {
+            if base.contains('\0') || head.contains('\0') {
+                return Err(INVALID);
+            }
+            Ok(exact(&[
+                "rev-parse",
+                "--revs-only",
+                "--end-of-options",
+                &format!("{base}^{{commit}}"),
+                &format!("{head}^{{commit}}"),
+            ]))
+        }
+        // Only a full remote-tracking ref from the earlier symbolic
+        // observation may be rechecked. Git, not a new ref-name parser,
+        // determines whether that local ref and commit are present.
+        DraftRefProbe::Cached { tracking }
+            if !tracking.contains('\0')
+                && tracking.strip_prefix("refs/remotes/").is_some_and(|tail| {
+                    tail.split_once('/')
+                        .is_some_and(|(remote, name)| !remote.is_empty() && !name.is_empty())
+                }) =>
+        {
+            Ok(exact(&[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{tracking}^{{commit}}"),
+            ]))
+        }
+        DraftRefProbe::Cached { .. } => Err(INVALID),
+    }
+}
+
+pub(super) fn admit_draft_ref(arguments: Value) -> Result<(Request, Admission), &'static str> {
+    let unit: DraftRefUnit = serde_json::from_value(arguments).map_err(|_| INVALID)?;
+    if unit.action != "draft-ref" {
+        return Err(DENIED);
+    }
+    let argv = draft_ref_args(unit.probe)?;
+    admit_draft_observation(
+        unit.workspace,
+        unit.work_id,
+        unit.coordinator,
+        unit.git_identity,
+        unit.host,
+        argv,
+    )
+}
+
+fn admit_draft_observation(
+    workspace: String,
+    work_id: Option<String>,
+    coordinator: String,
+    git_identity: [String; 2],
+    mut host: Grant,
+    argv: Vec<String>,
+) -> Result<(Request, Admission), &'static str> {
+    if !super::super::uuid(&coordinator)
+        || host.root_identity != host.cwd_identity
+        || host.deadline_at_ms.is_none()
+        || host
+            .environment
+            .keys()
+            .any(|key| unsafe_git_environment_key(key))
+    {
+        return Err(DENIED);
+    }
+    let git = PinnedGit::new(&mut host, &git_identity, "DRAFT_PR_UNAVAILABLE")?;
     let request = Request {
-        workspace: unit.workspace, work_id: unit.work_id, command: None,
-        executable: Some("git".into()), argv: Vec::new(), cwd: ".".into(),
-        container_image: None, host: unit.host,
+        workspace,
+        work_id,
+        command: None,
+        executable: Some("git".into()),
+        argv: Vec::new(),
+        cwd: ".".into(),
+        container_image: None,
+        host,
     };
     request.check()?;
-    Ok((request, Admission { git, index: None, argv }))
+    Ok((
+        request,
+        Admission {
+            git,
+            index: None,
+            argv,
+        },
+    ))
 }
 
 impl Admission {
@@ -379,6 +527,79 @@ mod tests {
                 &format!("{:x}",Sha256::digest(invalid.as_bytes()))).is_err());
         }
         assert!(read_paths(&b"a\0trailer"[..],2,&format!("{:x}",Sha256::digest(b"a\0"))).is_err());
+    }
+
+    #[test]
+    fn draft_ref_argv_keeps_stock_labels_and_never_interprets_options() {
+        let observations = [
+            (
+                json!({"kind":"current"}),
+                vec!["rev-parse", "--abbrev-ref", "HEAD"],
+            ),
+            (json!({"kind":"remotes"}), vec!["remote"]),
+            (
+                json!({"kind":"symbolic","remote":"test/mirror"}),
+                vec!["symbolic-ref", "--quiet", "refs/remotes/test/mirror/HEAD"],
+            ),
+            (
+                json!({"kind":"local","branch":"main"}),
+                vec!["rev-parse", "--verify", "--quiet", "refs/heads/main"],
+            ),
+            (
+                json!({"kind":"local","branch":"master"}),
+                vec!["rev-parse", "--verify", "--quiet", "refs/heads/master"],
+            ),
+            (
+                json!({"kind":"resolve","base":"topic/~1","head":"--verify"}),
+                vec![
+                    "rev-parse",
+                    "--revs-only",
+                    "--end-of-options",
+                    "topic/~1^{commit}",
+                    "--verify^{commit}",
+                ],
+            ),
+            (
+                json!({"kind":"resolve","base":"","head":"HEAD@{1}"}),
+                vec![
+                    "rev-parse",
+                    "--revs-only",
+                    "--end-of-options",
+                    "^{commit}",
+                    "HEAD@{1}^{commit}",
+                ],
+            ),
+            (
+                json!({"kind":"cached","tracking":"refs/remotes/local/branch"}),
+                vec![
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "refs/remotes/local/branch^{commit}",
+                ],
+            ),
+        ];
+        for (value, expected) in observations {
+            assert_eq!(
+                draft_ref_args(serde_json::from_value(value).unwrap()).unwrap(),
+                expected
+            );
+        }
+        for value in [
+            json!({"kind":"push"}),
+            json!({"kind":"current","argv":["--all"]}),
+            json!({"kind":"local","branch":"--verify"}),
+        ] {
+            assert!(serde_json::from_value::<DraftRefProbe>(value).is_err());
+        }
+        for value in [
+            json!({"kind":"symbolic","remote":"-test"}),
+            json!({"kind":"symbolic","remote":"a/../b"}),
+            json!({"kind":"cached","tracking":"refs/heads/private"}),
+            json!({"kind":"resolve","base":"a\0b","head":"HEAD"}),
+        ] {
+            assert!(draft_ref_args(serde_json::from_value(value).unwrap()).is_err());
+        }
     }
 
     #[test]
