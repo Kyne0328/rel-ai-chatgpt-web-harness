@@ -2232,25 +2232,50 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                     or (child_pid, started) in prior_children
                     or (diagnostic_units is not None and (child_pid, started) in diagnostic_units)):
                 continue
-            args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+            args = None
             if forbidden_direct_git is not None:
-                info = (proc / "exe").stat()
+                git_inode = (forbidden_direct_git.st_dev, forbidden_direct_git.st_ino)
+                before = (proc / "exe").stat()
+                direct_git = (before.st_dev, before.st_ino) == git_inode
+                probe = f" Probe #{fixed_git_probe}." if fixed_git_probe in FIXED_GIT_PROBES else ""
+                message = ("Observed the system Git executable launched directly by installed Node"
+                           " during a fixed Git command turn." + probe)
                 if process_identity(child_pid) != (node_pid, started):
                     continue
-                direct_git = (info.st_dev, info.st_ino) == (forbidden_direct_git.st_dev, forbidden_direct_git.st_ino)
                 if direct_git:
+                    require(fixed_git_probe in (480, 481), message)
+                args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+                after = (proc / "exe").stat()
+                if process_identity(child_pid) != (node_pid, started):
+                    continue
+                if (after.st_dev, after.st_ino) == git_inode:
+                    require(fixed_git_probe in (480, 481), message)
+                    if not direct_git:
+                        # PPID/start survive exec; discard the inherited argv
+                        # and read it again after the Git executable is visible.
+                        args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+                        rechecked = (proc / "exe").stat()
+                        if process_identity(child_pid) != (node_pid, started):
+                            continue
+                        require((rechecked.st_dev, rechecked.st_ino) == git_inode,
+                                message + " Executable changed while sampled.")
                     # Commit result projection is v2; Work integrity reconciliation is v1.
-                    scoped_status = (fixed_git_probe in (480, 481) and len(args) == 17 and args[1] == b"-c"
-                                     and args[2].startswith(b"core.hooksPath=")
-                                     and args[3:11] == [b"-c", b"core.fsmonitor=false", b"-c", b"commit.gpgSign=false",
-                                                        b"-c", b"tag.gpgSign=false", b"-c", b"push.gpgSign=false"]
-                                     and args[11:13] == [b"--no-optional-locks", b"status"]
-                                     and args[13] in (b"--porcelain=v1", b"--porcelain=v2")
-                                     and args[14:] == [b"-z", b"--branch", b"--untracked-files=normal"])
-                    probe = f" Probe #{fixed_git_probe}." if fixed_git_probe in FIXED_GIT_PROBES else ""
-                    require(scoped_status,
-                            "Observed the system Git executable launched directly by installed Node"
-                            " during a fixed Git command turn." + probe)
+                    hardened = (len(args) >= 11 and args[1] == b"-c" and args[2].startswith(b"core.hooksPath=")
+                                and args[3:11] == [b"-c", b"core.fsmonitor=false", b"-c", b"commit.gpgSign=false",
+                                                   b"-c", b"tag.gpgSign=false", b"-c", b"push.gpgSign=false"])
+                    status = (args[11:13] == [b"--no-optional-locks", b"status"]
+                              and args[13:14] in ([b"--porcelain=v1"], [b"--porcelain=v2"])
+                              and args[14:] == [b"-z", b"--branch", b"--untracked-files=normal"])
+                    shape = ("argv-unavailable" if args == [b""] else
+                             "hardening-mismatch" if not hardened else
+                             "non-status" if args[11:13] != [b"--no-optional-locks", b"status"] else
+                             "status-version" if args[13:14] not in ([b"--porcelain=v1"], [b"--porcelain=v2"]) else
+                             "status-scope")
+                    require(hardened and status, message + f" Argument shape: {shape}.")
+                    continue
+                require(not direct_git, message + " Executable changed while sampled.")
+            if args is None:
+                args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
             if not re.fullmatch(rb"/proc/" + str(node_pid).encode() + rb"/fd/[0-9]+", args[0]):
                 continue  # Normal background direct namespace is not a Read-owner receipt.
             with (proc / "exe").open("rb") as executable:

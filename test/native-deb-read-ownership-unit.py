@@ -7676,6 +7676,34 @@ class DebReadDispatch(unittest.TestCase):
                                             self.assertIn(f"Probe #{probe}.", reason)
                                         self.assertNotIn("private-fixture.txt", reason)
                                         self.assertNotIn("core.hooksPath", reason)
+                            if args == status_v1:
+                                # Model a forked Node child completing exec after the
+                                # sampler reads its inherited argv. PID/start are real.
+                                probe_exe = Path(f"/proc/{direct.pid}/exe")
+                                probe_argv = probe_exe.with_name("cmdline")
+                                parent_exe = Path(sys.executable).stat()
+                                orig_stat, orig_read = Path.stat, Path.read_bytes
+                                samples = {"exe": 0, "argv": 0}
+
+                                def sampled_stat(file, *pos, **kwargs):
+                                    if file == probe_exe:
+                                        samples["exe"] += 1
+                                        if samples["exe"] == 1:
+                                            return parent_exe
+                                    return orig_stat(file, *pos, **kwargs)
+
+                                def sampled_read(file):
+                                    if file == probe_argv:
+                                        samples["argv"] += 1
+                                        if samples["argv"] == 1:
+                                            return b"node\0inherited-fixture-argv\0"
+                                    return orig_read(file)
+
+                                with mock.patch.object(Path, "stat", sampled_stat), mock.patch.object(Path, "read_bytes", sampled_read):
+                                    observe(node, pin, pin_hash, observed, forbidden_direct_git=pin,
+                                            prior_children=(original,), fixed_git_probe=480)
+                                self.assertEqual(samples, {"exe": 3, "argv": 2})
+                                self.assertEqual(observed, {})
                         finally:
                             direct.kill()
                             direct.wait(timeout=2)
