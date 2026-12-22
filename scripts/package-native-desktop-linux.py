@@ -353,6 +353,58 @@ def verify_released_local_setup_payload(resources):
     return sha
 
 
+DOCTOR_PRODUCT_UX = "src/productUx.js"
+NODE_DOCTOR_CLI = "bin/relai-mcp-config.js"
+DOCTOR_PRODUCT_UX_LIMIT = 32 * 1024
+
+
+def released_deb_product_ux():
+    """Drop the omitted npm Doctor CLI's bodies, not dashboard health or other config code."""
+    stock = (ROOT / DOCTOR_PRODUCT_UX).read_bytes()
+    selected = stock
+    for before, after in (
+        (b"import { workspaceMutationSafetySummary, workspaceMutationSafetySummaryIndependent }",
+         b"import { workspaceMutationSafetySummary }"),
+        (b'import { runProcess, summarizeCommand } from "./process.js";\n', b""),
+        (b"export { dashboardData, liveLogTail, healthMonitorLive, healthMonitorIndependent,\n"
+         b"  cautionSummary, doctorFix, setupWizard, stateExport, stateImport };\n",
+         b"export { dashboardData, liveLogTail, healthMonitorLive,\n"
+         b"  cautionSummary, setupWizard, stateExport, stateImport };\n"),
+    ):
+        require(selected.count(before) == 1, "Unexpected stock Doctor-only bindings.")
+        selected = selected.replace(before, after, 1)
+    for signature in (
+        b"function healthMonitorIndependent(config) {",
+        b"async function doctorFix(config, args = {}) {",
+        b"function existingDirectoryPath(rawPath, label, baseDir = process.cwd()) {",
+    ):
+        pattern = rb"(?ms)^" + re.escape(signature) + rb"\n.*?^\}\n\n"
+        selected, count = re.subn(pattern, b"", selected)
+        require(count == 1, "Unexpected stock Doctor-only function.")
+    require(0 < len(selected) < len(stock) <= DOCTOR_PRODUCT_UX_LIMIT
+            and not re.search(rb"\b(?:healthMonitorIndependent|workspaceMutationSafetySummaryIndependent|"
+                              rb"doctorFix|existingDirectoryPath|runProcess|summarizeCommand)\b", selected),
+            "The Debian dashboard still contains a stock Doctor-only dependency.")
+    return selected
+
+
+def verify_released_doctor_product_ux(resources):
+    module = resources / DOCTOR_PRODUCT_UX
+    expected = released_deb_product_ux()
+    have = module.lstat()
+    digest = hashlib.sha256(expected).hexdigest()
+    rows = json.loads((resources / "relai-service-runtime.json").read_bytes()).get("files")
+    require(stat.S_ISREG(have.st_mode) and have.st_nlink == 1 and not have.st_mode & 0o111
+            and module.resolve(strict=True) == module and have.st_size == len(expected)
+            and module.read_bytes() == expected and isinstance(rows, list)
+            and not os.path.lexists(resources / NODE_DOCTOR_CLI)
+            and all(isinstance(row, dict) and row.get("path") != NODE_DOCTOR_CLI for row in rows)
+            and [row for row in rows if row.get("path") == DOCTOR_PRODUCT_UX] == [
+                {"path": DOCTOR_PRODUCT_UX, "bytes": len(expected), "sha256": digest, "executable": False}],
+            "The release DEB retained the npm Doctor CLI or changed the shared dashboard code.")
+    return digest
+
+
 NODE_CONNECTOR_PUBLISH = {"src/httpServer.ts": 3, "src/connectionProfile.js": 2}
 CONNECTOR_PUBLISH_LIMIT = 64 * 1024
 CONNECTOR_PUBLISH_MARKERS = (b"legacy-connection-publish", b"writeConnectionProfile", b"const writeProfile")
@@ -474,8 +526,12 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
         if node_stdio:
             require(data == released_deb_node_stdio_modules()[relative],
                     "The Node stdio resource may only omit the exact stock stdio blocks.")
+        doctor_product_ux = relative == DOCTOR_PRODUCT_UX
+        if doctor_product_ux:
+            require(data == released_deb_product_ux(),
+                    "The dashboard resource may only omit the exact stock Doctor-only bodies.")
         replacement_limit = (LOCAL_SETUP_HTTP_LIMIT if http_entry else CONNECTOR_PUBLISH_LIMIT if connector else
-                             NODE_STDIO_LIMIT if node_stdio else
+                             NODE_STDIO_LIMIT if node_stdio else DOCTOR_PRODUCT_UX_LIMIT if doctor_product_ux else
                              WORK_STATUS_ADAPTER_LIMIT if relative == WORK_STATUS_ADAPTER else 4096)
         require(file.is_relative_to(root) and file.resolve(strict=True) == file and file.is_file()
                 and file.stat().st_nlink == 1 and not file.stat().st_mode & 0o111
@@ -1903,10 +1959,12 @@ def stage_service_resources(directory, resource_root, *, package_role,
         # this product role. The package omits the private Node initializer.
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      {**released_deb_local_setup_modules(),
+                                      DOCTOR_PRODUCT_UX: released_deb_product_ux(),
                                       **released_deb_connector_publish_modules(),
                                       **released_deb_node_stdio_modules()})
         root = Path(directory).resolve(strict=True)
         verify_released_local_setup_payload(root)
+        verify_released_doctor_product_ux(root)
         verify_released_connector_publish_payload(root)
         verify_released_node_stdio_payload(root)
         stage_released_workspace_queue(directory, resource_root, canonical_binary, canonical_receipt)
@@ -2239,6 +2297,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_desktop_dispatcher(extracted / contract["resource_root"])
             resource = contract["resource_root"]
             verify_released_local_setup_payload(extracted / resource)
+            verify_released_doctor_product_ux(extracted / resource)
             verify_released_connector_publish_payload(extracted / resource)
             verify_released_node_stdio_payload(extracted / resource)
             verify_released_workspace_queue_payload(extracted / resource,

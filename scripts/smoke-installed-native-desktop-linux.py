@@ -7930,6 +7930,9 @@ def prove_retired_node_local_setup(home, archive_extract):
     verify = packager["verify_released_local_setup_payload"]
     entry_sha = verify(archived_root)
     require(verify(SERVICE_ROOT) == entry_sha, "The installed local setup owner differs from its exact archive.")
+    verify_doctor = packager["verify_released_doctor_product_ux"]
+    require(verify_doctor(SERVICE_ROOT) == verify_doctor(archived_root),
+            "The installed Doctor compatibility payload differs from its exact archive.")
     for relative, cap in (("relai-service-runtime.json", 4 * 1024 * 1024),
                           (packager["LOCAL_SETUP_HTTP_ENTRY"], 32 * 1024), ("node-runtime/node", 256 * 1024 * 1024)):
         installed, archived = SERVICE_ROOT / relative, archived_root / relative

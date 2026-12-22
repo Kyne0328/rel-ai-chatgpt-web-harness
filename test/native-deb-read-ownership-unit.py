@@ -603,7 +603,7 @@ class DebReadOwnership(unittest.TestCase):
         }
         for relative in (*(PACKAGE[key] for key in ("LOCAL_BEARER_MODULE", "LOCAL_BEARER_CORE", "PUBLIC_CATALOG_MODULE",
                     "PUBLIC_CATALOG_RETIRED", "ELECTRON_PROJECT_BRIDGE", "ELECTRON_GIT_VERSION_BRIDGE",
-                    "SYSTEM_GIT_VERSION_MODULE", "LOCAL_SETUP_HTTP_ENTRY",
+                    "SYSTEM_GIT_VERSION_MODULE", "LOCAL_SETUP_HTTP_ENTRY", "DOCTOR_PRODUCT_UX",
                     "ELECTRON_IPC_CONTRACT", "OPEN_URI_OWNER", "OPEN_URI_RETIRED", "OPEN_URI_HOST",
                     "REVEAL_OWNER", "REVEAL_RETIRED", "REVEAL_HOST", "OPEN_PATH_OWNER", "OPEN_PATH_RETIRED",
                     "APPLICATION_OWNER", "APPLICATION_RETIRED", "DESKTOP_DISPATCH")),
@@ -3012,6 +3012,55 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                     verify(self.stage)
                 self.runtime.write_bytes(clean)
 
+    def test_debian_doctor_pruning_preserves_the_dashboard_and_stock_cli(self):
+        relative = PACKAGE["DOCTOR_PRODUCT_UX"]
+        module = self.stage / relative
+        stock = (ROOT / relative).read_bytes()
+        selected = PACKAGE["released_deb_product_ux"]()
+        before = self.runtime.read_bytes()
+        self.assertEqual(module.read_bytes(), stock)
+        self.assertLess(len(selected), len(stock))
+        for name in (b"doctorFix", b"healthMonitorIndependent", b"workspaceMutationSafetySummaryIndependent",
+                     b"existingDirectoryPath", b"git add --renormalize"):
+            self.assertIn(name, stock)
+            self.assertNotIn(name, selected)
+        for name in (b"dashboardData", b"liveLogTail", b"healthMonitorLive", b"buildHealthMonitor",
+                     b"cautionSummary", b"setupWizard", b"stateExport", b"stateImport"):
+            definition = rb"(?ms)^function " + name + rb"\(.*?^\}\n"
+            self.assertEqual(re.findall(definition, selected), re.findall(definition, stock))
+            self.assertEqual(len(re.findall(definition, selected)), 1)
+        syntax = subprocess.run(["node", "--input-type=module", "--check"], input=selected,
+                                capture_output=True, check=False, timeout=5)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+        replace = PACKAGE["apply_release_action_modules"]
+        with self.assertRaisesRegex(SystemExit, "exact stock Doctor-only bodies"):
+            replace(self.stage, self.resource_root, self.binary, self.owner_receipt,
+                    {relative: selected.replace(b"healthMonitorLive", b"otherHealthMonitor")})
+        self.assertEqual(self.runtime.read_bytes(), before)
+        self.assertEqual(module.read_bytes(), stock)
+        replace(self.stage, self.resource_root, self.binary, self.owner_receipt, {relative: selected})
+        verify = PACKAGE["verify_released_doctor_product_ux"]
+        self.assertEqual(verify(self.stage), hashlib.sha256(selected).hexdigest())
+        module.write_bytes(stock)
+        with self.assertRaisesRegex(SystemExit, "retained the npm Doctor CLI"):
+            verify(self.stage)
+        module.write_bytes(selected)
+        cli = self.stage / PACKAGE["NODE_DOCTOR_CLI"]
+        cli.write_bytes((ROOT / PACKAGE["NODE_DOCTOR_CLI"]).read_bytes())
+        with self.assertRaisesRegex(SystemExit, "retained the npm Doctor CLI"):
+            verify(self.stage)
+        cli.unlink()
+        clean = self.runtime.read_bytes()
+        receipt = json.loads(clean)
+        receipt["files"].append({"path": PACKAGE["NODE_DOCTOR_CLI"], "bytes": 1,
+                                 "sha256": "0" * 64, "executable": False})
+        self.runtime.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(SystemExit, "retained the npm Doctor CLI"):
+            verify(self.stage)
+        self.runtime.write_bytes(clean)
+        self.assertEqual(verify(self.stage), hashlib.sha256(selected).hexdigest())
+        self.assertEqual((ROOT / relative).read_bytes(), stock)
+
     def test_debian_release_retires_only_the_marked_connector_writer(self):
         self.apply()
         selected = PACKAGE["released_deb_connector_publish_modules"]()
@@ -3721,6 +3770,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 self.assertEqual(health_owner.read_bytes(), health_declaration)
                 self.assertEqual(health_asset.read_bytes(), health_payload)
                 PACKAGE["verify_released_local_setup_payload"](self.stage)
+                PACKAGE["verify_released_doctor_product_ux"](self.stage)
                 PACKAGE["verify_released_connector_publish_payload"](self.stage)
                 PACKAGE["verify_released_node_stdio_payload"](self.stage)
                 self.assertEqual(PACKAGE["verify_released_system_git_version_payload"](
@@ -3745,6 +3795,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_workspace_queue_payload"](self.stage, queue_declaration, queue_payload)
         PACKAGE["verify_released_mutation_health_payload"](self.stage, health_declaration, health_payload)
         PACKAGE["verify_released_local_setup_payload"](self.stage)
+        PACKAGE["verify_released_doctor_product_ux"](self.stage)
         PACKAGE["verify_released_connector_publish_payload"](self.stage)
         PACKAGE["verify_released_node_stdio_payload"](self.stage)
         for relative in PACKAGE["NODE_LOCAL_SETUP_MODULES"]:
