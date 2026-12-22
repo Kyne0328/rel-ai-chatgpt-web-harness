@@ -7650,23 +7650,32 @@ class DebReadDispatch(unittest.TestCase):
                     # denied Commit nor a selected Git mutation has that exit.
                     hardened = ["/usr/bin/echo", "-c", "core.hooksPath=/inert", "-c", "core.fsmonitor=false",
                                 "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "push.gpgSign=false"]
-                    status_args = ["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch",
-                                   "--untracked-files=normal"]
-                    for args in (status_args, [*status_args, "--ignored"], ["commit", "-m", "inert"]):
+                    status_v2 = ["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch",
+                                 "--untracked-files=normal"]
+                    status_v1 = [*status_v2[:2], "--porcelain=v1", *status_v2[3:]]
+                    for args in (status_v1, status_v2, [*status_v1, "--ignored"],
+                                 [*status_v1[:-1], "--untracked-files=all"],
+                                 [*status_v2, "--", ":(literal)private-fixture.txt"],
+                                 ["rev-parse", "--verify", "HEAD"], ["commit", "-m", "inert"]):
                         direct, reader = blocked_child([*hardened, *args])
                         known.add(str(direct.pid))
                         try:
                             observed = {}
-                            with self.assertRaisesRegex(RuntimeError, "launched directly by installed Node"):
-                                observe(node, pin, pin_hash, observed, forbidden_direct_git=pin, prior_children=(original,))
-                            if args == status_args:
-                                observe(node, pin, pin_hash, observed, forbidden_direct_git=pin,
-                                        prior_children=(original,), commit_status_only=True)
-                                self.assertEqual(observed, {})
-                            else:
-                                with self.assertRaisesRegex(RuntimeError, "launched directly by installed Node"):
-                                    observe(node, pin, pin_hash, observed, forbidden_direct_git=pin,
-                                            prior_children=(original,), commit_status_only=True)
+                            for probe in (None, 480, 481, 485, 486, 487, 488, 489):
+                                with self.subTest(git_probe=probe, ordinary_status=args in (status_v1, status_v2)):
+                                    if probe in (480, 481) and args in (status_v1, status_v2):
+                                        observe(node, pin, pin_hash, observed, forbidden_direct_git=pin,
+                                                prior_children=(original,), fixed_git_probe=probe)
+                                        self.assertEqual(observed, {})
+                                    else:
+                                        with self.assertRaisesRegex(RuntimeError, "launched directly by installed Node") as refusal:
+                                            observe(node, pin, pin_hash, observed, forbidden_direct_git=pin,
+                                                    prior_children=(original,), fixed_git_probe=probe)
+                                        reason = str(refusal.exception)
+                                        if probe is not None:
+                                            self.assertIn(f"Probe #{probe}.", reason)
+                                        self.assertNotIn("private-fixture.txt", reason)
+                                        self.assertNotIn("core.hooksPath", reason)
                         finally:
                             direct.kill()
                             direct.wait(timeout=2)

@@ -2214,8 +2214,11 @@ def request_with_action_observation(send, observe, observed, *, expected_owners,
         return result
 
 
+FIXED_GIT_PROBES = frozenset((480, 481, 485, 486, 487, 488, 489))
+
+
 def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=False, diagnostic_units=None, owner_fds=None,
-                             pending_exec=None, prior_children=(), forbidden_direct_git=None, commit_status_only=False):
+                             pending_exec=None, prior_children=(), forbidden_direct_git=None, fixed_git_probe=None):
     expected = [b"--installed-mcp-action", b"authenticated-http"]
     if exec_owner:
         expected.append(b"--exec-stdio")
@@ -2235,14 +2238,19 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                 if process_identity(child_pid) != (node_pid, started):
                     continue
                 direct_git = (info.st_dev, info.st_ino) == (forbidden_direct_git.st_dev, forbidden_direct_git.st_ino)
-                scoped_status = (commit_status_only and len(args) == 17 and args[1] == b"-c"
-                                 and args[2].startswith(b"core.hooksPath=")
-                                 and args[3:11] == [b"-c", b"core.fsmonitor=false", b"-c", b"commit.gpgSign=false",
-                                                    b"-c", b"tag.gpgSign=false", b"-c", b"push.gpgSign=false"]
-                                 and args[11:] == [b"--no-optional-locks", b"status", b"--porcelain=v2", b"-z",
-                                                   b"--branch", b"--untracked-files=normal"])
-                require(not direct_git or scoped_status,
-                        "Observed the system Git executable launched directly by installed Node during a fixed Git command turn.")
+                if direct_git:
+                    # Commit result projection is v2; Work integrity reconciliation is v1.
+                    scoped_status = (fixed_git_probe in (480, 481) and len(args) == 17 and args[1] == b"-c"
+                                     and args[2].startswith(b"core.hooksPath=")
+                                     and args[3:11] == [b"-c", b"core.fsmonitor=false", b"-c", b"commit.gpgSign=false",
+                                                        b"-c", b"tag.gpgSign=false", b"-c", b"push.gpgSign=false"]
+                                     and args[11:13] == [b"--no-optional-locks", b"status"]
+                                     and args[13] in (b"--porcelain=v1", b"--porcelain=v2")
+                                     and args[14:] == [b"-z", b"--branch", b"--untracked-files=normal"])
+                    probe = f" Probe #{fixed_git_probe}." if fixed_git_probe in FIXED_GIT_PROBES else ""
+                    require(scoped_status,
+                            "Observed the system Git executable launched directly by installed Node"
+                            " during a fixed Git command turn." + probe)
             if not re.fullmatch(rb"/proc/" + str(node_pid).encode() + rb"/fd/[0-9]+", args[0]):
                 continue  # Normal background direct namespace is not a Read-owner receipt.
             with (proc / "exe").open("rb") as executable:
@@ -6389,7 +6397,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             # applies to unified Edit and Commit, including their denied
             # requests. Only admitted Commit can project status. No raw argv or
             # paths leave the observer, and an unsampled process is not proof.
-            forbidden_git = Path("/usr/bin/git").stat() if request_id in (480, 481, 485, 486, 487, 488, 489) else None
+            fixed_git_probe = request_id if request_id in FIXED_GIT_PROBES else None
+            forbidden_git = Path("/usr/bin/git").stat() if fixed_git_probe is not None else None
             unit_count = 8 if request_id == 481 else 3 if edit_unit else 1
             prior_children = (preexisting_action_children(node_pid)
                               if (canonical or forbidden_git is not None)
@@ -6401,7 +6410,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                                          exec_owner=params.get("name") == "relai_exec",
                                          diagnostic_units=diagnostic_units, owner_fds=owner_fds,
                                          pending_exec=pending_exec, prior_children=prior_children,
-                                         forbidden_direct_git=forbidden_git, commit_status_only=commit_unit)
+                                         forbidden_direct_git=forbidden_git, fixed_git_probe=fixed_git_probe)
                 if needs_ceiling and not budget_seen:
                     budget_seen = observed_search_ceiling(node_pid, observed)
 
