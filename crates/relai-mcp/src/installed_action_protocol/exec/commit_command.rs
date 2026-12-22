@@ -329,7 +329,7 @@ mod tests {
             assert!(read_paths(invalid.as_bytes(),invalid.len(),
                 &format!("{:x}",Sha256::digest(invalid.as_bytes()))).is_err());
         }
-        assert!(read_paths(b"a\0trailer",2,&format!("{:x}",Sha256::digest(b"a\0"))).is_err());
+        assert!(read_paths(&b"a\0trailer"[..],2,&format!("{:x}",Sha256::digest(b"a\0"))).is_err());
     }
 
     #[test]
