@@ -29,6 +29,7 @@ import sys
 import tempfile
 from threading import Event, Thread, get_native_id
 import time
+from urllib.parse import urlencode
 
 BINARY = Path("/usr/bin/relai-desktop")
 LAUNCHER = Path("/usr/share/applications/com.relai.mcp.Native.desktop")
@@ -1929,8 +1930,37 @@ def prove_owned_http_service(pid, token):
     require(len(owned_nodes) == 1, "The installed desktop did not start exactly one bundled service.")
 
     prove_local_service_access(token)
+    if RELEASE_INPUT:
+        prove_standalone_dashboard_admission(token)
     print("RELAI_INSTALLED_DEB_NATIVE_SERVICE=owned-bundled-node bearer-required mcp-discover", flush=True)
     return int(owned_nodes[0])
+
+
+def prove_standalone_dashboard_admission(token):
+    # The browser dashboard on the app-owned standalone service still uses
+    # its private throwaway token and session cookie. The desktop unlocks
+    # neither through this endpoint nor through a retired Electron code.
+    def open_dashboard(query=None, cookie=None):
+        path = "/dashboard" + ("?" + urlencode(query) if query else "")
+        with closing(HTTPConnection(LOOPBACK, SERVICE_PORT, timeout=5)) as connection:
+            connection.request("GET", path, headers={"Cookie": cookie} if cookie else {})
+            response = connection.getresponse()
+            body = response.read(65537)
+            require(len(body) <= 65536, "The standalone dashboard reply exceeded its fixture budget.")
+            return response.status, response.headers.get_all("Set-Cookie", []), body
+
+    for query in (None, {"bootstrap": "retired-fixture", "token": token}):
+        code, cookies, _ = open_dashboard(query)
+        require(code == 401 and not cookies,
+                "The standalone dashboard accepted unauthenticated or retired Electron admission.")
+    code, cookies, body = open_dashboard({"token": token})
+    require(code == 200 and len(cookies) == 1 and b'id="dashboardRoot"' in body
+            and re.fullmatch(r"relai_dashboard_session=[A-Za-z0-9_-]{43}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200", cookies[0]),
+            "The standalone dashboard did not issue its expected browser session.")
+    code, _, body = open_dashboard(cookie=cookies[0].split(";", 1)[0])
+    require(code == 200 and b'id="dashboardRoot"' in body,
+            "The standalone dashboard did not reopen with its browser session.")
+    print("RELAI_INSTALLED_DEB_DASHBOARD_ADMISSION=browser-cookie-preserved electron-bootstrap-denied", flush=True)
 
 
 def prove_local_service_access(token, *, local_port=SERVICE_PORT):
@@ -7934,6 +7964,9 @@ def prove_retired_node_local_setup(home, archive_extract):
     verify = packager["verify_released_local_setup_payload"]
     entry_sha = verify(archived_root)
     require(verify(SERVICE_ROOT) == entry_sha, "The installed local setup owner differs from its exact archive.")
+    verify_dashboard_bootstrap = packager["verify_released_dashboard_bootstrap_payload"]
+    verify_dashboard_bootstrap(archived_root)
+    verify_dashboard_bootstrap(SERVICE_ROOT)
     verify_doctor = packager["verify_released_doctor_product_ux"]
     require(verify_doctor(SERVICE_ROOT) == verify_doctor(archived_root),
             "The installed Doctor compatibility payload differs from its exact archive.")

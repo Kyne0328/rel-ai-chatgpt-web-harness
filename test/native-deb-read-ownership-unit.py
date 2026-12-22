@@ -609,7 +609,8 @@ class DebReadOwnership(unittest.TestCase):
                     "APPLICATION_OWNER", "APPLICATION_RETIRED", "DESKTOP_DISPATCH", "DESKTOP_PROJECT_HTTP_ACTIONS")),
                     *PACKAGE["NODE_LOCAL_SETUP_MODULES"], "src/localSetupClaim.js", *PACKAGE["NODE_CONNECTOR_PUBLISH"],
                     *PACKAGE["NODE_STDIO_MODULES"], *PACKAGE["NODE_STDIO_ENTRIES"],
-                    *PACKAGE["SYSTEM_GIT_VERSION_CALLERS"], *PACKAGE["ELECTRON_CORE_DESKTOP"]):
+                    *PACKAGE["SYSTEM_GIT_VERSION_CALLERS"], *PACKAGE["ELECTRON_CORE_DESKTOP"],
+                    *PACKAGE["DEB_DASHBOARD_BOOTSTRAP_INPUTS"]):
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
             data = (ROOT / relative).read_bytes()
@@ -2558,6 +2559,68 @@ for (const [handler, search, status, body] of [
         with self.assertRaisesRegex(SystemExit, "Electron desktop callbacks"):
             PACKAGE["verify_released_desktop_bridges_absent"](self.stage)
 
+    def test_debian_native_webview_retires_only_electron_bootstrap(self):
+        apply = PACKAGE["apply_release_action_modules"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt)
+        verify = PACKAGE["verify_released_dashboard_bootstrap_payload"]
+        selected = PACKAGE["dashboard_bootstrap_release_modules"]()
+        auth = PACKAGE["DEB_DASHBOARD_AUTH"]
+        sessions = PACKAGE["DEB_DASHBOARD_SESSIONS"]
+        original = {path: (ROOT / path).read_bytes() for path in selected}
+        with self.assertRaisesRegex(SystemExit, "exact Electron dashboard bootstrap"):
+            apply(*args, {**selected, auth: original[auth]})
+        apply(*args, selected)
+        verify(self.stage)
+        receipt = self.runtime.read_bytes()
+        for relative, stock in original.items():
+            module = self.stage / relative
+            module.write_bytes(stock)
+            tampered = json.loads(receipt)
+            row = next(row for row in tampered["files"] if row["path"] == relative)
+            row.update(bytes=len(stock), sha256=hashlib.sha256(stock).hexdigest())
+            self.runtime.write_text(json.dumps(tampered))
+            with self.assertRaisesRegex(SystemExit, "retained an Electron dashboard bootstrap"):
+                verify(self.stage)
+            module.write_bytes(selected[relative])
+            self.runtime.write_bytes(receipt)
+        verify(self.stage)
+
+        # Use the actual selected authorization and session modules; only a
+        # plain in-memory HTTP response and artificial tokens enter the test.
+        (self.stage / "package.json").write_text('{"type":"module"}')
+        (self.stage / "node_modules").mkdir()
+        (self.stage / "node_modules/lru-cache").symlink_to((ROOT / "node_modules/lru-cache").resolve(strict=True))
+        program = r"""
+import assert from 'node:assert/strict';
+import * as sessions from './src/http/dashboardSessions.ts';
+import {isDashboardAuthorized} from './src/http/auth.ts';
+const token = 'synthetic-fixture-only';
+function admit(route, cookie = '', configured = token) {
+  let setCookie;
+  const res = {setHeader(name, val) { assert.equal(name, 'Set-Cookie'); setCookie = val; }};
+  const allowed = isDashboardAuthorized({headers: {cookie}}, new URL(route, 'http://127.0.0.1'), {token:configured}, res);
+  return {allowed, setCookie};
+}
+assert.equal(sessions.createDashboardBootstrap, undefined);
+assert.equal(sessions.consumeDashboardBootstrap, undefined);
+for (const route of ['/dashboard', '/dashboard?token=wrong', '/api/tools?token=' + token,
+                     '/dashboard?bootstrap=retired-fixture&token=' + token]) {
+  assert.deepEqual(admit(route), {allowed:false,setCookie:undefined});
+}
+const {allowed,setCookie} = admit('/dashboard?bootstrap=&token=' + token);
+assert.equal(allowed, true);
+assert.match(setCookie, /^relai_dashboard_session=[A-Za-z0-9_-]{43}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=43200$/);
+const cookie = setCookie.split(';', 1)[0];
+assert.equal(admit('/api/tools', cookie).allowed, true);
+assert.equal(admit('/dashboard?bootstrap=retired-fixture', cookie).allowed, true);
+assert.deepEqual(admit('/api/tools', cookie, 'rotated-fixture'), {allowed:false,setCookie:undefined});
+sessions.clearDashboardSessions();
+assert.deepEqual(admit('/api/tools', cookie), {allowed:false,setCookie:undefined});
+"""
+        completed = subprocess.run(["node", "--input-type=module", "-e", program],
+                                   cwd=self.stage, capture_output=True, text=True, check=False, timeout=5)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
     def test_native_git_status_requires_the_complete_visible_version(self):
         match = SMOKE["match_ui"]
         expected = {"git version 2.43.0"}
@@ -2783,7 +2846,8 @@ for (const [handler, search, status, body] of [
             self.assertEqual(entries[file.relative_to(self.stage).as_posix()]["sha256"],
                              hashlib.sha256(file.read_bytes()).hexdigest())
         self.assertEqual(set(PACKAGE["DEB_CHANGES_RETIRED"]),
-                         {*PACKAGE["TIDY_RETIRED"], "src/bridge/legacyPublicDiff.js"})
+                         {*PACKAGE["TIDY_RETIRED"], "src/bridge/legacyPublicDiff.js",
+                          "src/reviewCheckpointIssuer.js"})
         for relative in PACKAGE["DEB_CHANGES_RETIRED"]:
             file = self.stage / relative
             self.assertFalse(os.path.lexists(file))
@@ -2812,12 +2876,23 @@ for (const [handler, search, status, body] of [
         self.assertIn(b"const reviewArgs = withTaskOwnedReviewContext(config, workspace, args, context);\n"
                       b"    const { invokeInstalledDiff } = await import('../mcp/installedRustActions.ts');\n"
                       b"    return invokeInstalledDiff(config, workspace, reviewArgs, context);", handler)
-        # Checkpoint still uses its private observed review; this is not a
-        # removal of the shared Node review or Git observation machinery.
+        # Retire only the public Node issuer. The same bounded Diff
+        # observation travels to Rust, and the separate Replay path survives.
         stock_handler = (ROOT / PACKAGE["CHANGES_HANDLER"]).read_bytes()
-        private_review = rb"(?ms)^  reviewCheckpoint:.*?(?=^  \w+:|^\}\);)"
-        self.assertEqual(re.findall(private_review, handler), re.findall(private_review, stock_handler))
-        self.assertEqual(len(re.findall(private_review, handler)), 1)
+        checkpoint = rb"(?ms)^  reviewCheckpoint:.*?(?=^  \w+:|^\}\);)"
+        prior = re.findall(checkpoint, stock_handler)
+        current = re.findall(checkpoint, handler)
+        self.assertEqual((len(prior), len(current)), (1, 1))
+        prefix, boundary, _ = prior[0].partition(b"    if (isInstalledRustBinding")
+        self.assertTrue(boundary and current[0].startswith(prefix))
+        self.assertIn(b"signal => relaiDiff(workspace, config, reviewArgs, {...context,signal}));", current[0])
+        self.assertNotIn(b"createReviewCheckpoint", handler)
+        self.assertNotIn(b"const review = await relaiDiff", current[0])
+        replay = b"export { replayReviewCheckpoint, replayReviewCheckpointAsync } from './legacyReviewReplay.js';"
+        checkpoint_barrel = self.stage / PACKAGE["CHECKPOINT_BARREL"]
+        self.assertIn(replay, (ROOT / PACKAGE["CHECKPOINT_BARREL"]).read_bytes())
+        self.assertIn(replay, checkpoint_barrel.read_bytes())
+        self.assertNotIn(b"reviewCheckpointIssuer", checkpoint_barrel.read_bytes())
         facts_path = PACKAGE["TIDY_OBSERVATIONS"]
         original = (ROOT / facts_path).read_bytes().partition(b"export async function readTidyFacts")[2]
         selected = (self.stage / facts_path).read_bytes().partition(b"export async function readTidyFacts")[2]
@@ -2828,16 +2903,6 @@ for (const [handler, search, status, body] of [
         with self.assertRaisesRegex(SystemExit, "changed a sealed canonical Changes caller"):
             verify(self.stage)
         caller.write_bytes(current)
-        issuer = self.stage / "src/reviewCheckpointIssuer.js"
-        sealed = issuer.read_bytes()
-        self.assertIn(b"LEGACY_CHECKPOINT_OWNER_REMOVED", sealed)
-        self.assertNotIn(b"import", sealed)
-        self.assertNotIn(b"writeJsonAtomic", sealed)
-        self.assertEqual(entries[PACKAGE["CHECKPOINT_ISSUER"]]["sha256"], hashlib.sha256(sealed).hexdigest())
-        issuer.write_bytes((ROOT / PACKAGE["CHECKPOINT_ISSUER"]).read_bytes())
-        with self.assertRaises(SystemExit):
-            verify(self.stage)
-        issuer.write_bytes(sealed)
         adapter.write_bytes(old)
         with self.assertRaises(SystemExit):
             verify(self.stage)
@@ -4101,6 +4166,7 @@ for (const [handler, search, status, body] of [
         for retired in (*PACKAGE["ELECTRON_DESKTOP_BRIDGES"], *PACKAGE["DEB_WINDOWS_COMPUTER_HELPERS"]):
             self.assertNotIn(f"{self.resource_root}/{retired}", files)
         PACKAGE["verify_released_desktop_bridges_absent"](self.stage)
+        PACKAGE["verify_released_dashboard_bootstrap_payload"](self.stage)
         PACKAGE["verify_released_work_finish_payload"](self.stage)
 
     def test_cli_rejects_obsolete_candidate_owner_override(self):

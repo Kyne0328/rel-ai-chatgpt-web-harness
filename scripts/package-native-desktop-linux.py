@@ -559,6 +559,9 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
         if relative == DESKTOP_PROJECT_HTTP_ACTIONS:
             require(data == desktop_project_http_release_module(),
                     "The desktop project handlers may only omit the exact Electron callbacks.")
+        if relative in DEB_DASHBOARD_BOOTSTRAP_INPUTS:
+            require(data == dashboard_bootstrap_release_modules()[relative],
+                    "Only the exact Electron dashboard bootstrap may be removed.")
         core_metadata = core_desktop and relative == ELECTRON_CORE_METADATA
         changes_caller = relative in DEB_CHANGES_CALLERS
         if changes_caller:
@@ -1471,11 +1474,12 @@ PUBLIC_DIFF = "src/bridge/legacyPublicDiff.js"
 TIDY_RUN = "src/bridge/legacyTidyRun.js"
 TIDY_PLAN = "src/bridge/legacyTidyPlan.js"
 TIDY_RETIRED = (TIDY_RUN, TIDY_PLAN)
-DEB_CHANGES_RETIRED = (*TIDY_RETIRED, PUBLIC_DIFF)
+DEB_CHANGES_RETIRED = (*TIDY_RETIRED, PUBLIC_DIFF, CHECKPOINT_ISSUER)
+CHECKPOINT_BARREL = "src/reviewCheckpoints.js"
 TIDY_OBSERVATIONS = "src/bridge/tidy.js"
 TIDY_BARREL = "src/localRepoBridge.ts"
 CHANGES_HANDLER = "src/tools/handlers.js"
-DEB_CHANGES_CALLERS = (CHANGES_HANDLER, TIDY_BARREL, TIDY_OBSERVATIONS)
+DEB_CHANGES_CALLERS = (CHANGES_HANDLER, TIDY_BARREL, TIDY_OBSERVATIONS, CHECKPOINT_BARREL)
 DEB_CHANGES_CALLER_LIMIT = 64 * 1024
 REPLAY_EFFECTS = ("src/legacyReviewReplay.js", "src/bridge/legacyNativeReplay.js", CHECKPOINT_ISSUER, PUBLIC_DIFF, TIDY_RUN, TIDY_PLAN)
 DEB_REPLAY = b"export const INSTALLED_REPLAY_OWNER = 'linux-x64-deb-rust';\n"
@@ -1502,6 +1506,26 @@ def released_deb_changes_callers():
                 b"    const { invokeInstalledDiff } = await import('../mcp/installedRustActions.ts');\n"
                 b"    return invokeInstalledDiff(config, workspace, reviewArgs, context);\n",
             )
+            replace(
+                b"import { createReviewCheckpoint, replayReviewCheckpointAsync } from '../reviewCheckpoints.js';\n",
+                b"import { replayReviewCheckpointAsync } from '../reviewCheckpoints.js';\n",
+            )
+            replace(
+                b"    if (isInstalledRustBinding('relai_changes', {action:'checkpoint'})) {\n"
+                b"      // Use only the caller's admitted, ownership-bounded arguments. The\n"
+                b"      // checkpoint owner can request one Diff, never a different Git scope.\n"
+                b"      const { invokeInstalledCheckpoint } = await import('../mcp/installedRustActions.ts');\n"
+                b"      return invokeInstalledCheckpoint(config, workspace, args, context,\n"
+                b"        signal => relaiDiff(workspace, config, reviewArgs, {...context,signal}));\n"
+                b"    }\n"
+                b"    const review = await relaiDiff(workspace, config, reviewArgs);\n"
+                b"    return createReviewCheckpoint(workspace, config, review);\n",
+                b"    // Use only the caller's admitted, ownership-bounded arguments. The\n"
+                b"    // checkpoint owner can request one Diff, never a different Git scope.\n"
+                b"    const { invokeInstalledCheckpoint } = await import('../mcp/installedRustActions.ts');\n"
+                b"    return invokeInstalledCheckpoint(config, workspace, args, context,\n"
+                b"      signal => relaiDiff(workspace, config, reviewArgs, {...context,signal}));\n",
+            )
             replace(b", workspaceTidyPlan, workspaceTidyRun,", b",")
             for operation, binding in (("Plan", "plan"), ("Run", "run")):
                 native = f"invokeInstalledTidy{operation}"
@@ -1516,6 +1540,8 @@ def released_deb_changes_callers():
                     f"    const {{ {native} }} = await import('../mcp/installedRustActions.ts');\n"
                     f"    return {native}(config, workspace, args, context);\n"
                 ).encode())
+        elif relative == CHECKPOINT_BARREL:
+            replace(b"export { createReviewCheckpoint } from './reviewCheckpointIssuer.js';\n")
         elif relative == TIDY_BARREL:
             replace(b'import { workspaceTidyPlan, workspaceTidyRun as relaiWorkspaceTidyRun } from "./bridge/tidy.js";\n')
             replace(b", workspaceTidyPlan, relaiWorkspaceTidyRun as workspaceTidyRun")
@@ -1534,7 +1560,8 @@ def released_deb_changes_callers():
                     b"import { getStateDir } from '../statePaths.js';\n")
         require(0 < len(payload) < len(stock) <= DEB_CHANGES_CALLER_LIMIT
                 and not re.search(rb"\b(?:legacyPublicDiff|legacyTidyPlan|legacyTidyRun|workspaceTidyPlan|"
-                                  rb"workspaceTidyRun|readTidyOwnership|tidyPlanPath|validateTidyPlanId)\b", payload),
+                                  rb"workspaceTidyRun|readTidyOwnership|tidyPlanPath|validateTidyPlanId|"
+                                  rb"createReviewCheckpoint|reviewCheckpointIssuer)\b", payload),
                 "The Debian package retained a retired Node Changes fallback.")
         selected[relative] = payload
     return selected
@@ -1928,6 +1955,55 @@ def desktop_project_http_release_module():
             + end + after)
 
 
+DEB_DASHBOARD_AUTH = "src/http/auth.ts"
+DEB_DASHBOARD_SESSIONS = "src/http/dashboardSessions.ts"
+DEB_DASHBOARD_BOOTSTRAP_INPUTS = {
+    DEB_DASHBOARD_AUTH: "de67c22dbf9ba34c0ec6cf0f643f1a96ad48d59f9aaabf0a1cb69f110e03f7bf",
+    DEB_DASHBOARD_SESSIONS: "eccc1b68fae8a9027356280db1c952f2d5b739b56dafa2b652ed0205d816ebf4",
+}
+
+
+def dashboard_bootstrap_release_modules():
+    # Native Dashboard uses the embedded WebView and local Tauri permission
+    # grant. The standalone HTTP dashboard still owns its browser sessions.
+    auth, sessions = ((ROOT / relative).read_bytes() for relative in DEB_DASHBOARD_BOOTSTRAP_INPUTS)
+    require(all(hashlib.sha256(data).hexdigest() == expected
+                for data, expected in zip((auth, sessions), DEB_DASHBOARD_BOOTSTRAP_INPUTS.values())),
+            "The selected dashboard bootstrap inputs no longer match the known browser/session contract.")
+    auth = auth.replace(
+        b"  const bootstrap = parsed.searchParams.get('bootstrap');\n"
+        b"  const queryToken = parsed.searchParams.get('token');\n"
+        b"  const sessionId = bootstrap\n"
+        b"    ? dashboardSessions.consumeDashboardBootstrap(bootstrap, options.token)\n"
+        b"    : dashboardSessions.createDashboardSession(queryToken, options.token);\n",
+        b"  if (parsed.searchParams.get('bootstrap')) return false;\n"
+        b"  const sessionId = dashboardSessions.createDashboardSession(parsed.searchParams.get('token'), options.token);\n",
+        1,
+    )
+    before, _, retired = sessions.partition(b"function createDashboardBootstrap(")
+    _, retained, tail = retired.partition(b"function createDashboardSession(")
+    sessions = (before + retained + tail).replace(b"const BOOTSTRAP_TTL_MS = 60 * 1000;\n", b"", 1).replace(
+        b"const bootstraps = new LRUCache<string, SessionRecord>({ max: 512, ttl: BOOTSTRAP_TTL_MS });\n", b"", 1
+    ).replace(b"  bootstraps.clear();\n", b"", 1).replace(
+        b"  consumeDashboardBootstrap,\n  createDashboardBootstrap,\n", b"", 1)
+    require(retained and not re.search(rb"BOOTSTRAP_TTL_MS|bootstraps|(?:create|consume)DashboardBootstrap", auth + sessions),
+            "The selected native Debian payload retained an Electron dashboard bootstrap owner.")
+    return {DEB_DASHBOARD_AUTH: auth, DEB_DASHBOARD_SESSIONS: sessions}
+
+
+def verify_released_dashboard_bootstrap_payload(resources):
+    rows = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
+    for relative, data in dashboard_bootstrap_release_modules().items():
+        file = resources / relative
+        info = file.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+                and file.resolve(strict=True) == file and 0 < info.st_size == len(data) <= 4096
+                and file.read_bytes() == data and [row for row in rows if row["path"] == relative] == [
+                    {"path": relative, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                     "executable": False}],
+                "The release retained an Electron dashboard bootstrap or changed browser admission.")
+
+
 DESKTOP_DISPATCH = "src/desktopManager.ts"
 DESKTOP_STOCK_DISPATCH_SHA = "1d81198a1d83d2b133d0718cb6f9adac3b065ee4877c3d0f003785b227a9f59c"
 DESKTOP_UNAVAILABLE = b"  if (!bridge) throw new Error('Structured desktop operations require the Rel.AI desktop launcher.');\n"
@@ -2282,10 +2358,12 @@ def stage_service_resources(directory, resource_root, *, package_role,
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      {**dict.fromkeys((*ELECTRON_DESKTOP_BRIDGES, *DEB_WINDOWS_COMPUTER_HELPERS)),
                                       **desktop_core_release_modules(),
+                                      **dashboard_bootstrap_release_modules(),
                                       DESKTOP_DISPATCH: desktop_dispatch_release_module(),
                                       DESKTOP_PROJECT_HTTP_ACTIONS: desktop_project_http_release_module()})
         verify_released_desktop_bridges_absent(Path(directory).resolve(strict=True))
         verify_released_desktop_dispatcher(Path(directory).resolve(strict=True))
+        verify_released_dashboard_bootstrap_payload(Path(directory).resolve(strict=True))
         # Materialize from the actual final release registries, then retire
         # only the stock public projection and its otherwise unused compactor.
         stage_released_public_catalog(directory, resource_root, canonical_binary, canonical_receipt)
@@ -2547,6 +2625,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_read_payload(extracted / contract["resource_root"])
             verify_released_desktop_bridges_absent(extracted / contract["resource_root"])
             verify_released_desktop_dispatcher(extracted / contract["resource_root"])
+            verify_released_dashboard_bootstrap_payload(extracted / contract["resource_root"])
             resource = contract["resource_root"]
             verify_released_local_setup_payload(extracted / resource)
             verify_released_doctor_product_ux(extracted / resource)
