@@ -603,10 +603,11 @@ class DebReadOwnership(unittest.TestCase):
         }
         for relative in (*(PACKAGE[key] for key in ("LOCAL_BEARER_MODULE", "LOCAL_BEARER_CORE", "PUBLIC_CATALOG_MODULE",
                     "PUBLIC_CATALOG_RETIRED", "ELECTRON_PROJECT_BRIDGE", "ELECTRON_GIT_VERSION_BRIDGE",
-                    "SYSTEM_GIT_VERSION_MODULE", "LOCAL_SETUP_HTTP_ENTRY", "NODE_LOCAL_SETUP",
+                    "SYSTEM_GIT_VERSION_MODULE", "LOCAL_SETUP_HTTP_ENTRY",
                     "ELECTRON_IPC_CONTRACT", "OPEN_URI_OWNER", "OPEN_URI_RETIRED", "OPEN_URI_HOST",
                     "REVEAL_OWNER", "REVEAL_RETIRED", "REVEAL_HOST", "OPEN_PATH_OWNER", "OPEN_PATH_RETIRED",
-                    "APPLICATION_OWNER", "APPLICATION_RETIRED", "DESKTOP_DISPATCH")), *PACKAGE["NODE_CONNECTOR_PUBLISH"],
+                    "APPLICATION_OWNER", "APPLICATION_RETIRED", "DESKTOP_DISPATCH")),
+                    *PACKAGE["NODE_LOCAL_SETUP_MODULES"], "src/localSetupClaim.js", *PACKAGE["NODE_CONNECTOR_PUBLISH"],
                     *PACKAGE["NODE_STDIO_MODULES"], *PACKAGE["NODE_STDIO_ENTRIES"]):
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -1281,8 +1282,7 @@ timeout() {
         self.apply()
         PACKAGE["apply_release_action_modules"](
             self.stage, self.resource_root, self.binary, self.owner_receipt,
-            {PACKAGE["LOCAL_SETUP_HTTP_ENTRY"]: PACKAGE["released_deb_http_entry"](),
-             PACKAGE["NODE_LOCAL_SETUP"]: None},
+            PACKAGE["released_deb_local_setup_modules"](),
         )
         PACKAGE["verify_released_local_setup_payload"](self.stage)
         _, _, _, build = self.system_git_probe_build_fixture()
@@ -2963,10 +2963,13 @@ await assert.rejects(artifact.readArtifactResource(), refused);
 
     def test_debian_release_restores_single_native_local_setup_owner(self):
         self.apply()
-        relative, removed = PACKAGE["LOCAL_SETUP_HTTP_ENTRY"], PACKAGE["NODE_LOCAL_SETUP"]
-        cli, initializer = self.stage / relative, self.stage / removed
+        relative = PACKAGE["LOCAL_SETUP_HTTP_ENTRY"]
+        cli = self.stage / relative
+        selected_modules = PACKAGE["released_deb_local_setup_modules"]()
+        removed = ("src/localSetup.js", "src/localSetupOwner.js", "src/mcp/installedPlainLocalSetup.js")
+        self.assertEqual({item for item, payload in selected_modules.items() if payload is None}, set(removed))
         stock = cli.read_bytes()
-        selected = PACKAGE["released_deb_http_entry"]()
+        selected = selected_modules[relative]
         self.assertEqual(selected.count(b"--no-profile-write"), stock.count(b"--no-profile-write"))
         for surviving in (b"startStandaloneHttpServer", b"--allow-no-auth", b"registerHttpCliShutdownSignals",
                           b"parent-control", b"closeStandaloneWorkTransport"):
@@ -2978,26 +2981,36 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         before = self.runtime.read_bytes()
         with self.assertRaisesRegex(SystemExit, "regular staged action module"):
             replace(self.stage, self.resource_root, self.binary, self.owner_receipt,
-                    {removed: None, relative: selected + b"// unrelated edit\n"})
+                    {**selected_modules, relative: selected + b"// unrelated edit\n"})
         self.assertEqual(self.runtime.read_bytes(), before)
         self.assertEqual(cli.read_bytes(), stock)
-        self.assertTrue(initializer.is_file())
+        for owner in removed:
+            self.assertEqual((self.stage / owner).read_bytes(), (ROOT / owner).read_bytes())
 
         verify = PACKAGE["verify_released_local_setup_payload"]
-        replace(self.stage, self.resource_root, self.binary, self.owner_receipt,
-                {relative: selected, removed: None})
-        self.assertFalse(initializer.exists())
+        replace(self.stage, self.resource_root, self.binary, self.owner_receipt, selected_modules)
+        clean = self.runtime.read_bytes()
+        original_rows = {row["path"]: row for row in json.loads(before)["files"]}
+        final_rows = {row["path"]: row for row in json.loads(clean)["files"]}
+        self.assertEqual(set(original_rows) - set(final_rows), set(removed))
+        shared = "src/localSetupClaim.js"
+        self.assertEqual(final_rows[shared], original_rows[shared])
+        self.assertEqual((self.stage / shared).read_bytes(), (ROOT / shared).read_bytes())
         self.assertEqual(verify(self.stage), hashlib.sha256(selected).hexdigest())
-        initializer.write_bytes((ROOT / removed).read_bytes())
-        with self.assertRaisesRegex(SystemExit, "retains a Node bootstrap owner"):
-            verify(self.stage)
-        initializer.unlink()
-
-        rows = json.loads(self.runtime.read_bytes())
-        rows["files"].append({"path": removed, "bytes": 1, "sha256": "0" * 64, "executable": False})
-        self.runtime.write_text(json.dumps(rows))
-        with self.assertRaisesRegex(SystemExit, "retains a Node bootstrap owner"):
-            verify(self.stage)
+        for owner in (*removed, "src/localSetup.runtime.js"):
+            with self.subTest(owner=owner):
+                initializer = self.stage / owner
+                self.assertFalse(os.path.lexists(initializer))
+                initializer.write_bytes(b"retired fixture")
+                with self.assertRaisesRegex(SystemExit, "retains a Node bootstrap owner"):
+                    verify(self.stage)
+                initializer.unlink()
+                rows = json.loads(clean)
+                rows["files"].append({"path": owner, "bytes": 1, "sha256": "0" * 64, "executable": False})
+                self.runtime.write_text(json.dumps(rows))
+                with self.assertRaisesRegex(SystemExit, "retains a Node bootstrap owner"):
+                    verify(self.stage)
+                self.runtime.write_bytes(clean)
 
     def test_debian_release_retires_only_the_marked_connector_writer(self):
         self.apply()
@@ -3111,7 +3124,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         before = inventory()
         self.assertIn(b"--initialize-local", before[Path(PACKAGE["LOCAL_SETUP_HTTP_ENTRY"])])
         self.assertIn(b"--fresh-work-writer", before[Path(PACKAGE["LOCAL_SETUP_HTTP_ENTRY"])])
-        self.assertIn(Path(PACKAGE["NODE_LOCAL_SETUP"]), before)
+        for relative in PACKAGE["NODE_LOCAL_SETUP_MODULES"]:
+            self.assertEqual(before[Path(relative)], (ROOT / relative).read_bytes())
         for relative in PACKAGE["NODE_CONNECTOR_PUBLISH"]:
             self.assertIn(b"writeConnectionProfile", before[Path(relative)])
         run = mock.Mock()
@@ -3733,7 +3747,9 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_local_setup_payload"](self.stage)
         PACKAGE["verify_released_connector_publish_payload"](self.stage)
         PACKAGE["verify_released_node_stdio_payload"](self.stage)
-        self.assertNotIn(self.resource_root + "/" + PACKAGE["NODE_LOCAL_SETUP"], files)
+        for relative in PACKAGE["NODE_LOCAL_SETUP_MODULES"]:
+            self.assertNotIn(self.resource_root + "/" + relative, files)
+        self.assertIn(self.resource_root + "/src/localSetupClaim.js", files)
         self.assertIn(self.resource_root + "/" + PACKAGE["LOCAL_BEARER_WASM"], files)
         PACKAGE["verify_released_local_bearer_payload"](self.stage, bearer_payload)
         self.assertIn(self.resource_root + "/" + PACKAGE["PUBLIC_CATALOG_WASM"], files)

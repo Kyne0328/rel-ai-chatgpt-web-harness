@@ -307,10 +307,13 @@ def declare_installed_read_owner(directory, resource_root, owner, binary=None, r
 
 
 LOCAL_SETUP_HTTP_ENTRY = "bin/rel-ai-mcp-http.js"
-NODE_LOCAL_SETUP = "src/localSetup.js"
+NODE_LOCAL_SETUP_MODULES = (
+    "src/localSetup.js", "src/localSetupOwner.js", "src/mcp/installedPlainLocalSetup.js",
+)
 LOCAL_SETUP_HTTP_LIMIT = 32 * 1024
-LOCAL_SETUP_MARKERS = (b"legacy-local-setup", b"initializeLocal", b"--initialize-local",
-                       b"--fresh-work-writer", b"localSetup.js")
+LOCAL_SETUP_MARKERS = (b"legacy-local-setup", b"initializeLocal", b"initializePlainLocalHttpSetup",
+                       b"--initialize-local", b"--fresh-work-writer", b"localSetup.js",
+                       b"localSetupOwner.js", b"installedPlainLocalSetup.js")
 
 
 def released_deb_http_entry():
@@ -324,6 +327,12 @@ def released_deb_http_entry():
     return selected
 
 
+def released_deb_local_setup_modules():
+    # The regular HTTP listener has no bootstrap entry or npm setup adapter.
+    # Keep localSetupClaim.js: the live state database still imports it.
+    return {LOCAL_SETUP_HTTP_ENTRY: released_deb_http_entry(), **dict.fromkeys(NODE_LOCAL_SETUP_MODULES)}
+
+
 def verify_released_local_setup_payload(resources):
     entry = resources / LOCAL_SETUP_HTTP_ENTRY
     info = entry.lstat()
@@ -334,10 +343,10 @@ def verify_released_local_setup_payload(resources):
     receipt = json.loads((resources / "relai-service-runtime.json").read_bytes())
     rows = receipt.get("files")
     sha = hashlib.sha256(payload).hexdigest()
+    retired = (*NODE_LOCAL_SETUP_MODULES, "src/localSetup.runtime.js")
     require(isinstance(rows, list) and payload == released_deb_http_entry() and len(payload) == info.st_size
-            and not os.path.lexists(resources / NODE_LOCAL_SETUP)
-            and not os.path.lexists(resources / "src/localSetup.runtime.js")
-            and all(row.get("path") not in (NODE_LOCAL_SETUP, "src/localSetup.runtime.js") for row in rows)
+            and not any(os.path.lexists(resources / relative) for relative in retired)
+            and all(row.get("path") not in retired for row in rows)
             and [row for row in rows if row.get("path") == LOCAL_SETUP_HTTP_ENTRY] == [
                 {"path": LOCAL_SETUP_HTTP_ENTRY, "bytes": len(payload), "sha256": sha, "executable": False}],
             "The release Debian archive retains a Node bootstrap owner or changes unrelated HTTP CLI code.")
@@ -1893,7 +1902,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
         # Debian's native Tauri setup owns credential/config publication for
         # this product role. The package omits the private Node initializer.
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
-                                     {LOCAL_SETUP_HTTP_ENTRY: released_deb_http_entry(), NODE_LOCAL_SETUP: None,
+                                     {**released_deb_local_setup_modules(),
                                       **released_deb_connector_publish_modules(),
                                       **released_deb_node_stdio_modules()})
         root = Path(directory).resolve(strict=True)
