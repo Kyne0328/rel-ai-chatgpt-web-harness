@@ -54,6 +54,12 @@ DESKTOP_GIT_BRIDGE = "src/core/desktopGitVersionProbe.js"
 DESKTOP_PROJECT_BRIDGE = "src/http/desktop-project-rust-bridge.js"
 ELECTRON_IPC_CONTRACT = "src/contracts/desktop.ts"
 ELECTRON_DESKTOP_OPERATIONS = "src/core/desktop-operations.ts"
+MAC_WINDOWS_COMPUTER_HELPERS = (
+    "src/computer/windows-app-capture.ps1",
+    "src/computer/windows-app-targets.ps1",
+    "src/computer/windows-graphics-capture.ps1",
+    "src/computer/windows-uia-helper.ps1",
+)
 CORE_BARREL = "src/core/index.ts"
 CORE_PACKAGE = "src/core/package.json"
 PROJECT_FOLDER_ACCEPTED = b"[relai-desktop] configured project folder accepted"
@@ -342,6 +348,7 @@ def verify_desktop_bridges(service_root, receipt, *, release_input):
         (DESKTOP_PROJECT_BRIDGE, "Projects bridge", 16 * 1024),
         (ELECTRON_IPC_CONTRACT, "IPC registry", 32 * 1024),
         (ELECTRON_DESKTOP_OPERATIONS, "operations adapter", 16 * 1024),
+        *((relative, "Windows-only Computer helper", 32 * 1024) for relative in MAC_WINDOWS_COMPUTER_HELPERS),
     ):
         if release_input:
             require(not os.path.lexists(service_root / relative)
@@ -371,6 +378,24 @@ def verify_desktop_bridges(service_root, receipt, *, release_input):
             "The native Mac release changed the legacy desktop operations package registration.")
 
 
+def verify_windows_job_artifacts(service_root, receipt, *, release_input):
+    for relative in (
+        "src/windows-process-job-host.exe",
+        "src/windows-process-job.ps1",
+        "src/windows-process-job-host.cs",
+        "src/windows-process-job-host.csproj",
+        "src/windows-process-job-host.manifest.json",
+    ):
+        if release_input:
+            require(not os.path.lexists(service_root / relative)
+                    and all(row.get("path") != relative for row in receipt["files"] if isinstance(row, dict)),
+                    "The native Mac release must omit the Windows job inputs from the bundle and receipt.")
+        else:
+            require(measure_service_file(service_root, receipt, relative, 4 * 1024 * 1024)
+                    == (REPO / relative).read_bytes(),
+                    "The unselected Mac candidate changed the Windows job inputs.")
+
+
 def service_expected_files(app, *, verify=True, release_input=False):
     service_root = app / SERVICE_ROOT
     if verify:
@@ -380,6 +405,7 @@ def service_expected_files(app, *, verify=True, release_input=False):
     except (OSError, ValueError, TypeError):
         raise SystemExit("The packaged service receipt is not valid JSON.") from None
     require(isinstance(receipt, dict), "The packaged service receipt is not an object.")
+    verify_windows_job_artifacts(service_root, receipt, release_input=release_input)
     verify_workspace_queue(service_root, receipt, release_input=release_input)
     verify_mutation_health(service_root, receipt, release_input=release_input)
     verify_local_setup_owner(service_root, receipt, release_input=release_input)

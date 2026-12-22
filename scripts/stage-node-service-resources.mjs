@@ -6,7 +6,8 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   linuxTypeScriptLibraries, omittedPackageResource, retiredGitAdmissionPath, retireMacElectronDesktopOperations,
-  sevenZipRuntimeDirectory, stagePinnedNode, targetKey, withoutLegacyGitAdmission
+  retireMacWindowsComputerAssets, retireMacWindowsJobArtifacts, sevenZipRuntimeDirectory, stagePinnedNode,
+  targetKey, withoutLegacyGitAdmission
 } from './node-runtime-utils.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -406,6 +407,7 @@ async function main() {
     await stageMacMutationHealth(destination);
     await retireMacNodeLocalSetup(destination);
     await retireMacNodeConnectorPublish(destination);
+    await retireMacWindowsJobArtifacts(destination, root);
     const { LOCAL_MCP_BEARER_WASM_PATH, PUBLIC_TOOL_CATALOG_WASM_PATH } =
       await import('./build-work-history-wasm.mjs');
     const { stageConfiguredLocalBearer } = await import('./packaged-local-mcp-bearer.mjs');
@@ -427,6 +429,7 @@ async function main() {
     // Only the Electron main process registers channels from this registry.
     await unlink(join(destination, 'src/contracts/desktop.ts'));
     await retireMacElectronDesktopOperations(destination, root);
+    await retireMacWindowsComputerAssets(destination, root);
   }
   const files = await listFiles(destination);
   await scanForElectron(destination, files);

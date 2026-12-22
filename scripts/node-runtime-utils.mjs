@@ -267,6 +267,54 @@ async function retireMacElectronDesktopOperations(destination, rootDir) {
   await unlink(adapter.path);
 }
 
+// Native macOS keeps the shared TypeScript facade, but none of its Windows
+// PowerShell implementations are reachable on Darwin.
+const MAC_WINDOWS_COMPUTER_ONLY = Object.freeze([
+  'src/computer/windows-app-capture.ps1',
+  'src/computer/windows-app-targets.ps1',
+  'src/computer/windows-graphics-capture.ps1',
+  'src/computer/windows-uia-helper.ps1'
+]);
+
+async function retireMacWindowsComputerAssets(destination, rootDir) {
+  const files = MAC_WINDOWS_COMPUTER_ONLY.map(relative => {
+    const path = join(destination, relative);
+    const info = lstatSync(path);
+    if (!info.isFile() || info.nlink !== 1 || (info.mode & 0o111) || info.size < 1 || info.size > 32 * 1024
+        || realpathSync(path) !== path) {
+      fail('expected an ordinary Windows-only Computer input before native Mac staging');
+    }
+    const bytes = readFileSync(path);
+    if (bytes.length !== info.size || !bytes.equals(readFileSync(join(rootDir, relative)))) {
+      fail('expected exact Windows-only Computer inputs before native Mac staging');
+    }
+    return path;
+  });
+  for (const path of files) await unlink(path);
+}
+
+// Only the sealed Mac service omits these Windows executable inputs. The
+// runtime JS, cross-platform receipt recovery, and all notices remain staged.
+async function retireMacWindowsJobArtifacts(destination, rootDir) {
+  const artifacts = [
+    'src/windows-process-job-host.exe',
+    'src/windows-process-job.ps1',
+    'src/windows-process-job-host.cs',
+    'src/windows-process-job-host.csproj',
+    'src/windows-process-job-host.manifest.json',
+  ].map(relative => {
+    const path = join(destination, relative);
+    const staged = lstatSync(path);
+    if (!staged.isFile() || staged.nlink !== 1 || (staged.mode & 0o111)
+        || staged.size < 1 || staged.size > 4 * 1024 * 1024 || realpathSync(path) !== path
+        || !readFileSync(path).equals(readFileSync(join(rootDir, relative)))) {
+      fail('expected exact staged Windows job inputs before Mac release omission');
+    }
+    return path;
+  });
+  for (const path of artifacts) await unlink(path);
+}
+
 function darwinNodePtySpawnHelper(arch) {
   return `node_modules/node-pty/prebuilds/darwin-${arch}/spawn-helper`;
 }
@@ -286,6 +334,8 @@ export {
   omittedPackageResource,
   retiredGitAdmissionPath,
   retireMacElectronDesktopOperations,
+  retireMacWindowsComputerAssets,
+  retireMacWindowsJobArtifacts,
   withoutLegacyGitAdmission,
   manifestPath,
   readManifest,

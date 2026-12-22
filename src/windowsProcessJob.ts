@@ -153,6 +153,9 @@ export class WindowsProcessJob {
     this.args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', HELPER,
       '-RequestPath', path.join(directory, 'request.json'), '-ReceiptPath', path.join(directory, 'receipt.json'),
       '-ControlPath', path.join(directory, 'control.json')];
+    // Imported job records can still be read on another OS, but only a
+    // Windows launch can use or needs to measure the companion or fallback.
+    if (process.platform !== 'win32') return;
     try {
       // Fixed shipped companion only; stale/missing artifacts use trusted source.
       const artifacts = readWindowsProcessJobArtifacts(path.dirname(HELPER));

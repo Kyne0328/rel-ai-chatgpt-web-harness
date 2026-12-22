@@ -650,6 +650,7 @@ def exercise_desktop_bridges():
             (driver.DESKTOP_PROJECT_BRIDGE, "Projects bridge"),
             (driver.ELECTRON_IPC_CONTRACT, "IPC registry"),
             (driver.ELECTRON_DESKTOP_OPERATIONS, "operations adapter"),
+            *((relative, "Windows-only Computer helper") for relative in driver.MAC_WINDOWS_COMPUTER_HELPERS),
         )
         stock = {"files": []}
         omitted = {"files": []}
@@ -700,9 +701,35 @@ def exercise_desktop_bridges():
         assert (ROOT / driver.ELECTRON_DESKTOP_OPERATIONS).read_bytes() == source_adapter
         assert (ROOT / driver.CORE_BARREL).read_bytes() == source_barrel
         assert (ROOT / driver.CORE_PACKAGE).read_bytes() == source_metadata
+        remove_helpers = [
+            driver.build_node(), "--input-type=module", "--eval",
+            "import {retireMacWindowsComputerAssets} from './scripts/node-runtime-utils.mjs';"
+            "await retireMacWindowsComputerAssets(process.argv[1],process.argv[2]);", service, ROOT
+        ]
+        helpers = [service / relative for relative in driver.MAC_WINDOWS_COMPUTER_HELPERS]
+        # A last-entry mismatch fails the preflight before any unlink.
+        last = helpers[-1]
+        original_helper = last.read_bytes()
+        last.write_bytes(original_helper + b" ")
+        refusal = driver.subprocess.run(remove_helpers, cwd=ROOT, capture_output=True, check=False, timeout=10)
+        assert refusal.returncode == 1 and b"expected exact Windows-only Computer inputs" in refusal.stderr
+        assert all(path.is_file() for path in helpers)
+        last.write_bytes(original_helper)
+        driver.run(*remove_helpers, cwd=ROOT, timeout=10)
+        assert all(not path.exists() for path in helpers)
         for relative, _ in bridges:
-            if relative != driver.ELECTRON_DESKTOP_OPERATIONS:
+            if relative != driver.ELECTRON_DESKTOP_OPERATIONS and relative not in driver.MAC_WINDOWS_COMPUTER_HELPERS:
                 (service / relative).unlink()
+        # Absence checks must independently reject a restored file with no receipt row.
+        last.write_bytes(original_helper)
+        try:
+            verify(service, {"files": [row(relative) for relative in registrations]}, release_input=True)
+        except SystemExit as error:
+            assert "omit the legacy desktop Windows-only Computer helper" in str(error)
+        else:
+            raise AssertionError("Restored Windows helper was accepted without an inventory entry.")
+        finally:
+            last.unlink()
         for (_, role), old_row in zip(bridges, stock["files"][:len(bridges)], strict=True):
             denied({"files": [old_row]}, role)
         omitted["files"] = [row(relative) for relative in registrations]
@@ -898,6 +925,96 @@ def exercise_service_assembly(arch):
         invoke(prepare("cpu"), deny=True)
 
 
+def exercise_windows_job_artifact_retirement():
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    omitted = (
+        "src/windows-process-job-host.exe",
+        "src/windows-process-job.ps1",
+        "src/windows-process-job-host.cs",
+        "src/windows-process-job-host.csproj",
+        "src/windows-process-job-host.manifest.json",
+    )
+    notices = ("src/windows-process-job-licenses/LICENSE.TXT",
+               "src/windows-process-job-licenses/THIRD-PARTY-NOTICES.TXT")
+    with tempfile.TemporaryDirectory(prefix="relai-mac-windows-job-") as name:
+        service = Path(name).resolve()
+        for relative in (*omitted, *notices):
+            write(service / relative, (ROOT / relative).read_bytes())
+
+        def record(relative):
+            target = service / relative
+            return {"path": relative, "bytes": target.stat().st_size,
+                    "sha256": digest(target), "executable": False}
+
+        stock = {"files": [record(relative) for relative in (*omitted, *notices)]}
+        selected = {"files": [record(relative) for relative in notices]}
+        verify = driver.verify_windows_job_artifacts
+
+        def denied(receipt, release_input):
+            try:
+                verify(service, receipt, release_input=release_input)
+            except SystemExit:
+                return
+            raise AssertionError("Mac Windows job inventory accepted the wrong role.")
+
+        verify(service, stock, release_input=False)
+        denied(stock, True)
+        command = [driver.build_node(), "--input-type=module", "--eval",
+                   "import {retireMacWindowsJobArtifacts} from './scripts/node-runtime-utils.mjs';"
+                   "await retireMacWindowsJobArtifacts(process.argv[1],process.argv[2]);", service, ROOT]
+        source_path = service / omitted[-1]
+        source_path.write_bytes(source_path.read_bytes() + b" ")
+        refusal = driver.subprocess.run(command, cwd=ROOT, capture_output=True, check=False, timeout=10)
+        assert refusal.returncode == 1 and b"expected exact staged Windows job inputs" in refusal.stderr
+        assert all((service / relative).is_file() for relative in omitted)
+        source_path.write_bytes((ROOT / omitted[-1]).read_bytes())
+        driver.run(*command, cwd=ROOT, timeout=10)
+        verify(service, selected, release_input=True)
+        denied(stock, True)
+        for relative in omitted:
+            original = ROOT / relative
+            assert digest(original) == next(row["sha256"] for row in stock["files"]
+                                            if row["path"] == relative)
+            assert not (service / relative).exists()
+        for relative in notices:
+            assert (service / relative).read_bytes() == (ROOT / relative).read_bytes()
+        binary = service / omitted[0]
+        binary.symlink_to(ROOT / omitted[0])
+        denied(selected, True)
+        binary.unlink()
+
+        # A restored foreign Job can still read exact offline completion
+        # receipts, without selecting or opening any Windows executable input.
+        job = service / "job-fixture"
+        nonce = "a" * 64
+        write(job / "request.json", json.dumps({"protocol": 1, "nonce": nonce}).encode())
+        write(job / "receipt.json", json.dumps({
+            "protocol": 1, "nonce": nonce, "helperPid": 4242, "final": True,
+            "activeProcesses": 0, "jobComplete": True, "cleanupConfirmed": True,
+            "rootExited": True, "rootExitCode": 0, "commandStarted": True,
+        }).encode())
+        driver.run(driver.build_node(), "--input-type=module", "--eval",
+                   "import assert from 'node:assert/strict';"
+                   "import fs from 'node:fs';"
+                   "import {restoreWindowsProcessJob} from './src/windowsProcessJob.ts';"
+                   "if(process.platform!=='win32'){"
+                   "const open=fs.openSync, touched=[];"
+                   "fs.openSync=(file,...rest)=>{"
+                   "if(String(file).includes('/src/windows-process-job'))touched.push(file);"
+                   "return open(file,...rest);};"
+                   "try{"
+                   "const bad=restoreWindowsProcessJob(process.argv[1],4243);"
+                   "assert.equal(bad.outcome().exited,false);"
+                   "const good=restoreWindowsProcessJob(process.argv[1],4242);"
+                   "assert.equal(good.receipt().rootExitCode,0);"
+                   "assert.equal(good.outcome().exited,true);"
+                   "assert.deepEqual(touched,[]);"
+                   "}finally{fs.openSync=open;}}", job, cwd=ROOT, timeout=10)
+
+
 def exercise(arch):
     root, app = fixture(arch)
     try:
@@ -951,6 +1068,7 @@ if __name__ == "__main__":
     exercise_connector_publish_owner()
     exercise_mutation_health()
     exercise_desktop_bridges()
+    exercise_windows_job_artifact_retirement()
     for platform_arch in ("arm64", "x64"):
         exercise_native_inputs(platform_arch)
         exercise_service_assembly(platform_arch)
