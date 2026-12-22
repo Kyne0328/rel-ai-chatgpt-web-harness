@@ -94,21 +94,87 @@ assert.match(nativeLinuxWorkflow, /uses:\s+\.\/\.github\/actions\/work-history-t
   'the Linux producer must prepare the existing locked WASM toolchain before generating assets');
 assert.match(nativeLinuxWorkflow, /npm_config_build_from_source=true\s+npm rebuild node-pty/,
   'the Linux producer must build the pinned native PTY addon before staging');
-// These three complete data declarations only name Node stdio code that the
-// archive verifier must reject. Never exempt a reference in executable code.
+// These three complete data declarations name Node stdio code that the archive
+// verifier rejects. They are not packaging instructions.
 const retiredStdioDeclarations = [
   'NODE_STDIO_MODULES = {"src/core/mcp-runtime.ts": 6, "src/mcp/transportFallback.ts": 4}',
   '                        "src/core/mcp-runtime.runtime.js", "src/mcp/transportFallback.runtime.js")',
   '                      b"createFallbackAwareStdioTransport", b"@modelcontextprotocol/server/stdio")'
 ];
-const packagerLines = nativeLinuxPackager.split(/\r?\n/);
-for (const declaration of retiredStdioDeclarations) {
-  assert.equal(packagerLines.filter(line => line === declaration).length, 1,
-    'the Debian stdio retirement declarations must remain exact and unique');
+// Match the actual exact old Tidy branch operand, never the replacement bytes.
+const tidyStockOperand = [
+  '            for operation, binding in (("Plan", "plan"), ("Run", "run")):',
+  '                native = f"invokeInstalledTidy{operation}"',
+  '                fallback = f"workspaceTidy{operation}"',
+  '                replace((',
+  '                    f"    if (isInstalledRustBinding(\'relai_changes\', {{action:\'tidy_{binding}\'}})) {{\\n"',
+  '                    f"      const {{ {native} }} = await import(\'../mcp/installedRustActions.ts\');\\n"',
+  '                    f"      return {native}(config, workspace, args, context);\\n"',
+  '                    "    }\\n"',
+  '                    f"    return {fallback}(workspace, config, args, context);\\n"',
+  '                ).encode(), ('
+];
+const changesRetirementDiagnostics = new Map([
+  ['apply_release_action_modules', [
+    '                    "Only the exact Node Changes fallbacks may be removed from a shared caller.")'
+  ]],
+  ['released_deb_changes_callers', [
+    '            require(payload.count(before) == 1, "Unexpected stock Tidy fallback boundary.")',
+    '                "The Debian package retained a retired Node Changes fallback.")'
+  ]]
+]);
+const alternateDebianRoute = 'the Linux native package must not route through Electron, stock release, or PATH fallback';
+
+function assertNativeDebianEntryPoints(source) {
+  // Electron and stock release links are always rejected, even in a reviewed
+  // stock-source operand. Only the word "fallback" needs contextual handling.
+  assert.doesNotMatch(source, /electron-package|electron\/|release\.yml/i, alternateDebianRoute);
+  const lines = source.split(/\r?\n/);
+  const preciseData = new Set();
+  for (const declaration of retiredStdioDeclarations) {
+    const index = lines.indexOf(declaration);
+    assert.ok(index !== -1 && index === lines.lastIndexOf(declaration),
+      'the Debian stdio retirement declarations must remain exact and unique');
+    preciseData.add(index);
+  }
+
+  let owner = '';
+  const seen = new Set();
+  for (const [index, line] of lines.entries()) {
+    const declaration = /^def ([A-Za-z_]\w*)\(/.exec(line);
+    if (declaration) owner = declaration[1];
+    else if (/^\S/.test(line)) owner = '';
+    if (changesRetirementDiagnostics.get(owner)?.includes(line) && !seen.has(line)) {
+      seen.add(line);
+      preciseData.add(index);
+    }
+    if (owner === 'released_deb_changes_callers' && !seen.has(tidyStockOperand)
+        && tidyStockOperand.every((part, offset) => lines[index + offset] === part)) {
+      seen.add(tidyStockOperand);
+      // Only the local name and the bytes being removed from the stock caller.
+      preciseData.add(index + 2);
+      preciseData.add(index + 8);
+    }
+  }
+  const routingSource = lines.map((line, index) => preciseData.has(index) ? line.replace(/fallback/gi, 'legacy') : line).join('\n');
+  const bareRuntimeLookup = /\b(?:run|check_call|check_output|call|Popen|which)\(\s*(?:\[\s*)?["']relai-(?:mcp(?:-config)?|desktop)["']/i;
+  assert.doesNotMatch(routingSource, /fallback/i, alternateDebianRoute);
+  assert.doesNotMatch(routingSource, bareRuntimeLookup, alternateDebianRoute);
 }
-assert.doesNotMatch(packagerLines.filter(line => !retiredStdioDeclarations.includes(line)).join('\n'),
-  /electron-package|electron\/|release\.yml|fallback/i,
-  'the Linux native package must not route through Electron, stock release, or PATH fallback');
+
+assertNativeDebianEntryPoints(nativeLinuxPackager);
+for (const forbidden of [
+  '\nrun("node", "scripts/electron-package.mjs")',
+  '\nrun("node", "electron/main.js")',
+  '\nrun("gh", "workflow", "run", "release.yml")',
+  '\nrun(shutil.which("relai-mcp"))',
+  '\nsubprocess.run(["relai-desktop"], check=True)',
+  '\nlaunch = installed if installed.exists() else fallback',
+  '\ndef launch_installed_service():\n' + tidyStockOperand.join('\n')
+]) {
+  assert.throws(() => assertNativeDebianEntryPoints(nativeLinuxPackager + forbidden),
+    /must not route through Electron, stock release, or PATH fallback/);
+}
 assert.equal(nativeResourceManifest.nodeExecutable, 'node-runtime/node');
 assert.equal(nativeResourceManifest.serviceEntry, 'bin/rel-ai-mcp-http.js');
 assert.equal(nativeResourceManifest.nodeModules.targetPruning.nodePtyNative, true);

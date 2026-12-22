@@ -2053,6 +2053,9 @@ def selected_deb_read_owner(home, archive_extract):
     verify_no_electron = packager["verify_released_desktop_bridges_absent"]
     verify_no_electron(archive_resources)
     verify_no_electron(SERVICE_ROOT)
+    verify_windows_uia = packager["verify_released_windows_uia_payload"]
+    verify_windows_uia(archive_resources)
+    verify_windows_uia(SERVICE_ROOT)
     verify_browser_driver = packager["verify_released_browser_driver_payload"]
     verify_browser_driver(archive_resources)
     verify_browser_driver(SERVICE_ROOT)
@@ -2063,6 +2066,9 @@ def selected_deb_read_owner(home, archive_extract):
         verify_http_probe = packager["verify_released_http_probe_payload"]
         verify_http_probe(archive_resources)
         verify_http_probe(SERVICE_ROOT)
+        verify_search = packager["verify_released_search_payload"]
+        verify_search(archive_resources)
+        verify_search(SERVICE_ROOT)
     probe = home / "read-selector"
     probe.mkdir(mode=0o700)
     selected = subprocess.run([

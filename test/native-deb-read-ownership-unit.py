@@ -611,7 +611,8 @@ class DebReadOwnership(unittest.TestCase):
                     *PACKAGE["NODE_STDIO_MODULES"], *PACKAGE["NODE_STDIO_ENTRIES"],
                     *PACKAGE["SYSTEM_GIT_VERSION_CALLERS"], *PACKAGE["ELECTRON_CORE_DESKTOP"],
                     *PACKAGE["DEB_DASHBOARD_BOOTSTRAP_INPUTS"], *PACKAGE["DEB_ELECTRON_BROWSER_FILES"],
-                    PACKAGE["DEB_BROWSER_RUNTIME"], PACKAGE["DEB_PLAYWRIGHT_BROWSER_DRIVER"]):
+                    PACKAGE["DEB_BROWSER_RUNTIME"], PACKAGE["DEB_PLAYWRIGHT_BROWSER_DRIVER"],
+                    PACKAGE["DEB_WINDOWS_UIA"]):
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
             data = (ROOT / relative).read_bytes()
@@ -1352,8 +1353,8 @@ timeout() {
     def seed_search(self):
         selected = PACKAGE["selected_search_modules"]()
         projection = PACKAGE["SEARCH_RANKING"]
-        semantic = "src/bridge/semanticSearch.js"
-        for relative in [*selected, semantic]:
+        semantic = PACKAGE["SEMANTIC_SEARCH_BRIDGE"]
+        for relative in selected:
             source = b"\0asm\1\0\0\0" if relative == projection else (ROOT / relative).read_bytes()
             file = self.stage / relative
             file.parent.mkdir(exist_ok=True, parents=True)
@@ -1383,12 +1384,49 @@ timeout() {
         self.assertEqual(self.module.read_bytes(), UNSELECTED)
         final = {row["path"]: row for row in json.loads(self.runtime.read_text())["files"]}
         self.assertEqual(final[module]["sha256"], hashlib.sha256(selected[module]).hexdigest())
-        self.assertEqual((self.stage / semantic).read_bytes(), (ROOT / semantic).read_bytes())
-        for path in set(selected) - {module}:
-            self.assertNotIn(path, final)
-            self.assertFalse(os.path.lexists(self.stage / path))
+        batch = PACKAGE["SEARCH_BATCH_HOST"]
+        for relative in (semantic, batch):
+            original = (ROOT / relative).read_bytes()
+            payload = (self.stage / relative).read_bytes()
+            self.assertEqual(payload, selected[relative])
+            self.assertLess(len(payload), len(original))
+            self.assertEqual(final[relative], {"path": relative, "bytes": len(payload),
+                                              "sha256": hashlib.sha256(payload).hexdigest(), "executable": False})
+        stock = (ROOT / semantic).read_bytes()
+        changed = (self.stage / semantic).read_bytes()
+        self.assertEqual(stock.split(b"function createSemanticSearchDeadline", 1)[1],
+                         changed.split(b"function createSemanticSearchDeadline", 1)[1])
+        self.assertNotIn(b"batchTools", changed)
+        self.assertIn(b"runSemanticSearch(workspace, config, args, { ...context, signal: deadline.signal })", changed)
+        stock = (ROOT / batch).read_bytes()
+        changed = (self.stage / batch).read_bytes()
+        kept = lambda data: data[data.index(b"function compactBatchResult("):data.index(b"function enforceBatchBudgets(")
+                                    if b"function enforceBatchBudgets(" in data else data.index(b"function queryBatchAbortError(")]
+        self.assertEqual(kept(stock), kept(changed))
+        self.assertEqual(stock.split(b"function queryBatchAbortError(", 1)[1].split(b"export {", 1)[0],
+                         changed.split(b"function queryBatchAbortError(", 1)[1].split(b"export {", 1)[0])
+        for name in (b"resolveQueryTerms", b"resolveBatchLimit", b"splitBatchLimit", b"enforceBatchBudgets",
+                     b"summarizeBatchResults", b"stripContext"):
+            self.assertIn(name, stock)
+            self.assertNotIn(name, changed)
+        for path, data in selected.items():
+            if data is None:
+                self.assertNotIn(path, final)
+                self.assertFalse(os.path.lexists(self.stage / path))
         verify = PACKAGE["verify_released_search_payload"]
         verify(self.stage)
+        for relative in (semantic, batch):
+            (self.stage / relative).write_bytes((ROOT / relative).read_bytes())
+            with self.assertRaisesRegex(SystemExit, "Semantic Search host"):
+                verify(self.stage)
+            (self.stage / relative).write_bytes(selected[relative])
+        original_receipt = self.runtime.read_bytes()
+        edited = json.loads(original_receipt)
+        next(row for row in edited["files"] if row["path"] == batch)["sha256"] = "0" * 64
+        self.runtime.write_text(json.dumps(edited))
+        with self.assertRaisesRegex(SystemExit, "Semantic Search host"):
+            verify(self.stage)
+        self.runtime.write_bytes(original_receipt)
         (self.stage / PACKAGE["SEARCH_BRIDGES"][0]).write_bytes(b"unexpected legacy text owner")
         with self.assertRaisesRegex(SystemExit, "text Search owner"):
             verify(self.stage)
@@ -1709,10 +1747,11 @@ timeout() {
         self.seed_replay()
         self.seed_http_probe()
         self.seed_history()
+        selected_search, _, _ = self.seed_search()
         self.apply()
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                {**PACKAGE["http_probe_release_modules"](),
-                                                **PACKAGE["work_status_release_modules"]()})
+                                                **PACKAGE["work_status_release_modules"](), **selected_search})
         PACKAGE["declare_installed_replay_owner"](self.stage, self.resource_root, self.binary, self.owner_receipt)
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                PACKAGE["computer_displays_release_modules"]())
@@ -1740,10 +1779,16 @@ timeout() {
         core = tuple(self.stage / PACKAGE[key] for key in ("ELECTRON_CORE_BARREL", "ELECTRON_CORE_METADATA"))
         tidy = tuple(self.stage / relative for relative in PACKAGE["DEB_CHANGES_CALLERS"])
         project_handlers = self.stage / PACKAGE["DESKTOP_PROJECT_HTTP_ACTIONS"]
-        probe_modules = tuple(self.stage / PACKAGE[key] for key in ("HTTP_PROBE_MODULE", "WORK_STATUS_ADAPTER"))
+        probe_modules = tuple(self.stage / PACKAGE[key] for key in ("HTTP_PROBE_MODULE", "WORK_STATUS_ADAPTER",
+                                                                   "SEARCH_MODULE", "SEARCH_BATCH_HOST",
+                                                                   "SEMANTIC_SEARCH_BRIDGE"))
+        uia_relative = PACKAGE["DEB_WINDOWS_UIA"]
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
+                                               {uia_relative: PACKAGE["deb_windows_uia_module"]()})
+        uia = self.stage / uia_relative
         browser_driver = tuple(self.stage / PACKAGE[key] for key in ("DEB_BROWSER_RUNTIME", "DEB_PLAYWRIGHT_BROWSER_DRIVER"))
         for file in (selector, display_host, dispatcher, project_handlers, *core, *uri_modules, *tidy,
-                     *probe_modules, *browser_driver,
+                     *probe_modules, *browser_driver, uia,
                      *(file for file, _ in displays.values()), self.module, self.runtime, self.binary, self.owner_receipt):
             copied = archive / file.relative_to("/")
             copied.parent.mkdir(parents=True, exist_ok=True)
@@ -1796,6 +1841,16 @@ timeout() {
                             owner(self.root, archive)
                         probe.assert_not_called()
                     candidate.write_bytes(original)
+
+            batch = self.stage / PACKAGE["SEARCH_BATCH_HOST"]
+            for path in (batch, archive / batch.relative_to("/")):
+                expected = path.read_bytes()
+                path.write_bytes((ROOT / PACKAGE["SEARCH_BATCH_HOST"]).read_bytes())
+                with self.subTest(restored=str(path.relative_to(self.root))):
+                    with self.assertRaisesRegex(SystemExit, "Semantic Search host"):
+                        owner(self.root, archive)
+                    probe.assert_not_called()
+                path.write_bytes(expected)
 
             relative = PACKAGE["HTTP_PROBE_RETIRED"]
             retired = self.stage / relative
@@ -2681,6 +2736,90 @@ assert.equal(loads, 1);
             self.receipt["files"].append({"path": relative, "bytes": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
         self.write_runtime()
+
+    def test_release_debian_retires_windows_uia_transport_without_changing_refusals(self):
+        relative = PACKAGE["DEB_WINDOWS_UIA"]
+        module = self.stage / relative
+        stock = module.read_bytes()
+        selected = PACKAGE["deb_windows_uia_module"]()
+        self.assertGreater(len(stock) - len(selected), 16 * 1024)
+        for name in (b"ensureProcess", b"powershell.exe", b"node:child_process", b"windows-uia-helper.ps1"):
+            self.assertIn(name, stock)
+            self.assertNotIn(name, selected)
+        apply = PACKAGE["apply_release_action_modules"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt)
+        verify = PACKAGE["verify_released_windows_uia_payload"]
+        with self.assertRaisesRegex(SystemExit, "exact unsupported behavior"):
+            apply(*args, {relative: stock})
+        apply(*args, {relative: selected})
+        verify(self.stage)
+        receipt = self.runtime.read_bytes()
+        module.write_bytes(stock)
+        alleged = json.loads(receipt)
+        row = next(item for item in alleged["files"] if item["path"] == relative)
+        row.update(bytes=len(stock), sha256=hashlib.sha256(stock).hexdigest())
+        self.runtime.write_text(json.dumps(alleged))
+        with self.assertRaisesRegex(SystemExit, "did not retire its Windows transport"):
+            verify(self.stage)
+        module.write_bytes(selected)
+        self.runtime.write_bytes(receipt)
+        alias = module.with_suffix(".runtime.js")
+        alias.write_bytes(b"unexpected old compiled payload")
+        with self.assertRaisesRegex(SystemExit, "did not retire its Windows transport"):
+            verify(self.stage)
+        alias.unlink()
+        verify(self.stage)
+
+        # No app, window, input, or clipboard. Execute the original explicit
+        # Linux refusal and selected packaged bytes with opaque fake arguments.
+        program = """
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {registerHooks} from 'node:module';
+import {pathToFileURL} from 'node:url';
+const [sourcePath, stagedPath] = process.argv.slice(1);
+const stockUrl = pathToFileURL(sourcePath).href;
+const selectedUrl = stockUrl + '?selected-debian';
+const payload = fs.readFileSync(stagedPath);
+registerHooks({load(url, context, next) {
+  return url === selectedUrl
+    ? {format:'module-typescript', source:payload, shortCircuit:true}
+    : next(url, context);
+}});
+const bomb = () => { throw new Error('Unexpected subprocess or provider call'); };
+const stock = (await import(stockUrl)).createWindowsUiaAdapter({platform:'linux', request:bomb, spawnProcess:bomb});
+const selected = (await import(selectedUrl)).createWindowsUiaAdapter();
+assert.deepEqual(Object.keys(selected), Object.keys(stock));
+assert.equal(selected.engine, stock.engine);
+assert.equal(selected.supported(), false);
+assert.equal(Object.isFrozen(selected), true);
+const aborted = new AbortController();
+const reason = new Error('Inert cancellation');
+aborted.abort(reason);
+const dummy = Object.freeze({});
+async function outcome(call) {
+  try { return {value:await call()}; }
+  catch (error) {
+    if (error === reason) return {cancelled:true};
+    return {name:error.name,message:error.message,code:error.code,
+            retryable:error.retryable,requiresUserConfirmation:error.requiresUserConfirmation};
+  }
+}
+for (const signal of [undefined, aborted.signal]) {
+  for (const [name,args] of [
+    ['warmup',[signal]], ['observe',['fixture',1,'auto',signal]],
+    ['resolveAppTarget',['fixture',dummy,signal]], ['screenshotApp',['fixture',undefined,{signal}]],
+    ['assertAppInputTarget',['fixture',dummy]], ['activate',['fixture',dummy,1,'auto',signal]],
+    ['setValue',['fixture',dummy,'inert',1,signal]], ['shutdown',[]],
+  ]) {
+    assert.deepEqual(await outcome(() => selected[name](...args)), await outcome(() => stock[name](...args)), name);
+  }
+}
+"""
+        completed = subprocess.run(["node", "--input-type=module", "-e", program,
+                                    str((ROOT / relative).resolve(strict=True)), str(module)],
+                                   capture_output=True, text=True, check=False, timeout=6)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
 
     def test_release_windows_only_helpers_cannot_be_replaced_or_restored(self):
         self.seed_windows_computer_helpers()
@@ -4412,6 +4551,7 @@ assert.deepEqual(admit('/api/tools', cookie), {allowed:false,setCookie:undefined
         PACKAGE["verify_released_desktop_bridges_absent"](self.stage)
         PACKAGE["verify_released_dashboard_bootstrap_payload"](self.stage)
         PACKAGE["verify_released_browser_driver_payload"](self.stage)
+        PACKAGE["verify_released_windows_uia_payload"](self.stage)
         PACKAGE["verify_released_work_finish_payload"](self.stage)
 
     def test_cli_rejects_obsolete_candidate_owner_override(self):

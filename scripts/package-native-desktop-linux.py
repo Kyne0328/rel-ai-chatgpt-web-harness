@@ -196,8 +196,46 @@ SEARCH_BRIDGES = (
 )
 
 
+SEMANTIC_SEARCH_BRIDGE = "src/bridge/semanticSearch.js"
+SEARCH_BATCH_HOST = "src/bridge/queryBatch.js"
+
+
+def semantic_search_host_modules():
+    bridge = (ROOT / SEMANTIC_SEARCH_BRIDGE).read_bytes()
+    batch = (ROOT / SEARCH_BATCH_HOST).read_bytes()
+    canonical = (ROOT / "src/mcp/installedSemanticSearch.js").read_bytes()
+    require(0 < len(bridge) <= 8 * 1024 and 0 < len(batch) <= 16 * 1024
+            and canonical.count(b"import { compactBatchResult, runQueryBatch } from '../bridge/queryBatch.js';") == 1
+            and canonical.count(b"async function runSemanticSearch(workspace,config,args,context)") == 1,
+            "The selected Semantic Search dependency boundary changed.")
+    for old, new in (
+        (b"import * as batchTools from './queryBatch.js';\n", b""),
+        (b"signal: deadline.signal }, batchTools);", b"signal: deadline.signal });"),
+    ):
+        require(bridge.count(old) == 1, "The stock Semantic Search deadline boundary changed.")
+        bridge = bridge.replace(old, new, 1)
+    # Text Search no longer loads JS. Semantic Search still uses these original
+    # two host functions for admitted query scheduling and small result shaping.
+    for start, end in (
+        (b"\nfunction resolveQueryTerms(", b"\nfunction compactBatchResult("),
+        (b"\nfunction enforceBatchBudgets(", b"\nfunction queryBatchAbortError("),
+    ):
+        require(batch.count(start) == batch.count(end) == 1 and batch.index(start) < batch.index(end),
+                "The stock Search batch boundary changed.")
+        batch = batch[:batch.index(start)] + batch[batch.index(end):]
+    exports = (b"export {\n  compactBatchResult,\n  enforceBatchBudgets,\n  resolveBatchLimit,\n"
+               b"  resolveQueryTerms,\n  runQueryBatch,\n  splitBatchLimit,\n  summarizeBatchResults\n};\n")
+    require(batch.count(exports) == 1, "The stock Search batch exports changed.")
+    batch = batch.replace(exports, b"export { compactBatchResult, runQueryBatch };\n", 1)
+    require(b"batchTools" not in bridge
+            and not re.search(rb"\b(?:resolveQueryTerms|resolveBatchLimit|splitBatchLimit|enforceBatchBudgets|"
+                              rb"summarizeBatchResults|stripContext)\b", batch),
+            "The installed Search host retained an obsolete Node batch policy.")
+    return {SEMANTIC_SEARCH_BRIDGE: bridge, SEARCH_BATCH_HOST: batch}
+
+
 def selected_search_modules():
-    """Use the same import-free owner declaration and retirement set in both Linux products."""
+    """Use the common Rust Text declaration plus the Debian-specific host projection."""
     source = (ROOT / "scripts/packaged-read-sidecar.mjs").as_uri()
     program = (
         "import { SELECTED_SEARCH_REMOVED_BRIDGES, selectedSearchOwnership } from " + json.dumps(source) + ";"
@@ -209,18 +247,26 @@ def selected_search_modules():
             and contents.startswith("export const INSTALLED_SEARCH_OWNER = 'linux-x64-deb-rust';\n")
             and "LEGACY_SEARCH_OWNER_REMOVED" in contents and not re.search(r"\b(?:import|require)\b", contents),
             "Invalid installed text Search owner or retirement set.")
-    return {SEARCH_MODULE: contents.encode("utf-8"), **dict.fromkeys((*SEARCH_BRIDGES, SEARCH_RANKING))}
+    return {SEARCH_MODULE: contents.encode("utf-8"), **dict.fromkeys((*SEARCH_BRIDGES, SEARCH_RANKING)),
+            **semantic_search_host_modules()}
 
 
 def verify_released_search_payload(resources):
-    declaration = selected_search_modules()[SEARCH_MODULE]
+    selected = selected_search_modules()
     file = resources / SEARCH_MODULE
-    semantic = resources / "src/bridge/semanticSearch.js"
-    require(file.is_file() and not file.is_symlink() and file.read_bytes() == declaration
-            and semantic.is_file() and not semantic.is_symlink()
-            and semantic.read_bytes() == (ROOT / "src/bridge/semanticSearch.js").read_bytes()
+    require(file.is_file() and not file.is_symlink() and file.read_bytes() == selected[SEARCH_MODULE]
             and not any(os.path.lexists(resources / name) for name in (*SEARCH_BRIDGES, Path(SEARCH_RANKING).parent)),
-            "The extracted text Search owner is invalid or semantic Search was changed.")
+            "The extracted text Search owner is invalid or retained its legacy owner.")
+    rows = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
+    for relative in (SEMANTIC_SEARCH_BRIDGE, SEARCH_BATCH_HOST):
+        data = selected[relative]
+        target = resources / relative
+        require(target.is_file() and not target.is_symlink() and target.stat().st_nlink == 1
+                and not target.stat().st_mode & 0o111 and target.resolve(strict=True) == target
+                and target.read_bytes() == data and [row for row in rows if row.get("path") == relative] == [
+                    {"path": relative, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                     "executable": False}],
+                "The installed Semantic Search host does not match its sealed batch interface.")
 
 
 def verify_released_read_payload(resources):
@@ -571,12 +617,17 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
         if changes_caller:
             require(data == released_deb_changes_callers()[relative],
                     "Only the exact Node Changes fallbacks may be removed from a shared caller.")
+        windows_uia = relative == DEB_WINDOWS_UIA
+        if windows_uia:
+            require(data == deb_windows_uia_module(),
+                    "The Debian Computer adapter may preserve only its exact unsupported behavior.")
         windows_computer_helper = relative in DEB_WINDOWS_COMPUTER_HELPERS
         if windows_computer_helper:
             require(data is None, "The Windows-only Computer helper may only be removed from Debian.")
         replacement_limit = (LOCAL_SETUP_HTTP_LIMIT if http_entry else CONNECTOR_PUBLISH_LIMIT if connector else
                              DEB_CHANGES_CALLER_LIMIT if changes_caller else
                              DEB_BROWSER_RUNTIME_LIMIT if browser_runtime else
+                             DEB_WINDOWS_UIA_LIMIT if windows_uia else
                              NODE_STDIO_LIMIT if node_stdio else DOCTOR_PRODUCT_UX_LIMIT if doctor_product_ux else
                              SYSTEM_GIT_VERSION_CALLER_LIMIT if git_version_callers else
                              WORK_STATUS_ADAPTER_LIMIT if relative == WORK_STATUS_ADAPTER else 4096)
@@ -1984,14 +2035,78 @@ ELECTRON_CORE_BARREL = "src/core/index.ts"
 ELECTRON_CORE_METADATA = "src/core/package.json"
 ELECTRON_CORE_DESKTOP = (ELECTRON_CORE_ADAPTER, ELECTRON_CORE_BARREL, ELECTRON_CORE_METADATA)
 ELECTRON_DESKTOP_BRIDGES = (ELECTRON_PROJECT_BRIDGE, ELECTRON_IPC_CONTRACT, ELECTRON_CORE_ADAPTER)
-# Keep the shared adapter facade, which refuses every platform effect off
-# Windows before helper launch. Its PowerShell resources have no Debian consumer.
+# The Windows transport and PowerShell resources have no Debian consumer.
+# The narrow adapter below keeps only the existing non-Windows refusal surface.
 DEB_WINDOWS_COMPUTER_HELPERS = (
     "src/computer/windows-app-capture.ps1",
     "src/computer/windows-app-targets.ps1",
     "src/computer/windows-graphics-capture.ps1",
     "src/computer/windows-uia-helper.ps1",
 )
+
+
+DEB_WINDOWS_UIA = "src/computer/windowsUiaAdapter.ts"
+DEB_WINDOWS_UIA_SHA = "bdb192b411900de1e3948d275957545d329c9edd26f7b0790143fff46c07343a"
+DEB_WINDOWS_UIA_LIMIT = 8192
+
+
+def deb_windows_uia_module():
+    stock = (ROOT / DEB_WINDOWS_UIA).read_bytes()
+    require(hashlib.sha256(stock).hexdigest() == DEB_WINDOWS_UIA_SHA,
+            "Reverify the Debian Computer refusal surface after changes to its stock Windows adapter.")
+    _, type_start, rest = stock.partition(b"type SemanticSource =")
+    types, type_end, _ = rest.partition(b"type RequestPayload =")
+    _, deadline_start, rest = stock.partition(b"  async function withDeadline<T>")
+    deadline, deadline_end, _ = rest.partition(b"  return Object.freeze({ engine:")
+    require(all((type_start, type_end, deadline_start, deadline_end)),
+            "Unexpected Windows adapter type or cancellation boundaries.")
+    return (
+        b"import type { AppTargetOptions, ResolvedAppTarget } from './appTarget.ts';\n"
+        b"import type { ComputerAppImage, ComputerAppInputTarget, ComputerPixelProvenance } from './midsceneAdapter.ts';\n"
+        b"import { appCaptureUnavailable, appInputTargetUnverified } from './appCapture.ts';\n\n"
+        + type_start + types
+        + b"// Selected Debian: preserve the original non-Windows replies without a Windows transport.\n"
+        b"function createWindowsUiaAdapter(): ComputerSemanticAdapter {\n"
+        b"  const timeoutMs = 5_000;\n"
+        + deadline_start + deadline
+        + b"  const adapter: ComputerSemanticAdapter = {\n"
+        b"    engine: 'windows-uia',\n"
+        b"    supported: () => false,\n"
+        b"    async warmup(signal) {\n"
+        b"      signal?.throwIfAborted?.();\n"
+        b"      return { supported: false, available: false, ocrAvailable: false };\n"
+        b"    },\n"
+        b"    async resolveAppTarget() { throw appCaptureUnavailable('App target resolution is currently available only on Windows.'); },\n"
+        b"    observe: (_app, _count, _perception, signal) => withDeadline(signal, async () =>\n"
+        b"      ({ supported: false, available: false, reason: 'Windows UI Automation is available only on Windows.' })),\n"
+        b"    screenshotApp: (_app, _displayId, options) => withDeadline(options?.signal, async () => {\n"
+        b"      throw appCaptureUnavailable('App-only native capture is currently supported only on Windows.');\n"
+        b"    }),\n"
+        b"    async assertAppInputTarget() { throw appInputTargetUnverified(); },\n"
+        b"    async activate() { return { supported: false, available: false, handled: false, reason: 'Windows UI Automation is available only on Windows.' }; },\n"
+        b"    async setValue() { return { supported: false, available: false, handled: false, reason: 'Windows UI Automation is available only on Windows.' }; },\n"
+        b"    async shutdown() {}\n"
+        b"  };\n"
+        b"  return Object.freeze(adapter);\n"
+        b"}\n\n"
+        b"export { createWindowsUiaAdapter };\n"
+        b"export type { ComputerSemanticAdapter, SemanticPerception, SemanticTarget };\n"
+    )
+
+
+def verify_released_windows_uia_payload(resources):
+    expected = deb_windows_uia_module()
+    file = resources / DEB_WINDOWS_UIA
+    info = file.lstat()
+    rows = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
+    require(not os.path.lexists(resources / "src/computer/windowsUiaAdapter.runtime.js")
+            and all(row["path"] != "src/computer/windowsUiaAdapter.runtime.js" for row in rows)
+            and stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+            and file.resolve(strict=True) == file and 0 < info.st_size == len(expected) <= DEB_WINDOWS_UIA_LIMIT
+            and file.read_bytes() == expected and [row for row in rows if row["path"] == DEB_WINDOWS_UIA] == [
+                {"path": DEB_WINDOWS_UIA, "bytes": len(expected), "sha256": hashlib.sha256(expected).hexdigest(),
+                 "executable": False}],
+            "The installed Debian Computer adapter did not retire its Windows transport.")
 
 
 def desktop_core_release_modules():
@@ -2442,11 +2557,13 @@ def stage_service_resources(directory, resource_root, *, package_role,
         # launch adapters and IPC channel registry have no standalone consumer.
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      {**dict.fromkeys((*ELECTRON_DESKTOP_BRIDGES, *DEB_WINDOWS_COMPUTER_HELPERS)),
+                                      DEB_WINDOWS_UIA: deb_windows_uia_module(),
                                       **desktop_core_release_modules(),
                                       **dashboard_bootstrap_release_modules(),
                                       DESKTOP_DISPATCH: desktop_dispatch_release_module(),
                                       DESKTOP_PROJECT_HTTP_ACTIONS: desktop_project_http_release_module()})
         verify_released_desktop_bridges_absent(Path(directory).resolve(strict=True))
+        verify_released_windows_uia_payload(Path(directory).resolve(strict=True))
         verify_released_desktop_dispatcher(Path(directory).resolve(strict=True))
         verify_released_dashboard_bootstrap_payload(Path(directory).resolve(strict=True))
         verify_released_browser_driver_payload(Path(directory).resolve(strict=True))
@@ -2710,6 +2827,7 @@ def _build_package(args, version, sources, *, epoch, contract):
         if contract["release"]:
             verify_released_read_payload(extracted / contract["resource_root"])
             verify_released_desktop_bridges_absent(extracted / contract["resource_root"])
+            verify_released_windows_uia_payload(extracted / contract["resource_root"])
             verify_released_desktop_dispatcher(extracted / contract["resource_root"])
             verify_released_dashboard_bootstrap_payload(extracted / contract["resource_root"])
             resource = contract["resource_root"]
