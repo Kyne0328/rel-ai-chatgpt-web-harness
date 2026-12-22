@@ -818,10 +818,11 @@ def selected_work_status_adapter():
     require(isinstance(contents, str), "Unexpected Work Status shared adapter.")
     data = contents.encode("utf-8")
     require(0 < len(data) <= WORK_STATUS_ADAPTER_LIMIT, "Unexpected Work Status shared adapter size.")
-    # The Debian HTTP registration also bypasses this finite stdio projector.
-    # Keep the shared Read, Replay and Process authority byte-for-byte.
+    # The Debian HTTP and Replay registrations no longer use these finite
+    # stdio adapters. Keep shared Read and Process List custody byte-for-byte.
     for stock, selected in (
         (b"import { bindHealthProjection } from './bridge/legacyHttpHealth.js';\n", b""),
+        (b"import { bindReplayProjection } from './bridge/legacyNativeReplay.js';\n", b""),
         (b"// The HTTP caller owns target permission, request, redirects and cancellation.\n"
          b"// The helper sees only an already-received, complete bounded response body.\n"
          b"function nativeHttpHealthAvailable(config, context) {\n"
@@ -830,15 +831,22 @@ def selected_work_status_adapter():
          b"  VERSION, nativeHttpHealthAvailable, canAdmit: () => active < MAX_ACTIVE,\n"
          b"  takeSlot: () => { active++; }, releaseSlot: () => { active--; },\n"
          b"  assertLive, verifyPackagedHelper, runHelper, exactFields\n});\n\n", b""),
+        (b"const projectNativeReplay = bindReplayProjection({\n"
+         b"  VERSION, MAX_REPLAY_BYTES, nativeReplayAvailable, canAdmit: () => active < MAX_ACTIVE,\n"
+         b"  takeSlot: () => { active++; }, releaseSlot: () => { active--; },\n"
+         b"  assertLive, verifyPackagedHelper, runHelper, exactFields\n});\n\n", b""),
         (b"mountIdentity, nativeHttpHealthAvailable, listLegacyProcesses, nativeReplayAvailable, "
          b"projectNativeHttpHealth, projectNativeReplay,",
-         b"mountIdentity, listLegacyProcesses, nativeReplayAvailable, projectNativeReplay,"),
+         b"mountIdentity, listLegacyProcesses, nativeReplayAvailable,"),
     ):
         require(data.count(stock) == 1, "Unexpected stock HTTP validation adapter boundary.")
         data = data.replace(stock, selected, 1)
     require(not re.search(rb"\b(?:bindHealthProjection|nativeHttpHealthAvailable|projectNativeHttpHealth)\b", data)
             and b"legacyHttpHealth.js" not in data,
             "A shared helper still refers to the retired HTTP validation projector.")
+    require(not re.search(rb"\b(?:bindReplayProjection|projectNativeReplay)\b", data)
+            and b"legacyNativeReplay.js" not in data,
+            "A shared helper still refers to the retired finite Replay projector.")
     return data
 
 
@@ -1617,7 +1625,8 @@ TIDY_BARREL = "src/localRepoBridge.ts"
 CHANGES_HANDLER = "src/tools/handlers.js"
 DEB_CHANGES_CALLERS = (CHANGES_HANDLER, TIDY_BARREL, TIDY_OBSERVATIONS, CHECKPOINT_BARREL)
 DEB_CHANGES_CALLER_LIMIT = 64 * 1024
-REPLAY_EFFECTS = ("src/legacyReviewReplay.js", "src/bridge/legacyNativeReplay.js", CHECKPOINT_ISSUER, PUBLIC_DIFF, TIDY_RUN, TIDY_PLAN)
+REPLAY_FINITE_ADAPTER = "src/bridge/legacyNativeReplay.js"
+REPLAY_EFFECTS = ("src/legacyReviewReplay.js", REPLAY_FINITE_ADAPTER, CHECKPOINT_ISSUER, PUBLIC_DIFF, TIDY_RUN, TIDY_PLAN)
 DEB_REPLAY = b"export const INSTALLED_REPLAY_OWNER = 'linux-x64-deb-rust';\n"
 
 
@@ -1735,8 +1744,8 @@ def replay_release_modules():
                 for item, path in zip(stubs, REPLAY_EFFECTS)), "Unexpected Replay package tripwire.")
     return {REPLAY_MODULE: DEB_REPLAY, REPLAY_CHECKSUM: None, REPLAY_PROJECTION: None,
             **{item["modulePath"]: item["contents"].encode() for item in stubs
-               if item["modulePath"] not in DEB_CHANGES_RETIRED},
-            **dict.fromkeys(DEB_CHANGES_RETIRED), **released_deb_changes_callers()}
+               if item["modulePath"] not in (*DEB_CHANGES_RETIRED, REPLAY_FINITE_ADAPTER)},
+            **dict.fromkeys((*DEB_CHANGES_RETIRED, REPLAY_FINITE_ADAPTER)), **released_deb_changes_callers()}
 
 
 def declare_installed_replay_owner(directory, resource_root, binary, receipt):
@@ -1745,8 +1754,16 @@ def declare_installed_replay_owner(directory, resource_root, binary, receipt):
     apply_release_action_modules(directory, resource_root, binary, receipt, replay_release_modules())
 
 
+def verify_released_finite_replay_absence(resources):
+    rows = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
+    require(not os.path.lexists(resources / REPLAY_FINITE_ADAPTER)
+            and all(row.get("path") != REPLAY_FINITE_ADAPTER for row in rows),
+            "The release archive retained the superseded finite Replay projector.")
+
+
 def verify_released_replay_payload(resources):
     verify_released_changes_payload(resources)
+    verify_released_finite_replay_absence(resources)
     require(not os.path.lexists((resources / REPLAY_PROJECTION).parent),
             "The release archive still contains the old Replay projection.")
     for relative, expected in replay_release_modules().items():

@@ -2069,6 +2069,9 @@ def selected_deb_read_owner(home, archive_extract):
         verify_search = packager["verify_released_search_payload"]
         verify_search(archive_resources)
         verify_search(SERVICE_ROOT)
+        verify_finite_replay = packager["verify_released_finite_replay_absence"]
+        verify_finite_replay(archive_resources)
+        verify_finite_replay(SERVICE_ROOT)
     probe = home / "read-selector"
     probe.mkdir(mode=0o700)
     selected = subprocess.run([

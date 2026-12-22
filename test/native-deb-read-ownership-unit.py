@@ -1852,6 +1852,16 @@ timeout() {
                     probe.assert_not_called()
                 path.write_bytes(expected)
 
+            relative = PACKAGE["REPLAY_FINITE_ADAPTER"]
+            retired = self.stage / relative
+            for path in (retired, archive / retired.relative_to("/")):
+                path.write_bytes((ROOT / relative).read_bytes())
+                with self.subTest(restored=str(path.relative_to(self.root))):
+                    with self.assertRaisesRegex(SystemExit, "superseded finite Replay projector"):
+                        owner(self.root, archive)
+                    probe.assert_not_called()
+                path.unlink()
+
             relative = PACKAGE["HTTP_PROBE_RETIRED"]
             retired = self.stage / relative
             for path in (retired, archive / retired.relative_to("/")):
@@ -2157,7 +2167,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertFalse(os.path.lexists(self.stage / retired))
         selected = (self.stage / adapter).read_bytes()
         self.assertNotRegex(selected, rb"legacyHttpHealth|bindHealthProjection|projectNativeHttpHealth|nativeHttpHealthAvailable")
-        for survivor in (b"bindReplayProjection", b"nativeReplayAvailable", b"listLegacyProcesses", b"withPinnedRetainedSource"):
+        for survivor in (b"nativeReplayAvailable", b"listLegacyProcesses", b"withPinnedRetainedSource"):
             self.assertIn(survivor, selected)
         for name, expected in ((owner, modules[owner]), (adapter, selected)):
             (self.stage / name).write_bytes((ROOT / name).read_bytes())
@@ -3206,13 +3216,15 @@ assert.deepEqual(admit('/api/tools', cookie), {allowed:false,setCookie:undefined
         select = PACKAGE["declare_installed_replay_owner"]
         verify = PACKAGE["verify_released_replay_payload"]
         adapter = self.stage / PACKAGE["REPLAY_EFFECTS"][0]
-        native = self.stage / PACKAGE["REPLAY_EFFECTS"][1]
+        finite = PACKAGE["REPLAY_FINITE_ADAPTER"]
+        native = self.stage / finite
+        original_finite = (ROOT / finite).read_bytes()
         old = adapter.read_bytes()
         native.write_bytes(b"unsealed")
         with self.assertRaises(SystemExit):
             select(self.stage, self.resource_root, self.binary, self.owner_receipt)
         self.assertEqual(adapter.read_bytes(), old)
-        native.write_bytes((ROOT / PACKAGE["REPLAY_EFFECTS"][1]).read_bytes())
+        native.write_bytes(original_finite)
         with self.assertRaises(SystemExit):
             select(self.stage, PACKAGE["RESOURCE_ROOT"], self.binary, self.owner_receipt)
         select(self.stage, self.resource_root, self.binary, self.owner_receipt)
@@ -3223,11 +3235,24 @@ assert.deepEqual(admit('/api/tools', cookie), {allowed:false,setCookie:undefined
         for name in [PACKAGE["REPLAY_CHECKSUM"], PACKAGE["REPLAY_PROJECTION"]]:
             self.assertNotIn(name, entries)
             self.assertFalse((self.stage / name).exists())
-        for file in (adapter, native):
-            self.assertNotIn(b"import", file.read_bytes())
-            self.assertIn(b"LEGACY_REPLAY_OWNER_REMOVED", file.read_bytes())
-            self.assertEqual(entries[file.relative_to(self.stage).as_posix()]["sha256"],
-                             hashlib.sha256(file.read_bytes()).hexdigest())
+        self.assertNotIn(b"import", adapter.read_bytes())
+        self.assertIn(b"LEGACY_REPLAY_OWNER_REMOVED", adapter.read_bytes())
+        self.assertEqual(entries[adapter.relative_to(self.stage).as_posix()]["sha256"],
+                         hashlib.sha256(adapter.read_bytes()).hexdigest())
+        self.assertNotIn(finite, entries)
+        self.assertFalse(os.path.lexists(native))
+        native.write_bytes(original_finite)
+        with self.assertRaisesRegex(SystemExit, "superseded finite Replay projector"):
+            verify(self.stage)
+        native.unlink()
+        sealed = self.runtime.read_bytes()
+        claimed = json.loads(sealed)
+        claimed["files"].append(next(row for row in self.receipt["files"] if row["path"] == finite))
+        self.runtime.write_text(json.dumps(claimed))
+        with self.assertRaisesRegex(SystemExit, "superseded finite Replay projector"):
+            verify(self.stage)
+        self.runtime.write_bytes(sealed)
+        verify(self.stage)
         self.assertEqual(set(PACKAGE["DEB_CHANGES_RETIRED"]),
                          {*PACKAGE["TIDY_RETIRED"], "src/bridge/legacyPublicDiff.js",
                           "src/reviewCheckpointIssuer.js"})
@@ -4098,6 +4123,15 @@ assert.deepEqual(admit('/api/tools', cookie), {allowed:false,setCookie:undefined
         self.assertIn(b"'./contracts/mcp.ts'", selected)
         self.assertNotIn(b"./contracts/mcp.runtime.js", selected)
         self.assertNotRegex(selected, rb"\b(?:nativeWorkSummaryAvailable|projectNativeWorkSummary|workSummary)\b")
+        self.assertIn(b"bindReplayProjection", original)
+        self.assertNotRegex(selected, rb"legacyNativeReplay|bindReplayProjection|projectNativeReplay")
+        # The finite Process List tripwire still uses these same private
+        # availability/capacity rules. Do not remove that shared custody.
+        for declaration in (b"function nativeReplayAvailable(", b"function listLegacyProcesses("):
+            stock = original.split(declaration, 1)[1].split(b"\n}", 1)[0]
+            retained = selected.split(declaration, 1)[1].split(b"\n}", 1)[0]
+            self.assertEqual(stock, retained)
+        self.assertIn(b"import { legacyProcessList } from './bridge/legacyProcessList.js';", selected)
         receipt = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
         self.assertEqual(receipt[PACKAGE["WORK_STATUS_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
         self.assertEqual(receipt[PACKAGE["WORK_STATUS_ADAPTER"]],
