@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { runProcess, runOwnedReadOnlyProcess, reconcileReadOnlyProcessTermination, internalReadOnlyProcessOutcome, type RunProcessResult } from '../process.ts';
 import { createFairResourceScheduler, acquireHostResource, hostResourceStats } from '../hostResourceScheduler.js';
-import { gitStatusArgs, INTERNAL_STATUS_MAX_BYTES } from './gitStatus.ts';
+import { gitStatusArgs, INTERNAL_STATUS_MAX_BYTES, parseGitStatus, type ParsedGitStatus } from './gitStatus.ts';
 
 interface ObservationOptions {
   signal?: AbortSignal | undefined;
@@ -49,6 +49,29 @@ export function readGitObservation(
   options: ObservationOptions = {}
 ): Promise<RunProcessResult> {
   return observeGitStatus(cwd, config, options);
+}
+
+export async function readGitStatus(
+  baseDir: string,
+  options: Pick<ObservationOptions, 'signal' | 'timeoutMs'> = {},
+  config: Parameters<typeof readGitObservation>[1] = {},
+  observe: typeof readGitObservation = readGitObservation
+): Promise<ParsedGitStatus> {
+  options.signal?.throwIfAborted();
+  // Porcelain's branch header already distinguishes unborn HEAD. A second
+  // rev-parse both duplicates work and mistakes permission/timeout failures for
+  // an unborn repository. Keep this read bounded and use one coherent snapshot.
+  // Preserve the caller's state/output ownership for this independent probe.
+  const result = await observe(baseDir, config, { version: 2, signal: options.signal, timeoutMs: options.timeoutMs });
+  options.signal?.throwIfAborted();
+  if (result.exitCode !== 0 || result.stdoutTruncated) {
+    const error = new Error(result.stdoutTruncated
+      ? 'Git status exceeded the internal output limit.'
+      : String(result.error || result.stderr || 'Git status failed.'));
+    Object.assign(error, { code: result.stdoutTruncated ? 'GIT_STATUS_TRUNCATED' : 'GIT_STATUS_FAILED' });
+    throw error;
+  }
+  return parseGitStatus(result.stdout);
 }
 
 // Share the ordinary probe budget and suspension, but don't share responses

@@ -1,8 +1,6 @@
-import { readGitObservation } from './gitObservation.js';
 import * as path from 'node:path';
 import type { simpleGit as SimpleGitFactory, SimpleGit } from 'simple-git';
 import { resolveGitExecutable } from '../gitExecutable.js';
-import { parseGitStatus, type ParsedGitStatus } from './gitStatus.ts';
 
 type GitClientOptions = {
   readonly signal?: AbortSignal;
@@ -30,29 +28,6 @@ async function checkGitRepository(baseDir: string, options: GitClientOptions = {
   return createGitClient(simpleGit, baseDir, options).checkIsRepo();
 }
 
-async function readGitStatus(
-  baseDir: string,
-  options: GitClientOptions = {},
-  config: Parameters<typeof readGitObservation>[1] = {},
-  observe: typeof readGitObservation = readGitObservation
-): Promise<ParsedGitStatus> {
-  options.signal?.throwIfAborted();
-  // Porcelain's branch header already distinguishes unborn HEAD. A second
-  // rev-parse both duplicates work and mistakes permission/timeout failures for
-  // an unborn repository. Keep this read bounded and use one coherent snapshot.
-  // Preserve the caller's state/output ownership for this independent probe.
-  const result = await observe(baseDir, config, { version: 2, signal: options.signal, timeoutMs: options.timeoutMs });
-  options.signal?.throwIfAborted();
-  if (result.exitCode !== 0 || result.stdoutTruncated) {
-    const error = new Error(result.stdoutTruncated
-      ? 'Git status exceeded the internal output limit.'
-      : String(result.error || result.stderr || 'Git status failed.'));
-    Object.assign(error, { code: result.stdoutTruncated ? 'GIT_STATUS_TRUNCATED' : 'GIT_STATUS_FAILED' });
-    throw error;
-  }
-  return parseGitStatus(result.stdout);
-}
-
 function gitExecutableIsOnPath(executable: string): boolean {
   const resolved = path.resolve(executable);
   return String(process.env.PATH || '')
@@ -67,4 +42,5 @@ function boundedTimeout(value: unknown, fallback: number): number {
   return Math.min(86_400_000, Math.max(1000, Math.floor(number)));
 }
 
-export { checkGitRepository, readGitStatus };
+export { checkGitRepository };
+export { readGitStatus } from './gitObservation.js';

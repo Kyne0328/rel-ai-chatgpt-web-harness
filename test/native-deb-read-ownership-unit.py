@@ -1764,6 +1764,18 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.write_runtime()
         return manifest
 
+    def seed_git_admission_owner(self):
+        owner = PACKAGE["GIT_ADMISSION_MODULE"]
+        legacy = PACKAGE["GIT_ADMISSION_LEGACY"]
+        for relative in (owner, legacy):
+            payload = (ROOT / relative).read_bytes()
+            target = self.stage / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(payload)
+            self.receipt["files"].append({"path": relative, "bytes": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest(), "executable": False})
+        self.write_runtime()
+
     def test_selected_git_admission_dependency_inventory_is_fail_closed(self):
         verify = PACKAGE["verify_released_git_admission_payload"]
         for action in ("draft_pr", "push", "commit", "edit"):
@@ -1772,7 +1784,33 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
         manifest = self.seed_git_dependency_projection()
+        self.seed_git_admission_owner()
+        selected = self.stage / PACKAGE["GIT_ADMISSION_MODULE"]
+        stock = selected.read_bytes()
+        with self.assertRaisesRegex(SystemExit, "stock Git repository admission"):
+            verify(self.stage)
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
+                                                PACKAGE["git_admission_release_modules"]())
         verify(self.stage)
+        self.receipt = json.loads((self.stage / "relai-service-runtime.json").read_bytes())
+        self.assertNotIn(b"gitClient", selected.read_bytes())
+        for relative in PACKAGE["GIT_ADMISSION_FORBIDDEN"]:
+            retired = self.stage / relative
+            self.assertFalse(os.path.lexists(retired))
+            retired.symlink_to("missing-retired-fixture")
+            with self.assertRaisesRegex(SystemExit, "stock Git repository admission"):
+                verify(self.stage)
+            retired.unlink()
+            self.receipt["files"].append({"path": relative})
+            self.write_runtime()
+            with self.assertRaisesRegex(SystemExit, "stock Git repository admission"):
+                verify(self.stage)
+            self.receipt["files"].pop()
+            self.write_runtime()
+        selected.write_bytes(stock)
+        with self.assertRaisesRegex(SystemExit, "stock Git repository admission"):
+            verify(self.stage)
+        selected.write_bytes(PACKAGE["DEB_GIT_ADMISSION"])
 
         edit = self.stage / "src/bridge/editOwner.js"
         original = edit.read_bytes()
@@ -2996,6 +3034,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_draft_pr()
         self.seed_push()
         self.seed_commit()
+        self.seed_git_admission_owner()
         self.seed_restore()
         self.seed_edit()
         self.seed_automation_status("computer")
@@ -3559,6 +3598,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_draft_pr()
         self.seed_push()
         self.seed_commit()
+        self.seed_git_admission_owner()
         self.seed_restore()
         self.seed_edit()
         self.seed_automation_status("computer")
@@ -7700,7 +7740,7 @@ class DebReadDispatch(unittest.TestCase):
                         known.add(str(direct.pid))
                         try:
                             observed = {}
-                            for probe in (None, 330, 331, 338, 339, 480, 481, 485, 486, 487, 488, 489, 490, 496, 497):
+                            for probe in (None, 330, 331, 332, 338, 339, 480, 481, 482, 485, 486, 487, 488, 489, 490, 496, 497):
                                 with self.subTest(git_probe=probe, accepted_observation=args in allowed.get(probe, ())):
                                     if args in allowed.get(probe, ()):
                                         observe(node, pin, pin_hash, observed, forbidden_direct_git=pin,
@@ -8231,10 +8271,36 @@ class WithheldObserverTests(unittest.TestCase):
                 PACKAGE["verify_released_draft_pr_payload"](resources)
         self.assertEqual((ROOT / path).read_bytes(), source)
 
+    def test_non_git_fixture_requires_rust_worktree_refusal_without_output(self):
+        verify = SMOKE["require_git_worktree_denial"]
+        error = f"Workspace '{SMOKE['PROJECT_ALIAS']}' is not a git work tree."
+        value = {"ok": False, "error": error}
+        def reply(body, flag=True):
+            return {"result": {"isError": flag, "structuredContent": body}}
+        verify(reply(value))
+        for changed in ({"error": "Legacy Git repository admission was removed."},
+                        {"errorCode": "LEGACY_GIT_ADMISSION_REMOVED"}, {"diff": ""}, {"changedFiles": []}):
+            with self.assertRaisesRegex(RuntimeError, "selected Rust worktree check|installed Rust worktree check"):
+                verify(reply({**value, **changed}))
+        with self.assertRaises(RuntimeError):
+            verify(reply(value, False))
+        with tempfile.TemporaryDirectory() as scratch:
+            project = Path(scratch)
+            call = mock.Mock()
+            tool = lambda name, args: {"name": name, "arguments": {"workspace": SMOKE["PROJECT_ALIAS"], **args}}
+            SMOKE["prove_deb_git_worktree_denials"](call, tool, project, "fixture")
+            self.assertEqual([item.args[:2] for item in call.call_args_list],
+                             [(332, "tools/call"), (482, "tools/call")])
+            (project / ".git").mkdir()
+            call.reset_mock()
+            with self.assertRaises(RuntimeError):
+                SMOKE["prove_deb_git_worktree_denials"](call, tool, project, "fixture")
+            call.assert_not_called()
+
     def test_no_draft_probe_accepts_a_direct_node_git_observation(self):
         probes = SMOKE["FIXED_GIT_PROBES"]
         limits = SMOKE["FIXED_GIT_OBSERVATION_PROBES"]
-        self.assertTrue({330, 331, 338, 339} <= probes)
+        self.assertTrue({330, 331, 332, 338, 339, 482} <= probes)
         self.assertEqual(limits, {480, 481, 490})
 
     # These are guard/shape tests. No sudo, unshare, nsenter, mount, service

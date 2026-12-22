@@ -2214,7 +2214,8 @@ def request_with_action_observation(send, observe, observed, *, expected_owners,
         return result
 
 
-FIXED_GIT_PROBES = frozenset((330, 331, 338, 339, 480, 481, 485, 486, 487, 488, 489, 490, 496, 497))
+GIT_WORKTREE_DENIAL_PROBES = frozenset((332, 482))
+FIXED_GIT_PROBES = frozenset((330, 331, 338, 339, 480, 481, 485, 486, 487, 488, 489, 490, 496, 497)) | GIT_WORKTREE_DENIAL_PROBES
 FIXED_GIT_OBSERVATION_PROBES = frozenset((480, 481, 490))
 
 
@@ -2978,6 +2979,36 @@ def prove_deb_push(call, project, work, git, node_pid, owner):
         print("RELAI_INSTALLED_DEB_PUSH_OWNER_LOSS=same-app authenticated denied restored bare-local-only", flush=True)
 
 
+NONREPO_EDIT_PATH = "nonrepo-owned.txt"
+NONREPO_EDIT_PATCH = f"--- /dev/null\n+++ b/{NONREPO_EDIT_PATH}\n@@ -0,0 +1 @@\n+Inert worktree denial fixture.\n"
+
+
+def require_git_worktree_denial(reply):
+    result = reply.get("result", {})
+    value = result.get("structuredContent", {})
+    require("error" not in reply and result.get("isError") is True and value.get("ok") is False
+            and value.get("error") == f"Workspace '{PROJECT_ALIAS}' is not a git work tree."
+            and not any(key in value for key in ("errorCode", "diff", "changedFiles", "paths", "head",
+                                                 "mutationEffect", "plannerPath", "remoteChanged")),
+            "The installed Rust worktree check did not refuse the non-repository without a legacy fallback.")
+
+
+def prove_deb_git_worktree_denials(call, tool, project, work):
+    # The preceding positive probes already proved the same Work and Git
+    # scope. Only its synthetic metadata has been parked; do not modify it
+    # while checking that the selected Rust admissions reject this cwd.
+    target = project / NONREPO_EDIT_PATH
+    require(not os.path.lexists(project / ".git") and not os.path.lexists(target),
+            "Worktree denial requires the inert non-Git fixture.")
+    draft = tool("relai_publish", {"action": "draft_pr", "base": "HEAD~1", "head": "HEAD"})
+    edit = tool("relai_edit", {"work_id": work, "updateText": NONREPO_EDIT_PATCH,
+                             "runChecks": False, "returnDiff": False})
+    call(332, "tools/call", draft)
+    call(482, "tools/call", edit)
+    require(not os.path.lexists(project / ".git") and not os.path.lexists(target),
+            "A refused Git action changed the non-Git fixture.")
+
+
 def issue_deb_review(call, tool, project, work, bucket, node_pid, owner):
     # A genuine public checkpoint of one disposable tracked file. The working
     # tree is then changed and our temporary Git metadata parked outside the
@@ -3100,6 +3131,8 @@ def issue_deb_review(call, tool, project, work, bucket, node_pid, owner):
         prove_deb_push(call, project, work, git, node_pid, owner)
         require(review_inventory(bucket) == now, "Push changed the saved review shelf.")
         repository.rename(Path(temporary) / "metadata")
+        prove_deb_git_worktree_denials(call, tool, project, work)
+        require(review_inventory(bucket) == now, "Refused Git admission changed the review shelf.")
     return issued, file, current
 
 
@@ -6369,7 +6402,18 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                                               canonical=canonical, admitted=admitted, refusal=refusal)
         edit_unit = unified_edit_uses_worktree_unit(request_id, method, params,
                                                     canonical=canonical, admitted=admitted, refusal=refusal)
-        diagnostic_units = {} if commit_unit or push_unit or draft_unit or edit_unit or validation_uses_check_unit(params) else None
+        worktree_denial = request_id in GIT_WORKTREE_DENIAL_PROBES
+        if worktree_denial:
+            args = params.get("arguments", {})
+            require(admitted and not canonical and refusal is None and method == "tools/call"
+                    and ((request_id == 332 and params.get("name") == "relai_publish" and args == {
+                        "workspace": PROJECT_ALIAS, "action": "draft_pr", "base": "HEAD~1", "head": "HEAD",
+                    }) or (request_id == 482 and params.get("name") == "relai_edit" and args == {
+                        "workspace": PROJECT_ALIAS, "work_id": work, "updateText": NONREPO_EDIT_PATCH,
+                        "runChecks": False, "returnDiff": False,
+                    })), "Only the exact denied Git fixtures may observe a non-worktree owner.")
+        diagnostic_units = {} if (worktree_denial or commit_unit or push_unit or draft_unit or edit_unit
+                                  or validation_uses_check_unit(params)) else None
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
         budget_seen = False
         credential = token if admitted else None
@@ -6438,15 +6482,16 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     and args["timeoutMs"] == 2500
                     and args["target"] == {"by": "role", "value": "heading", "name": "Inert redirected fixture", "exact": True},
                     "Invalid Browser Interact user-control wait denial.")
-        # A denied dispatch still has zero observed native children.
-        if (canonical or not admitted or refusal in ("browser-close-tab", "browser-open-tab", "browser-open-tab-task") or request_id in BROWSER_HANDOFF_DENIALS
+        # Authority denials start no child. The admitted non-Git fixture
+        # instead witnesses the exact Rust probe before it refuses the cwd.
+        if (worktree_denial or canonical or not admitted or refusal in ("browser-close-tab", "browser-open-tab", "browser-open-tab-task") or request_id in BROWSER_HANDOFF_DENIALS
                 or request_id in BROWSER_SNAPSHOT_DENIALS or request_id in BROWSER_RESUME_DENIALS
                 or request_id in BROWSER_SCREENSHOT_DENIALS or request_id in BROWSER_UPLOAD_DENIALS
                 or request_id in BROWSER_INTERACT_DENIALS
                 or request_id in (339, 487, 489, 497, 534, 535, 558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611,
                                   628, 629, 636, 637, 638, 639, 647, 648, 663, 664, 665, 688, 689, 709, 778, 779)):
-            expected_owners = (2 if request_id in COORDINATED_PROBES else 1) if canonical else 0
-            # A denied call still admits no witness. The finite Exec / Stop
+            expected_owners = (2 if request_id in COORDINATED_PROBES else 1) if canonical or worktree_denial else 0
+            # An authorization denial admits no witness. The finite Exec / Stop
             # pair retains its stricter rule: only the exact already-pinned
             # producer may overlap, never an arbitrary pre-existing child.
             # The exact release fixture uses Ubuntu's stock system Git. This
@@ -6500,7 +6545,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                                            status=status, response=response)
             if diagnostic_units is not None:
                 require_action_unit_witness(
-                    observed, diagnostic_units, canonical,
+                    observed, diagnostic_units, canonical or worktree_denial,
+                    "A refused Git cwd lacked its separate pinned Rust worktree check." if worktree_denial else
                     "Commit did not have its exact separate pinned command-stream guests." if commit_unit else
                     "Push did not have separate pinned worktree and effect guests." if push_unit else
                     "Draft PR did not have its separate pinned worktree, ref and paired diff guests." if draft_unit else
@@ -6540,6 +6586,9 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     and (request_id != 608 or not any(key in body for key in ("route", "routeFacts", "timeoutMs"))),
                     "The installed UI owner did not refuse a foreign or absent session.")
             return denied
+        if worktree_denial:
+            require_git_worktree_denial(reply)
+            return reply["result"]
         if refusal == "browser-close-tab":
             require(label == "relai_browser" and canonical is False
                     and params.get("arguments", {}).get("action") == "close_tab",

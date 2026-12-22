@@ -1793,6 +1793,20 @@ def verify_released_desktop_bridges_absent(resources):
 
 RETIRED_GIT_ADMISSION = ("simple-git", "@kwsites/file-exists", "@kwsites/promise-deferred",
                          "@simple-git/args-pathspec", "@simple-git/argv-parser")
+GIT_ADMISSION_MODULE = "src/repo/gitRepositoryOwner.js"
+GIT_ADMISSION_LEGACY = "src/repo/gitClient.ts"
+GIT_ADMISSION_FORBIDDEN = (GIT_ADMISSION_LEGACY, "src/repo/gitClient.runtime.js")
+DEB_GIT_ADMISSION = (
+    b"// Selected Debian uses only the four action-owned Rust worktree checks.\n"
+    b"export async function checkGitRepository() {\n"
+    b"  throw Object.assign(new Error('Legacy Git repository admission was removed.'),\n"
+    b"    {code:'LEGACY_GIT_ADMISSION_REMOVED',retryable:false});\n"
+    b"}\n"
+)
+
+
+def git_admission_release_modules():
+    return {GIT_ADMISSION_MODULE: DEB_GIT_ADMISSION, GIT_ADMISSION_LEGACY: None}
 
 
 def verify_released_git_admission_payload(resources):
@@ -1806,7 +1820,15 @@ def verify_released_git_admission_payload(resources):
             and (resources / "package-lock.json").read_bytes() == (ROOT / "package-lock.json").read_bytes(),
             "Selected Git admission requires the retired manifest and unmodified source lock.")
     inventory = json.loads((resources / "relai-service-runtime.json").read_bytes())
-    paths = {row["path"] for row in inventory["files"]}
+    rows = inventory["files"]
+    paths = {row["path"] for row in rows}
+    selected = resources / GIT_ADMISSION_MODULE
+    require(selected.is_file() and not selected.is_symlink() and selected.read_bytes() == DEB_GIT_ADMISSION
+            and [row for row in rows if row["path"] == GIT_ADMISSION_MODULE] == [
+                {"path": GIT_ADMISSION_MODULE, "bytes": len(DEB_GIT_ADMISSION),
+                 "sha256": hashlib.sha256(DEB_GIT_ADMISSION).hexdigest(), "executable": False}]
+            and not any(os.path.lexists(resources / relative) or relative in paths for relative in GIT_ADMISSION_FORBIDDEN),
+            "The Linux release retained the stock Git repository admission module.")
     debug = resources / "node_modules/debug/package.json"
     require("node_modules/debug/package.json" in paths and debug.is_file() and not debug.is_symlink()
             and not any(os.path.lexists(resources / "node_modules" / name)
@@ -1891,7 +1913,8 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                       **desktop_application_release_modules(),
                                       **draft_pr_release_modules(), **commit_release_modules(),
                                       **push_release_modules(),
-                                      **restore_release_modules(), **edit_release_modules()})
+                                      **restore_release_modules(), **edit_release_modules(),
+                                      **git_admission_release_modules()})
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      result_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,

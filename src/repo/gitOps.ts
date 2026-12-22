@@ -1,6 +1,6 @@
 import { draftPr } from './publicDraftPr.js';
 import { pushBranch } from './publicPush.js';
-import { readGitObservation } from './gitObservation.js';
+import { readGitObservation, readGitStatus } from './gitObservation.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { commit } from './publicCommit.js';
@@ -10,7 +10,7 @@ import { runReadOnlyProcess, summarizeCommand } from "../process.js";
 import { resolveSafePath, isSecretPath } from "../safety.js";
 import { INTERNAL_STATUS_MAX_BYTES, parseGitStatus, gitStatusEntryPaths } from "./gitStatus.js";
 import type { GitStatusEntry, GitStatusOwner, ParsedGitStatus } from "./gitStatus.ts";
-import { checkGitRepository, readGitStatus } from './gitClient.ts';
+import { checkGitRepository } from './gitRepositoryOwner.js';
 import { gitStatusReceiptBudget, makeGitStatusReceipt } from './gitStatusReceipt.js';
 
 type RepoConfig = Record<string, any>;
