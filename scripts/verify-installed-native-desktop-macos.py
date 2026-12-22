@@ -808,13 +808,13 @@ def classify_desktop_setup(log_path):
         with open(log_path, "rb", opener=lambda path, flags: os.open(
                 path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as log:
             if not stat.S_ISREG(os.fstat(log.fileno()).st_mode):
-                return "unknown"
+                return "unknown", None
             captured = log.read(limit + 1)
     except OSError:
-        return "unknown"
+        return "unknown", None
     prefix = b"Failed to setup app: error encountered during setup hook: "
     if len(captured) > limit or not captured.endswith(b"\n") or captured.count(prefix) != 1:
-        return "unknown"
+        return "unknown", None
     failures = {
         b"HTTP service could not start": "child-spawn-failed",
         b"HTTP service exited before becoming ready": "child-exited-before-ready",
@@ -822,10 +822,21 @@ def classify_desktop_setup(log_path):
         b"HTTP service readiness monitor stopped": "readiness-monitor-stopped",
         b"HTTP service health check failed": "owner-health-check-failed",
     }
-    for line in captured.split(b"\n"):
+    lines = captured.split(b"\n")
+    for line in lines:
         if line.startswith(prefix):
-            return failures.get(line[len(prefix):], "unknown")
-    return "unknown"
+            setup = failures.get(line[len(prefix):], "unknown")
+            break
+    else:
+        return "unknown", None
+    probe = None
+    marker = b"RELAI_MACOS_SERVICE_OWNER_HEALTH_PROBE="
+    if setup == "owner-health-check-failed" and captured.count(marker) == 1:
+        for candidate in ("not-probed", "health", "unauthenticated-mcp", "authenticated-mcp"):
+            if marker + candidate.encode("ascii") in lines:
+                probe = candidate
+                break
+    return setup, probe
 
 
 def report_service_startup_evidence(desktop_process, *, bundled_observed,
@@ -839,14 +850,15 @@ def report_service_startup_evidence(desktop_process, *, bundled_observed,
         desktop = "exited" if desktop_process.poll() is not None else "alive"
     bundled = "observed" if bundled_observed else "not-observed"
     readiness = "reached" if authenticated_ready else "not-reached"
-    setup = ("not-captured" if desktop_log is None else
-             classify_desktop_setup(desktop_log) if desktop == "exited" else "unknown")
+    setup, probe = ("not-captured", None) if desktop_log is None else (
+        classify_desktop_setup(desktop_log) if desktop == "exited" else ("unknown", None))
+    probe_detail = f" owner-health-probe={probe}" if probe else ""
     raise SystemExit(
         "The installed desktop did not start its exact bundled local service. "
         "RELAI_MACOS_INSTALLED_SERVICE_STARTUP_EVIDENCE="
         f"desktop-{desktop} bundled-process-{bundled} "
         f"authenticated-readiness-{readiness} category-{category} "
-        f"phase={phase} last-health={last_health} desktop-setup={setup}"
+        f"phase={phase} last-health={last_health} desktop-setup={setup}{probe_detail}"
     )
 
 

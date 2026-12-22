@@ -235,6 +235,45 @@ def exercise_playwright_icon(app, dmg, output, arch):
     denied("unrecorded")
 
 
+def exercise_owner_health_probe_diagnostic():
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    setup = b"Failed to setup app: error encountered during setup hook: "
+    health = setup + b"HTTP service health check failed\n"
+    marker = b"RELAI_MACOS_SERVICE_OWNER_HEALTH_PROBE="
+    secret = b"private-fixture-header"
+    with tempfile.TemporaryDirectory(prefix="relai-macos-owner-probe-") as name:
+        log = Path(name) / "desktop.log"
+        for label in ("not-probed", "health", "unauthenticated-mcp", "authenticated-mcp"):
+            log.write_bytes(secret + b"\n" + marker + label.encode("ascii") + b"\n" + health)
+            assert driver.classify_desktop_setup(log) == ("owner-health-check-failed", label)
+            try:
+                driver.report_service_startup_evidence(
+                    SimpleNamespace(poll=lambda: 101), bundled_observed=True,
+                    authenticated_ready=False, category="bundled-process-not-health-ready",
+                    phase="candidate-saved-profile", last_health="no-http-response", desktop_log=log)
+            except SystemExit as error:
+                assert str(error).endswith(f"desktop-setup=owner-health-check-failed owner-health-probe={label}")
+                assert secret.decode() not in str(error)
+            else:
+                raise AssertionError("Owner health startup failure did not fail closed.")
+
+        valid = marker + b"health\n"
+        for log_bytes in (
+            health, health + marker + secret + b"\n", health + valid + valid,
+            health + b"not-a-line " + valid, health + marker + b"health\r\n",
+        ):
+            log.write_bytes(log_bytes)
+            assert driver.classify_desktop_setup(log) == ("owner-health-check-failed", None)
+        for log_bytes in (health + valid[:-1], valid + health + health, valid + health + b"x" * (16 * 1024)):
+            log.write_bytes(log_bytes)
+            assert driver.classify_desktop_setup(log) == ("unknown", None)
+        log.write_bytes(valid + setup + b"HTTP service exited before becoming ready\n")
+        assert driver.classify_desktop_setup(log) == ("child-exited-before-ready", None)
+
+
 def exercise_hdiutil_failure_diagnostic():
     spec = importlib.util.spec_from_file_location(
         "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
@@ -1094,6 +1133,7 @@ def exercise(arch):
 
 if __name__ == "__main__":
     exercise_hdiutil_failure_diagnostic()
+    exercise_owner_health_probe_diagnostic()
     exercise_service_state_diagnostic()
     exercise_workspace_queue()
     exercise_local_setup_owner()

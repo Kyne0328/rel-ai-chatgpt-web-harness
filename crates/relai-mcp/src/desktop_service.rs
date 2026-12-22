@@ -366,7 +366,7 @@ impl ServiceSupervisor {
         // A readiness line alone is not proof that this child owns a healthy
         // listener. Probe the existing authenticated service's public health
         // endpoint on loopback before exposing Running to the desktop owner.
-        if !health_check(port, &token) {
+        if let Err(_probe) = health_check(port, &token) {
             let stdin = child.stdin.take();
             let mut supervisor = Self {
                 status: Arc::clone(&status),
@@ -376,6 +376,12 @@ impl ServiceSupervisor {
                 last_stop: None,
             };
             let _ = supervisor.stop();
+            #[cfg(target_os = "macos")]
+            let _ = writeln!(
+                io::stderr().lock(),
+                "RELAI_MACOS_SERVICE_OWNER_HEALTH_PROBE={}",
+                _probe.label()
+            );
             return Err("HTTP service health check failed".into());
         }
         let stdin = child.stdin.take();
@@ -904,18 +910,41 @@ fn allowlisted_environment() -> Vec<(OsString, OsString)> {
         .collect()
 }
 
-fn health_check(port: u16, token: &str) -> bool {
-    let deadline = Instant::now() + HEALTH_TIMEOUT;
-    while Instant::now() < deadline {
-        if request_status(port, "/health", None).is_some_and(|status| status == 200)
-            && request_status(port, "/mcp", None).is_some_and(|status| status == 401)
-            && request_status(port, "/mcp", Some(token)).is_some_and(|status| status == 405)
-        {
-            return true;
+enum OwnerHealthProbe {
+    NotProbed,
+    Health,
+    UnauthenticatedMcp,
+    AuthenticatedMcp,
+}
+
+#[cfg(target_os = "macos")]
+impl OwnerHealthProbe {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::NotProbed => "not-probed",
+            Self::Health => "health",
+            Self::UnauthenticatedMcp => "unauthenticated-mcp",
+            Self::AuthenticatedMcp => "authenticated-mcp",
         }
+    }
+}
+
+fn health_check(port: u16, token: &str) -> Result<(), OwnerHealthProbe> {
+    let deadline = Instant::now() + HEALTH_TIMEOUT;
+    let mut failed = OwnerHealthProbe::NotProbed;
+    while Instant::now() < deadline {
+        failed = if request_status(port, "/health", None) != Some(200) {
+            OwnerHealthProbe::Health
+        } else if request_status(port, "/mcp", None) != Some(401) {
+            OwnerHealthProbe::UnauthenticatedMcp
+        } else if request_status(port, "/mcp", Some(token)) != Some(405) {
+            OwnerHealthProbe::AuthenticatedMcp
+        } else {
+            return Ok(());
+        };
         thread::sleep(HEALTH_POLL_INTERVAL);
     }
-    false
+    Err(failed)
 }
 
 fn request_status(port: u16, path: &str, token: Option<&str>) -> Option<u16> {
