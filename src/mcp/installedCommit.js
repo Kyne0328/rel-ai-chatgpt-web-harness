@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import { beginGitIndexTransaction } from '../repo/gitIndexTransaction.ts';
 import { INTERNAL_STATUS_MAX_BYTES } from '../repo/gitStatus.js';
 import { readCommitGitObservation } from '../repo/gitObservation.js';
-import { runProcess, runReadOnlyProcess, summarizeCommand } from '../process.js';
+import { summarizeCommand } from '../process.js';
+import { runLegacyCommitCommand } from '../repo/commitCommandOwner.js';
 import { gitFileStamp } from './installedEditPatch.js';
 import { isSecretPath } from '../safety.js';
 import { invokeInstalledCommit } from './installedRustActions.ts';
@@ -167,22 +168,14 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
       return unchanged;
     }
     check(query.step === phase && !dryRun && selected && resultPaths);
-    const literal = fixedDebianCommit ? null : selected.map(path => ':(literal)' + path);
-    // npm retains its prior local Git launch and processEnvironment.allow.
-    // These two functions cannot act as an error fallback on Debian.
-    const legacyLimits = timeout => ({cwd:project.path,...gitOperationOptions(ctx,timeout),env:transaction.env});
-    const legacyMutation = async (argv,timeout=60000) => {
+    const legacyCommand = async (verb,timeout=60000) => {
       check(!fixedDebianCommit);
       verify(signal);
-      const options = legacyLimits(timeout);
-      if (argv[0] === 'commit') attempted = true;
-      return observeTermination(await runProcess('git',argv,options,config));
-    };
-    const legacyStaged = async () => {
-      check(!fixedDebianCommit);
-      return observeTermination(await runReadOnlyProcess('git',
-        ['diff','--cached','--name-only','-z',...(selected.length ? ['--',...literal] : [])],
-        {...legacyLimits(60000),preserveOutputWhitespace:true,maxOutputBytes:INTERNAL_STATUS_MAX_BYTES},config));
+      return observeTermination(await runLegacyCommitCommand({
+        workspace:project, config, verb, selected, addAll, message:input.message,
+        options:{...gitOperationOptions(ctx,timeout),env:transaction.env},
+        markAttempted:() => { attempted = true; }
+      }));
     };
     const transactionCommand = async (verb,options={}) => {
       check(fixedDebianCommit);
@@ -208,7 +201,7 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
       }
     };
     const staged = () => fixedDebianCommit ? transactionCommand('staged',
-      {preserveOutputWhitespace:true,maxOutputBytes:INTERNAL_STATUS_MAX_BYTES}) : legacyStaged();
+      {preserveOutputWhitespace:true,maxOutputBytes:INTERNAL_STATUS_MAX_BYTES}) : legacyCommand('staged');
     if (phase === 'add') {
       const options = gitOperationOptions(ctx,30000);
       transaction = await beginGitIndexTransaction(project.path,config,fixedDebianCommit
@@ -216,7 +209,7 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
           {timeout,maxOutputBytes:16384,preserveOutputWhitespace:true})}
         : options);
       const add = await (fixedDebianCommit ? transactionCommand('add')
-        : legacyMutation(addAll ? ['add','-A'] : ['add','--',...literal]));
+        : legacyCommand('add'));
       if (!completeGitCommand(add)) {
         facts.add = summarizeCommand(add);
         phase = 'done';
@@ -244,8 +237,7 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
       check(!attempted && denied.length === 0 && transaction.unchanged());
       const timeout = clampNumber(args.timeoutMs,1000,86400000,120000);
       const result = await (fixedDebianCommit ? transactionCommand('record',{message:input.message,timeout})
-        : legacyMutation(['commit',...(selected.length ? ['--only'] : []),'-m',input.message,
-          ...(selected.length ? ['--',...literal] : [])],timeout));
+        : legacyCommand('record',timeout));
       applied = completeGitCommand(result);
       facts.commit = summarizeCommand(result);
       phase = applied ? 'head' : 'done';
@@ -261,7 +253,7 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
       try {
         if (phase === 'reconcile') {
           const reset = await (fixedDebianCommit ? transactionCommand('reset-selected')
-            : legacyMutation(['reset','--quiet','HEAD','--',...literal]));
+            : legacyCommand('reset-selected'));
           if (!completeGitCommand(reset)) throw new Error('the private index could not be reconciled for committed paths.');
           verify(signal);
           if (completeStagedPaths(await staged()).length) throw new Error('committed paths still differ in the private index.');

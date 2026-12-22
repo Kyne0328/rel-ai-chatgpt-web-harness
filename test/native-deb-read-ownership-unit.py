@@ -2002,28 +2002,53 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                     file.write_bytes(modules[relative])
 
     def seed_commit(self):
-        relative = "src/repo/publicCommit.js"
-        data = (ROOT / relative).read_bytes()
-        file = self.stage / relative
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(data)
-        self.receipt["files"].append({"path": relative, "bytes": len(data),
-            "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        seeded = {}
+        for relative in ("src/repo/publicCommit.js", "src/repo/commitCommandOwner.js"):
+            data = (ROOT / relative).read_bytes()
+            file = self.stage / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+            self.receipt["files"].append({"path": relative, "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+            seeded[relative] = file, data
         self.write_runtime()
-        return relative, file, data
+        return seeded
 
-    def test_commit_replaces_only_the_public_registration(self):
-        relative, file, data = self.seed_commit()
+    def test_commit_replaces_the_public_registration_and_stock_transaction_commands(self):
+        stock = self.seed_commit()
+        registration, owner = "src/repo/publicCommit.js", "src/repo/commitCommandOwner.js"
         modules = PACKAGE["commit_release_modules"]()
-        self.assertEqual(set(modules), {relative})
+        self.assertEqual(set(modules), {registration, owner})
+        self.assertEqual(modules[registration], b"export { commit } from '../mcp/installedCommit.js';\n")
+        stock_commands = stock[owner][1]
+        for command in (b"['add','-A']", b"['diff','--cached','--name-only','-z'",
+                        b"['commit'", b"['reset','--quiet','HEAD','--'"):
+            self.assertIn(command, stock_commands)
+            self.assertNotIn(command, modules[owner])
+        self.assertIn(b"LEGACY_COMMIT_COMMAND_REMOVED", modules[owner])
+        self.assertIn(b"executed:false", modules[owner])
+        self.assertNotIn(b"runProcess(", modules[owner])
+        self.assertNotIn(b"runReadOnlyProcess(", modules[owner])
+        selected = (ROOT / "src/mcp/installedCommit.js").read_bytes()
+        self.assertNotIn(b"runProcess(", selected)
+        self.assertNotIn(b"runReadOnlyProcess(", selected)
+        self.assertIn(b"executeCommitCommand", selected)
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_commit_payload"]
         verify(self.stage)
-        self.assertEqual(file.read_bytes(), b"export { commit } from '../mcp/installedCommit.js';\n")
-        self.assertNotIn(b"beginGitIndexTransaction", file.read_bytes())
-        file.write_bytes(data)
-        with self.assertRaises(SystemExit):
-            verify(self.stage)
+        inventory = json.loads((self.stage / "relai-service-runtime.json").read_bytes())["files"]
+        for relative, (file, original) in stock.items():
+            with self.subTest(relative=relative):
+                body = modules[relative]
+                self.assertEqual(file.read_bytes(), body)
+                self.assertIn({"path": relative, "bytes": len(body),
+                               "sha256": hashlib.sha256(body).hexdigest(), "executable": False}, inventory)
+                file.write_bytes(original)
+                try:
+                    with self.assertRaises(SystemExit):
+                        verify(self.stage)
+                finally:
+                    file.write_bytes(body)
 
     def seed_restore(self):
         relative = "src/bridge/restore.js"

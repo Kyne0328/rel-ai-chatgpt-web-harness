@@ -863,15 +863,26 @@ def verify_released_push_payload(resources):
                 "The installed Git Push owner must be the canonical action.")
 
 
+COMMIT_COMMAND_OWNER = "src/repo/commitCommandOwner.js"
+DEB_COMMIT_COMMAND_REMOVED = (
+    b"// Selected Debian uses only its pinned Rust Commit guest.\n"
+    b"export async function runLegacyCommitCommand() {\n"
+    b"  throw Object.assign(new Error('Legacy installed Commit commands were removed.'),\n"
+    b"    {code:'LEGACY_COMMIT_COMMAND_REMOVED',retryable:false,executed:false});\n"
+    b"}\n"
+)
+
+
 def commit_release_modules():
-    return {"src/repo/publicCommit.js": b"export { commit } from '../mcp/installedCommit.js';\n"}
+    return {"src/repo/publicCommit.js": b"export { commit } from '../mcp/installedCommit.js';\n",
+            COMMIT_COMMAND_OWNER: DEB_COMMIT_COMMAND_REMOVED}
 
 
 def verify_released_commit_payload(resources):
     for relative, data in commit_release_modules().items():
         target = resources / relative
         require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
-                "The installed local commit owner must be the canonical action.")
+                "The extracted Commit retained a superseded transaction command owner.")
 
 
 def restore_release_modules():
