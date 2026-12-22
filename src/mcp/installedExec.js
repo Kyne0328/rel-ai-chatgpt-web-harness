@@ -50,13 +50,27 @@ function connect(socket, frame, scope, state, live, started) {
     if (state.invalid || state.final || reply?.requestId !== requestId || reply.version !== version) return fail();
     if (fields(reply,['version','requestId','ready'])) {
       const ready = reply.ready;
-      if (state.admitted || !fields(ready,Object.keys(scope))
+      if (state.admitted || state.waitingForGo || !fields(ready,Object.keys(scope))
         || !Object.entries(scope).every(([key,value]) => ready[key] === value) || !live()) return fail();
       // Host queue admission has already completed. This single-use Go is
       // sent only after the existing durable process registration barrier.
-      state.admitted = true;
-      state.onGo?.();
-      socket.write(JSON.stringify({version,requestId,runAdmitted:true}) + '\n');
+      const go = () => {
+        state.admitted = true;
+        state.onGo?.();
+        socket.write(JSON.stringify({version,requestId,runAdmitted:true}) + '\n');
+      };
+      if (state.beforeGo) {
+        // Push rechecks the matching configured remote without returning
+        // credential-bearing URL material to the Rust unit.
+        state.waitingForGo = true;
+        const checking = new AbortController();
+        const abort = () => checking.abort();
+        socket.once('close',abort);
+        void Promise.resolve().then(() => state.beforeGo(checking.signal)).then(() => {
+          if (state.invalid || state.admitted || socket.destroyed || !socket.writable || !live()) return fail();
+          go();
+        }).catch(fail).finally(() => socket.off('close',abort));
+      } else go();
     } else if (fields(reply,['version','requestId','running'])) {
       if (!state.admitted || state.started || reply.running !== true) return fail();
       state.started = true;
@@ -152,8 +166,13 @@ export function installedCommitCommandObservation(onGo) {
   return installedFixedMutationObservation(onGo);
 }
 
-function installedFixedMutationObservation(onGo) {
-  const state = {admitted:false,started:false,invalid:false,complete:false,onGo};
+// Push marks its effect attempted only after the fresh remote check.
+export function installedPushCommandObservation(markAttempted,beforeGo) {
+  return installedFixedMutationObservation(markAttempted,beforeGo);
+}
+
+function installedFixedMutationObservation(onGo,beforeGo) {
+  const state = {admitted:false,started:false,invalid:false,complete:false,onGo,beforeGo};
   let confirmedRefusal = false;
   return Object.freeze({
     connect:(socket,frame,scope,live,started) => connect(socket,frame,scope,state,live,started),
@@ -266,6 +285,35 @@ export async function executePushWorktree(options) {
   const registration = await import('../repo/publicPush.js');
   if (registration.pushBranch !== pushBranch) throw unavailable();
   return executeGitWorktree('push-worktree',options);
+}
+
+/** @knipdynamic The selected Debian package replaces the stock Push effect with this private owner. */
+export async function executePushCommand({workspace,config,context,options,remote,branch,dryRun,setUpstream,
+  coordinator,clearRevision,rootIdentity,gitStamp,verify,beforeGo,markAttempted}) {
+  if (INSTALLED_READ_OWNER !== 'linux-x64-deb-rust'
+    || installedActionTransport(context.principal) !== 'authenticated-http'
+    || workspace.directFilesystem === true || context.isolatedExecution
+    || typeof coordinator !== 'string' || typeof gitStamp !== 'function' || typeof verify !== 'function'
+    || typeof beforeGo !== 'function' || typeof markAttempted !== 'function'
+    || typeof remote !== 'string' || typeof branch !== 'string'
+    || typeof dryRun !== 'boolean' || typeof setUpstream !== 'boolean') throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
+  const {pushBranch} = await import('./installedPush.js');
+  const publicOwner = await import('../repo/publicPush.js');
+  const effectOwner = await import('../repo/pushEffectOwner.js');
+  if (publicOwner.pushBranch !== pushBranch || effectOwner.runPushEffect !== executePushCommand)
+    throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
+  verify();
+  const observation = installedPushCommandObservation(markAttempted,beforeGo);
+  const {signal,timeout} = options;
+  const deadlineAtMs = Math.min(context.deadlineAtMs > 0 ? context.deadlineAtMs : Infinity,Date.now() + timeout);
+  const outcome = await runAdmittedCommand({workspace,config,context,args:{},invocation:{executable:'git'},
+    cwd:{absolutePath:workspace.path,relativePath:'.'},
+    // The existing process owner applies the exact stock filtered
+    // credential environment. Only the private command socket receives it.
+    options:{signal,timeout,deadlineAtMs,inheritCredentials:true,resourceOwner:workspace.alias}
+  },{clearRevision,rootIdentity,coordinator,gitStamp,pushEffect:{remote,branch,dryRun,setUpstream,verify,observation}});
+  if (outcome.receiptMissing) throw unavailable(dryRun ? 'PUBLISH_PUSH_UNAVAILABLE' : 'PUBLISH_PUSH_OUTCOME_UNKNOWN');
+  return outcome;
 }
 
 export async function executeCommitWorktree(options) {
@@ -442,20 +490,24 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
   const clearRevision = revision();
   if (workId && (!Number.isSafeInteger(clearRevision) || clearRevision < 0)) throw unavailable('TASK_HISTORY_UNAVAILABLE');
   const scope = {workspaceAlias:workspace.alias,workId,workPhase:workId ? 'active' : 'independent',clearRevision};
-  const commit = unit?.commitCommand, draftDiff = unit?.draftDiff, draftRef = unit?.draftRef;
+  const commit = unit?.commitCommand, draftDiff = unit?.draftDiff, draftRef = unit?.draftRef, push = unit?.pushEffect;
   const live = () => {
     if (options.signal?.aborted || (options.deadlineAtMs > 0 && Date.now() >= options.deadlineAtMs)
       || clearRevision !== revision() || installedActionTransport(context.principal) !== role) return false;
     commit?.verify();
     draftDiff?.verify();
     draftRef?.verify();
+    push?.verify();
     return true;
   };
   if (!live()) throw unavailable();
   const worktree = unit?.worktreeAction ? unit : null;
   const patch = unit?.editPatch;
-  const ownedOutcome = commit?.observation ?? (patch?.action === 'edit-patch-apply' ? installedEditApplyObservation() : null);
-  const unsigned = Boolean(patch || commit || draftDiff || draftRef) || ['commit-worktree','draft-pr-worktree','edit-worktree'].includes(worktree?.worktreeAction);
+  const ownedOutcome = commit?.observation ?? push?.observation ?? (patch?.action === 'edit-patch-apply' ? installedEditApplyObservation() : null);
+  const treeAction = worktree?.worktreeAction;
+  const unsigned = Boolean(patch || commit || draftDiff || draftRef || push)
+    || ['commit-worktree','draft-pr-worktree','edit-worktree'].includes(treeAction)
+    || (treeAction === 'push-worktree' && Boolean(unit?.gitStamp));
   const rootIdentity = identity(workspace.path,unsigned), cwdIdentity = identity(cwd.absolutePath,unsigned);
   if (unit && (unit.clearRevision !== clearRevision
     || rootIdentity.some((value, i) => value !== unit.rootIdentity[i]))) throw unavailable('TASK_HISTORY_UNAVAILABLE');
@@ -483,14 +535,15 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
           ...(isolated ? {volume:isolated.volume} : {}),
           ...(options.deadlineAtMs > 0 ? {deadlineAtMs:Math.floor(options.deadlineAtMs)} : {})};
         let gitIdentity;
-        if (worktree || patch || commit || draftDiff || draftRef) {
+        if (worktree || patch || commit || draftDiff || draftRef || push) {
           if (!path.isAbsolute(host.git.executable)) throw unavailable();
           const stat = fs.statSync(host.git.executable,{bigint:true});
           if (!stat.isFile()) throw unavailable();
           gitIdentity = pushGitDescriptorIdentity(stat);
           if (patch && !patch.gitStamp(host.git.executable,gitFileStamp(stat))) throw unavailable('EDIT_PATCH_STALE');
           if (unit?.gitStamp && !unit.gitStamp(host.git.executable,gitFileStamp(stat)))
-            throw unavailable(draftDiff || draftRef || worktree?.worktreeAction === 'draft-pr-worktree' ? 'DRAFT_PR_UNAVAILABLE' : 'PUBLISH_COMMIT_STALE');
+            throw unavailable(push || worktree?.worktreeAction === 'push-worktree' ? 'PUBLISH_PUSH_UNAVAILABLE'
+              : draftDiff || draftRef || worktree?.worktreeAction === 'draft-pr-worktree' ? 'DRAFT_PR_UNAVAILABLE' : 'PUBLISH_COMMIT_STALE');
         }
         const frame = installedActionEnvelope(context.principal, patch ? {
           method:'tools/call',tool:'relai_edit',
@@ -501,6 +554,10 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
           arguments:{action:'commit-command',workspace:workspace.alias,workId,host,coordinator:unit.coordinator,
             gitIdentity,verb:commit.verb,message:commit.message,index:commit.index,
             targetBytes:commit.targetBytes,targetSha256:commit.targetSha256}
+        } : push ? {
+          method:'tools/call',tool:'relai_publish',
+          arguments:{action:'push-command',workspace:workspace.alias,workId,host,coordinator:unit.coordinator,
+            gitIdentity,remote:push.remote,branch:push.branch,dryRun:push.dryRun,setUpstream:push.setUpstream}
         } : draftDiff ? {
           method:'tools/call',tool:'relai_publish',
           arguments:{action:'draft-diff',workspace:workspace.alias,workId,host,coordinator:unit.coordinator,

@@ -83,7 +83,7 @@ fn probe<T: DeserializeOwned>(
     serde_json::from_value(reply).map_err(|_| UNAVAILABLE)
 }
 
-fn safe_remote(name: &str) -> bool {
+pub(crate) fn safe_remote(name: &str) -> bool {
     (1..=200).contains(&name.len())
         && !name.starts_with('-')
         && !name.contains("..")
@@ -92,7 +92,7 @@ fn safe_remote(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
 }
 
-fn plain_branch(name: &str) -> bool {
+pub(crate) fn plain_branch(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('+')
         && !name.starts_with('-')

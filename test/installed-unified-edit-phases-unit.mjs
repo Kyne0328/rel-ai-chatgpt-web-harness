@@ -9,7 +9,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { encodeEditPatchTargets, installedEditPatchPhases } from '../src/mcp/installedEditPatch.js';
 import { prepareInstalledEditPatch, relaiApplyPatch } from '../src/bridge/patch.js';
-import { installedCommitCommandObservation, installedEditApplyObservation } from '../src/mcp/installedExec.js';
+import { installedCommitCommandObservation, installedEditApplyObservation, installedPushCommandObservation } from '../src/mcp/installedExec.js';
 import { makeProcessEnvironment } from '../src/processEnvironment.js';
 import { INSTALLED_ACTION_VERSION as version, bindInstalledStdioPrincipal, installedActionEnvelope } from '../src/mcp/installedActionProtocol.ts';
 import { createStdioPrincipal } from '../src/mcp/principal.ts';
@@ -40,7 +40,7 @@ async function runFixture(run) {
 // the installed owner, without a listener or a real mutation.
 async function observeApplySocket(result, {
   go = true, frames = [], observation = installedEditApplyObservation(), live = () => true,
-  closeBeforeEnd = false, failGoWrite = false
+  closeBeforeEnd = false, failGoWrite = false, role = 'stdio'
 } = {}) {
   const requestId = '01234567-89ab-cdef-0123-456789abcdef';
   const scope = {workspaceAlias:'fixture',workId:null,workPhase:'independent',clearRevision:null};
@@ -83,7 +83,7 @@ async function observeApplySocket(result, {
     };
   }
   try {
-    observation.connect(socket,{requestId,role:'stdio',bytes:wire({request:true})},
+    observation.connect(socket,{requestId,role,bytes:wire({request:true})},
       scope,live,() => { running++; });
     assert.deepEqual(await closed,[0,null]);
     await ended;
@@ -161,6 +161,35 @@ test('owned Commit distinguishes pre-Go setup or cancellation from an attempted 
     assert.deepEqual([known.code,known.executed,known.retryable],['PUBLISH_COMMIT_STALE',false,false]);
     return true;
   });
+});
+
+test('Push withholds Go on a changed remote or abort and does not replay a lost receipt', {
+  skip:process.platform !== 'linux',timeout:10000
+}, async () => {
+  const interrupted = {cancelled:true,terminationConfirmed:true,executed:false,exitCode:-1};
+  let attempted = 0;
+  for (const outcome of ['remote-changed','cancelled']) {
+    let checked = 0, live = true;
+    const observation = installedPushCommandObservation(() => { attempted++; }, async signal => {
+      assert(signal instanceof AbortSignal);
+      checked++;
+      if (outcome === 'remote-changed') throw new Error('inert mismatch');
+      live = false;
+    });
+    assert.deepEqual(await observeApplySocket(interrupted,{
+      observation,role:'authenticated-http',live:() => live,closeBeforeEnd:true
+    }),{...interrupted,commandSucceeded:false});
+    assert.equal(checked,1);
+    assert.equal(attempted,0);
+  }
+  const lost = installedPushCommandObservation(() => {
+    assert.equal(attempted,0);
+    attempted++;
+  }, async () => {});
+  assert.deepEqual(await observeApplySocket(interrupted,{
+    observation:lost,role:'authenticated-http',closeBeforeEnd:true,failGoWrite:true
+  }),{...interrupted,executed:true,commandSucceeded:false,receiptMissing:true,retryable:false});
+  assert.equal(attempted,1);
 });
 
 test('sealed Edit phases accept the selected linked tree only, and never accept a stale path or receipt', {

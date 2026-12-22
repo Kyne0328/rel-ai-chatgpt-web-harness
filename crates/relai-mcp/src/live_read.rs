@@ -18,6 +18,8 @@ mod effect;
 mod goal_status;
 mod profile;
 mod checkpoint;
+#[cfg(target_os = "linux")]
+pub(crate) use checkpoint::{push_plain_branch, push_safe_remote};
 mod edit;
 mod diff;
 mod replay;

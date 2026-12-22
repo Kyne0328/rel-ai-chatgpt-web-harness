@@ -2,8 +2,12 @@
 // Git effect. It does not select the remote, branch, flags, result or retry.
 import fs from 'node:fs';
 import { redactCommandSecrets } from '../commandDisplay.js';
-import { runProcess, runReadOnlyProcess, summarizeCommand } from '../process.js';
-import { executePushWorktree } from './installedExec.js';
+import { runReadOnlyProcess, summarizeCommand } from '../process.js';
+import { executePushWorktree, pushGitDescriptorIdentity } from './installedExec.js';
+import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
+import { runPushEffect } from '../repo/pushEffectOwner.js';
+
+const fixedDebianPush = INSTALLED_READ_OWNER === 'linux-x64-deb-rust';
 import { invokeInstalledPush } from './installedRustActions.ts';
 
 function check(condition) {
@@ -40,7 +44,11 @@ function pushTurn(project, config, args, context, ops, workId, authorize) {
   const inputRemote = args.remote ? normalized(args.remote) : null;
   const inputBranch = args.branch ? normalized(args.branch) : null;
   const dryRun = Boolean(args.dryRun), setUpstream = Boolean(args.setUpstream);
-  let phase = 'open', root, pin, offered, branch, push, attempted = false;
+  let phase = 'open', root, pin, offered, branch, push, scope, attempted = false, gitIdentity;
+  const gitStamp = (executable, stamp) => {
+    if (!gitIdentity) gitIdentity = [executable,stamp];
+    return gitIdentity[0] === executable && gitIdentity[1] === stamp;
+  };
   const verify = signal => {
     signal.throwIfAborted();
     authorize();
@@ -66,17 +74,19 @@ function pushTurn(project, config, args, context, ops, workId, authorize) {
     }
     verify(signal);
     const ctx = {...context,signal};
-    const git = async argv => {
+    const git = async (argv,observationContext = ctx) => {
       const observation = await runReadOnlyProcess('git',argv,
-        {cwd:project.path,...gitOperationOptions(ctx,30000)},config);
+        {cwd:project.path,...gitOperationOptions(observationContext,30000)},config);
       check(completeGitCommand(observation) && !observation.stdoutTruncated && !observation.stdoutSpillTruncated);
       return configuredRemoteNames(observation.stdout);
     };
     const remote = inputRemote ?? 'origin';
     if (phase === 'open') {
+      scope = {coordinator:query.coordinator,clearRevision:query.clearRevision,
+        rootIdentity:fixedDebianPush ? pushGitDescriptorIdentity(pin) : [String(pin.dev),String(pin.ino)]};
       const admission = await executePushWorktree({
-        workspace:project,config,context:ctx,options:gitOperationOptions(ctx,30000),
-        coordinator:query.coordinator,clearRevision:query.clearRevision,rootIdentity:[String(pin.dev),String(pin.ino)]
+        workspace:project,config,context:ctx,options:gitOperationOptions(ctx,30000),...scope,
+        ...(fixedDebianPush ? {gitStamp} : {})
       });
       verify(signal);
       phase = 'configured';
@@ -90,7 +100,7 @@ function pushTurn(project, config, args, context, ops, workId, authorize) {
       phase = 'urls';
       return names.includes(remote);
     }
-    const pushUrls = () => git(['remote','get-url','--push','--all',remote]);
+    const pushUrls = observationContext => git(['remote','get-url','--push','--all',remote],observationContext);
     if (phase === 'urls') {
       check(keys === 2 && query.step === 'pushUrls' && query.remote === remote);
       offered = await pushUrls();
@@ -118,15 +128,21 @@ function pushTurn(project, config, args, context, ops, workId, authorize) {
     check(phase === 'execute' && keys === 5 && query.step === 'pushExecute'
       && query.remote === remote && typeof branch === 'string' && query.branch === branch.toWellFormed()
       && query.dryRun === dryRun && query.setUpstream === setUpstream);
-    const current = await pushUrls();
-    check(current.length > 0 && current.length === offered.length && current.every((url, i) => url === offered[i]));
-    verify(signal);
-    const limits = gitOperationOptions(ctx,clampNumber(args.timeoutMs,1000,240000,120000));
+    const checkRemote = async beforeGoSignal => {
+      const active = beforeGoSignal ? AbortSignal.any([signal,beforeGoSignal]) : signal;
+      verify(active);
+      const current = await pushUrls({...ctx,signal:active});
+      check(current.length > 0 && current.length === offered.length && current.every((url, i) => url === offered[i]));
+      verify(active);
+    };
+    await checkRemote();
+    const options = gitOperationOptions(ctx,clampNumber(args.timeoutMs,1000,240000,120000));
     phase = 'running';
-    attempted = true;
-    push = await runProcess('git',['push',...(query.dryRun ? ['--dry-run'] : []),
-      ...(query.setUpstream ? ['--set-upstream'] : []),query.remote,query.branch],
-    {cwd:project.path,...limits,inheritCredentials:true},config);
+    push = await runPushEffect({
+      workspace:project,config,context:ctx,options,remote:query.remote,branch:query.branch,
+      dryRun:query.dryRun,setUpstream:query.setUpstream,...scope,gitStamp,
+      verify:() => verify(signal),beforeGo:checkRemote,markAttempted:() => { attempted = true; }
+    });
     verify(signal);
     phase = 'done';
     return {executed:push.executed === true,exitCode:push.exitCode ?? null,timedOut:Boolean(push.timedOut),

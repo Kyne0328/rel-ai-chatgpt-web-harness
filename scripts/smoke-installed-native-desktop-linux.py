@@ -2214,8 +2214,8 @@ def request_with_action_observation(send, observe, observed, *, expected_owners,
         return result
 
 
-FIXED_GIT_PROBES = frozenset((330, 331, 338, 339, 480, 481, 485, 486, 487, 488, 489))
-FIXED_GIT_OBSERVATION_PROBES = frozenset((480, 481))
+FIXED_GIT_PROBES = frozenset((330, 331, 338, 339, 480, 481, 485, 486, 487, 488, 489, 490, 496, 497))
+FIXED_GIT_OBSERVATION_PROBES = frozenset((480, 481, 490))
 
 
 def hardened_fixed_git_argv(args):
@@ -2266,6 +2266,13 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                         require((rechecked.st_dev, rechecked.st_ino) == git_inode,
                                 message + " Executable changed while sampled.")
                     hardened = hardened_fixed_git_argv(args)
+                    if fixed_git_probe == 490:
+                        require(hardened and args[11:] in (
+                            [b"remote"],
+                            [b"remote", b"get-url", b"--push", b"--all", b"origin"],
+                            [b"rev-parse", b"--verify", b"HEAD"],
+                        ), message + " Argument shape: push-preflight.")
+                        continue
                     # Commit result projection is v2; Work integrity reconciliation is v1.
                     status = (args[11:13] == [b"--no-optional-locks", b"status"]
                               and args[13:14] in ([b"--porcelain=v1"], [b"--porcelain=v2"])
@@ -2911,6 +2918,13 @@ def prove_deb_push(call, project, work, git, node_pid, owner):
         git("init", "--bare", "--template=", str(bare))
         git("config", "--local", "protocol.allow", "never")
         git("config", "--local", "protocol.file.allow", "always")
+        hooks = Path(temporary) / "hooks"
+        hooks.mkdir(mode=0o700)
+        pre_push = hooks / "pre-push"
+        pre_push.write_bytes(b'#!/bin/sh\nprintf "inert\\n" > "$0.ran"\nexit 91\n')
+        pre_push.chmod(0o700)
+        hook_marker = hooks / "pre-push.ran"
+        git("config", "--local", "core.hooksPath", str(hooks))
         git("branch", branch)
         try:
             git("remote", "add", remote, str(bare))
@@ -2936,6 +2950,7 @@ def prove_deb_push(call, project, work, git, node_pid, owner):
                     and value.get("push", {}).get("exitCode") == 0
                     and not {"remote", "branch", "setUpstream", "work_id"}.intersection(value)
                     and remote_refs() == head + b" refs/heads/" + branch.encode() + b"\n"
+                    and not hook_marker.exists()
                     and (project / ".git/index").read_bytes() == index,
                     "Installed Git Push did not publish exactly the disposable branch.")
             git("config", "--local", "--get", "branch." + branch + ".remote", expected=b"origin\n")
@@ -6423,13 +6438,13 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             # pair retains its stricter rule: only the exact already-pinned
             # producer may overlap, never an arbitrary pre-existing child.
             # The exact release fixture uses Ubuntu's stock system Git. This
-            # applies to Draft, unified Edit and Commit, including denied
-            # requests. Only admitted Commit status is allowed directly.
-            # No raw argv or paths leave the observer, and an unsampled
-            # process is not proof.
+            # applies to Draft, unified Edit, Commit and Push, including
+            # denials. Only exact admitted Commit status and local Push
+            # preflight may launch directly. No raw argv or paths leave the
+            # observer, and an unsampled process is not proof.
             fixed_git_probe = request_id if request_id in FIXED_GIT_PROBES else None
             forbidden_git = Path("/usr/bin/git").stat() if fixed_git_probe is not None else None
-            unit_count = {330: 4, 331: 5, 481: 8}.get(request_id, 3 if edit_unit else 1)
+            unit_count = {330: 4, 331: 5, 481: 8, 490: 2}.get(request_id, 3 if edit_unit else 1)
             prior_children = (preexisting_action_children(node_pid)
                               if (canonical or forbidden_git is not None)
                               and finite_owner is None and pending_exec is None else ())
@@ -6475,7 +6490,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 require_action_unit_witness(
                     observed, diagnostic_units, canonical,
                     "Commit did not have its exact separate pinned command-stream guests." if commit_unit else
-                    "Push did not have exactly one separate pinned worktree guest." if push_unit else
+                    "Push did not have separate pinned worktree and effect guests." if push_unit else
                     "Draft PR did not have its separate pinned worktree, ref and paired diff guests." if draft_unit else
                     "Unified Edit did not have exactly three separate pinned command-stream guests." if edit_unit else
                     "Validation did not have exactly one separate pinned check process.",

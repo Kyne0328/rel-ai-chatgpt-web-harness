@@ -76,6 +76,7 @@ pub(super) struct Admission {
     git: PinnedGit,
     index: Option<Index>,
     argv: Vec<String>,
+    inherit_stdin: bool,
 }
 
 fn ordinary(meta: &fs::Metadata) -> bool {
@@ -257,7 +258,7 @@ pub(super) fn admit(arguments: Value, input: impl Read) -> Result<(Request, Admi
     request.check()?;
     let argv = fixed_args(unit.verb, &read_paths(input, unit.target_bytes, &unit.target_sha256)?, unit.message)?;
     let index = unit.index.map(Index::open).transpose()?;
-    Ok((request, Admission { git, index, argv }))
+    Ok((request, Admission { git, index, argv, inherit_stdin: false }))
 }
 
 // Draft observes two local effects from the exact commit pair already
@@ -453,6 +454,88 @@ fn admit_draft_observation(
             git,
             index: None,
             argv,
+            inherit_stdin: false,
+        },
+    ))
+}
+
+// The public Push owner already validated this configured remote and plain
+// branch. This private guest receives only those labels and fixed flags,
+// never a URL, refspec, option list, shell, or caller-supplied environment.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PushUnit {
+    action: String,
+    workspace: String,
+    work_id: Option<String>,
+    coordinator: String,
+    git_identity: [String; 2],
+    host: Grant,
+    remote: String,
+    branch: String,
+    dry_run: bool,
+    set_upstream: bool,
+}
+
+fn push_args(
+    remote: String,
+    branch: String,
+    dry_run: bool,
+    set_upstream: bool,
+) -> Result<Vec<String>, &'static str> {
+    if !crate::live_read::push_safe_remote(&remote) || !crate::live_read::push_plain_branch(&branch)
+    {
+        return Err(INVALID);
+    }
+    let mut argv = vec!["push".into()];
+    if dry_run {
+        argv.push("--dry-run".into());
+    }
+    if set_upstream {
+        argv.push("--set-upstream".into());
+    }
+    argv.extend([remote, branch]);
+    Ok(argv)
+}
+
+pub(super) fn admit_push(arguments: Value) -> Result<(Request, Admission), &'static str> {
+    let mut unit: PushUnit = serde_json::from_value(arguments).map_err(|_| INVALID)?;
+    if unit.action != "push-command"
+        || !super::super::uuid(&unit.coordinator)
+        || unit.host.root_identity != unit.host.cwd_identity
+        || unit.host.deadline_at_ms.is_none()
+        || unit
+            .host
+            .environment
+            .keys()
+            .any(|key| unsafe_git_environment_key(key))
+    {
+        return Err(DENIED);
+    }
+    let argv = push_args(unit.remote, unit.branch, unit.dry_run, unit.set_upstream)?;
+    let git = PinnedGit::new(
+        &mut unit.host,
+        &unit.git_identity,
+        "PUBLISH_PUSH_UNAVAILABLE",
+    )?;
+    let request = Request {
+        workspace: unit.workspace,
+        work_id: unit.work_id,
+        command: None,
+        executable: Some("git".into()),
+        argv: Vec::new(),
+        cwd: ".".into(),
+        container_image: None,
+        host: unit.host,
+    };
+    request.check()?;
+    Ok((
+        request,
+        Admission {
+            git,
+            index: None,
+            argv,
+            inherit_stdin: true,
         },
     ))
 }
@@ -465,7 +548,10 @@ impl Admission {
             index.verify(true)?;
             index.bind(command);
         }
-        command.args(&self.argv).stdin(Stdio::null());
+        command.args(&self.argv);
+        if !self.inherit_stdin {
+            command.stdin(Stdio::null());
+        }
         Ok(())
     }
 
@@ -527,6 +613,24 @@ mod tests {
                 &format!("{:x}",Sha256::digest(invalid.as_bytes()))).is_err());
         }
         assert!(read_paths(&b"a\0trailer"[..],2,&format!("{:x}",Sha256::digest(b"a\0"))).is_err());
+    }
+
+    #[test]
+    fn push_argv_is_only_the_approved_plain_remote_and_branch() {
+        assert_eq!(
+            push_args("origin".into(), "feature/name".into(), false, false).unwrap(),
+            ["push", "origin", "feature/name"]
+        );
+        assert_eq!(
+            push_args("origin".into(), "main".into(), true, true).unwrap(),
+            ["push", "--dry-run", "--set-upstream", "origin", "main"]
+        );
+        for remote in ["-origin", "https://example.invalid", "a/../b", "a b"] {
+            assert!(push_args(remote.into(), "main".into(), false, false).is_err());
+        }
+        for branch in ["", ":main", "+HEAD:main", "a..b", "a@{1}", "--all", "a\0b"] {
+            assert!(push_args("origin".into(), branch.into(), false, false).is_err());
+        }
     }
 
     #[test]

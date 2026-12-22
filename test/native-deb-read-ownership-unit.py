@@ -1909,28 +1909,38 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         return seeded
 
     def seed_push(self):
-        relative = "src/repo/publicPush.js"
-        file = self.stage / relative
-        file.parent.mkdir(parents=True, exist_ok=True)
-        data = (ROOT / relative).read_bytes()
-        file.write_bytes(data)
-        self.receipt["files"].append({"path": relative, "bytes": len(data),
-            "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        seeded = {}
+        for relative in ("src/repo/publicPush.js", "src/repo/pushEffectOwner.js"):
+            original = (ROOT / relative).read_bytes()
+            file = self.stage / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(original)
+            self.receipt["files"].append({"path": relative, "bytes": len(original),
+                "sha256": hashlib.sha256(original).hexdigest(), "executable": False})
+            seeded[relative] = (file, original)
         self.write_runtime()
-        return relative, file, data
+        return seeded
 
-    def test_push_replaces_only_the_public_registration(self):
-        relative, file, data = self.seed_push()
+    def test_push_replaces_only_registration_and_effect_owner(self):
+        seeded = self.seed_push()
         modules = PACKAGE["push_release_modules"]()
-        self.assertEqual(set(modules), {relative})
+        self.assertEqual(modules, {
+            "src/repo/publicPush.js": b"export { pushBranch } from '../mcp/installedPush.js';\n",
+            "src/repo/pushEffectOwner.js":
+                b"export { executePushCommand as runPushEffect } from '../mcp/installedExec.js';\n",
+        })
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_push_payload"]
         verify(self.stage)
-        self.assertEqual(file.read_bytes(), b"export { pushBranch } from '../mcp/installedPush.js';\n")
-        self.assertNotIn(b"resolveGitPushTarget", file.read_bytes())
-        file.write_bytes(data)
-        with self.assertRaises(SystemExit):
-            verify(self.stage)
+        for relative, (file, original) in seeded.items():
+            with self.subTest(relative=relative):
+                self.assertEqual(file.read_bytes(), modules[relative])
+                file.write_bytes(original)
+                try:
+                    with self.assertRaises(SystemExit):
+                        verify(self.stage)
+                finally:
+                    file.write_bytes(modules[relative])
 
     def test_draft_pr_replaces_only_registration_and_local_diff_owner(self):
         seeded = self.seed_draft_pr()
@@ -3926,10 +3936,12 @@ class DebReadDispatch(unittest.TestCase):
     def test_push_unit_witness_rejects_missing_wrong_extra_or_public_pid(self):
         check = SMOKE["require_action_unit_witness"]
         public = {(71, 99): True}
-        check(public, {(72, 100): True}, True, "Push unit witness")
-        for units in ({}, {(72, 100): False}, {(72, 100): True, (73, 101): True}, {(71, 100): True}):
+        pinned = {(72, 100): True, (73, 101): True}
+        check(public, pinned, True, "Push unit witness", unit_count=2)
+        for units in ({}, {(72, 100): True}, {**pinned, (74, 102): True},
+                      {(72, 100): False, (73, 101): True}, {(71, 100): True, (73, 101): True}):
             with self.assertRaisesRegex(RuntimeError, "Push unit witness"):
-                check(public, units, True, "Push unit witness")
+                check(public, units, True, "Push unit witness", unit_count=2)
         check({}, {}, False, "Push unit witness")
         with self.assertRaisesRegex(RuntimeError, "Push unit witness"):
             check({}, {(72, 100): True}, False, "Push unit witness")
@@ -7669,13 +7681,17 @@ class DebReadDispatch(unittest.TestCase):
                     allowed = {
                         480: (status_v1, status_v2),
                         481: (status_v1, status_v2),
+                        490: (["remote"], ["remote", "get-url", "--push", "--all", "origin"],
+                              ["rev-parse", "--verify", "HEAD"]),
                     }
                     for args in (status_v1, status_v2, [*status_v1, "--ignored"],
                                  [*status_v1[:-1], "--untracked-files=all"],
                                  [*status_v2, "--", ":(literal)private-fixture.txt"],
                                  draft_explicit, draft_inferred, draft_branch, [*draft_explicit, "--"],
                                  ["diff", "a...b"], ["diff", "--name-only", "-z", "a...b"],
-                                 ["remote"], ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+                                 ["remote"], ["remote", "get-url", "--push", "--all", "origin"],
+                                 ["remote", "get-url", "--push", "--all", "other"],
+                                 ["push", "origin", "fixture"], ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
                                  ["rev-parse", "--verify", "--quiet", "refs/heads/main"],
                                  ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/branch^{commit}"],
                                  ["rev-parse", "--verify", "HEAD"], ["commit", "-m", "inert"]):
@@ -7683,7 +7699,7 @@ class DebReadDispatch(unittest.TestCase):
                         known.add(str(direct.pid))
                         try:
                             observed = {}
-                            for probe in (None, 330, 331, 338, 339, 480, 481, 485, 486, 487, 488, 489):
+                            for probe in (None, 330, 331, 338, 339, 480, 481, 485, 486, 487, 488, 489, 490, 496, 497):
                                 with self.subTest(git_probe=probe, accepted_observation=args in allowed.get(probe, ())):
                                     if args in allowed.get(probe, ()):
                                         observe(node, pin, pin_hash, observed, forbidden_direct_git=pin,
@@ -7764,7 +7780,7 @@ class DebReadDispatch(unittest.TestCase):
                     (480, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (481, [argv] + [[*argv, "--exec-stdio"]] * 8, 1, None),
                     (485, [argv] + [[*argv, "--exec-stdio"]] * 3, 1, None),
-                    (490, [argv, [*argv, "--exec-stdio"]], 1, None),
+                    (490, [argv] + [[*argv, "--exec-stdio"]] * 2, 1, None),
                     (432, [], 1, "zero"), (432, [[*argv, "--wrong-turn"]], 1, "wrong"),
                     (432, [argv, argv], 1, "extra"), (432, [argv, argv], 2, None),
                     (432, [argv], 0, "extra"), (432, [], 0, None),
@@ -7809,12 +7825,12 @@ class DebReadDispatch(unittest.TestCase):
 
                         status, response = request(send, sample, witnessed, expected_owners=expected,
                                                    diagnostic_units=diagnostic_units,
-                                                   unit_count={330: 4, 331: 5, 481: 8, 485: 3}.get(probe, 1))
+                                                   unit_count={330: 4, 331: 5, 481: 8, 485: 3, 490: 2}.get(probe, 1))
                         self.assertEqual((status, response), success)
                         self.assertNotIn(old_identity, witnessed)
                         if diagnostic_units is not None:
                             SMOKE["require_action_unit_witness"](witnessed, diagnostic_units, True,
-                                "Wrong live unit witness", unit_count={330: 4, 331: 5, 481: 8, 485: 3}.get(probe, 1))
+                                "Wrong live unit witness", unit_count={330: 4, 331: 5, 481: 8, 485: 3, 490: 2}.get(probe, 1))
                         if shape is None:
                             require_witness(witnessed, expected, probe, status=status, response=response)
                         else:
@@ -8218,7 +8234,7 @@ class WithheldObserverTests(unittest.TestCase):
         probes = SMOKE["FIXED_GIT_PROBES"]
         limits = SMOKE["FIXED_GIT_OBSERVATION_PROBES"]
         self.assertTrue({330, 331, 338, 339} <= probes)
-        self.assertEqual(limits, {480, 481})
+        self.assertEqual(limits, {480, 481, 490})
 
     # These are guard/shape tests. No sudo, unshare, nsenter, mount, service
     # launcher, or mutation of the installed filesystem is executed here.

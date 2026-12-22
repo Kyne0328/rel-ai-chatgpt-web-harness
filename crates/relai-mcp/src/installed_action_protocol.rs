@@ -1942,6 +1942,11 @@ fn commit_effect_unit(request: &InstalledRequest) -> bool {
         if arguments.get("action").and_then(Value::as_str) == Some("commit-command"))
 }
 
+fn push_effect_unit(request: &InstalledRequest) -> bool {
+    matches!(request, InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. }
+        if arguments.get("action").and_then(Value::as_str) == Some("push-command"))
+}
+
 fn draft_git_observation_unit(request: &InstalledRequest) -> bool {
     matches!(request, InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. }
         if matches!(arguments.get("action").and_then(Value::as_str), Some("draft-diff" | "draft-ref")))
@@ -1972,7 +1977,8 @@ fn serve_frame(
         .filter(|frame| {
             // These fixed effects are for the selected Debian app's
             // authenticated HTTP owner, not npm or developer transports.
-            if (commit_effect_unit(&frame.request) || draft_git_observation_unit(&frame.request))
+            if (commit_effect_unit(&frame.request) || draft_git_observation_unit(&frame.request)
+                || push_effect_unit(&frame.request))
                 && transport != InstalledTransport::AuthenticatedHttp
             {
                 return false;
@@ -1990,6 +1996,7 @@ fn serve_frame(
                     InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. }
                     if matches!(arguments.get("action").and_then(Value::as_str), Some("push-worktree" | "commit-worktree" | "draft-pr-worktree")))
                 || commit_effect_unit(&frame.request)
+                || push_effect_unit(&frame.request)
                 || draft_git_observation_unit(&frame.request)
                 || edit_command_unit(&frame.request);
             let exec = matches!(frame.request, InstalledRequest::Call { tool: InstalledTool::Exec, .. });
@@ -2549,6 +2556,44 @@ mod tests {
                 "INVALID_NATIVE_ACTION_FRAME"
             };
             assert_eq!(refusal["errorCode"], expected);
+        }
+    }
+
+    #[test]
+    fn push_effect_requires_authenticated_private_command_stream() {
+        for transport in [
+            InstalledTransport::Stdio,
+            InstalledTransport::DeveloperLoopbackHttp,
+            InstalledTransport::AuthenticatedHttp,
+        ] {
+            for is_stream in [false, true] {
+                let mut frame = request();
+                frame["request"]["tool"] = json!("relai_publish");
+                frame["request"]["arguments"] = json!({"action":"push-command"});
+                let mut output = Vec::new();
+                serve_frame(
+                    &mut Cursor::new(Vec::new()),
+                    &mut output,
+                    transport,
+                    |role, _, request| {
+                        assert_eq!(role, InstalledTransport::AuthenticatedHttp);
+                        assert!(push_effect_unit(&request));
+                        InstalledAction::Complete(Err("INERT_PUSH_FIXTURE_ONLY"))
+                    },
+                    serde_json::to_vec(&frame).unwrap(),
+                    is_stream,
+                )
+                .unwrap();
+                let refusal: Value = serde_json::from_slice(&output).unwrap();
+                assert_eq!(
+                    refusal["errorCode"],
+                    if is_stream && transport == InstalledTransport::AuthenticatedHttp {
+                        "INERT_PUSH_FIXTURE_ONLY"
+                    } else {
+                        "INVALID_NATIVE_ACTION_FRAME"
+                    }
+                );
+            }
         }
     }
 

@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod commit;
 mod draft_pr;
 mod push;
+pub(crate) use push::{plain_branch as push_plain_branch, safe_remote as push_safe_remote};
 mod restore;
 mod store;
 mod tidy;
