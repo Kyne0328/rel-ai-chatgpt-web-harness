@@ -606,7 +606,7 @@ class DebReadOwnership(unittest.TestCase):
                     "SYSTEM_GIT_VERSION_MODULE", "LOCAL_SETUP_HTTP_ENTRY", "DOCTOR_PRODUCT_UX",
                     "ELECTRON_IPC_CONTRACT", "OPEN_URI_OWNER", "OPEN_URI_RETIRED", "OPEN_URI_HOST",
                     "REVEAL_OWNER", "REVEAL_RETIRED", "REVEAL_HOST", "OPEN_PATH_OWNER", "OPEN_PATH_RETIRED",
-                    "APPLICATION_OWNER", "APPLICATION_RETIRED", "DESKTOP_DISPATCH")),
+                    "APPLICATION_OWNER", "APPLICATION_RETIRED", "DESKTOP_DISPATCH", "DESKTOP_PROJECT_HTTP_ACTIONS")),
                     *PACKAGE["NODE_LOCAL_SETUP_MODULES"], "src/localSetupClaim.js", *PACKAGE["NODE_CONNECTOR_PUBLISH"],
                     *PACKAGE["NODE_STDIO_MODULES"], *PACKAGE["NODE_STDIO_ENTRIES"],
                     *PACKAGE["SYSTEM_GIT_VERSION_CALLERS"], *PACKAGE["ELECTRON_CORE_DESKTOP"]):
@@ -1592,13 +1592,16 @@ timeout() {
 
     def test_installed_gate_compares_exact_archive_before_selector_probe(self):
         displays = self.seed_computer_displays()
+        self.seed_replay()
         self.apply()
+        PACKAGE["declare_installed_replay_owner"](self.stage, self.resource_root, self.binary, self.owner_receipt)
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                PACKAGE["computer_displays_release_modules"]())
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                {**dict.fromkeys(PACKAGE["ELECTRON_DESKTOP_BRIDGES"]),
                                                 **PACKAGE["desktop_core_release_modules"](),
-                                                PACKAGE["DESKTOP_DISPATCH"]: PACKAGE["desktop_dispatch_release_module"]()})
+                                                PACKAGE["DESKTOP_DISPATCH"]: PACKAGE["desktop_dispatch_release_module"](),
+                                                PACKAGE["DESKTOP_PROJECT_HTTP_ACTIONS"]: PACKAGE["desktop_project_http_release_module"]()})
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                PACKAGE["desktop_open_uri_release_modules"]())
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
@@ -1614,8 +1617,10 @@ timeout() {
         archive = self.root / "archive"
         dispatcher = self.stage / PACKAGE["DESKTOP_DISPATCH"]
         core = tuple(self.stage / PACKAGE[key] for key in ("ELECTRON_CORE_BARREL", "ELECTRON_CORE_METADATA"))
-        for file in (selector, display_host, dispatcher, *core, *uri_modules, *(file for file, _ in displays.values()),
-                     self.module, self.runtime, self.binary, self.owner_receipt):
+        tidy = tuple(self.stage / relative for relative in PACKAGE["DEB_TIDY_CALLERS"])
+        project_handlers = self.stage / PACKAGE["DESKTOP_PROJECT_HTTP_ACTIONS"]
+        for file in (selector, display_host, dispatcher, project_handlers, *core, *uri_modules, *tidy,
+                     *(file for file, _ in displays.values()), self.module, self.runtime, self.binary, self.owner_receipt):
             copied = archive / file.relative_to("/")
             copied.parent.mkdir(parents=True, exist_ok=True)
             copied.write_bytes(file.read_bytes())
@@ -1646,13 +1651,14 @@ timeout() {
                     probe.assert_not_called()
                 copied.write_bytes(original)
 
-            for file in core:
+            for file in (*core, project_handlers):
                 archived = archive / file.relative_to("/")
                 for candidate in (file, archived):
                     original = candidate.read_bytes()
                     candidate.write_bytes(original + b"\n")
                     with self.subTest(changed=str(candidate.relative_to(self.root))):
-                        with self.assertRaisesRegex(SystemExit, "Electron desktop registration"):
+                        expected = "Electron desktop callbacks" if file == project_handlers else "Electron desktop registration"
+                        with self.assertRaisesRegex(SystemExit, expected):
                             owner(self.root, archive)
                         probe.assert_not_called()
                     candidate.write_bytes(original)
@@ -2412,7 +2418,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root,
                                                 self.binary, self.owner_receipt,
                                                 {**dict.fromkeys(retired),
-                                                 **PACKAGE["desktop_core_release_modules"]()})
+                                                 **PACKAGE["desktop_core_release_modules"](),
+                                                 PACKAGE["DESKTOP_PROJECT_HTTP_ACTIONS"]: PACKAGE["desktop_project_http_release_module"]()})
         verify(self.stage)
         for file, data in originals.items():
             file.write_bytes(data)
@@ -2436,7 +2443,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             with self.assertRaisesRegex(SystemExit, "exact Electron desktop registration"):
                 apply(*args, {adapter: None, relative: b"unrelated replacement"})
             self.assertEqual((self.stage / adapter).read_bytes(), originals[adapter])
-        apply(*args, {**dict.fromkeys(PACKAGE["ELECTRON_DESKTOP_BRIDGES"]), **replacements})
+        apply(*args, {**dict.fromkeys(PACKAGE["ELECTRON_DESKTOP_BRIDGES"]), **replacements,
+                      PACKAGE["DESKTOP_PROJECT_HTTP_ACTIONS"]: PACKAGE["desktop_project_http_release_module"]()})
         verify = PACKAGE["verify_released_desktop_bridges_absent"]
         verify(self.stage)
         inventory = self.runtime.read_bytes()
@@ -2453,6 +2461,68 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 verify(self.stage)
             self.runtime.write_bytes(inventory)
         verify(self.stage)
+
+    def test_debian_project_http_handlers_keep_the_exact_standalone_refusals(self):
+        relative = PACKAGE["DESKTOP_PROJECT_HTTP_ACTIONS"]
+        module = self.stage / relative
+        stock = module.read_bytes()
+        selected = PACKAGE["desktop_project_http_release_module"]()
+        for marker in (b"ctx.options.getProjectFileAccess", b"ctx.options.openProjectFolder"):
+            self.assertIn(marker, stock)
+            self.assertNotIn(marker, selected)
+        unchanged = b"async function handleWorkspaceChecks("
+        self.assertEqual(stock.partition(unchanged)[2], selected.partition(unchanged)[2])
+        apply = PACKAGE["apply_release_action_modules"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt)
+        with self.assertRaisesRegex(SystemExit, "exact Electron callbacks"):
+            apply(*args, {relative: stock})
+        apply(*args, {**dict.fromkeys(PACKAGE["ELECTRON_DESKTOP_BRIDGES"]),
+                      **PACKAGE["desktop_core_release_modules"](), relative: selected})
+        PACKAGE["verify_released_desktop_bridges_absent"](self.stage)
+        # Execute the exact packaged handlers and sendJson with only inert
+        # Work dependencies. Neither the installed profile nor the display is used.
+        for dependency in ("src/http/io.ts", "src/contracts/errors.ts"):
+            target = self.stage / dependency
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((ROOT / dependency).read_bytes())
+        (self.stage / "src/core/dashboard-actions.ts").write_text("""
+export function controlDashboardTask() { throw new Error('Unexpected Work effect'); }
+export function runWorkspaceValidation() { throw new Error('Unexpected workspace effect'); }
+export function workspacePathPreflight() { throw new Error('Unexpected path effect'); }
+""")
+        (self.stage / "package.json").write_text('{"type":"module"}')
+        program = r"""
+import assert from 'node:assert/strict';
+const {handleProjectFileAccess, handleOpenFolder} = await import('./src/http/dashboardActions.ts');
+for (const [handler, search, status, body] of [
+    [handleProjectFileAccess, '', 200, {state:'unsupported'}],
+    [handleProjectFileAccess, '?workspace=not-accepted', 400, {state:'unavailable'}],
+    [handleOpenFolder, '', 200, {ok:false, unsupported:true,
+        error:'Opening folders is only available in the Rel.AI desktop app.'}],
+]) {
+  const noHost = new Proxy({}, {get() { throw new Error('Unexpected desktop host access'); }});
+  const result = {};
+  await handler({options:noHost, req:noHost, parsed:{search}, res:{
+    writeHead(code, headers) { result.status = code; result.headers = headers; },
+    end(payload) { result.body = payload; }
+  }});
+  assert.equal(result.status, status);
+  assert.equal(result.body, JSON.stringify(body) + '\n');
+  assert.equal(result.headers['Content-Type'], 'application/json; charset=utf-8');
+}
+"""
+        completed = subprocess.run(["node", "--input-type=module", "-e", program],
+                                   cwd=self.stage, capture_output=True, text=True, check=False, timeout=5)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        # Matching malicious/unintended inventory bytes do not satisfy the
+        # known selected payload after legacy code is restored.
+        module.write_bytes(stock)
+        receipt = json.loads(self.runtime.read_bytes())
+        row = next(entry for entry in receipt["files"] if entry["path"] == relative)
+        row.update(bytes=len(stock), sha256=hashlib.sha256(stock).hexdigest())
+        self.runtime.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(SystemExit, "Electron desktop callbacks"):
+            PACKAGE["verify_released_desktop_bridges_absent"](self.stage)
 
     def test_native_git_status_requires_the_complete_visible_version(self):
         match = SMOKE["match_ui"]
@@ -2590,8 +2660,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
 
     def seed_replay(self):
         for relative in (PACKAGE["REPLAY_MODULE"], PACKAGE["REPLAY_CHECKSUM"], *PACKAGE["REPLAY_EFFECTS"],
-                         PACKAGE["REPLAY_PROJECTION"]):
-            data = (ROOT / relative).read_bytes() if relative.endswith(".js") else b"\0asm\1\0\0\0"
+                         *PACKAGE["DEB_TIDY_CALLERS"], PACKAGE["REPLAY_PROJECTION"]):
+            data = (ROOT / relative).read_bytes() if relative.endswith((".js", ".ts")) else b"\0asm\1\0\0\0"
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(data)
@@ -2678,26 +2748,40 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             self.assertIn(b"LEGACY_REPLAY_OWNER_REMOVED", file.read_bytes())
             self.assertEqual(entries[file.relative_to(self.stage).as_posix()]["sha256"],
                              hashlib.sha256(file.read_bytes()).hexdigest())
-        run = self.stage / PACKAGE["TIDY_RUN"]
-        stub = run.read_bytes()
-        self.assertIn(b"LEGACY_TIDY_RUN_OWNER_REMOVED", stub)
-        self.assertNotIn(b"import", stub)
-        self.assertNotIn(b"rmSync", stub)
-        self.assertEqual(entries[PACKAGE["TIDY_RUN"]]["sha256"], hashlib.sha256(stub).hexdigest())
-        run.write_bytes((ROOT / PACKAGE["TIDY_RUN"]).read_bytes())
-        with self.assertRaises(SystemExit):
+        for relative in PACKAGE["TIDY_RETIRED"]:
+            file = self.stage / relative
+            self.assertFalse(os.path.lexists(file))
+            self.assertNotIn(relative, entries)
+            file.write_bytes((ROOT / relative).read_bytes())
+            with self.assertRaisesRegex(SystemExit, "still contains a Node Tidy fallback module"):
+                verify(self.stage)
+            file.unlink()
+            receipt = self.runtime.read_bytes()
+            runtime = json.loads(receipt)
+            runtime["files"].append({"path": relative})
+            self.runtime.write_text(json.dumps(runtime))
+            with self.assertRaisesRegex(SystemExit, "still contains a Node Tidy fallback module"):
+                verify(self.stage)
+            self.runtime.write_bytes(receipt)
+        for relative in PACKAGE["DEB_TIDY_CALLERS"]:
+            payload = (self.stage / relative).read_bytes()
+            self.assertEqual(entries[relative]["sha256"], hashlib.sha256(payload).hexdigest())
+            self.assertNotIn(b"workspaceTidy", payload)
+            self.assertNotIn(b"legacyTidy", payload)
+            self.assertNotEqual((ROOT / relative).read_bytes(), payload)
+        handler = (self.stage / PACKAGE["TIDY_HANDLER"]).read_bytes()
+        for operation in (b"Plan", b"Run"):
+            self.assertIn(b"return invokeInstalledTidy" + operation + b"(config, workspace, args, context);", handler)
+        facts_path = PACKAGE["TIDY_OBSERVATIONS"]
+        original = (ROOT / facts_path).read_bytes().partition(b"export async function readTidyFacts")[2]
+        selected = (self.stage / facts_path).read_bytes().partition(b"export async function readTidyFacts")[2]
+        self.assertEqual(selected, original.partition(b"\nasync function readTidyOwnership")[0])
+        caller = self.stage / PACKAGE["TIDY_HANDLER"]
+        current = caller.read_bytes()
+        caller.write_bytes((ROOT / PACKAGE["TIDY_HANDLER"]).read_bytes())
+        with self.assertRaisesRegex(SystemExit, "changed a sealed canonical Tidy caller"):
             verify(self.stage)
-        run.write_bytes(stub)
-        tidy = self.stage / "src/bridge/legacyTidyPlan.js"
-        stub = tidy.read_bytes()
-        self.assertIn(b"LEGACY_TIDY_PLAN_OWNER_REMOVED", stub)
-        self.assertNotIn(b"import", stub)
-        self.assertNotIn(b"writeJsonAtomic", stub)
-        self.assertEqual(entries[PACKAGE["TIDY_PLAN"]]["sha256"], hashlib.sha256(stub).hexdigest())
-        tidy.write_bytes((ROOT / PACKAGE["TIDY_PLAN"]).read_bytes())
-        with self.assertRaises(SystemExit):
-            verify(self.stage)
-        tidy.write_bytes(stub)
+        caller.write_bytes(current)
         public_diff = self.stage / "src/bridge/legacyPublicDiff.js"
         stub = public_diff.read_bytes()
         self.assertIn(b"LEGACY_PUBLIC_DIFF_OWNER_REMOVED", stub)

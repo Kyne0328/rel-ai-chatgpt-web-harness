@@ -538,8 +538,16 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
         if core_desktop:
             require(data == desktop_core_release_modules()[relative],
                     "The native core module may only omit the exact Electron desktop registration.")
+        if relative == DESKTOP_PROJECT_HTTP_ACTIONS:
+            require(data == desktop_project_http_release_module(),
+                    "The desktop project handlers may only omit the exact Electron callbacks.")
         core_metadata = core_desktop and relative == ELECTRON_CORE_METADATA
+        tidy_caller = relative in DEB_TIDY_CALLERS
+        if tidy_caller:
+            require(data == released_deb_tidy_callers()[relative],
+                    "Only the exact Node Tidy fallbacks may be removed from a shared caller.")
         replacement_limit = (LOCAL_SETUP_HTTP_LIMIT if http_entry else CONNECTOR_PUBLISH_LIMIT if connector else
+                             DEB_TIDY_CALLER_LIMIT if tidy_caller else
                              NODE_STDIO_LIMIT if node_stdio else DOCTOR_PRODUCT_UX_LIMIT if doctor_product_ux else
                              SYSTEM_GIT_VERSION_CALLER_LIMIT if git_version_callers else
                              WORK_STATUS_ADAPTER_LIMIT if relative == WORK_STATUS_ADAPTER else 4096)
@@ -1441,8 +1449,79 @@ CHECKPOINT_ISSUER = "src/reviewCheckpointIssuer.js"
 PUBLIC_DIFF = "src/bridge/legacyPublicDiff.js"
 TIDY_RUN = "src/bridge/legacyTidyRun.js"
 TIDY_PLAN = "src/bridge/legacyTidyPlan.js"
+TIDY_RETIRED = (TIDY_RUN, TIDY_PLAN)
+TIDY_OBSERVATIONS = "src/bridge/tidy.js"
+TIDY_BARREL = "src/localRepoBridge.ts"
+TIDY_HANDLER = "src/tools/handlers.js"
+DEB_TIDY_CALLERS = (TIDY_HANDLER, TIDY_BARREL, TIDY_OBSERVATIONS)
+DEB_TIDY_CALLER_LIMIT = 64 * 1024
 REPLAY_EFFECTS = ("src/legacyReviewReplay.js", "src/bridge/legacyNativeReplay.js", CHECKPOINT_ISSUER, PUBLIC_DIFF, TIDY_RUN, TIDY_PLAN)
 DEB_REPLAY = b"export const INSTALLED_REPLAY_OWNER = 'linux-x64-deb-rust';\n"
+
+
+def released_deb_tidy_callers():
+    selected = {}
+    for relative in DEB_TIDY_CALLERS:
+        stock = (ROOT / relative).read_bytes()
+        payload = stock
+        def replace(before, after=b""):
+            nonlocal payload
+            require(payload.count(before) == 1, "Unexpected stock Tidy fallback boundary.")
+            payload = payload.replace(before, after, 1)
+
+        if relative == TIDY_HANDLER:
+            replace(b", workspaceTidyPlan, workspaceTidyRun,", b",")
+            for operation, binding in (("Plan", "plan"), ("Run", "run")):
+                native = f"invokeInstalledTidy{operation}"
+                fallback = f"workspaceTidy{operation}"
+                replace((
+                    f"    if (isInstalledRustBinding('relai_changes', {{action:'tidy_{binding}'}})) {{\n"
+                    f"      const {{ {native} }} = await import('../mcp/installedRustActions.ts');\n"
+                    f"      return {native}(config, workspace, args, context);\n"
+                    "    }\n"
+                    f"    return {fallback}(workspace, config, args, context);\n"
+                ).encode(), (
+                    f"    const {{ {native} }} = await import('../mcp/installedRustActions.ts');\n"
+                    f"    return {native}(config, workspace, args, context);\n"
+                ).encode())
+        elif relative == TIDY_BARREL:
+            replace(b'import { workspaceTidyPlan, workspaceTidyRun as relaiWorkspaceTidyRun } from "./bridge/tidy.js";\n')
+            replace(b", workspaceTidyPlan, relaiWorkspaceTidyRun as workspaceTidyRun")
+        else:
+            # The already-selected Rust turn imports readTidyFacts below.
+            # Preserve that exact function and its Git and integrity imports.
+            head, marker, rest = payload.partition(b"const TIDY_PLAN_ID_PATTERN")
+            _, facts, rest = rest.partition(b"// The existing authenticated Git and task-integrity observations.")
+            facts_body, legacy, tail = rest.partition(b"\nasync function readTidyOwnership(")
+            require(all((marker, facts, legacy)) and tail.endswith(b"export { workspaceTidyPlan, workspaceTidyRun };\n"),
+                    "The stock Tidy observation boundary changed.")
+            payload = head + facts + facts_body
+            replace(b"import { legacyTidyPlan } from './legacyTidyPlan.js';\n"
+                    b"import { legacyTidyRun } from './legacyTidyRun.js';\n"
+                    b'import * as path from "node:path";\n'
+                    b"import { getStateDir } from '../statePaths.js';\n")
+        require(0 < len(payload) < len(stock) <= DEB_TIDY_CALLER_LIMIT
+                and not re.search(rb"\b(?:legacyTidyPlan|legacyTidyRun|workspaceTidyPlan|workspaceTidyRun|"
+                                  rb"readTidyOwnership|tidyPlanPath|validateTidyPlanId)\b", payload),
+                "The Debian package retained a Node Tidy fallback.")
+        selected[relative] = payload
+    return selected
+
+
+def verify_released_tidy_payload(resources):
+    rows = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
+    require(not any(os.path.lexists(resources / relative) for relative in TIDY_RETIRED)
+            and all(row.get("path") not in TIDY_RETIRED for row in rows),
+            "The release archive still contains a Node Tidy fallback module.")
+    for relative, expected in released_deb_tidy_callers().items():
+        file = resources / relative
+        info = file.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+                and file.resolve(strict=True) == file and info.st_size == len(expected)
+                and file.read_bytes() == expected and [row for row in rows if row.get("path") == relative] == [
+                    {"path": relative, "bytes": len(expected), "sha256": hashlib.sha256(expected).hexdigest(),
+                     "executable": False}],
+                "The release archive changed a sealed canonical Tidy caller.")
 
 
 def replay_release_modules():
@@ -1460,7 +1539,8 @@ def replay_release_modules():
                      "LEGACY_REPLAY_OWNER_REMOVED") in item["contents"]
                 for item, path in zip(stubs, REPLAY_EFFECTS)), "Unexpected Replay package tripwire.")
     return {REPLAY_MODULE: DEB_REPLAY, REPLAY_CHECKSUM: None, REPLAY_PROJECTION: None,
-            **{item["modulePath"]: item["contents"].encode() for item in stubs}}
+            **{item["modulePath"]: item["contents"].encode() for item in stubs if item["modulePath"] not in TIDY_RETIRED},
+            **dict.fromkeys(TIDY_RETIRED), **released_deb_tidy_callers()}
 
 
 def declare_installed_replay_owner(directory, resource_root, binary, receipt):
@@ -1470,6 +1550,7 @@ def declare_installed_replay_owner(directory, resource_root, binary, receipt):
 
 
 def verify_released_replay_payload(resources):
+    verify_released_tidy_payload(resources)
     require(not os.path.lexists((resources / REPLAY_PROJECTION).parent),
             "The release archive still contains the old Replay projection.")
     for relative, expected in replay_release_modules().items():
@@ -1780,6 +1861,32 @@ def desktop_core_release_modules():
             ELECTRON_CORE_METADATA: (json.dumps(metadata, indent=2, ensure_ascii=False) + "\n").encode("utf-8")}
 
 
+DESKTOP_PROJECT_HTTP_ACTIONS = "src/http/dashboardActions.ts"
+DESKTOP_PROJECT_HTTP_ACTIONS_SHA = "c5723e88cfd46eccc0686bfdf7ca9ae9ae9f3cb3530f7ff10927bd2de64aed10"
+
+
+def desktop_project_http_release_module():
+    # The installed Tauri Projects view reads native status and opens the
+    # configured folder through its Rust commands, never through these hooks.
+    stock = (ROOT / DESKTOP_PROJECT_HTTP_ACTIONS).read_bytes()
+    require(hashlib.sha256(stock).hexdigest() == DESKTOP_PROJECT_HTTP_ACTIONS_SHA,
+            "The selected Debian project handlers changed their verified stock inputs.")
+    before, start, handlers = stock.partition(b"export async function handleProjectFileAccess(")
+    _, end, after = handlers.partition(b"async function handleWorkspaceChecks(")
+    require(start and end, "The selected Debian project handlers are unavailable.")
+    # Keep the authenticated standalone dashboard's exact unsupported replies.
+    return (before + start
+            + b"ctx: HttpRouteContext): Promise<void> {\n"
+              b"  if (ctx.parsed.search) { sendJson(ctx.res, 400, {state:'unavailable'}); return; }\n"
+              b"  sendJson(ctx.res, 200, { state: 'unsupported' });\n"
+              b"}\n\n"
+              b"async function handleOpenFolder(ctx: HttpRouteContext): Promise<void> {\n"
+              b"  sendJson(ctx.res, 200, { ok: false, unsupported: true,"
+              b" error: 'Opening folders is only available in the Rel.AI desktop app.' });\n"
+              b"}\n\n"
+            + end + after)
+
+
 DESKTOP_DISPATCH = "src/desktopManager.ts"
 DESKTOP_STOCK_DISPATCH_SHA = "1d81198a1d83d2b133d0718cb6f9adac3b065ee4877c3d0f003785b227a9f59c"
 DESKTOP_UNAVAILABLE = b"  if (!bridge) throw new Error('Structured desktop operations require the Rel.AI desktop launcher.');\n"
@@ -1962,7 +2069,9 @@ def verify_released_desktop_bridges_absent(resources):
     require(not any(os.path.lexists(resources / item) for item in ELECTRON_DESKTOP_BRIDGES)
             and all(row["path"] not in ELECTRON_DESKTOP_BRIDGES for row in inventory),
             "The native release archive retained an Electron desktop bridge or IPC contract.")
-    for relative, data in desktop_core_release_modules().items():
+    selected = {**desktop_core_release_modules(),
+                DESKTOP_PROJECT_HTTP_ACTIONS: desktop_project_http_release_module()}
+    for relative, data in selected.items():
         if data is None:
             continue
         file = resources / relative
@@ -1973,7 +2082,9 @@ def verify_released_desktop_bridges_absent(resources):
                 and [row for row in inventory if row["path"] == relative] == [
                     {"path": relative, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
                      "executable": False}],
-                "The native core retained an Electron desktop registration or altered its runtime exports.")
+                "The installed project handlers retained Electron desktop callbacks or changed unrelated actions."
+                if relative == DESKTOP_PROJECT_HTTP_ACTIONS
+                else "The native core retained an Electron desktop registration or altered its runtime exports.")
 
 
 RETIRED_GIT_ADMISSION = ("simple-git", "@kwsites/file-exists", "@kwsites/promise-deferred",
@@ -2127,7 +2238,8 @@ def stage_service_resources(directory, resource_root, *, package_role,
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      {**dict.fromkeys(ELECTRON_DESKTOP_BRIDGES),
                                       **desktop_core_release_modules(),
-                                      DESKTOP_DISPATCH: desktop_dispatch_release_module()})
+                                      DESKTOP_DISPATCH: desktop_dispatch_release_module(),
+                                      DESKTOP_PROJECT_HTTP_ACTIONS: desktop_project_http_release_module()})
         verify_released_desktop_bridges_absent(Path(directory).resolve(strict=True))
         verify_released_desktop_dispatcher(Path(directory).resolve(strict=True))
         # Materialize from the actual final release registries, then retire
