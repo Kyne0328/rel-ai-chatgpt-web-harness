@@ -315,6 +315,22 @@ async function retireMacWindowsJobArtifacts(destination, rootDir) {
   for (const path of artifacts) await unlink(path);
 }
 
+// The signed native Mac launches the one-server CLI through its Rust service
+// owner. Remove only Electron's alternate in-process listener, not the core.
+function trimMacElectronHttpEntry(source) {
+  const body = "function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {\n"
+    + "  return createHttpServer(options,false);\n"
+    + "}\n\n";
+  const exports = "export { resolveHttpRequestTimeoutMs, startHttpServer, startStandaloneHttpServer };\n";
+  if (source.split(body).length !== 2 || source.split(exports).length !== 2) {
+    fail('expected exact Electron HTTP entry and export before native Mac staging');
+  }
+  const selected = source.replace(body, '')
+    .replace(exports, "export { resolveHttpRequestTimeoutMs, startStandaloneHttpServer };\n");
+  if (/\bstartHttpServer\b/u.test(selected)) fail('the native Mac release retained the Electron HTTP listener');
+  return selected;
+}
+
 function darwinNodePtySpawnHelper(arch) {
   return `node_modules/node-pty/prebuilds/darwin-${arch}/spawn-helper`;
 }
@@ -336,6 +352,7 @@ export {
   retireMacElectronDesktopOperations,
   retireMacWindowsComputerAssets,
   retireMacWindowsJobArtifacts,
+  trimMacElectronHttpEntry,
   withoutLegacyGitAdmission,
   manifestPath,
   readManifest,

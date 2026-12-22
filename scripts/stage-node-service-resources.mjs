@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   linuxTypeScriptLibraries, omittedPackageResource, retiredGitAdmissionPath, retireMacElectronDesktopOperations,
   retireMacWindowsComputerAssets, retireMacWindowsJobArtifacts, sevenZipRuntimeDirectory, stagePinnedNode,
-  targetKey, withoutLegacyGitAdmission
+  targetKey, trimMacElectronHttpEntry, withoutLegacyGitAdmission
 } from './node-runtime-utils.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -359,7 +359,7 @@ async function retireMacNodeConnectorPublish(destination) {
         || /legacy-connection-publish|writeConnectionProfile|writeLaunchEnv|clearConnectionState|const writeProfile\b/u.test(bytes)) {
       fail('the macOS HTTP resources still contain a legacy connector writer or logout effect');
     }
-    selected.push([staged, bytes]);
+    selected.push([staged, relative === 'src/httpServer.ts' ? trimMacElectronHttpEntry(bytes) : bytes]);
   }
   for (const [staged, bytes] of selected) await writeFile(staged, bytes);
 }

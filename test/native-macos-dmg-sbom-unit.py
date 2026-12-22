@@ -560,9 +560,41 @@ def exercise_connector_publish_owner():
             assert b"writeConnectionProfile" not in selected[relative]
             assert b"writeLaunchEnv" not in selected[relative]
             write(service / relative, selected[relative])
+        listener = "src/httpServer.ts"
+        legacy_listener = selected[listener]
+        denied(True)  # Both stock and publication-only trims still carry Electron.
+        body = (
+            b"function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {\n"
+            b"  return createHttpServer(options,false);\n"
+            b"}\n\n"
+        )
+        old_export = b"export { resolveHttpRequestTimeoutMs, startHttpServer, startStandaloneHttpServer };\n"
+        new_export = b"export { resolveHttpRequestTimeoutMs, startStandaloneHttpServer };\n"
+        command = [
+            driver.build_node(), "--input-type=module", "--eval",
+            "import {readFileSync} from 'node:fs';"
+            "import {trimMacElectronHttpEntry} from './scripts/node-runtime-utils.mjs';"
+            "process.stdout.write(trimMacElectronHttpEntry(readFileSync(0,'utf8')));"
+        ]
+        def stage_listener(source):
+            return driver.subprocess.run(command, input=source, cwd=ROOT,
+                                         capture_output=True, check=False, timeout=10)
+
+        staged = stage_listener(legacy_listener)
+        expected_listener = legacy_listener.replace(body, b"", 1).replace(old_export, new_export, 1)
+        assert staged.returncode == 0 and staged.stdout == expected_listener
+        assert b"startStandaloneHttpServer(" in staged.stdout
+        assert b"createHttpServer(options,true)" in staged.stdout
+        for malformed in (legacy_listener + body, legacy_listener.replace(old_export, new_export)):
+            refused = stage_listener(malformed)
+            assert refused.returncode == 1 and not refused.stdout
+        selected[listener] = staged.stdout
+        write(service / listener, selected[listener])
         verify(True)
         denied(False)
-        listener = "src/httpServer.ts"
+        # The retired alternate entry remains forbidden with an honest receipt.
+        write(service / listener, legacy_listener)
+        denied(True)
         write(service / listener, selected[listener].replace(b"closeHttpServer(", b"changedClosedServer("))
         denied(True)
         write(service / listener, selected[listener])

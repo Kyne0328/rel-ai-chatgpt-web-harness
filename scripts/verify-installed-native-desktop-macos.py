@@ -261,6 +261,12 @@ def verify_local_setup_owner(service_root, receipt, *, release_input):
 
 
 def verify_connector_publish_owner(service_root, receipt, *, release_input):
+    electron_http_entry = (
+        b"function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {\n"
+        b"  return createHttpServer(options,false);\n"
+        b"}\n\n"
+    )
+    electron_http_export = b"export { resolveHttpRequestTimeoutMs, startHttpServer, startStandaloneHttpServer };\n"
     for relative, expected in NODE_CONNECTOR_PUBLISH.items():
         entry = measure_service_file(service_root, receipt, relative, 64 * 1024)
         stock = (REPO / relative).read_bytes()
@@ -270,11 +276,18 @@ def verify_connector_publish_owner(service_root, receipt, *, release_input):
         selected, count = re.subn(
             rb"(?ms)^ *// relai-package: legacy-connection-publish begin\n"
             rb".*?^ *// relai-package: legacy-connection-publish end\n", b"", stock)
+        if relative == "src/httpServer.ts":
+            require(selected.count(electron_http_entry) == 1 and selected.count(electron_http_export) == 1,
+                    "Expected the stock Electron HTTP listener and export before release selection.")
+            selected = selected.replace(electron_http_entry, b"", 1).replace(
+                electron_http_export, b"export { resolveHttpRequestTimeoutMs, startStandaloneHttpServer };\n", 1)
+            require(not re.search(rb"\bstartHttpServer\b", selected),
+                    "The native Mac release retained the Electron HTTP listener.")
         require(count == expected and entry == selected
                 and not any(value in entry for value in (b"legacy-connection-publish",
                                                          b"writeConnectionProfile", b"writeLaunchEnv",
                                                          b"clearConnectionState", b"const writeProfile")),
-                "The Mac release must omit only the Node connector writers and Electron logout effect.")
+                "The Mac release must omit only the Node connector writers and Electron-only HTTP entry.")
 
 
 def verify_mutation_health(service_root, receipt, *, release_input):
