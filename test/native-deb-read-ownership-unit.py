@@ -1747,12 +1747,14 @@ timeout() {
         self.seed_replay()
         self.seed_http_probe()
         self.seed_history()
+        self.seed_process_actions()
         selected_search, _, _ = self.seed_search()
         self.apply()
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                {**PACKAGE["http_probe_release_modules"](),
                                                 **PACKAGE["work_status_release_modules"](), **selected_search})
         PACKAGE["declare_installed_replay_owner"](self.stage, self.resource_root, self.binary, self.owner_receipt)
+        PACKAGE["declare_installed_process_owners"](self.stage, self.resource_root, self.binary, self.owner_receipt)
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                PACKAGE["computer_displays_release_modules"]())
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
@@ -1781,7 +1783,8 @@ timeout() {
         project_handlers = self.stage / PACKAGE["DESKTOP_PROJECT_HTTP_ACTIONS"]
         probe_modules = tuple(self.stage / PACKAGE[key] for key in ("HTTP_PROBE_MODULE", "WORK_STATUS_ADAPTER",
                                                                    "SEARCH_MODULE", "SEARCH_BATCH_HOST",
-                                                                   "SEMANTIC_SEARCH_BRIDGE"))
+                                                                   "SEMANTIC_SEARCH_BRIDGE", "PROCESS_READ_HOST",
+                                                                   "PROCESS_READ_MODULE"))
         uia_relative = PACKAGE["DEB_WINDOWS_UIA"]
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                {uia_relative: PACKAGE["deb_windows_uia_module"]()})
@@ -1851,6 +1854,16 @@ timeout() {
                         owner(self.root, archive)
                     probe.assert_not_called()
                 path.write_bytes(expected)
+
+            relative = PACKAGE["PROCESS_READ_ADAPTER"]
+            retired = self.stage / relative
+            for path in (retired, archive / retired.relative_to("/")):
+                path.write_bytes((ROOT / relative).read_bytes())
+                with self.subTest(restored=str(path.relative_to(self.root))):
+                    with self.assertRaisesRegex(SystemExit, "superseded Node Process Read owner"):
+                        owner(self.root, archive)
+                    probe.assert_not_called()
+                path.unlink()
 
             relative = PACKAGE["REPLAY_FINITE_ADAPTER"]
             retired = self.stage / relative
@@ -2849,11 +2862,27 @@ for (const signal of [undefined, aborted.signal]) {
         with self.assertRaisesRegex(SystemExit, "retained a Windows-only Computer helper"):
             verify(self.stage)
         restored.unlink()
-        receipt = json.loads(self.runtime.read_bytes())
+        original = self.runtime.read_bytes()
+        receipt = json.loads(original)
         receipt["files"].append({"path": paths[0]})
         self.runtime.write_text(json.dumps(receipt))
         with self.assertRaisesRegex(SystemExit, "retained a Windows-only Computer helper"):
             verify(self.stage)
+        self.runtime.write_bytes(original)
+        for relative in PACKAGE["DEB_WINDOWS_PTY_JS"]:
+            restored = self.stage / relative
+            restored.parent.mkdir(parents=True, exist_ok=True)
+            restored.write_bytes(b"restored Windows-only PTY fixture")
+            with self.assertRaisesRegex(SystemExit, "retained a Windows-only node-pty module"):
+                verify(self.stage)
+            restored.unlink()
+            receipt = json.loads(original)
+            receipt["files"].append({"path": relative})
+            self.runtime.write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(SystemExit, "retained a Windows-only node-pty module"):
+                verify(self.stage)
+            self.runtime.write_bytes(original)
+        verify(self.stage)
 
     def test_release_desktop_core_removes_only_its_electron_adapter_registration(self):
         replacements = PACKAGE["desktop_core_release_modules"]()
@@ -3139,6 +3168,7 @@ assert.deepEqual(admit('/api/tools', cookie), {allowed:false,setCookie:undefined
     def seed_process_actions(self):
         for relative in ("src/mcp/installedProcessListOwnership.js", "src/bridge/legacyProcessList.js",
                          "src/mcp/installedProcessReadOwnership.js", "src/bridge/legacyProcessRead.js",
+                         PACKAGE["PROCESS_READ_HOST"],
                          "src/mcp/installedProcessWriteOwnership.js", "src/bridge/legacyProcessWrite.js",
                          "src/mcp/installedProcessStartOwnership.js", "src/bridge/legacyProcessStart.js",
                          "src/mcp/installedProcessStopOwnership.js", "src/bridge/legacyProcessStop.js"):
@@ -3197,14 +3227,35 @@ assert.deepEqual(admit('/api/tools', cookie), {allowed:false,setCookie:undefined
             verify(self.stage)
         stop.unlink()
         read = self.stage / PACKAGE["PROCESS_READ_ADAPTER"]
+        manager = self.stage / PACKAGE["PROCESS_READ_HOST"]
         self.assertEqual((self.stage / PACKAGE["PROCESS_READ_MODULE"]).read_bytes(), PACKAGE["DEB_PROCESS_READ"])
-        self.assertIn(b"LEGACY_PROCESS_READ_OWNER_REMOVED", read.read_bytes())
-        self.assertNotIn(b"readLogRange", read.read_bytes())
-        original = read.read_bytes()
+        self.assertFalse(os.path.lexists(read))
+        original = (ROOT / PACKAGE["PROCESS_READ_HOST"]).read_bytes()
+        selected = manager.read_bytes()
+        self.assertIn(b"function readManagedProcess(", original)
+        self.assertNotRegex(selected, rb"\blegacyProcessRead\b|\breadManagedProcess\b|\bINSTALLED_PROCESS_READ_OWNER\b")
+        for start, end in (
+            (b"async function observeProcessRead(", b"async function readManagedProcessAsync("),
+            (b"function readManagedProcessLogRange(", b"function sampleManagedProcessMemory("),
+        ):
+            self.assertIn(start, selected)
+            self.assertEqual(original.split(start, 1)[1].split(end, 1)[0],
+                             selected.split(start, 1)[1].split(end, 1)[0])
         read.write_bytes((ROOT / PACKAGE["PROCESS_READ_ADAPTER"]).read_bytes())
-        with self.assertRaises(SystemExit):
+        with self.assertRaisesRegex(SystemExit, "superseded Node Process Read owner"):
             verify(self.stage)
-        read.write_bytes(original)
+        read.unlink()
+        receipt = self.runtime.read_bytes()
+        claimed = json.loads(receipt)
+        claimed["files"].append(next(row for row in self.receipt["files"] if row["path"] == PACKAGE["PROCESS_READ_ADAPTER"]))
+        self.runtime.write_text(json.dumps(claimed))
+        with self.assertRaisesRegex(SystemExit, "superseded Node Process Read owner"):
+            verify(self.stage)
+        self.runtime.write_bytes(receipt)
+        manager.write_bytes(original)
+        with self.assertRaisesRegex(SystemExit, "Process Read owner and shared host"):
+            verify(self.stage)
+        manager.write_bytes(selected)
         self.assertEqual(self.module.read_bytes(), UNSELECTED)
         verify(self.stage)
         bridge.write_bytes(prior)

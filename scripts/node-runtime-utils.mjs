@@ -179,6 +179,34 @@ function omittedPackageResource(path, { packageName, platform, arch } = {}) {
     (prebuildPath !== targetDirectory && !prebuildPath.startsWith(`${targetDirectory}/`));
 }
 
+// The locked dependency's entry uses these only when process.platform is
+// win32. Keep the Linux wrapper, Unix JS, native addon and all package notices.
+const DEB_WINDOWS_PTY_JS = new Map([
+  ['lib/windowsTerminal.js', 'c3a65716f53fed0135a8a633373d5f9c2ab092544d651f27ef0a67096dd3bcd9'],
+  ['lib/windowsPtyAgent.js', '8636d16b38266112204061a22b135734177c242837982fd3a4055be726efa64a']
+]);
+
+async function retireDebianNodePtyWindowsJs(destination, lock) {
+  const key = 'node_modules/node-pty';
+  const root = join(destination, key);
+  const entry = lock.packages?.[key];
+  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  if (entry?.version !== '1.1.0'
+      || entry.integrity !== 'sha512-20JqtutY6JPXTUnL0ij1uad7Qe1baT46lyolh2sSENDd4sTzKZ4nmAFkeAARDKwmlLjPx6XKRlwRUxwjOy+lUg=='
+      || manifest.name !== 'node-pty' || manifest.version !== entry.version || manifest.main !== './lib/index.js'
+      || sha256(join(root, manifest.main)) !== 'c1b82c92c4c63aaa8e8441fc5a291c4727cd3f3550666d2fec7250e0f6d4b173'
+      || sha256(join(root, 'lib/unixTerminal.js')) !== 'a62e3a60c3bc1b0e7261f58284856df748dcee6761a2bc7a5a5ba98b22660473') {
+    fail('the locked Linux node-pty import boundary changed');
+  }
+  const paths = [];
+  for (const [relative, hash] of DEB_WINDOWS_PTY_JS) {
+    const path = join(root, relative);
+    if (!lstatSync(path).isFile() || sha256(path) !== hash) fail('unexpected Windows-only node-pty module');
+    paths.push(path);
+  }
+  for (const path of paths) await unlink(path);
+}
+
 // Only the fully selected Linux Git admissions may drop this locked closure.
 const RETIRED_GIT_ADMISSION = new Set([
   'simple-git', '@kwsites/file-exists', '@kwsites/promise-deferred',
@@ -349,6 +377,7 @@ export {
   linuxTypeScriptLibraries,
   omittedPackageResource,
   retiredGitAdmissionPath,
+  retireDebianNodePtyWindowsJs,
   retireMacElectronDesktopOperations,
   retireMacWindowsComputerAssets,
   retireMacWindowsJobArtifacts,

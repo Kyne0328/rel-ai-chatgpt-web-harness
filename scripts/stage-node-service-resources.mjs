@@ -5,7 +5,8 @@ import { chmod, cp, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  linuxTypeScriptLibraries, omittedPackageResource, retiredGitAdmissionPath, retireMacElectronDesktopOperations,
+  linuxTypeScriptLibraries, omittedPackageResource, retiredGitAdmissionPath, retireDebianNodePtyWindowsJs,
+  retireMacElectronDesktopOperations,
   retireMacWindowsComputerAssets, retireMacWindowsJobArtifacts, sevenZipRuntimeDirectory, stagePinnedNode,
   targetKey, trimMacElectronHttpEntry, withoutLegacyGitAdmission
 } from './node-runtime-utils.mjs';
@@ -367,9 +368,10 @@ async function retireMacNodeConnectorPublish(destination) {
 async function main() {
   const { platform, arch, destination, retireGitAdmission } = parseArgs();
   const sourcePackage = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  const packageRoot = retireGitAdmission
-    ? withoutLegacyGitAdmission(sourcePackage, JSON.parse(readFileSync(join(root, manifest.dependencyLock), 'utf8')))
-    : sourcePackage;
+  const selectedDebianLock = retireGitAdmission
+    ? JSON.parse(readFileSync(join(root, manifest.dependencyLock), 'utf8')) : null;
+  const packageRoot = selectedDebianLock
+    ? withoutLegacyGitAdmission(sourcePackage, selectedDebianLock) : sourcePackage;
   if (existsSync(destination) && readdirSync(destination).length) fail(`destination must be absent or empty: ${destination}`);
   await mkdir(destination, { recursive: true, ...(platform === 'darwin' && { mode: 0o700 }) });
   // Keep the manifest's cross-platform logical path while preserving the
@@ -402,6 +404,7 @@ async function main() {
     await copyFile(join(treeSource, file), join(destination, manifest.vendorTreeSitter.source, file));
   }
   await stageDependencies(destination, platform, arch, packageRoot, retireGitAdmission);
+  if (selectedDebianLock) await retireDebianNodePtyWindowsJs(destination, selectedDebianLock);
   if (platform === 'darwin' && process.env.RELAI_BUILD_MACOS_RELEASE_INPUT === '1') {
     await stageMacWorkspaceQueue(destination);
     await stageMacMutationHealth(destination);

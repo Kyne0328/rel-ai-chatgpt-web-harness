@@ -624,7 +624,12 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
         windows_computer_helper = relative in DEB_WINDOWS_COMPUTER_HELPERS
         if windows_computer_helper:
             require(data is None, "The Windows-only Computer helper may only be removed from Debian.")
+        process_read_host = relative == PROCESS_READ_HOST
+        if process_read_host:
+            require(data == selected_process_read_host(),
+                    "Only the old Process Read action may be removed from the shared process manager.")
         replacement_limit = (LOCAL_SETUP_HTTP_LIMIT if http_entry else CONNECTOR_PUBLISH_LIMIT if connector else
+                             PROCESS_READ_HOST_LIMIT if process_read_host else
                              DEB_CHANGES_CALLER_LIMIT if changes_caller else
                              DEB_BROWSER_RUNTIME_LIMIT if browser_runtime else
                              DEB_WINDOWS_UIA_LIMIT if windows_uia else
@@ -1557,27 +1562,51 @@ DEB_PROCESS_STOP = (b"export const INSTALLED_PROCESS_STOP_OWNER = 'linux-x64-deb
                      b"export const legacyProcessStop = undefined;\n")
 PROCESS_READ_MODULE = "src/mcp/installedProcessReadOwnership.js"
 PROCESS_READ_ADAPTER = "src/bridge/legacyProcessRead.js"
+PROCESS_READ_HOST = "src/processManager.ts"
+PROCESS_READ_HOST_LIMIT = 192 * 1024
 DEB_PROCESS_READ = b"export const INSTALLED_PROCESS_READ_OWNER = 'linux-x64-deb-rust';\n"
+
+
+def selected_process_read_host():
+    selected = (ROOT / PROCESS_READ_HOST).read_bytes()
+    require(0 < len(selected) <= PROCESS_READ_HOST_LIMIT, "Unexpected stock process manager size.")
+    # Keep the canonical observation/lease and the authenticated dashboard's
+    # separate log range entry point. Only the old public Process Read is gone.
+    for legacy in (
+        b"import { INSTALLED_PROCESS_READ_OWNER } from './mcp/installedProcessReadOwnership.js';\n",
+        b"import { legacyProcessRead } from './bridge/legacyProcessRead.js';\n",
+        b"function readManagedProcess(config: ManagedProcessConfig, args: ManagedProcessArgs = {}, "
+        b"context: ManagedProcessContext = {}) {\n"
+        b"  const record = requireProcess(config, args.processId);\n"
+        b"  assertProcessAccess(config, record, args, context, { requireSession: false });\n"
+        b"  return legacyProcessRead(record, args, { clampNumber, processMetadataRevision, readLogRange, processSnapshot });\n"
+        b"}\n\n",
+        b"  if (INSTALLED_PROCESS_READ_OWNER === 'unselected') return readManagedProcess(config,args,context);\n",
+        b"  readManagedProcess,\n",
+    ):
+        require(selected.count(legacy) == 1, "The stock Process Read compatibility boundary changed.")
+        selected = selected.replace(legacy, b"", 1)
+    require(not re.search(rb"\b(?:legacyProcessRead|readManagedProcess|INSTALLED_PROCESS_READ_OWNER)\b", selected)
+            and b"return invokeInstalledProcessRead(config, args, context, closed => "
+                b"observeProcessRead(config,args,context,closed));" in selected,
+            "The shared process manager retained the old Process Read or lost its selected route.")
+    return selected
 
 
 def process_release_modules():
     source = (ROOT / "scripts/packaged-read-sidecar.mjs").as_uri()
-    program = ("import { SELECTED_PROCESS_LIST_EFFECT, SELECTED_PROCESS_READ_EFFECT } from "
-               + json.dumps(source) + ";"
-               "process.stdout.write(JSON.stringify([SELECTED_PROCESS_LIST_EFFECT, SELECTED_PROCESS_READ_EFFECT]));")
-    stubs = json.loads(run("node", "--input-type=module", "--eval", program))
-    require(isinstance(stubs, list) and len(stubs) == 2, "Missing process release tripwires.")
-    selected = {PROCESS_LIST_MODULE: DEB_PROCESS_LIST, PROCESS_READ_MODULE: DEB_PROCESS_READ,
-                PROCESS_WRITE_MODULE: DEB_PROCESS_WRITE, PROCESS_WRITE_RETIRED: None,
-                PROCESS_START_MODULE: DEB_PROCESS_START, PROCESS_START_RETIRED: None,
-                PROCESS_STOP_MODULE: DEB_PROCESS_STOP, PROCESS_STOP_RETIRED: None}
-    for stub, adapter, marker in ((stubs[0], PROCESS_LIST_ADAPTER, "LEGACY_PROCESS_LIST_OWNER_REMOVED"),
-                                  (stubs[1], PROCESS_READ_ADAPTER, "LEGACY_PROCESS_READ_OWNER_REMOVED")):
-        require(isinstance(stub, dict) and stub.get("modulePath") == adapter
-                and isinstance(stub.get("contents"), str) and "import" not in stub["contents"]
-                and marker in stub["contents"], "Unexpected process package tripwire.")
-        selected[adapter] = stub["contents"].encode()
-    return selected
+    program = ("import { SELECTED_PROCESS_LIST_EFFECT } from " + json.dumps(source) + ";"
+               "process.stdout.write(JSON.stringify(SELECTED_PROCESS_LIST_EFFECT));")
+    stub = json.loads(run("node", "--input-type=module", "--eval", program))
+    require(isinstance(stub, dict) and stub.get("modulePath") == PROCESS_LIST_ADAPTER
+            and isinstance(stub.get("contents"), str) and "import" not in stub["contents"]
+            and "LEGACY_PROCESS_LIST_OWNER_REMOVED" in stub["contents"], "Unexpected Process List package tripwire.")
+    return {PROCESS_LIST_MODULE: DEB_PROCESS_LIST, PROCESS_LIST_ADAPTER: stub["contents"].encode(),
+            PROCESS_READ_MODULE: DEB_PROCESS_READ, PROCESS_READ_ADAPTER: None,
+            PROCESS_READ_HOST: selected_process_read_host(),
+            PROCESS_WRITE_MODULE: DEB_PROCESS_WRITE, PROCESS_WRITE_RETIRED: None,
+            PROCESS_START_MODULE: DEB_PROCESS_START, PROCESS_START_RETIRED: None,
+            PROCESS_STOP_MODULE: DEB_PROCESS_STOP, PROCESS_STOP_RETIRED: None}
 
 
 def declare_installed_process_owners(directory, resource_root, binary, receipt):
@@ -1600,8 +1629,27 @@ def declare_installed_process_owners(directory, resource_root, binary, receipt):
     apply_release_action_modules(directory, resource_root, binary, receipt, process_release_modules())
 
 
+def verify_released_process_read_payload(resources):
+    rows = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
+    require(not os.path.lexists(resources / PROCESS_READ_ADAPTER)
+            and all(row.get("path") != PROCESS_READ_ADAPTER for row in rows),
+            "The release archive retained the superseded Node Process Read owner.")
+    for relative, expected in ((PROCESS_READ_MODULE, DEB_PROCESS_READ),
+                               (PROCESS_READ_HOST, selected_process_read_host())):
+        file = resources / relative
+        require(file.is_file() and not file.is_symlink() and file.resolve(strict=True) == file
+                and file.stat().st_nlink == 1 and not file.stat().st_mode & 0o111
+                and file.read_bytes() == expected and [row for row in rows if row.get("path") == relative] == [
+                    {"path": relative, "bytes": len(expected), "sha256": hashlib.sha256(expected).hexdigest(),
+                     "executable": False}],
+                "The installed Process Read owner and shared host must match their exact sealed bytes.")
+
+
 def verify_released_process_payload(resources):
+    verify_released_process_read_payload(resources)
     for relative, expected in process_release_modules().items():
+        if relative in (PROCESS_READ_MODULE, PROCESS_READ_HOST, PROCESS_READ_ADAPTER):
+            continue
         file = resources / relative
         if expected is None:
             require(not os.path.lexists(file), "The release package retained a superseded public process owner.")
@@ -2398,6 +2446,9 @@ def stage_released_system_git_version(directory, resource_root, binary, receipt)
             "The installed fixed Git version payload differs from the locked Rust build.")
 
 
+DEB_WINDOWS_PTY_JS = ("node_modules/node-pty/lib/windowsTerminal.js", "node_modules/node-pty/lib/windowsPtyAgent.js")
+
+
 def verify_released_desktop_bridges_absent(resources):
     inventory = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
     require(not any(os.path.lexists(resources / item) for item in ELECTRON_DESKTOP_BRIDGES)
@@ -2406,6 +2457,9 @@ def verify_released_desktop_bridges_absent(resources):
     require(not any(os.path.lexists(resources / item) for item in DEB_WINDOWS_COMPUTER_HELPERS)
             and all(row["path"] not in DEB_WINDOWS_COMPUTER_HELPERS for row in inventory),
             "The native Debian release retained a Windows-only Computer helper.")
+    require(not any(os.path.lexists(resources / item) for item in DEB_WINDOWS_PTY_JS)
+            and all(row["path"] not in DEB_WINDOWS_PTY_JS for row in inventory),
+            "The native Debian release retained a Windows-only node-pty module.")
     selected = {**desktop_core_release_modules(),
                 DESKTOP_PROJECT_HTTP_ACTIONS: desktop_project_http_release_module()}
     for relative, data in selected.items():
