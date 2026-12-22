@@ -3,6 +3,11 @@
 import { runProcess, runReadOnlyProcess } from '../process.js';
 import { INTERNAL_STATUS_MAX_BYTES } from './gitStatus.js';
 
+export function readLegacyCommitIndexLocation(cwd, config, timeout, signal) {
+  return runReadOnlyProcess('git', ['rev-parse', '--git-path', 'index'],
+    { cwd, timeout, ...(signal ? { signal } : {}), maxOutputBytes: 16384, preserveOutputWhitespace: true }, config);
+}
+
 export function runLegacyCommitCommand({workspace, config, verb, selected, addAll, message, options, markAttempted}) {
   const literal = selected.map(file => ':(literal)' + file);
   const opts = {cwd:workspace.path,...options};

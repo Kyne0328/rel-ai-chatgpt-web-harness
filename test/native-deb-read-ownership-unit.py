@@ -2021,7 +2021,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertEqual(set(modules), {registration, owner})
         self.assertEqual(modules[registration], b"export { commit } from '../mcp/installedCommit.js';\n")
         stock_commands = stock[owner][1]
-        for command in (b"['add','-A']", b"['diff','--cached','--name-only','-z'",
+        for command in (b"['rev-parse', '--git-path', 'index']", b"['add','-A']",
+                        b"['diff','--cached','--name-only','-z'",
                         b"['commit'", b"['reset','--quiet','HEAD','--'"):
             self.assertIn(command, stock_commands)
             self.assertNotIn(command, modules[owner])
@@ -2029,7 +2030,13 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertIn(b"executed:false", modules[owner])
         self.assertNotIn(b"runProcess(", modules[owner])
         self.assertNotIn(b"runReadOnlyProcess(", modules[owner])
+        self.assertIn(b"retired as readLegacyCommitIndexLocation", modules[owner])
+        transaction = (ROOT / "src/repo/gitIndexTransaction.ts").read_bytes()
+        self.assertNotIn(b"--git-path", transaction)
+        self.assertIn(b"options.readLocation(timeout)", transaction)
+        self.assertIn(b"readLegacyCommitIndexLocation(cwd, config, timeout, options.signal)", transaction)
         selected = (ROOT / "src/mcp/installedCommit.js").read_bytes()
+        self.assertIn(b"readLocation:timeout => runFixed('index-location'", selected)
         self.assertNotIn(b"runProcess(", selected)
         self.assertNotIn(b"runReadOnlyProcess(", selected)
         self.assertIn(b"executeCommitCommand", selected)

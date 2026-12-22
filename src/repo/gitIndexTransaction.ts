@@ -2,7 +2,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { runReadOnlyProcess } from '../process.ts';
+import { readLegacyCommitIndexLocation } from './commitCommandOwner.js';
 
 const MAX_INDEX_BYTES = 128 * 1024 * 1024;
 
@@ -41,13 +41,12 @@ function digest(bytes: Buffer | null): string {
 // and failed staging never restore a snapshot over a concurrent writer.
 export async function beginGitIndexTransaction(cwd: string, config: Record<string, any>, options: {
   signal?: AbortSignal; timeout?: number;
-  readLocation?: (timeout: number) => ReturnType<typeof runReadOnlyProcess>;
+  readLocation?: (timeout: number) => ReturnType<typeof readLegacyCommitIndexLocation>;
 } = {}) {
   options.signal?.throwIfAborted?.();
   const timeout = options.timeout || 30000;
   const location = await (options.readLocation ? options.readLocation(timeout) :
-    runReadOnlyProcess('git', ['rev-parse', '--git-path', 'index'],
-      { cwd, timeout, ...(options.signal ? { signal: options.signal } : {}), maxOutputBytes: 16384, preserveOutputWhitespace: true }, config));
+    readLegacyCommitIndexLocation(cwd, config, timeout, options.signal));
   if (!location.executed || location.exitCode !== 0 || location.timedOut || location.cancelled
     || location.stdoutTruncated || location.terminationConfirmed === false || location.outputFinalizationTimedOut) {
     throw new Error('Could not determine the complete Git index path.');

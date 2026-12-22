@@ -866,10 +866,11 @@ def verify_released_push_payload(resources):
 COMMIT_COMMAND_OWNER = "src/repo/commitCommandOwner.js"
 DEB_COMMIT_COMMAND_REMOVED = (
     b"// Selected Debian uses only its pinned Rust Commit guest.\n"
-    b"export async function runLegacyCommitCommand() {\n"
+    b"async function retired() {\n"
     b"  throw Object.assign(new Error('Legacy installed Commit commands were removed.'),\n"
     b"    {code:'LEGACY_COMMIT_COMMAND_REMOVED',retryable:false,executed:false});\n"
     b"}\n"
+    b"export { retired as readLegacyCommitIndexLocation, retired as runLegacyCommitCommand };\n"
 )
 
 
