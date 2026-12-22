@@ -61,6 +61,7 @@ on:
       - 'scripts/validate-installed-release.mjs'
       - 'scripts/verify-installed-windows-bootstrap.ps1'
       - 'test/windows-bootstrap-packaging-unit.mjs'
+      - 'test/installer-test-entrypoints-unit.mjs'
       - 'crates/relai-appimage-feed/**'
       - 'scripts/verify-updater-artifacts.mjs'
       - 'crates/relai-snapshot/**'
