@@ -530,12 +530,23 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
         if doctor_product_ux:
             require(data == released_deb_product_ux(),
                     "The dashboard resource may only omit the exact stock Doctor-only bodies.")
+        git_version_callers = relative in SYSTEM_GIT_VERSION_CALLERS
+        if git_version_callers:
+            require(data == released_deb_system_git_version_callers()[relative],
+                    "The diagnostic callers may only omit the exact Electron Git version injection.")
+        core_desktop = relative in ELECTRON_CORE_DESKTOP
+        if core_desktop:
+            require(data == desktop_core_release_modules()[relative],
+                    "The native core module may only omit the exact Electron desktop registration.")
+        core_metadata = core_desktop and relative == ELECTRON_CORE_METADATA
         replacement_limit = (LOCAL_SETUP_HTTP_LIMIT if http_entry else CONNECTOR_PUBLISH_LIMIT if connector else
                              NODE_STDIO_LIMIT if node_stdio else DOCTOR_PRODUCT_UX_LIMIT if doctor_product_ux else
+                             SYSTEM_GIT_VERSION_CALLER_LIMIT if git_version_callers else
                              WORK_STATUS_ADAPTER_LIMIT if relative == WORK_STATUS_ADAPTER else 4096)
         require(file.is_relative_to(root) and file.resolve(strict=True) == file and file.is_file()
                 and file.stat().st_nlink == 1 and not file.stat().st_mode & 0o111
-                and (generated or http_entry or (relative.startswith("src/") and file.suffix in (".js", ".ts")))
+                and (generated or http_entry or core_metadata
+                     or (relative.startswith("src/") and file.suffix in (".js", ".ts")))
                 and (data is None or isinstance(data, bytes) and 0 < len(data) <= replacement_limit),
                 "Expected a regular staged action module.")
         previous = file.read_bytes()
@@ -1742,7 +1753,32 @@ def stage_released_public_catalog(directory, resource_root, binary, receipt):
 ELECTRON_PROJECT_BRIDGE = "src/http/desktop-project-rust-bridge.js"
 ELECTRON_GIT_VERSION_BRIDGE = "src/core/desktopGitVersionProbe.js"
 ELECTRON_IPC_CONTRACT = "src/contracts/desktop.ts"
-ELECTRON_DESKTOP_BRIDGES = (ELECTRON_PROJECT_BRIDGE, ELECTRON_IPC_CONTRACT)
+ELECTRON_CORE_ADAPTER = "src/core/desktop-operations.ts"
+ELECTRON_CORE_BARREL = "src/core/index.ts"
+ELECTRON_CORE_METADATA = "src/core/package.json"
+ELECTRON_CORE_DESKTOP = (ELECTRON_CORE_ADAPTER, ELECTRON_CORE_BARREL, ELECTRON_CORE_METADATA)
+ELECTRON_DESKTOP_BRIDGES = (ELECTRON_PROJECT_BRIDGE, ELECTRON_IPC_CONTRACT, ELECTRON_CORE_ADAPTER)
+
+
+def desktop_core_release_modules():
+    # Same cut as the signed native Mac bundle: the utility IPC adapter
+    # has no consumer in this standalone HTTP/native dashboard role.
+    barrel = (b"export { createRelaiCoreRuntime } from './runtime.ts';\n"
+              b"export type { CoreShutdownResult, RelaiCoreRuntime, RelaiCoreRuntimeOptions } from './runtime.ts';\n")
+    stock = (ROOT / ELECTRON_CORE_BARREL).read_bytes()
+    require(stock.startswith(barrel) and re.fullmatch(
+        rb"export \{\n(?:  [A-Za-z][A-Za-z0-9]*,?\n)+\} from '\./desktop-operations\.ts';\n",
+        stock[len(barrel):]), "Expected only the stock Electron desktop operations barrel export.")
+    metadata = json.loads((ROOT / ELECTRON_CORE_METADATA).read_bytes())
+    require(isinstance(metadata, dict) and metadata.get("name") == "@rel-ai/core"
+            and metadata.get("private") is True and metadata.get("type") == "module"
+            and metadata.get("exports") == {".": "./index.ts", "./runtime": "./runtime.ts",
+                                            "./desktop-operations": "./desktop-operations.ts"},
+            "Expected only the stock Electron desktop operations package subpath.")
+    del metadata["exports"]["./desktop-operations"]
+    return {ELECTRON_CORE_ADAPTER: None, ELECTRON_CORE_BARREL: barrel,
+            ELECTRON_CORE_METADATA: (json.dumps(metadata, indent=2, ensure_ascii=False) + "\n").encode("utf-8")}
+
 
 DESKTOP_DISPATCH = "src/desktopManager.ts"
 DESKTOP_STOCK_DISPATCH_SHA = "1d81198a1d83d2b133d0718cb6f9adac3b065ee4877c3d0f003785b227a9f59c"
@@ -1786,6 +1822,10 @@ def verify_released_desktop_dispatcher(resources):
 
 SYSTEM_GIT_VERSION_MODULE = "src/core/diagnosticsGitVersionOwner.js"
 SYSTEM_GIT_VERSION_ADAPTER = "src/core/systemGitVersionProbe.js"
+SYSTEM_GIT_VERSION_DIAGNOSTICS = "src/core/diagnostics.ts"
+SYSTEM_GIT_VERSION_HTTP = "src/http/types.ts"
+SYSTEM_GIT_VERSION_CALLERS = (SYSTEM_GIT_VERSION_DIAGNOSTICS, SYSTEM_GIT_VERSION_HTTP)
+SYSTEM_GIT_VERSION_CALLER_LIMIT = 32 * 1024
 SYSTEM_GIT_PROBE_DIR = "bin/relai-native/linux-x64"
 SYSTEM_GIT_PROBE_BINARY = f"{SYSTEM_GIT_PROBE_DIR}/relai-git-system-probe"
 SYSTEM_GIT_PROBE_RECEIPT = f"{SYSTEM_GIT_PROBE_DIR}/git-system-probe.json"
@@ -1800,6 +1840,44 @@ DEB_SYSTEM_GIT_VERSION = (b"// Selected Linux Debian: only Rust checks the fixed
     b"  if (typeof version !== 'string' || !version) throw new Error('Packaged system Git version check is unavailable.');\n"
     b"  return version;\n"
     b"}\n")
+
+
+def released_deb_system_git_version_callers():
+    # Only the omitted Electron utility supplied this callback. The selected
+    # owner above still supports configured non-system Git via the old callback.
+    option = b"  probeDesktopSystemGitVersion?: (selectedGit: string) => Promise<string | null>;\n"
+    callers = {}
+    for relative in SYSTEM_GIT_VERSION_CALLERS:
+        stock = (ROOT / relative).read_bytes()
+        replacements = [(option, b"")]
+        if relative == SYSTEM_GIT_VERSION_DIAGNOSTICS:
+            replacements.extend((
+                (b"type DesktopGitVersionProbe = NonNullable<DiagnosticsRuntimeOptions['probeDesktopSystemGitVersion']>;\n"
+                 b"const desktopRuntimeCheckCaches = new WeakMap<DesktopGitVersionProbe, typeof runtimeCheckCache>();\n"
+                 b"function runtimeChecks(workspacePath = '', versionProbe?: DesktopGitVersionProbe): Promise<RuntimeCheck[]> {\n"
+                 b"  let cache = runtimeCheckCache;\n"
+                 b"  if (versionProbe) {\n"
+                 b"    cache = desktopRuntimeCheckCaches.get(versionProbe) || new Map();\n"
+                 b"    desktopRuntimeCheckCaches.set(versionProbe, cache);\n"
+                 b"  }\n",
+                 b"function runtimeChecks(workspacePath = ''): Promise<RuntimeCheck[]> {\n"
+                 b"  const cache = runtimeCheckCache;\n"),
+                (b"async () => (await execFileAsync(git, ['--version'], options)).stdout.trim(), versionProbe);",
+                 b"async () => (await execFileAsync(git, ['--version'], options)).stdout.trim());"),
+                (b"'', options.probeDesktopSystemGitVersion) : [];",
+                 b"'') : [];"),
+            ))
+        selected = stock
+        for original, replacement in replacements:
+            require(selected.count(original) == 1, "Unexpected stock Electron Git version injection.")
+            selected = selected.replace(original, replacement, 1)
+        require(0 < len(selected) < len(stock) <= SYSTEM_GIT_VERSION_CALLER_LIMIT
+                and not any(token in selected for token in (
+                    b"probeDesktopSystemGitVersion", b"DesktopGitVersionProbe",
+                    b"desktopRuntimeCheckCaches", b"versionProbe")),
+                "The release retained Electron Git version injection.")
+        callers[relative] = selected
+    return callers
 
 
 def verify_released_system_git_version_payload(resources, expected_binary=None, expected_manifest=None):
@@ -1819,6 +1897,9 @@ def verify_released_system_git_version_payload(resources, expected_binary=None, 
              "executable": executable}], "The fixed Git version resource differs from its service inventory.")
         return data
 
+    for relative, expected in released_deb_system_git_version_callers().items():
+        require(sealed(relative, SYSTEM_GIT_VERSION_CALLER_LIMIT, False) == expected,
+                "The release retained Electron Git version injection or changed a live diagnostics caller.")
     selected = sealed(SYSTEM_GIT_VERSION_MODULE, 4096, False)
     host = sealed(SYSTEM_GIT_VERSION_ADAPTER, 8192, False)
     binary = sealed(SYSTEM_GIT_PROBE_BINARY, 8 * 1024 * 1024, True)
@@ -1854,7 +1935,8 @@ def stage_released_system_git_version(directory, resource_root, binary, receipt)
     source = (ROOT / ELECTRON_GIT_VERSION_BRIDGE).read_bytes()
     require(0 < len(source) <= 8192, "The fixed Git version adapter input is not bounded.")
     apply_release_action_modules(directory, resource_root, binary, receipt,
-                                 {SYSTEM_GIT_VERSION_MODULE: DEB_SYSTEM_GIT_VERSION, ELECTRON_GIT_VERSION_BRIDGE: None})
+                                 {SYSTEM_GIT_VERSION_MODULE: DEB_SYSTEM_GIT_VERSION, ELECTRON_GIT_VERSION_BRIDGE: None,
+                                  **released_deb_system_git_version_callers()})
     with adapter.open("xb") as body:
         body.write(source)
     adapter.chmod(0o644)
@@ -1876,10 +1958,22 @@ def stage_released_system_git_version(directory, resource_root, binary, receipt)
 
 
 def verify_released_desktop_bridges_absent(resources):
-    inventory = json.loads((resources / "relai-service-runtime.json").read_bytes())
+    inventory = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
     require(not any(os.path.lexists(resources / item) for item in ELECTRON_DESKTOP_BRIDGES)
-            and all(row["path"] not in ELECTRON_DESKTOP_BRIDGES for row in inventory["files"]),
+            and all(row["path"] not in ELECTRON_DESKTOP_BRIDGES for row in inventory),
             "The native release archive retained an Electron desktop bridge or IPC contract.")
+    for relative, data in desktop_core_release_modules().items():
+        if data is None:
+            continue
+        file = resources / relative
+        info = file.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+                and file.resolve(strict=True) == file and 0 < info.st_size == len(data) <= 4096
+                and file.read_bytes() == data
+                and [row for row in inventory if row["path"] == relative] == [
+                    {"path": relative, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                     "executable": False}],
+                "The native core retained an Electron desktop registration or altered its runtime exports.")
 
 
 RETIRED_GIT_ADMISSION = ("simple-git", "@kwsites/file-exists", "@kwsites/promise-deferred",
@@ -2032,7 +2126,9 @@ def stage_service_resources(directory, resource_root, *, package_role,
         # launch adapters and IPC channel registry have no standalone consumer.
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      {**dict.fromkeys(ELECTRON_DESKTOP_BRIDGES),
+                                      **desktop_core_release_modules(),
                                       DESKTOP_DISPATCH: desktop_dispatch_release_module()})
+        verify_released_desktop_bridges_absent(Path(directory).resolve(strict=True))
         verify_released_desktop_dispatcher(Path(directory).resolve(strict=True))
         # Materialize from the actual final release registries, then retire
         # only the stock public projection and its otherwise unused compactor.

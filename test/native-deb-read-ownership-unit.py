@@ -608,7 +608,8 @@ class DebReadOwnership(unittest.TestCase):
                     "REVEAL_OWNER", "REVEAL_RETIRED", "REVEAL_HOST", "OPEN_PATH_OWNER", "OPEN_PATH_RETIRED",
                     "APPLICATION_OWNER", "APPLICATION_RETIRED", "DESKTOP_DISPATCH")),
                     *PACKAGE["NODE_LOCAL_SETUP_MODULES"], "src/localSetupClaim.js", *PACKAGE["NODE_CONNECTOR_PUBLISH"],
-                    *PACKAGE["NODE_STDIO_MODULES"], *PACKAGE["NODE_STDIO_ENTRIES"]):
+                    *PACKAGE["NODE_STDIO_MODULES"], *PACKAGE["NODE_STDIO_ENTRIES"],
+                    *PACKAGE["SYSTEM_GIT_VERSION_CALLERS"], *PACKAGE["ELECTRON_CORE_DESKTOP"]):
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
             data = (ROOT / relative).read_bytes()
@@ -1596,6 +1597,7 @@ timeout() {
                                                PACKAGE["computer_displays_release_modules"]())
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                {**dict.fromkeys(PACKAGE["ELECTRON_DESKTOP_BRIDGES"]),
+                                                **PACKAGE["desktop_core_release_modules"](),
                                                 PACKAGE["DESKTOP_DISPATCH"]: PACKAGE["desktop_dispatch_release_module"]()})
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                PACKAGE["desktop_open_uri_release_modules"]())
@@ -1611,7 +1613,8 @@ timeout() {
         self.binary.chmod(0o700)
         archive = self.root / "archive"
         dispatcher = self.stage / PACKAGE["DESKTOP_DISPATCH"]
-        for file in (selector, display_host, dispatcher, *uri_modules, *(file for file, _ in displays.values()),
+        core = tuple(self.stage / PACKAGE[key] for key in ("ELECTRON_CORE_BARREL", "ELECTRON_CORE_METADATA"))
+        for file in (selector, display_host, dispatcher, *core, *uri_modules, *(file for file, _ in displays.values()),
                      self.module, self.runtime, self.binary, self.owner_receipt):
             copied = archive / file.relative_to("/")
             copied.parent.mkdir(parents=True, exist_ok=True)
@@ -1642,6 +1645,17 @@ timeout() {
                         owner(self.root, archive)
                     probe.assert_not_called()
                 copied.write_bytes(original)
+
+            for file in core:
+                archived = archive / file.relative_to("/")
+                for candidate in (file, archived):
+                    original = candidate.read_bytes()
+                    candidate.write_bytes(original + b"\n")
+                    with self.subTest(changed=str(candidate.relative_to(self.root))):
+                        with self.assertRaisesRegex(SystemExit, "Electron desktop registration"):
+                            owner(self.root, archive)
+                        probe.assert_not_called()
+                    candidate.write_bytes(original)
 
             relative = PACKAGE["ELECTRON_IPC_CONTRACT"]
             contract = self.stage / relative
@@ -2396,13 +2410,49 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         for file, data in originals.items():
             file.write_bytes(data)
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root,
-                                                self.binary, self.owner_receipt, dict.fromkeys(retired))
+                                                self.binary, self.owner_receipt,
+                                                {**dict.fromkeys(retired),
+                                                 **PACKAGE["desktop_core_release_modules"]()})
         verify(self.stage)
         for file, data in originals.items():
             file.write_bytes(data)
             with self.assertRaisesRegex(SystemExit, "Electron desktop bridge"):
                 verify(self.stage)
             file.unlink()
+
+    def test_release_desktop_core_removes_only_its_electron_adapter_registration(self):
+        replacements = PACKAGE["desktop_core_release_modules"]()
+        adapter, barrel, metadata = PACKAGE["ELECTRON_CORE_DESKTOP"]
+        originals = {relative: (ROOT / relative).read_bytes() for relative in replacements}
+        self.assertIsNone(replacements[adapter])
+        self.assertTrue(originals[barrel].startswith(replacements[barrel]))
+        self.assertEqual(replacements[barrel].count(b"from './runtime.ts';"), 2)
+        original_metadata = json.loads(originals[metadata])
+        self.assertEqual(original_metadata["exports"].pop("./desktop-operations"), "./desktop-operations.ts")
+        self.assertEqual(json.loads(replacements[metadata]), original_metadata)
+        apply = PACKAGE["apply_release_action_modules"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt)
+        for relative in (barrel, metadata):
+            with self.assertRaisesRegex(SystemExit, "exact Electron desktop registration"):
+                apply(*args, {adapter: None, relative: b"unrelated replacement"})
+            self.assertEqual((self.stage / adapter).read_bytes(), originals[adapter])
+        apply(*args, {**dict.fromkeys(PACKAGE["ELECTRON_DESKTOP_BRIDGES"]), **replacements})
+        verify = PACKAGE["verify_released_desktop_bridges_absent"]
+        verify(self.stage)
+        inventory = self.runtime.read_bytes()
+        for relative in (barrel, metadata):
+            file = self.stage / relative
+            file.write_bytes(originals[relative])
+            with self.assertRaisesRegex(SystemExit, "Electron desktop registration"):
+                verify(self.stage)
+            file.write_bytes(replacements[relative])
+            tampered = json.loads(inventory)
+            next(row for row in tampered["files"] if row["path"] == relative)["sha256"] = "0" * 64
+            self.runtime.write_text(json.dumps(tampered))
+            with self.assertRaisesRegex(SystemExit, "Electron desktop registration"):
+                verify(self.stage)
+            self.runtime.write_bytes(inventory)
+        verify(self.stage)
 
     def test_native_git_status_requires_the_complete_visible_version(self):
         match = SMOKE["match_ui"]
@@ -2869,6 +2919,38 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         selected = (self.stage / PACKAGE["SYSTEM_GIT_VERSION_MODULE"]).read_bytes()
         self.assertEqual(selected, PACKAGE["DEB_SYSTEM_GIT_VERSION"])
         self.assertEqual(verify(self.stage, exe.read_bytes(), manifest.read_bytes()), receipt)
+        callers = PACKAGE["released_deb_system_git_version_callers"]()
+        self.assertEqual(set(callers), {"src/core/diagnostics.ts", "src/http/types.ts"})
+        for relative, declared in callers.items():
+            caller = self.stage / relative
+            stock = (ROOT / relative).read_bytes()
+            self.assertIn(b"probeDesktopSystemGitVersion", stock)
+            self.assertNotIn(b"probeDesktopSystemGitVersion", declared)
+            self.assertEqual(caller.read_bytes(), declared)
+            syntax = (
+                "import { readFileSync } from 'node:fs';"
+                "import { stripTypeScriptTypes } from 'node:module';"
+                "import { SourceTextModule } from 'node:vm';"
+                "new SourceTextModule(stripTypeScriptTypes(readFileSync(process.argv[1],'utf8')));"
+            )
+            subprocess.run(["node", "--no-warnings", "--experimental-vm-modules", "--input-type=module",
+                            "--eval", syntax, str(caller)], check=True, timeout=5)
+            trusted = self.runtime.read_bytes()
+            # A complete reseal of the stock optional injection is still not
+            # the selected diagnostics caller, even if the helper is intact.
+            runtime = json.loads(trusted)
+            row = next(row for row in runtime["files"] if row["path"] == relative)
+            row.update(bytes=len(stock), sha256=hashlib.sha256(stock).hexdigest())
+            self.runtime.write_text(json.dumps(runtime))
+            caller.write_bytes(stock)
+            with self.assertRaisesRegex(SystemExit, "retained Electron Git version injection"):
+                verify(self.stage)
+            caller.write_bytes(declared)
+            self.runtime.write_bytes(trusted)
+        diagnostics = callers[PACKAGE["SYSTEM_GIT_VERSION_DIAGNOSTICS"]]
+        self.assertIn(b"async () => (await execFileAsync(git, ['--version'], options)).stdout.trim());", diagnostics)
+        self.assertIn(b"['-C', workspacePath, 'rev-parse', '--is-inside-work-tree']", diagnostics)
+        self.assertNotIn(b"desktopRuntimeCheckCaches", diagnostics)
         legacy = PACKAGE["ELECTRON_GIT_VERSION_BRIDGE"]
         adapter = self.stage / PACKAGE["SYSTEM_GIT_VERSION_ADAPTER"]
         self.assertFalse((self.stage / legacy).exists())
