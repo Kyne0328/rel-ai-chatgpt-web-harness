@@ -39,10 +39,15 @@ function digest(bytes: Buffer | null): string {
 
 // Stage in an alternate index while holding Git's ordinary index lock. Refusal
 // and failed staging never restore a snapshot over a concurrent writer.
-export async function beginGitIndexTransaction(cwd: string, config: Record<string, any>, options: { signal?: AbortSignal; timeout?: number } = {}) {
+export async function beginGitIndexTransaction(cwd: string, config: Record<string, any>, options: {
+  signal?: AbortSignal; timeout?: number;
+  readLocation?: (timeout: number) => ReturnType<typeof runReadOnlyProcess>;
+} = {}) {
   options.signal?.throwIfAborted?.();
-  const location = await runReadOnlyProcess('git', ['rev-parse', '--git-path', 'index'],
-    { cwd, timeout: options.timeout || 30000, ...(options.signal ? { signal: options.signal } : {}), maxOutputBytes: 16384, preserveOutputWhitespace: true }, config);
+  const timeout = options.timeout || 30000;
+  const location = await (options.readLocation ? options.readLocation(timeout) :
+    runReadOnlyProcess('git', ['rev-parse', '--git-path', 'index'],
+      { cwd, timeout, ...(options.signal ? { signal: options.signal } : {}), maxOutputBytes: 16384, preserveOutputWhitespace: true }, config));
   if (!location.executed || location.exitCode !== 0 || location.timedOut || location.cancelled
     || location.stdoutTruncated || location.terminationConfirmed === false || location.outputFinalizationTimedOut) {
     throw new Error('Could not determine the complete Git index path.');
@@ -84,8 +89,38 @@ export async function beginGitIndexTransaction(cwd: string, config: Record<strin
       fs.utimesSync(temporaryPath, originalTime.atimeMs / 1000, Math.floor(originalTime.mtimeMs / 1000));
     }
     const unchanged = () => ownsLock() && digest(readIndex(indexPath)) === originalDigest;
+    // Only a selected Commit can lend its live lock to a fixed Git command.
+    // Capture this from the same Git-derived location used by publication.
+    const physical = options.readLocation ? fs.realpathSync.native(path.dirname(indexPath)) : null;
+    const directory = physical ? fs.statSync(physical,{bigint:true}) : null;
     return {
       env: { GIT_INDEX_FILE: temporaryPath },
+      commandIndex(stamp: (info: fs.BigIntStats) => string) {
+        if (!physical || !directory?.isDirectory() || path.basename(indexPath) !== 'index'
+          || closed || promoted || !ownsLock()
+          || fs.realpathSync.native(path.dirname(indexPath)) !== physical) {
+          throw new Error('The installed Commit index lock is not available.');
+        }
+        const current = fs.statSync(physical,{bigint:true});
+        if (current.dev !== directory.dev || current.ino !== directory.ino)
+          throw new Error('The installed Commit index directory changed.');
+        const held = fs.fstatSync(lock,{bigint:true});
+        const expect = fs.lstatSync(lockPath,{bigint:true});
+        if (!held.isFile() || !expect.isFile() || stamp(held) !== stamp(expect))
+          throw new Error('The installed Commit index lock changed.');
+        let privateStamp = null;
+        try {
+          const staged = fs.lstatSync(temporaryPath,{bigint:true});
+          if (!staged.isFile() || staged.nlink !== 1n)
+            throw new Error('The installed Commit private index changed.');
+          privateStamp = stamp(staged);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+        return Object.freeze({directory:physical,
+          directoryIdentity:[directory.dev,directory.ino].map(value => BigInt.asUintN(64,value).toString()),
+          name:path.basename(temporaryPath),lockStamp:stamp(held),privateStamp});
+      },
       unchanged,
       publish() {
         if (!unchanged()) throw new Error('The visible Git index changed outside the staging transaction; it was preserved.');

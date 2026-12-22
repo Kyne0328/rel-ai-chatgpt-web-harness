@@ -7646,6 +7646,32 @@ class DebReadDispatch(unittest.TestCase):
                         legacy.wait(timeout=2)
                         os.close(legacy_reader)
                         known.discard(str(legacy.pid))
+                    # Normal Debian Commit may project status, but neither a
+                    # denied Commit nor a selected Git mutation has that exit.
+                    hardened = ["/usr/bin/echo", "-c", "core.hooksPath=/inert", "-c", "core.fsmonitor=false",
+                                "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "push.gpgSign=false"]
+                    status_args = ["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch",
+                                   "--untracked-files=normal"]
+                    for args in (status_args, [*status_args, "--ignored"], ["commit", "-m", "inert"]):
+                        direct, reader = blocked_child([*hardened, *args])
+                        known.add(str(direct.pid))
+                        try:
+                            observed = {}
+                            with self.assertRaisesRegex(RuntimeError, "launched directly by installed Node"):
+                                observe(node, pin, pin_hash, observed, forbidden_direct_git=pin, prior_children=(original,))
+                            if args == status_args:
+                                observe(node, pin, pin_hash, observed, forbidden_direct_git=pin,
+                                        prior_children=(original,), commit_status_only=True)
+                                self.assertEqual(observed, {})
+                            else:
+                                with self.assertRaisesRegex(RuntimeError, "launched directly by installed Node"):
+                                    observe(node, pin, pin_hash, observed, forbidden_direct_git=pin,
+                                            prior_children=(original,), commit_status_only=True)
+                        finally:
+                            direct.kill()
+                            direct.wait(timeout=2)
+                            os.close(reader)
+                            known.discard(str(direct.pid))
                 with mock.patch.dict(preflight.__globals__, direct_children=enumerate_children):
                     ignored = preflight(node)
                 old_identity = (previous.pid, SMOKE["process_identity"](previous.pid)[1])
@@ -7656,7 +7682,7 @@ class DebReadDispatch(unittest.TestCase):
                     (330, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (331, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (480, [argv, [*argv, "--exec-stdio"]], 1, None),
-                    (481, [argv, [*argv, "--exec-stdio"]], 1, None),
+                    (481, [argv] + [[*argv, "--exec-stdio"]] * 8, 1, None),
                     (485, [argv] + [[*argv, "--exec-stdio"]] * 3, 1, None),
                     (490, [argv, [*argv, "--exec-stdio"]], 1, None),
                     (432, [], 1, "zero"), (432, [[*argv, "--wrong-turn"]], 1, "wrong"),
@@ -7703,12 +7729,12 @@ class DebReadDispatch(unittest.TestCase):
 
                         status, response = request(send, sample, witnessed, expected_owners=expected,
                                                    diagnostic_units=diagnostic_units,
-                                                   unit_count=3 if probe == 485 else 1)
+                                                   unit_count=8 if probe == 481 else 3 if probe == 485 else 1)
                         self.assertEqual((status, response), success)
                         self.assertNotIn(old_identity, witnessed)
                         if diagnostic_units is not None:
                             SMOKE["require_action_unit_witness"](witnessed, diagnostic_units, True,
-                                "Wrong live unit witness", unit_count=3 if probe == 485 else 1)
+                                "Wrong live unit witness", unit_count=8 if probe == 481 else 3 if probe == 485 else 1)
                         if shape is None:
                             require_witness(witnessed, expected, probe, status=status, response=response)
                         else:

@@ -1937,6 +1937,11 @@ mod exec;
 #[cfg(target_os = "linux")]
 pub use exec::serve as serve_installed_exec;
 
+fn commit_effect_unit(request: &InstalledRequest) -> bool {
+    matches!(request, InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. }
+        if arguments.get("action").and_then(Value::as_str) == Some("commit-command"))
+}
+
 fn edit_command_unit(request: &InstalledRequest) -> bool {
     matches!(request, InstalledRequest::Call { tool: InstalledTool::Edit, arguments, .. }
         if matches!(arguments.get("action").and_then(Value::as_str),
@@ -1960,6 +1965,11 @@ fn serve_frame(
         .ok()
         .and_then(|value| Frame::parse(&value))
         .filter(|frame| {
+            // These fixed effects are for the selected Debian app's
+            // authenticated HTTP owner, not npm or developer transports.
+            if commit_effect_unit(&frame.request) && transport != InstalledTransport::AuthenticatedHttp {
+                return false;
+            }
             if let InstalledRequest::Call { tool: InstalledTool::Desktop, arguments, .. } = &frame.request
                 && (transport != InstalledTransport::AuthenticatedHttp
                     || !matches!(arguments.get("action").and_then(Value::as_str), Some("open_uri" | "open_path" | "reveal_path" | "launch_application")))
@@ -1972,6 +1982,7 @@ fn serve_frame(
                 || matches!(&frame.request,
                     InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. }
                     if matches!(arguments.get("action").and_then(Value::as_str), Some("push-worktree" | "commit-worktree" | "draft-pr-worktree")))
+                || commit_effect_unit(&frame.request)
                 || edit_command_unit(&frame.request);
             let exec = matches!(frame.request, InstalledRequest::Call { tool: InstalledTool::Exec, .. });
             // A local dashboard command is not an MCP principal or a general
@@ -2472,6 +2483,7 @@ mod tests {
         for (tool, action) in [
             ("relai_publish", "push-worktree"),
             ("relai_publish", "commit-worktree"),
+            ("relai_publish", "commit-command"),
             ("relai_publish", "draft-pr-worktree"),
             ("relai_edit", "edit-worktree"),
             ("relai_edit", "edit-patch-check"),
@@ -2495,6 +2507,40 @@ mod tests {
                 let refusal: Value = serde_json::from_slice(&output).unwrap();
                 assert_eq!(refusal["errorCode"], "INVALID_NATIVE_ACTION_FRAME");
             }
+        }
+    }
+
+    #[test]
+    fn commit_effect_guest_requires_authenticated_http_command_stream() {
+        for transport in [
+            InstalledTransport::Stdio,
+            InstalledTransport::DeveloperLoopbackHttp,
+            InstalledTransport::AuthenticatedHttp,
+        ] {
+            let mut frame = request();
+            frame["request"]["tool"] = json!("relai_publish");
+            frame["request"]["arguments"] = json!({"action":"commit-command"});
+            let mut output = Vec::new();
+            serve_frame(
+                &mut Cursor::new(Vec::new()),
+                &mut output,
+                transport,
+                |role, _, request| {
+                    assert_eq!(role, InstalledTransport::AuthenticatedHttp);
+                    assert!(commit_effect_unit(&request));
+                    InstalledAction::Complete(Err("PUBLISH_COMMIT_FIXTURE_ONLY"))
+                },
+                serde_json::to_vec(&frame).unwrap(),
+                true,
+            )
+            .unwrap();
+            let refusal: Value = serde_json::from_slice(&output).unwrap();
+            let expected = if transport == InstalledTransport::AuthenticatedHttp {
+                "PUBLISH_COMMIT_FIXTURE_ONLY"
+            } else {
+                "INVALID_NATIVE_ACTION_FRAME"
+            };
+            assert_eq!(refusal["errorCode"], expected);
         }
     }
 

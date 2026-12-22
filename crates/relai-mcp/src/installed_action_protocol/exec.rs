@@ -28,7 +28,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod commit_command;
 mod edit_patch;
+mod git_child;
 mod push_worktree;
 
 const DENIED: &str = "NATIVE_EXEC_UNAVAILABLE";
@@ -291,14 +293,26 @@ impl Request {
         admission: Option<&push_worktree::Admission>,
         started: &mut dyn FnMut() -> Result<(), &'static str>,
     ) -> Result<Value, &'static str> {
-        self.launch_with_patch(config, admission, None, started)
+        self.launch_with_git_unit(config, admission, None, None, started)
     }
 
+    #[cfg(test)]
     fn launch_with_patch(
         &self,
         config: &Value,
         admission: Option<&push_worktree::Admission>,
         patch: Option<&edit_patch::Admission>,
+        started: &mut dyn FnMut() -> Result<(), &'static str>,
+    ) -> Result<Value, &'static str> {
+        self.launch_with_git_unit(config, admission, patch, None, started)
+    }
+
+    fn launch_with_git_unit(
+        &self,
+        config: &Value,
+        admission: Option<&push_worktree::Admission>,
+        patch: Option<&edit_patch::Admission>,
+        commit: Option<&commit_command::Admission>,
         started: &mut dyn FnMut() -> Result<(), &'static str>,
     ) -> Result<Value, &'static str> {
         let selected = workspace::resolve(config, &self.workspace).map_err(|_| DENIED)?;
@@ -322,6 +336,9 @@ impl Request {
         } else {
             cwd
         };
+        // The command and its bounded Git routing probes use the same cwd
+        // descriptor; Command's pre_exec closure keeps it alive through wait.
+        let cwd_fd = launch_dir.as_raw_fd();
         // Do not create a second session. The authenticated service already
         // persisted its own group leader and attached the delegated cgroup.
         // The only pathname used as cwd is the descriptor held just above.
@@ -351,6 +368,22 @@ impl Request {
             { return Err(edit_patch::STALE); }
             patch.bind(&mut command, &selected.root)?;
         }
+        // Ready/Go has been matched and the parent already holds the process
+        // lease. The index owner now compares the Git-derived directory and
+        // its held lock before any mutating Git child.
+        if let Some(commit) = commit {
+            commit.bind(self, &mut command, cwd_fd)?;
+            if identity(&File::open(&selected.root).map_err(|_| DENIED)?)?
+                != self.host.root_identity
+            {
+                return Err(DENIED);
+            }
+            if self.host.deadline_at_ms.is_some_and(|deadline| SystemTime::now()
+                .duration_since(UNIX_EPOCH).map_or(true, |now| now.as_millis() >= u128::from(deadline)))
+            {
+                return Err("TIMEOUT");
+            }
+        }
         started()?;
         if let Some(admission) = admission {
             return admission.observe(command, self, &selected.root);
@@ -362,6 +395,9 @@ impl Request {
             }
         };
         let status = child.wait().map_err(|_| "PROCESS_TERMINATION_UNCERTAIN")?;
+        if let Some(commit) = commit {
+            commit.verify_after(self, cwd_fd)?;
+        }
         Ok(
             json!({"ok":true, "executed":true, "exitCode":status.code().unwrap_or(-1),
             "signal":status.signal(), "commandSucceeded":status.success()}),
@@ -372,7 +408,15 @@ impl Request {
 fn prepare(request: InstalledRequest) -> Result<InstalledAction, &'static str> {
     let mut admission = None;
     let mut patch = None;
+    let mut commit = None;
     let exec = match request {
+        InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. }
+            if arguments.get("action").and_then(Value::as_str) == Some("commit-command") =>
+        {
+            let (exec, owned) = commit_command::admit(Value::Object(arguments), io::stdin().lock())?;
+            commit = Some(owned);
+            exec
+        }
         InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. } => {
             let (exec, probe) = push_worktree::admit(Value::Object(arguments))?;
             admission = Some(probe);
@@ -429,8 +473,8 @@ fn prepare(request: InstalledRequest) -> Result<InstalledAction, &'static str> {
             let mut observed = None;
             let result = profile.with_verified_state(|_, _, config| {
                 let mut signal = || started.started();
-                observed = Some(if let Some(patch) = patch.as_ref() {
-                    exec.launch_with_patch(config, None, Some(patch), &mut signal)?
+                observed = Some(if patch.is_some() || commit.is_some() {
+                    exec.launch_with_git_unit(config, None, patch.as_ref(), commit.as_ref(), &mut signal)?
                 } else {
                     exec.launch(config, admission.as_ref(), &mut signal)?
                 });

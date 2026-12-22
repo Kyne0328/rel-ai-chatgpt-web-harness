@@ -5,9 +5,14 @@ import fs from 'node:fs';
 import { beginGitIndexTransaction } from '../repo/gitIndexTransaction.ts';
 import { INTERNAL_STATUS_MAX_BYTES } from '../repo/gitStatus.js';
 import { runProcess, runReadOnlyProcess, summarizeCommand } from '../process.js';
+import { gitFileStamp } from './installedEditPatch.js';
 import { isSecretPath } from '../safety.js';
 import { invokeInstalledCommit } from './installedRustActions.ts';
-import { executeCommitWorktree, pushGitDescriptorIdentity } from './installedExec.js';
+import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
+import { executeCommitCommand, executeCommitWorktree, pushGitDescriptorIdentity } from './installedExec.js';
+
+// The installed package owns this role. It is not request or profile data.
+const fixedDebianCommit = INSTALLED_READ_OWNER === 'linux-x64-deb-rust';
 
 function check(condition) {
   if (!condition) throw Object.assign(new Error('Local commit unavailable.'),
@@ -38,6 +43,11 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
     completeGitCommand, completeStagedPaths, clampNumber, resolveCommitHead, workspaceGitStatus} = ops;
   const alias = project.alias;
   let phase = 'open', root, pin, input, transaction, retained = false, disposed = false;
+  let scope, gitIdentity;
+  const gitStamp = (git, stamp) => {
+    if (!gitIdentity) gitIdentity = [git,stamp];
+    return gitIdentity[0] === git && gitIdentity[1] === stamp;
+  };
   let requested, selected, resultPaths, mixed, dirty, denied, sensitive, approvedMask;
   let attempted = false, applied = false, published = false, verifiedHead, indexError, afterError;
   const facts = {};
@@ -81,9 +91,10 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
       root = query.root;
       pin = fs.statSync(project.path,{bigint:true});
       verify(signal);
+      scope = {coordinator:query.coordinator,clearRevision:query.clearRevision,rootIdentity:pushGitDescriptorIdentity(pin)};
       input = await commitInput(project,config,args,{...context,signal},ctx => executeCommitWorktree({
-        workspace:project,config,context:ctx,options:gitOperationOptions(ctx,30000),
-        coordinator:query.coordinator,clearRevision:query.clearRevision,rootIdentity:pushGitDescriptorIdentity(pin)
+        workspace:project,config,context:ctx,options:gitOperationOptions(ctx,30000),...scope,
+        ...(fixedDebianCommit ? {gitStamp} : {})
       }));
       verify(signal);
       check(input.hasTaskOwnedScope === Boolean(workId) && (!workId || args._taskId === workId));
@@ -102,6 +113,12 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
     verify(signal);
     const {statusBefore,hasTaskOwnedScope,explicitPaths,addAll,dryRun,authorization} = input;
     const ctx = {...input.context,signal};
+    const runFixed = (verb,{timeout=60000,paths=[],message=null,index=null,maxOutputBytes,preserveOutputWhitespace,onGo}={}) => {
+      verify(signal);
+      return executeCommitCommand({workspace:project,config,context:ctx,verb,paths,message,index,gitStamp,onGo,
+        ...scope,verify:() => verify(signal),
+        options:{...gitOperationOptions(ctx,timeout),maxOutputBytes,preserveOutputWhitespace}});
+    };
     if (query.step === 'select') {
       check(phase === 'select' && keys === 3 && query.addAll === addAll && statusBefore.ok === true
         && typeof query.mask === 'string' && query.mask.length === requested.length);
@@ -114,7 +131,12 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
       selected = requested.filter((_,i) => approvedMask[i] === '1');
       if (addAll) {
         check(!explicitPaths && !selected.length && !statusBefore.statusEntries.some(row => row.opaqueDirectory));
-        await assertWorkspaceRepositoryRoot(project,config,ctx);
+        if (fixedDebianCommit) {
+          await assertWorkspaceRepositoryRoot(project,config,ctx,() => runFixed('repository-root',
+            {timeout:30000,maxOutputBytes:16384,preserveOutputWhitespace:true}));
+        } else {
+          await assertWorkspaceRepositoryRoot(project,config,ctx);
+        }
         resultPaths = [...new Set((statusBefore.changedFiles || []).map(normalizeGitPath).filter(Boolean))];
       } else {
         check(selected.length && (explicitPaths || hasTaskOwnedScope && selected.every(name => !mixed.has(name))));
@@ -132,20 +154,56 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
       return unchanged;
     }
     check(query.step === phase && !dryRun && selected && resultPaths);
-    const literal = selected.map(path => ':(literal)' + path);
-    const limits = (timeout) => ({cwd:project.path,...gitOperationOptions(ctx,timeout),env:transaction.env});
-    const mutation = async (argv,timeout = 60000) => {
+    const literal = fixedDebianCommit ? null : selected.map(path => ':(literal)' + path);
+    // npm retains its prior local Git launch and processEnvironment.allow.
+    // These two functions cannot act as an error fallback on Debian.
+    const legacyLimits = timeout => ({cwd:project.path,...gitOperationOptions(ctx,timeout),env:transaction.env});
+    const legacyMutation = async (argv,timeout=60000) => {
+      check(!fixedDebianCommit);
       verify(signal);
-      const options = limits(timeout);
+      const options = legacyLimits(timeout);
       if (argv[0] === 'commit') attempted = true;
       return observeTermination(await runProcess('git',argv,options,config));
     };
-    const staged = async () => observeTermination(await runReadOnlyProcess('git',
-      ['diff','--cached','--name-only','-z',...(selected.length ? ['--',...literal] : [])],
-      {...limits(60000),preserveOutputWhitespace:true,maxOutputBytes:INTERNAL_STATUS_MAX_BYTES},config));
+    const legacyStaged = async () => {
+      check(!fixedDebianCommit);
+      return observeTermination(await runReadOnlyProcess('git',
+        ['diff','--cached','--name-only','-z',...(selected.length ? ['--',...literal] : [])],
+        {...legacyLimits(60000),preserveOutputWhitespace:true,maxOutputBytes:INTERNAL_STATUS_MAX_BYTES},config));
+    };
+    const transactionCommand = async (verb,options={}) => {
+      check(fixedDebianCommit);
+      verify(signal);
+      const index = transaction.commandIndex(gitFileStamp);
+      try {
+        // Only an attempted authenticated Go can make a record uncertain.
+        // The fixed carrier calls this synchronously before its Go write.
+        const onGo = verb === 'record' ? () => { attempted = true; } : undefined;
+        const result = observeTermination(await runFixed(verb,{paths:selected,index,...options,onGo}));
+        // A possibly recorded commit must retain its alternate index even
+        // when a late or lost control frame leaves the process group drained.
+        if (verb === 'record') {
+          if (result.receiptMissing) retained = true;
+          if (result.executed === false) attempted = false;
+        }
+        return result;
+      } catch (error) {
+        if (verb !== 'record' || (attempted && error?.executed !== false)) throw error;
+        // No Go was issued, or the matched receiver proved pre-effect refusal.
+        attempted = false;
+        return {executed:false,exitCode:-1,commandSucceeded:false,error:error.message};
+      }
+    };
+    const staged = () => fixedDebianCommit ? transactionCommand('staged',
+      {preserveOutputWhitespace:true,maxOutputBytes:INTERNAL_STATUS_MAX_BYTES}) : legacyStaged();
     if (phase === 'add') {
-      transaction = await beginGitIndexTransaction(project.path,config,gitOperationOptions(ctx,30000));
-      const add = await mutation(addAll ? ['add','-A'] : ['add','--',...literal]);
+      const options = gitOperationOptions(ctx,30000);
+      transaction = await beginGitIndexTransaction(project.path,config,fixedDebianCommit
+        ? {...options,readLocation:timeout => runFixed('index-location',
+          {timeout,maxOutputBytes:16384,preserveOutputWhitespace:true})}
+        : options);
+      const add = await (fixedDebianCommit ? transactionCommand('add')
+        : legacyMutation(addAll ? ['add','-A'] : ['add','--',...literal]));
       if (!completeGitCommand(add)) {
         facts.add = summarizeCommand(add);
         phase = 'done';
@@ -171,22 +229,26 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
     }
     if (phase === 'record') {
       check(!attempted && denied.length === 0 && transaction.unchanged());
-      const result = await mutation(['commit',...(selected.length ? ['--only'] : []),'-m',input.message,
-        ...(selected.length ? ['--',...literal] : [])],clampNumber(args.timeoutMs,1000,86400000,120000));
+      const timeout = clampNumber(args.timeoutMs,1000,86400000,120000);
+      const result = await (fixedDebianCommit ? transactionCommand('record',{message:input.message,timeout})
+        : legacyMutation(['commit',...(selected.length ? ['--only'] : []),'-m',input.message,
+          ...(selected.length ? ['--',...literal] : [])],timeout));
       applied = completeGitCommand(result);
       facts.commit = summarizeCommand(result);
       phase = applied ? 'head' : 'done';
       return {complete:applied,notExecuted:result.executed === false};
     }
     if (phase === 'head') {
-      verifiedHead = await resolveCommitHead(project,config,ctx);
+      verifiedHead = fixedDebianCommit ? await resolveCommitHead(project,config,ctx,
+        () => runFixed('verify-head',{maxOutputBytes:4096})) : await resolveCommitHead(project,config,ctx);
       phase = addAll ? 'publish' : 'reconcile';
       return Boolean(verifiedHead);
     }
     if (phase === 'reconcile' || phase === 'publish') {
       try {
         if (phase === 'reconcile') {
-          const reset = await mutation(['reset','--quiet','HEAD','--',...literal]);
+          const reset = await (fixedDebianCommit ? transactionCommand('reset-selected')
+            : legacyMutation(['reset','--quiet','HEAD','--',...literal]));
           if (!completeGitCommand(reset)) throw new Error('the private index could not be reconciled for committed paths.');
           verify(signal);
           if (completeStagedPaths(await staged()).length) throw new Error('committed paths still differ in the private index.');

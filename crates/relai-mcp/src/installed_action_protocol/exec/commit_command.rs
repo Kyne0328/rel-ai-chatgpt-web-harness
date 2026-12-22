@@ -1,0 +1,401 @@
+//! The same authenticated Commit turn selects these fixed Git commands. The
+//! host still owns its index.lock, sensitive staged-file policy and publish
+//! decision. Nothing in a public request can select this command channel.
+use super::{
+    DENIED, Grant, INVALID, Request,
+    edit_patch::digest_shape,
+    git_child::{PinnedGit, stamp, unsafe_git_environment_key},
+    identity,
+};
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    fs::{self, File, OpenOptions},
+    io::{self, Read},
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::{fs::{MetadataExt, OpenOptionsExt}, process::CommandExt},
+    },
+    path::PathBuf,
+    process::{Command, Stdio},
+};
+
+const STALE: &str = "PUBLISH_COMMIT_STALE";
+const MAX_PATH_DATA: usize = 8 * 1024 * 1024;
+const MAX_INDEX_LOCATION: u64 = 16 * 1024;
+
+// Keep this enum private and no generic Exec argv. The selected leaf paths
+// are already authorized by the authenticated Commit host.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Verb {
+    IndexLocation,
+    RepositoryRoot,
+    Add,
+    Staged,
+    Record,
+    VerifyHead,
+    ResetSelected,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Unit {
+    action: String,
+    verb: Verb,
+    workspace: String,
+    work_id: Option<String>,
+    coordinator: String,
+    git_identity: [String; 2],
+    host: Grant,
+    target_bytes: usize,
+    target_sha256: String,
+    message: Option<String>,
+    index: Option<IndexGrant>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IndexGrant {
+    directory: PathBuf,
+    directory_identity: [String; 2],
+    name: String,
+    lock_stamp: String,
+    private_stamp: Option<String>,
+}
+
+struct Index {
+    directory: File,
+    lock: File,
+    grant: IndexGrant,
+}
+
+pub(super) struct Admission {
+    git: PinnedGit,
+    index: Option<Index>,
+    argv: Vec<String>,
+}
+
+fn ordinary(meta: &fs::Metadata) -> bool {
+    // SAFETY: this syscall reads the current process's credentials only.
+    meta.is_file() && meta.nlink() == 1 && meta.uid() == unsafe { libc::geteuid() }
+}
+
+impl Index {
+    fn open(grant: IndexGrant) -> Result<Self, &'static str> {
+        let suffix = grant.name.strip_prefix("index.relai-").ok_or(STALE)?;
+        if suffix.len() != 32 || !suffix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || !grant.directory.is_absolute()
+            || grant.directory.canonicalize().map_err(|_| STALE)? != grant.directory
+        {
+            return Err(STALE);
+        }
+        let directory = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&grant.directory).map_err(|_| STALE)?;
+        let lock = OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(grant.directory.join("index.lock")).map_err(|_| STALE)?;
+        let held = Self { directory, lock, grant };
+        held.verify(true)?;
+        Ok(held)
+    }
+
+    fn verify(&self, before: bool) -> Result<(), &'static str> {
+        if identity(&self.directory)? != self.grant.directory_identity
+            || identity(&File::open(&self.grant.directory).map_err(|_| STALE)?)?
+                != self.grant.directory_identity
+            || self.grant.directory.canonicalize().map_err(|_| STALE)? != self.grant.directory
+        {
+            return Err(STALE);
+        }
+        for meta in [
+            self.lock.metadata().map_err(|_| STALE)?,
+            fs::symlink_metadata(self.grant.directory.join("index.lock")).map_err(|_| STALE)?,
+        ] {
+            if !ordinary(&meta) || stamp(&meta) != self.grant.lock_stamp {
+                return Err(STALE);
+            }
+        }
+        let current = match fs::symlink_metadata(self.grant.directory.join(&self.grant.name)) {
+            Ok(meta) if ordinary(&meta) => Some(stamp(&meta)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            _ => return Err(STALE),
+        };
+        if before && current != self.grant.private_stamp {
+            return Err(STALE);
+        }
+        Ok(())
+    }
+
+    // This is a real Git observation in the selected pinned cwd, not a
+    // workspace-prefix guess. For linked worktrees the index belongs to a
+    // different directory. No private index override is visible to this
+    // child, and the same fixed Git binary and protected config are used.
+    fn git_location(&self, req: &Request, git: &PinnedGit, cwd: RawFd) -> Result<(), &'static str> {
+        let mut command = req.plan("")?;
+        git.bind(&mut command)?;
+        command
+            .args(["rev-parse", "--git-path", "index"])
+            .current_dir(format!("/proc/self/fd/{cwd}"))
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = command.spawn().map_err(|_| STALE)?;
+        let mut bytes = Vec::new();
+        // Close the bounded output before waiting, even when Git fails.
+        let read = child.stdout.take().ok_or(STALE)?
+            .take(MAX_INDEX_LOCATION + 1).read_to_end(&mut bytes);
+        let status = child.wait().map_err(|_| "PROCESS_TERMINATION_UNCERTAIN")?;
+        if read.is_err() || !status.success() || bytes.len() as u64 > MAX_INDEX_LOCATION {
+            return Err(STALE);
+        }
+        let value = std::str::from_utf8(bytes.strip_suffix(b"\n").ok_or(STALE)?)
+            .map_err(|_| STALE)?;
+        let selected = PathBuf::from(format!("/proc/self/fd/{cwd}")).join(value);
+        if selected.file_name().and_then(|name| name.to_str()) != Some("index")
+            || selected.parent().ok_or(STALE)?.canonicalize().map_err(|_| STALE)? != self.grant.directory
+        {
+            return Err(STALE);
+        }
+        Ok(())
+    }
+
+    fn bind(&self, command: &mut Command) {
+        let fd = self.directory.as_raw_fd();
+        // Git creates <index>.lock and renames it over <index>. Give Git the
+        // held directory, not a leaf fd that would break those operations.
+        command.env("GIT_INDEX_FILE", format!("/proc/self/fd/{fd}/{}", self.grant.name));
+        // SAFETY: the owned descriptor remains live across spawn and fcntl
+        // is async-signal-safe. Do not inherit the control socket or real lock.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                    Err(io::Error::last_os_error())
+                } else { Ok(()) }
+            });
+        }
+    }
+}
+
+fn read_paths(mut input: impl Read, count: usize, expected: &str) -> Result<String, &'static str> {
+    if count > MAX_PATH_DATA || !digest_shape(expected) {
+        return Err(INVALID);
+    }
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(count).map_err(|_| DENIED)?;
+    buf.resize(count, 0);
+    input.read_exact(&mut buf).map_err(|_| INVALID)?;
+    if input.read(&mut [0]).map_err(|_| INVALID)? != 0
+        || format!("{:x}", Sha256::digest(&buf)) != expected
+    {
+        return Err(INVALID);
+    }
+    let paths = String::from_utf8(buf).map_err(|_| INVALID)?;
+    if !paths.is_empty() && !paths.ends_with('\0') {
+        return Err(INVALID);
+    }
+    let mut seen = HashSet::new();
+    for label in paths.split_terminator('\0') {
+        if label.encode_utf16().count() > 512 || label.contains([':', '\\'])
+            || label.split('/').any(|part| matches!(part, "" | ".." | ".git"))
+            || !seen.insert(label)
+        {
+            return Err(INVALID);
+        }
+    }
+    Ok(paths)
+}
+
+fn fixed_args(verb: Verb, paths: &str, message: Option<String>) -> Result<Vec<String>, &'static str> {
+    let scoped = !paths.is_empty();
+    let mut argv: Vec<String> = match verb {
+        Verb::IndexLocation if !scoped => vec!["rev-parse", "--git-path", "index"],
+        Verb::RepositoryRoot if !scoped => vec!["rev-parse", "--show-toplevel"],
+        Verb::VerifyHead if !scoped => vec!["rev-parse", "--verify", "HEAD"],
+        Verb::Add if !scoped => vec!["add", "-A"],
+        Verb::Add => vec!["add"],
+        Verb::Staged => vec!["diff", "--cached", "--name-only", "-z"],
+        Verb::Record if scoped => vec!["commit", "--only", "-m"],
+        Verb::Record => vec!["commit", "-m"],
+        Verb::ResetSelected if scoped => vec!["reset", "--quiet", "HEAD"],
+        _ => return Err(INVALID),
+    }.into_iter().map(str::to_owned).collect();
+    match (verb, message) {
+        (Verb::Record, Some(message)) if !message.trim().is_empty() && !message.contains('\0')
+            && message.encode_utf16().count() <= 4000 => argv.push(message),
+        (Verb::Record, _) | (_, Some(_)) => return Err(INVALID),
+        _ => {},
+    }
+    if scoped {
+        argv.push("--".into());
+        argv.extend(paths.split_terminator('\0').map(|name| format!(":(literal){name}")));
+    }
+    Ok(argv)
+}
+
+pub(super) fn admit(arguments: Value, input: impl Read) -> Result<(Request, Admission), &'static str> {
+    let mut unit: Unit = serde_json::from_value(arguments).map_err(|_| INVALID)?;
+    let uses_index = matches!(unit.verb, Verb::Add | Verb::Staged | Verb::Record | Verb::ResetSelected);
+    if unit.action != "commit-command" || !super::super::uuid(&unit.coordinator)
+        || unit.host.root_identity != unit.host.cwd_identity || unit.host.deadline_at_ms.is_none()
+        || uses_index != unit.index.is_some()
+        || unit.host.environment.keys().any(|key| unsafe_git_environment_key(key))
+    {
+        return Err(DENIED);
+    }
+    let git = PinnedGit::new(&mut unit.host, &unit.git_identity, STALE)?;
+    let request = Request {
+        workspace: unit.workspace,
+        work_id: unit.work_id,
+        command: None,
+        executable: Some("git".into()),
+        // Arguments are made by this typed action, not the public Exec parser.
+        argv: Vec::new(),
+        cwd: ".".into(),
+        container_image: None,
+        host: unit.host,
+    };
+    request.check()?;
+    let argv = fixed_args(unit.verb, &read_paths(input, unit.target_bytes, &unit.target_sha256)?, unit.message)?;
+    let index = unit.index.map(Index::open).transpose()?;
+    Ok((request, Admission { git, index, argv }))
+}
+
+impl Admission {
+    pub(super) fn bind(&self, req: &Request, command: &mut Command, cwd: RawFd) -> Result<(), &'static str> {
+        self.git.bind(command)?;
+        if let Some(index) = &self.index {
+            index.git_location(req, &self.git, cwd)?;
+            index.verify(true)?;
+            index.bind(command);
+        }
+        command.args(&self.argv).stdin(Stdio::null());
+        Ok(())
+    }
+
+    pub(super) fn verify_after(&self, req: &Request, cwd: RawFd) -> Result<(), &'static str> {
+        if let Some(index) = &self.index {
+            index.git_location(req, &self.git, cwd)?;
+            index.verify(false)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const GIT: &str = "/usr/bin/git";
+    const NAME: &str = "index.relai-0123456789abcdef0123456789abcdef";
+
+    fn git(root: &std::path::Path, home: &std::path::Path, args: &[&str]) -> String {
+        let out = Command::new(GIT).env_clear().env("HOME", home)
+            .env("GIT_CONFIG_NOSYSTEM", "1").env("PATH", "/usr/bin:/bin")
+            .arg("-c").arg("core.hooksPath=/dev/null")
+            .arg("-c").arg("core.fsmonitor=false")
+            .current_dir(root).args(args).output().unwrap();
+        assert!(out.status.success(), "{:?}: {:?}", args, out.stderr);
+        String::from_utf8(out.stdout).unwrap().trim_end_matches('\n').to_string()
+    }
+
+    fn unit(root: &std::path::Path, home: &std::path::Path, verb: &str,
+        labels: &str, private: Value, message: Value) -> Value
+    {
+        let root_identity = identity(&File::open(root).unwrap()).unwrap();
+        let exe = fs::metadata(GIT).unwrap();
+        json!({"action":"commit-command","verb":verb,"workspace":"fixture","workId":null,
+            "coordinator":"b099fbc7-6447-4e3e-a487-063f754f5b99",
+            "gitIdentity":[exe.dev().to_string(),exe.ino().to_string()],
+            "message":message,"index":private,"targetBytes":labels.len(),
+            "targetSha256":format!("{:x}", Sha256::digest(labels.as_bytes())),
+            "host":{"workspaceAlias":"fixture","workId":null,"clearRevision":null,
+                "rootIdentity":root_identity,"cwdIdentity":root_identity,
+                "environment":{"HOME":home,"GIT_CONFIG_NOSYSTEM":"1","PATH":"/usr/bin:/bin"},
+                "git":{"executable":GIT,"hooksPath":"/dev/null"},
+                "deadlineAtMs":9007199254740991_u64}})
+    }
+
+    #[test]
+    fn fixed_commit_arguments_deny_unselected_argv_and_unsafe_framing() {
+        assert_eq!(fixed_args(Verb::Add,"target.txt\0",None).unwrap(),
+            ["add","--",":(literal)target.txt"]);
+        assert_eq!(fixed_args(Verb::Record,"target.txt\0",Some("--amend".into())).unwrap(),
+            ["commit","--only","-m","--amend","--",":(literal)target.txt"]);
+        assert_eq!(fixed_args(Verb::Add,"",None).unwrap(), ["add","-A"]);
+        assert!(fixed_args(Verb::VerifyHead,"target.txt\0",None).is_err());
+        assert!(fixed_args(Verb::ResetSelected,"",None).is_err());
+        for invalid in ["../sibling\0", "target.txt\0target.txt\0", "index\0\0", "index"] {
+            assert!(read_paths(invalid.as_bytes(),invalid.len(),
+                &format!("{:x}",Sha256::digest(invalid.as_bytes()))).is_err());
+        }
+        assert!(read_paths(b"a\0trailer",2,&format!("{:x}",Sha256::digest(b"a\0"))).is_err());
+    }
+
+    #[test]
+    fn installed_commit_guest_uses_linked_index_and_never_replays() {
+        if !std::path::Path::new(GIT).is_file() { return; }
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let base = temp.path().join("primary");
+        let linked = temp.path().join("linked");
+        fs::create_dir(&base).unwrap();
+        fs::create_dir(&home).unwrap();
+        git(&base,&home,&["init","--template="]);
+        git(&base,&home,&["config","user.name","Fixture"]);
+        git(&base,&home,&["config","user.email","fixture@example.invalid"]);
+        fs::write(base.join("target.txt"),"before\n").unwrap();
+        fs::write(base.join("unrelated.txt"),"saved\n").unwrap();
+        git(&base,&home,&["add","--","target.txt","unrelated.txt"]);
+        git(&base,&home,&["commit","-m","synthetic seed"]);
+        git(&base,&home,&["worktree","add","-b","linked-test",linked.to_str().unwrap()]);
+        fs::write(linked.join("target.txt"),"new target\n").unwrap();
+        fs::write(linked.join("unrelated.txt"),"already staged\n").unwrap();
+        git(&linked,&home,&["add","--","unrelated.txt"]);
+        let index = linked.join(git(&linked,&home,&["rev-parse","--git-path","index"]));
+        let parent = index.parent().unwrap().canonicalize().unwrap();
+        assert!(!parent.starts_with(&linked));
+        let lock_path = parent.join("index.lock");
+        let lock = OpenOptions::new().create_new(true).write(true).open(&lock_path).unwrap();
+        let private = parent.join(NAME);
+        fs::copy(&index,&private).unwrap();
+        let original = fs::read(&index).unwrap();
+        let old_head = git(&linked,&home,&["rev-parse","HEAD"]);
+        let config = json!({"workspaces":{"fixture":{"path":linked}}});
+        let read_index = || json!({"directory":parent,
+            "directoryIdentity":identity(&File::open(&parent).unwrap()).unwrap(),"name":NAME,
+            "lockStamp":stamp(&lock.metadata().unwrap()),"privateStamp":stamp(&fs::metadata(&private).unwrap())});
+        let labels = "target.txt\0";
+        let run = |verb, message| {
+            let (req, admission) = admit(unit(&linked,&home,verb,labels,read_index(),message),
+                labels.as_bytes()).unwrap();
+            req.launch_with_git_unit(&config,None,None,Some(&admission),&mut || Ok(()))
+        };
+        assert_eq!(run("add",Value::Null).unwrap()["exitCode"],0);
+        assert_eq!(fs::read(&index).unwrap(),original);
+        let record = || admit(unit(&linked,&home,"record",labels,read_index(),json!("one local commit")),
+            labels.as_bytes()).unwrap();
+        let (req, admission) = record();
+        assert_eq!(req.launch_with_git_unit(&config,None,None,Some(&admission),&mut || Err("CANCELLED")),
+            Err("CANCELLED"));
+        assert_eq!(git(&linked,&home,&["rev-parse","HEAD"]),old_head);
+        let (req, admission) = record();
+        assert_eq!(req.launch_with_git_unit(&config,None,None,Some(&admission),&mut || Ok(())).unwrap()["exitCode"],0);
+        assert_eq!(git(&linked,&home,&["rev-parse","HEAD^"]),old_head);
+        assert_eq!(git(&linked,&home,&["show","HEAD:target.txt"]),"new target");
+        assert_eq!(git(&linked,&home,&["show","HEAD:unrelated.txt"]),"saved");
+        assert_eq!(git(&linked,&home,&["show",":unrelated.txt"]),"already staged");
+        assert_eq!(fs::read(&index).unwrap(),original);
+        assert_eq!(run("reset-selected",Value::Null).unwrap()["exitCode"],0);
+        assert_eq!(fs::read(&index).unwrap(),original);
+        assert_eq!(stamp(&lock.metadata().unwrap()),stamp(&fs::metadata(&lock_path).unwrap()));
+
+        // A replaced lock is not the original transaction. Do not reach
+        // the actual Git command despite its same pathname.
+        let (req, admission) = record();
+        fs::rename(&lock_path,parent.join("saved.lock")).unwrap();
+        fs::write(&lock_path,b"other").unwrap();
+        assert_eq!(req.launch_with_git_unit(&config,None,None,Some(&admission),
+            &mut || panic!("replaced index lock was admitted")),Err(STALE));
+    }
+}

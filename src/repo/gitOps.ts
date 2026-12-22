@@ -411,12 +411,13 @@ function completeStagedPaths(result: Record<string, any>): string[] {
   return output ? output.slice(0, -1).split('\0') : [];
 }
 
-async function resolveCommitHead(workspace: RepoWorkspace, config: RepoConfig, context: RepoArgs = {}): Promise<string> {
-  const result = await runReadOnlyProcess('git', ['rev-parse', '--verify', 'HEAD'], {
+async function resolveCommitHead(workspace: RepoWorkspace, config: RepoConfig, context: RepoArgs = {},
+  readHead?: () => ReturnType<typeof runReadOnlyProcess>): Promise<string> {
+  const result = await (readHead ? readHead() : runReadOnlyProcess('git', ['rev-parse', '--verify', 'HEAD'], {
     cwd: workspace.path,
     ...gitOperationOptions(context),
     maxOutputBytes: 4096
-  }, config).catch(() => null);
+  }, config)).catch(() => null);
   if (!result || !completeGitCommand(result) || result.stdoutTruncated || result.stdoutSpillTruncated) return '';
   const head = String(result.stdout || '').trim();
   return /^[a-f0-9]{40,64}$/i.test(head) ? head : '';
@@ -503,10 +504,11 @@ async function relaiGitDraftPr(workspace: RepoWorkspace, config: RepoConfig, arg
   return draftPr(workspace, config, args, context, {ensureGitRepo,currentGitBranch,completeGitCommand,configuredRemoteNames,gitOperationOptions});
 }
 
-async function assertWorkspaceRepositoryRoot(workspace: RepoWorkspace, config: RepoConfig, context: RepoArgs = {}) {
-  const result = await runReadOnlyProcess('git', ['rev-parse', '--show-toplevel'], {
+async function assertWorkspaceRepositoryRoot(workspace: RepoWorkspace, config: RepoConfig, context: RepoArgs = {},
+  readRoot?: () => ReturnType<typeof runReadOnlyProcess>) {
+  const result = await (readRoot ? readRoot() : runReadOnlyProcess('git', ['rev-parse', '--show-toplevel'], {
     cwd: workspace.path, ...gitOperationOptions(context, 30000), maxOutputBytes: 16384, preserveOutputWhitespace: true
-  }, config);
+  }, config));
   if (!completeGitCommand(result) || result.stdoutTruncated || result.stdoutSpillTruncated) throw new Error('Could not verify the full repository scope. No repository-wide mutation was started.');
   const root = fs.realpathSync(String(result.stdout).replace(/\r?\n$/, ''));
   const selected = fs.realpathSync(workspace.path);

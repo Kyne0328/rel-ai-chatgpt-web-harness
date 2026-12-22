@@ -1,18 +1,13 @@
+use super::git_child::{PinnedGit, stamp, unsafe_git_environment_key};
 use super::{DENIED, Grant, INVALID, Request};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, Metadata, OpenOptions},
+    fs::{self, File},
     io::{self, Read, Seek, Write},
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::{
-            fs::{MetadataExt, OpenOptionsExt},
-            process::CommandExt,
-        },
-    },
-    path::{Component, Path, PathBuf},
+    os::{fd::{AsRawFd, FromRawFd}, unix::fs::MetadataExt},
+    path::{Component, Path},
     process::{Command, Stdio},
 };
 
@@ -50,30 +45,15 @@ struct Unit {
 }
 
 pub(super) struct Admission {
-    executable: PathBuf,
-    binary: File,
-    binary_stamp: String,
+    git: PinnedGit,
     input: File,
     targets: Option<Targets>,
 }
 
-fn digest_shape(s: &str) -> bool {
+pub(super) fn digest_shape(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn stamp(m: &Metadata) -> String {
-    let ns = |seconds, fractional| i128::from(seconds) * 1_000_000_000 + i128::from(fractional);
-    format!(
-        "{}/{}/{}/{}/{}/{}",
-        m.dev(),
-        m.ino(),
-        m.mode(),
-        m.size(),
-        ns(m.mtime(), m.mtime_nsec()),
-        ns(m.ctime(), m.ctime_nsec())
-    )
 }
 
 fn valid_path(s: &str) -> bool {
@@ -194,29 +174,6 @@ fn read_targets(mut input: impl Read, frame: TargetFrame) -> Result<Targets, &'s
     })
 }
 
-fn unsafe_git_environment_key(key: &str) -> bool {
-    // Explicitly allowed global/system config remains a protected config
-    // source, as in stock. Never let structural selectors replace the
-    // authenticated worktree or inject command-level config.
-    matches!(
-        key,
-        "GIT_DIR"
-            | "GIT_WORK_TREE"
-            | "GIT_COMMON_DIR"
-            | "GIT_INDEX_FILE"
-            | "GIT_OBJECT_DIRECTORY"
-            | "GIT_ALTERNATE_OBJECT_DIRECTORIES"
-            | "GIT_NAMESPACE"
-            | "GIT_CEILING_DIRECTORIES"
-            | "GIT_DISCOVERY_ACROSS_FILESYSTEM"
-            | "GIT_CONFIG"
-            | "GIT_CONFIG_COUNT"
-            | "GIT_CONFIG_PARAMETERS"
-    ) || key.starts_with("GIT_CONFIG_KEY_")
-        || key.starts_with("GIT_CONFIG_VALUE_")
-        || key.starts_with("LD_")
-        || key.starts_with("DYLD_")
-}
 
 pub(super) fn admitted_action(action: &str) -> bool {
     matches!(action, "edit-patch-check" | "edit-patch-apply")
@@ -239,24 +196,7 @@ pub(super) fn admit(
     {
         return Err(DENIED);
     }
-    let git = unit.host.git.as_mut().ok_or(DENIED)?;
-    let executable = PathBuf::from(&git.executable);
-    if !executable.is_absolute() || !git.hooks_path.is_absolute() {
-        return Err(DENIED);
-    }
-    let binary = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH)
-        .open(&executable)
-        .map_err(|_| DENIED)?;
-    let meta = binary.metadata().map_err(|_| DENIED)?;
-    if !meta.is_file()
-        || meta.mode() & 0o111 == 0
-        || unit.git_identity != [meta.dev().to_string(), meta.ino().to_string()]
-    {
-        return Err(DENIED);
-    }
-    git.executable = format!("/proc/{}/fd/{}", std::process::id(), binary.as_raw_fd());
+    let git = PinnedGit::new(&mut unit.host, &unit.git_identity, STALE)?;
     let argv = if apply {
         &["apply", "-"][..]
     } else {
@@ -293,9 +233,7 @@ pub(super) fn admit(
     Ok((
         request,
         Admission {
-            executable,
-            binary,
-            binary_stamp: stamp(&meta),
+            git,
             input: file,
             targets,
         },
@@ -304,19 +242,13 @@ pub(super) fn admit(
 
 impl Admission {
     pub(super) fn bind(&self, command: &mut Command, root: &Path) -> Result<(), &'static str> {
-        if stamp(&self.binary.metadata().map_err(|_| DENIED)?) != self.binary_stamp
-            || stamp(&fs::metadata(&self.executable).map_err(|_| DENIED)?) != self.binary_stamp
-        {
-            return Err(STALE);
-        }
+        self.git.bind(command)?;
         if let Some(targets) = &self.targets {
             if target_stamp(root, targets.paths.split_terminator('\0'))? != targets.stamp {
                 return Err(STALE);
             }
         }
-        command
-            .arg0(&self.executable)
-            .stdin(Stdio::from(self.input.try_clone().map_err(|_| DENIED)?));
+        command.stdin(Stdio::from(self.input.try_clone().map_err(|_| DENIED)?));
         // Request::plan already installed the filtered environment. Never
         // overwrite it from the canonical owner's bootstrap environment.
         Ok(())
@@ -327,6 +259,7 @@ impl Admission {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::path::Path;
 
     const PATCH: &str = "--- a/target.txt\n+++ b/target.txt\n@@ -1 +1 @@\n-before\n+after\n";
 

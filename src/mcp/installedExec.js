@@ -3,6 +3,7 @@
 // option, launch callback or environment variable can manufacture a lease.
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { constants } from 'node:os';
 import { Socket } from 'node:net';
 import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
@@ -54,6 +55,7 @@ function connect(socket, frame, scope, state, live, started) {
       // Host queue admission has already completed. This single-use Go is
       // sent only after the existing durable process registration barrier.
       state.admitted = true;
+      state.onGo?.();
       socket.write(JSON.stringify({version,requestId,runAdmitted:true}) + '\n');
     } else if (fields(reply,['version','requestId','running'])) {
       if (!state.admitted || state.started || reply.running !== true) return fail();
@@ -141,7 +143,18 @@ function observedOutcome(state, processResult, isolated) {
 // Running. Keep this projection local to unified Edit; Exec and check keep
 // their existing process result semantics.
 export function installedEditApplyObservation() {
-  const state = {admitted:false,started:false,invalid:false,complete:false};
+  return installedFixedMutationObservation();
+}
+
+// Only selected Commit uses the thrown-error disposition. This state cannot
+// start any command without the existing installed owner's minted lease.
+export function installedCommitCommandObservation(onGo) {
+  return installedFixedMutationObservation(onGo);
+}
+
+function installedFixedMutationObservation(onGo) {
+  const state = {admitted:false,started:false,invalid:false,complete:false,onGo};
+  let confirmedRefusal = false;
   return Object.freeze({
     connect:(socket,frame,scope,live,started) => connect(socket,frame,scope,state,live,started),
     outcome(result) {
@@ -151,8 +164,10 @@ export function installedEditApplyObservation() {
       const interrupted = result.timedOut || result.cancelled || result.executed === false;
       const physical = settled ? state.final : null;
       // The authenticated, fully drained refusal is ordered before Running.
-      if (!state.started && physical?.executed === false)
+      if (!state.started && physical?.executed === false) {
+        confirmedRefusal = true;
         throw Object.assign(unavailable(physical.errorCode),{executed:false});
+      }
       if (!state.admitted) {
         if (interrupted) return observedOutcome(state,result,null);
         throw Object.assign(unavailable(),{executed:false});
@@ -162,6 +177,20 @@ export function installedEditApplyObservation() {
         return {...result,executed:true,exitCode:-1,commandSucceeded:false,receiptMissing:true,retryable:false};
       }
       return observedOutcome(state,result,null);
+    },
+    failure(cause) {
+      if (!state.admitted || confirmedRefusal) {
+        const detail = cause instanceof Error ? cause.message : 'The installed Commit command could not begin.';
+        return Object.assign(new Error(detail,{cause}),{
+          code:typeof cause?.code === 'string' ? cause.code : 'PUBLISH_COMMIT_UNAVAILABLE',
+          executed:false,retryable:false
+        });
+      }
+      // Once a Go write was attempted, even a synchronous write/setup error
+      // cannot disprove delivery. Do not trust an outer error's executed bit.
+      return Object.assign(new Error('The installed Commit command outcome could not be verified.',{cause}),{
+        code:'PUBLISH_COMMIT_OUTCOME_UNKNOWN',executed:true,receiptMissing:true,retryable:false
+      });
     }
   });
 }
@@ -281,14 +310,48 @@ export async function executeEditPatchUnit({workspace,config,context,action,inpu
   }, {clearRevision,rootIdentity,coordinator,editPatch:{action,receipt,targets:wire?.descriptor ?? null,gitStamp}});
 }
 
-function executeGitWorktree(worktreeAction,{workspace,config,context,options,coordinator,clearRevision,rootIdentity}) {
+// The existing installed Commit registration is the only caller. Targets are
+// normalized labels, not argv; Commit's Rust guest independently shapes Git.
+const COMMIT_INDEX_COMMANDS = new Set(['add','staged','record','reset-selected']);
+const COMMIT_READ_COMMANDS = new Set(['index-location','repository-root','staged','verify-head']);
+export async function executeCommitCommand({workspace,config,context,options,verb,paths,message,index,
+  coordinator,clearRevision,rootIdentity,gitStamp,verify,onGo}) {
+  const observation = installedCommitCommandObservation(verb === 'record' ? onGo : undefined);
+  try {
+    if (INSTALLED_READ_OWNER !== 'linux-x64-deb-rust'
+      || installedActionTransport(context.principal) !== 'authenticated-http') throw unavailable();
+    const { commit } = await import('./installedCommit.js');
+    const registration = await import('../repo/publicCommit.js');
+    if (registration.commit !== commit || workspace.directFilesystem === true || context.isolatedExecution
+      || !(COMMIT_INDEX_COMMANDS.has(verb) || COMMIT_READ_COMMANDS.has(verb))
+      || COMMIT_INDEX_COMMANDS.has(verb) !== Boolean(index)
+      || (verb === 'record') !== (typeof message === 'string')
+      || typeof gitStamp !== 'function' || typeof verify !== 'function' || !Array.isArray(paths)
+      || paths.some(label => typeof label !== 'string' || !label || label.includes('\0'))) throw unavailable();
+    const input = paths.length ? paths.join('\0') + '\0' : '';
+    const targetBytes = Buffer.byteLength(input);
+    if (targetBytes > 8 * 1024 * 1024) throw unavailable();
+    const {signal,timeout,maxOutputBytes,preserveOutputWhitespace} = options;
+    const deadlineAtMs = Math.min(context.deadlineAtMs > 0 ? context.deadlineAtMs : Infinity, Date.now() + timeout);
+    return await runAdmittedCommand({workspace,config,context,args:{},invocation:{executable:'git'},
+      cwd:{absolutePath:workspace.path,relativePath:'.'},
+      options:{signal,timeout,deadlineAtMs,maxOutputBytes,preserveOutputWhitespace,input,resourceOwner:workspace.alias}
+    }, {clearRevision,rootIdentity,coordinator,gitStamp,commitCommand:{
+      verb,message,index,verify,observation,targetBytes,targetSha256:createHash('sha256').update(input).digest('hex')
+    }});
+  } catch (error) {
+    throw observation.failure(error);
+  }
+}
+
+function executeGitWorktree(worktreeAction,{workspace,config,context,options,coordinator,clearRevision,rootIdentity,gitStamp}) {
   if (context.isolatedExecution || typeof coordinator !== 'string' || !coordinator) throw unavailable();
   const { signal, timeout } = options;
   const deadlineAtMs = Math.min(context.deadlineAtMs > 0 ? context.deadlineAtMs : Infinity, Date.now() + timeout);
   return runAdmittedCommand({workspace,config,context,args:{},invocation:{executable:'git'},
     cwd:{absolutePath:workspace.path,relativePath:'.'},
     options:{signal,timeout,deadlineAtMs,maxOutputBytes:4096,resourceOwner:workspace.alias}
-  }, {clearRevision,rootIdentity,coordinator,worktreeAction});
+  }, {clearRevision,rootIdentity,coordinator,worktreeAction,gitStamp});
 }
 
 async function runAdmittedCommand({ workspace, config, args, context, invocation, cwd, options }, unit) {
@@ -312,13 +375,18 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
   const clearRevision = revision();
   if (workId && (!Number.isSafeInteger(clearRevision) || clearRevision < 0)) throw unavailable('TASK_HISTORY_UNAVAILABLE');
   const scope = {workspaceAlias:workspace.alias,workId,workPhase:workId ? 'active' : 'independent',clearRevision};
-  const live = () => !options.signal?.aborted && !(options.deadlineAtMs > 0 && Date.now() >= options.deadlineAtMs)
-    && clearRevision === revision() && installedActionTransport(context.principal) === role;
+  const commit = unit?.commitCommand;
+  const live = () => {
+    if (options.signal?.aborted || (options.deadlineAtMs > 0 && Date.now() >= options.deadlineAtMs)
+      || clearRevision !== revision() || installedActionTransport(context.principal) !== role) return false;
+    commit?.verify();
+    return true;
+  };
   if (!live()) throw unavailable();
   const worktree = unit?.worktreeAction ? unit : null;
   const patch = unit?.editPatch;
-  const editApply = patch?.action === 'edit-patch-apply' ? installedEditApplyObservation() : null;
-  const unsigned = Boolean(patch) || ['commit-worktree','draft-pr-worktree','edit-worktree'].includes(worktree?.worktreeAction);
+  const ownedOutcome = commit?.observation ?? (patch?.action === 'edit-patch-apply' ? installedEditApplyObservation() : null);
+  const unsigned = Boolean(patch || commit) || ['commit-worktree','draft-pr-worktree','edit-worktree'].includes(worktree?.worktreeAction);
   const rootIdentity = identity(workspace.path,unsigned), cwdIdentity = identity(cwd.absolutePath,unsigned);
   if (unit && (unit.clearRevision !== clearRevision
     || rootIdentity.some((value, i) => value !== unit.rootIdentity[i]))) throw unavailable('TASK_HISTORY_UNAVAILABLE');
@@ -346,17 +414,23 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
           ...(isolated ? {volume:isolated.volume} : {}),
           ...(options.deadlineAtMs > 0 ? {deadlineAtMs:Math.floor(options.deadlineAtMs)} : {})};
         let gitIdentity;
-        if (worktree || patch) {
+        if (worktree || patch || commit) {
           if (!path.isAbsolute(host.git.executable)) throw unavailable();
           const stat = fs.statSync(host.git.executable,{bigint:true});
           if (!stat.isFile()) throw unavailable();
           gitIdentity = pushGitDescriptorIdentity(stat);
           if (patch && !patch.gitStamp(host.git.executable,gitFileStamp(stat))) throw unavailable('EDIT_PATCH_STALE');
+          if (unit?.gitStamp && !unit.gitStamp(host.git.executable,gitFileStamp(stat))) throw unavailable('PUBLISH_COMMIT_STALE');
         }
         const frame = installedActionEnvelope(context.principal, patch ? {
           method:'tools/call',tool:'relai_edit',
           arguments:{action:patch.action,workspace:workspace.alias,workId,host,
             coordinator:unit.coordinator,gitIdentity,targets:patch.targets,...patch.receipt}
+        } : commit ? {
+          method:'tools/call',tool:'relai_publish',
+          arguments:{action:'commit-command',workspace:workspace.alias,workId,host,coordinator:unit.coordinator,
+            gitIdentity,verb:commit.verb,message:commit.message,index:commit.index,
+            targetBytes:commit.targetBytes,targetSha256:commit.targetSha256}
         } : worktree ? {
           method:'tools/call',tool:worktree.worktreeAction === 'edit-worktree' ? 'relai_edit' : 'relai_publish',
           arguments:{action:worktree.worktreeAction,
@@ -371,7 +445,7 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
         }},observe);
         if (!frame || frame.role !== role) throw unavailable();
         state.requestId = frame.requestId;
-        if (editApply) editApply.connect(socket,frame,scope,live,started);
+        if (ownedOutcome) ownedOutcome.connect(socket,frame,scope,live,started);
         else connect(socket,frame,scope,state,live,started);
       }
     });
@@ -379,7 +453,8 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
     if (isolated) isolated.started = true;
     // The fixed observation must not acquire/clear a mutation journal.
     // Keep the exact leased options object and the supervised process group.
-    const launch = worktree || patch?.action === 'edit-patch-check' ? runReadOnlyProcess : runProcess;
+    const launch = worktree || patch?.action === 'edit-patch-check' || COMMIT_READ_COMMANDS.has(commit?.verb)
+      ? runReadOnlyProcess : runProcess;
     const result = await launch(file,ownerArgs,owned,config);
     if (worktree) {
       options.signal?.throwIfAborted();
@@ -394,7 +469,7 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
       }
       return state.final;
     }
-    if (editApply) return editApply.outcome(result);
+    if (ownedOutcome) return ownedOutcome.outcome(result);
     if (patch && !state.started && state.complete && !state.invalid && state.final?.executed === false)
       throw Object.assign(unavailable(state.final.errorCode),{executed:false});
     return observedOutcome(state,result,isolated);

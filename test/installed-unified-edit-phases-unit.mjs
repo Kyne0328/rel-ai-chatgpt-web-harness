@@ -9,7 +9,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { encodeEditPatchTargets, installedEditPatchPhases } from '../src/mcp/installedEditPatch.js';
 import { prepareInstalledEditPatch, relaiApplyPatch } from '../src/bridge/patch.js';
-import { installedEditApplyObservation } from '../src/mcp/installedExec.js';
+import { installedCommitCommandObservation, installedEditApplyObservation } from '../src/mcp/installedExec.js';
 import { makeProcessEnvironment } from '../src/processEnvironment.js';
 import { INSTALLED_ACTION_VERSION as version, bindInstalledStdioPrincipal, installedActionEnvelope } from '../src/mcp/installedActionProtocol.ts';
 import { createStdioPrincipal } from '../src/mcp/principal.ts';
@@ -38,7 +38,10 @@ async function runFixture(run) {
 
 // Exercise the production control parser on the same fd3 socket type as
 // the installed owner, without a listener or a real mutation.
-async function observeApplySocket(result, {go = true, frames = []} = {}) {
+async function observeApplySocket(result, {
+  go = true, frames = [], observation = installedEditApplyObservation(), live = () => true,
+  closeBeforeEnd = false, failGoWrite = false
+} = {}) {
   const requestId = '01234567-89ab-cdef-0123-456789abcdef';
   const scope = {workspaceAlias:'fixture',workId:null,workPhase:'independent',clearRevision:null};
   const wire = body => JSON.stringify({version,requestId,...body}) + '\n';
@@ -67,14 +70,24 @@ async function observeApplySocket(result, {go = true, frames = []} = {}) {
   `,JSON.stringify({version,requestId,scope,go,frames})],{stdio:['ignore','ignore','inherit','pipe']});
   const closed = once(child,'close');
   const socket = child.stdio[3];
-  const ended = once(socket,'end');
-  let running = 0;
-  const observation = installedEditApplyObservation();
+  const ended = once(socket,closeBeforeEnd ? 'close' : 'end');
+  let running = 0, goWrites = 0;
+  if (failGoWrite) {
+    const write = socket.write.bind(socket);
+    socket.write = (data,...args) => {
+      if (JSON.parse(data).runAdmitted === true) {
+        goWrites++;
+        throw new Error('inert Go write failure');
+      }
+      return write(data,...args);
+    };
+  }
   try {
     observation.connect(socket,{requestId,role:'stdio',bytes:wire({request:true})},
-      scope,() => true,() => { running++; });
+      scope,live,() => { running++; });
     assert.deepEqual(await closed,[0,null]);
     await ended;
+    assert.equal(goWrites,failGoWrite ? 1 : 0);
     assert.equal(running,frames.some(frame => frame.running === true) ? 1 : 0);
     return observation.outcome(result);
   } finally {
@@ -113,6 +126,40 @@ test('owned Edit control keeps admitted Go without Running uncertain and trusts 
     const mismatched = [{running:true},{ok:false,errorCode:'PROCESS_SPAWN_FAILED'}];
     assert.equal((await observeApplySocket(drained,{frames:mismatched})).receiptMissing,true);
     assert.equal(fs.readFileSync(target,'utf8'),'before\n');
+  });
+});
+
+test('owned Commit distinguishes pre-Go setup or cancellation from an attempted Go write', {
+  skip:process.platform !== 'linux',timeout:10000
+}, async () => {
+  const notOpened = installedCommitCommandObservation();
+  const withheld = notOpened.failure(Object.assign(new Error('inert owner withheld'),{code:'NATIVE_ACTION_OWNER_UNAVAILABLE'}));
+  assert.deepEqual([withheld.code,withheld.executed,withheld.retryable],['NATIVE_ACTION_OWNER_UNAVAILABLE',false,false]);
+
+  const cancelled = {cancelled:true,terminationConfirmed:true,executed:false,exitCode:-1};
+  let readyChecks = 0;
+  const preGo = installedCommitCommandObservation();
+  assert.deepEqual(await observeApplySocket(cancelled,{observation:preGo,closeBeforeEnd:true,
+    live:() => {readyChecks++;return false;}}),{...cancelled,commandSucceeded:false});
+  assert.equal(readyChecks,1);
+  assert.equal(preGo.failure(new Error('inert drain error')).executed,false);
+
+  let goAttempts = 0;
+  const postGo = installedCommitCommandObservation(() => { goAttempts++; });
+  const interrupted = {cancelled:true,terminationConfirmed:false,executed:false,exitCode:-1};
+  const uncertain = await observeApplySocket(interrupted,{observation:postGo,closeBeforeEnd:true,failGoWrite:true});
+  assert.equal(goAttempts,1);
+  assert.deepEqual(uncertain,{...interrupted,executed:true,commandSucceeded:false,receiptMissing:true,retryable:false});
+  const unknown = postGo.failure(Object.assign(new Error('inert outer I/O error'),{executed:false}));
+  assert.deepEqual([unknown.code,unknown.executed,unknown.receiptMissing,unknown.retryable],
+    ['PUBLISH_COMMIT_OUTCOME_UNKNOWN',true,true,false]);
+
+  const refused = installedCommitCommandObservation();
+  await assert.rejects(observeApplySocket({executed:true,exitCode:0,terminationConfirmed:true},
+    {observation:refused,frames:[{ok:false,errorCode:'PUBLISH_COMMIT_STALE'}]}),error => {
+    const known = refused.failure(error);
+    assert.deepEqual([known.code,known.executed,known.retryable],['PUBLISH_COMMIT_STALE',false,false]);
+    return true;
   });
 });
 
