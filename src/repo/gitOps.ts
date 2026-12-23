@@ -301,8 +301,10 @@ function configuredRemoteNames(output: unknown): string[] {
   return String(output || "").split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
 }
 
-async function currentGitBranch(workspace: RepoWorkspace, config: RepoConfig, context: RepoArgs = {}): Promise<string> {
-  const branch = await runReadOnlyProcess("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: workspace.path, ...gitOperationOptions(context, 30000) }, config);
+async function currentGitBranch(workspace: RepoWorkspace, config: RepoConfig, context: RepoArgs = {},
+  readBranch?: () => ReturnType<typeof runReadOnlyProcess>): Promise<string> {
+  const branch = await (readBranch ? readBranch() : runReadOnlyProcess("git", ["rev-parse", "--abbrev-ref", "HEAD"],
+    { cwd: workspace.path, ...gitOperationOptions(context, 30000) }, config));
   if (!completeGitCommand(branch) || branch.stdoutTruncated || branch.stdoutSpillTruncated) return "";
   return String(branch.stdout || "").trim();
 }

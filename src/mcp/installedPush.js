@@ -3,9 +3,9 @@
 import fs from 'node:fs';
 import { redactCommandSecrets } from '../commandDisplay.js';
 import { runReadOnlyProcess, summarizeCommand } from '../process.js';
-import { executePushWorktree, executePushRemoteNames, pushGitDescriptorIdentity } from './installedExec.js';
+import { executePushWorktree, executePushRemoteNames, executePushReference, pushGitDescriptorIdentity } from './installedExec.js';
 import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
-import { readPushRemoteNames, runPushEffect } from '../repo/pushEffectOwner.js';
+import { readPushRemoteNames, readPushReference, runPushEffect } from '../repo/pushEffectOwner.js';
 
 const fixedDebianPush = INSTALLED_READ_OWNER === 'linux-x64-deb-rust';
 import { invokeInstalledPush } from './installedRustActions.ts';
@@ -115,16 +115,24 @@ function pushTurn(project, config, args, context, ops, workId, authorize) {
         control:Array.from(url,c => c.charCodeAt(0)).some(n => n < 32 || n === 127),
         explicitHelper:/^[A-Za-z][A-Za-z0-9+.-]*::/.test(url)}));
     }
+    const readRef = probe => {
+      if (fixedDebianPush) check(readPushReference === executePushReference);
+      return readPushReference({
+        workspace:project,config,context:ctx,probe,
+        options:gitOperationOptions(ctx,probe === 'branch' ? 30000 : 60000),...scope,
+        gitStamp,verify:() => verify(signal)
+      });
+    };
     if (phase === 'branch') {
       check(keys === 1 && query.step === 'pushCurrentBranch');
-      branch = normalized(await currentGitBranch(project,config,ctx));
+      branch = normalized(await currentGitBranch(project,config,ctx,() => readRef('branch')));
       verify(signal);
       phase = 'head';
       return branch.toWellFormed();
     }
     if (phase === 'head') {
       check(keys === 1 && query.step === 'pushHead');
-      const head = await resolveCommitHead(project,config,ctx);
+      const head = await resolveCommitHead(project,config,ctx,() => readRef('head'));
       verify(signal);
       phase = 'execute';
       return head;

@@ -463,6 +463,45 @@ pub(super) fn admit_push_remotes(arguments: Value) -> Result<(Request, Admission
     )
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PushRefProbe {
+    Branch,
+    Head,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PushRefUnit {
+    action: String,
+    workspace: String,
+    work_id: Option<String>,
+    coordinator: String,
+    git_identity: [String; 2],
+    host: Grant,
+    probe: PushRefProbe,
+}
+
+pub(super) fn admit_push_ref(arguments: Value) -> Result<(Request, Admission), &'static str> {
+    let unit: PushRefUnit = serde_json::from_value(arguments).map_err(|_| INVALID)?;
+    if unit.action != "push-ref" {
+        return Err(DENIED);
+    }
+    let flag = match unit.probe {
+        PushRefProbe::Branch => "--abbrev-ref",
+        PushRefProbe::Head => "--verify",
+    };
+    admit_git_observation(
+        unit.workspace,
+        unit.work_id,
+        unit.coordinator,
+        unit.git_identity,
+        unit.host,
+        vec!["rev-parse".into(), flag.into(), "HEAD".into()],
+        "PUBLISH_PUSH_UNAVAILABLE",
+    )
+}
+
 fn admit_git_observation(
     workspace: String,
     work_id: Option<String>,
@@ -701,6 +740,72 @@ mod tests {
         let mut untrusted = frame;
         untrusted["host"]["environment"]["GIT_DIR"] = json!("/another");
         assert!(admit_push_remotes(untrusted).is_err());
+    }
+
+    #[test]
+    fn push_references_match_git_in_unborn_linked_and_detached_worktrees() {
+        if !std::path::Path::new(GIT).is_file() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let primary = temp.path().join("primary");
+        let linked = temp.path().join("linked");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&primary).unwrap();
+        git(&primary, &home, &["init", "--initial-branch=main", "--template="]);
+
+        let observe = |root: &std::path::Path, probe: &str, expected: Option<&str>| {
+            let base = unit(root, &home, "verify-head", "", Value::Null, Value::Null);
+            let frame = json!({
+                "action":"push-ref", "workspace":"fixture", "workId":null,
+                "coordinator":base["coordinator"], "gitIdentity":base["gitIdentity"],
+                "host":base["host"], "probe":probe
+            });
+            let (request, admission) = admit_push_ref(frame.clone()).unwrap();
+            let root_fd = File::open(root).unwrap();
+            let mut command = request.plan(".").unwrap();
+            admission.bind(&request, &mut command, root_fd.as_raw_fd()).unwrap();
+            assert!(request.argv.is_empty() && admission.index.is_none() && !admission.inherit_stdin);
+            let flag = if probe == "branch" { "--abbrev-ref" } else { "--verify" };
+            assert_eq!(admission.argv, ["rev-parse", flag, "HEAD"]);
+            let output = command
+                .current_dir(root)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.success(), expected.is_some());
+            if let Some(expected) = expected {
+                assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), expected);
+            }
+            let mut alternatives = frame.clone();
+            alternatives["probe"] = json!("--git-dir");
+            assert!(admit_push_ref(alternatives).is_err());
+            alternatives = frame.clone();
+            alternatives["argv"] = json!(["rev-parse", "--verify", "other"]);
+            assert!(admit_push_ref(alternatives).is_err());
+            alternatives = frame;
+            alternatives["host"]["cwdIdentity"] = json!(["0", "0"]);
+            assert!(admit_push_ref(alternatives).is_err());
+        };
+
+        observe(&primary, "branch", None);
+        observe(&primary, "head", None);
+        git(&primary, &home, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "--allow-empty", "--no-gpg-sign", "-m", "Inert seed"]);
+        let head = git(&primary, &home, &["rev-parse", "--verify", "HEAD"]);
+        observe(&primary, "branch", Some("main"));
+        observe(&primary, "head", Some(&head));
+        git(&primary, &home, &["worktree", "add", "-b", "fixture-linked", linked.to_str().unwrap()]);
+        assert!(linked.join(".git").is_file());
+        observe(&linked, "branch", Some("fixture-linked"));
+        observe(&linked, "head", Some(&head));
+        git(&linked, &home, &["checkout", "--detach", &head]);
+        // Preserve stock rev-parse's literal HEAD, not a newly inferred branch.
+        observe(&linked, "branch", Some("HEAD"));
+        observe(&linked, "head", Some(&head));
+        assert_eq!(git(&primary, &home, &["rev-parse", "--verify", "HEAD"]), head);
     }
 
     #[test]

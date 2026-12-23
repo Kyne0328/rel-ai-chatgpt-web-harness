@@ -2379,10 +2379,8 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                     args = argv_snapshot[:-1].split(b"\0")
                     hardened = hardened_fixed_git_argv(args)
                     if fixed_git_probe == 490:
-                        require(hardened and args[11:] in (
-                            [b"remote", b"get-url", b"--push", b"--all", b"origin"],
-                            [b"rev-parse", b"--verify", b"HEAD"],
-                        ), message + " Argument shape: push-preflight.")
+                        require(hardened and args[11:] ==
+                                [b"remote", b"get-url", b"--push", b"--all", b"origin"], message + " Argument shape: push-preflight.")
                         continue
                     # Commit owns v2 and bounded literal v1. Only the separate
                     # Work integrity reconciliation remains a direct Node v1.
@@ -3045,7 +3043,8 @@ def prove_deb_push(call, project, work, git, node_pid, owner):
     require(config.is_file() and not config.is_symlink(), "Expected a private seeded repository.")
     original = config.read_bytes()
     index = (project / ".git/index").read_bytes()
-    branch, remote = "installed-publish-fixture", "origin"
+    git("rev-parse", "--abbrev-ref", "HEAD", expected=b"main\n")
+    branch, remote = "main", "origin"
     with tempfile.TemporaryDirectory(prefix="relai-push-local-", dir=project.parent) as temporary:
         bare = Path(temporary) / "disposable.git"
         git("init", "--bare", "--template=", str(bare))
@@ -3058,7 +3057,6 @@ def prove_deb_push(call, project, work, git, node_pid, owner):
         pre_push.chmod(0o700)
         hook_marker = hooks / "pre-push.ran"
         git("config", "--local", "core.hooksPath", str(hooks))
-        git("branch", branch)
         try:
             git("remote", "add", remote, str(bare))
             git("remote", expected=b"origin\n")
@@ -3067,7 +3065,7 @@ def prove_deb_push(call, project, work, git, node_pid, owner):
             def remote_refs():
                 return git("--git-dir=" + str(bare), "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads")
             params = {"name": "relai_publish", "arguments": {
-                "action": "push", "work_id": work, "remote": remote, "branch": branch, "setUpstream": True,
+                "action": "push", "work_id": work, "remote": remote, "setUpstream": True,
             }}
             require(not remote_refs(), "The installed Git Push target must be an empty fixture remote.")
             allowed_config = config.read_bytes()
@@ -3091,7 +3089,6 @@ def prove_deb_push(call, project, work, git, node_pid, owner):
                 expected=b"refs/heads/" + branch.encode() + b"\n")
         finally:
             git("remote", "remove", remote)
-            git("branch", "-D", branch)
             config.write_bytes(original)
         require(config.read_bytes() == original and (project / ".git/index").read_bytes() == index,
                 "The Push fixture did not restore Git configuration and index.")
@@ -3564,7 +3561,8 @@ def push_uses_worktree_unit(request_id, method, params, *, canonical, admitted, 
         return False
     args = params.get("arguments") if isinstance(params, dict) else None
     require(canonical and admitted and refusal is None and method == "tools/call"
-            and isinstance(args, dict) and params.get("name") == "relai_publish" and args.get("action") == "push",
+            and isinstance(args, dict) and params.get("name") == "relai_publish" and args.get("action") == "push"
+            and "branch" not in args,
             "Invalid authenticated Push worktree witness assignment.")
     return True
 
@@ -6633,7 +6631,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             # observer, and an unsampled process is not proof.
             fixed_git_probe = request_id if request_id in FIXED_GIT_PROBES else None
             forbidden_git = Path("/usr/bin/git").stat() if fixed_git_probe is not None else None
-            unit_count = {330: 4, 331: 5, 480: 3, 481: 11, 490: 3}.get(request_id, 3 if edit_unit else 1)
+            unit_count = {330: 4, 331: 5, 480: 3, 481: 11, 490: 5}.get(request_id, 3 if edit_unit else 1)
             prior_children = (preexisting_action_children(node_pid)
                               if (canonical or forbidden_git is not None)
                               and finite_owner is None and pending_exec is None else ())
@@ -6691,7 +6689,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     observed, diagnostic_units, canonical or worktree_denial,
                     "A refused Git cwd lacked its separate pinned Rust worktree check." if worktree_denial else
                     "Commit did not have its exact separate pinned command-stream guests." if commit_unit else
-                    "Push did not have separate pinned worktree, remote listing and effect guests." if push_unit else
+                    "Push did not have separate pinned worktree, remote list, branch, HEAD and effect guests." if push_unit else
                     "Draft PR did not have its separate pinned worktree, ref and paired diff guests." if draft_unit else
                     "Unified Edit did not have exactly three separate pinned command-stream guests." if edit_unit else
                     "Validation did not have exactly one separate pinned check process.",

@@ -297,20 +297,31 @@ async function verifyPushOwner(workspace,context,coordinator,gitStamp,verify) {
   const publicOwner = await import('../repo/publicPush.js');
   const effectOwner = await import('../repo/pushEffectOwner.js');
   if (publicOwner.pushBranch !== pushBranch || effectOwner.runPushEffect !== executePushCommand
-    || effectOwner.readPushRemoteNames !== executePushRemoteNames) throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
+    || effectOwner.readPushRemoteNames !== executePushRemoteNames
+    || effectOwner.readPushReference !== executePushReference) throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
   verify();
 }
 
 /** @knipdynamic Debian selects this fixed observation instead of the stock Git listing. */
-export async function executePushRemoteNames({workspace,config,context,options,coordinator,
-  clearRevision,rootIdentity,gitStamp,verify}) {
+export function executePushRemoteNames(options) {
+  return executePushObservation(options,null);
+}
+
+/** @knipdynamic Debian selects this fixed reference observation in the installed Push host. */
+export function executePushReference(options) {
+  if (options.probe !== 'branch' && options.probe !== 'head') throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
+  return executePushObservation(options,options.probe);
+}
+
+async function executePushObservation({workspace,config,context,options,coordinator,
+  clearRevision,rootIdentity,gitStamp,verify},probe) {
   await verifyPushOwner(workspace,context,coordinator,gitStamp,verify);
   const {signal,timeout} = options;
   const deadlineAtMs = Math.min(context.deadlineAtMs > 0 ? context.deadlineAtMs : Infinity,Date.now() + timeout);
   const result = await runAdmittedCommand({workspace,config,context,args:{},invocation:{executable:'git'},
     cwd:{absolutePath:workspace.path,relativePath:'.'},
-    options:{signal,timeout,deadlineAtMs,resourceOwner:workspace.alias}
-  },{clearRevision,rootIdentity,coordinator,gitStamp,pushRemotes:{verify}});
+    options:{signal,timeout,deadlineAtMs,...(probe === 'head' && {maxOutputBytes:4096}),resourceOwner:workspace.alias}
+  },{clearRevision,rootIdentity,coordinator,gitStamp,pushObservation:{probe,verify}});
   if (result.receiptMissing) throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
   const {internalReadOnlyProcessOutcome} = await import('../process.js');
   return internalReadOnlyProcessOutcome(result);
@@ -516,7 +527,7 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
   if (workId && (!Number.isSafeInteger(clearRevision) || clearRevision < 0)) throw unavailable('TASK_HISTORY_UNAVAILABLE');
   const scope = {workspaceAlias:workspace.alias,workId,workPhase:workId ? 'active' : 'independent',clearRevision};
   const commit = unit?.commitCommand, draftDiff = unit?.draftDiff, draftRef = unit?.draftRef;
-  const push = unit?.pushEffect, pushRemotes = unit?.pushRemotes;
+  const push = unit?.pushEffect, pushObservation = unit?.pushObservation;
   const live = () => {
     if (options.signal?.aborted || (options.deadlineAtMs > 0 && Date.now() >= options.deadlineAtMs)
       || clearRevision !== revision() || installedActionTransport(context.principal) !== role) return false;
@@ -524,7 +535,7 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
     draftDiff?.verify();
     draftRef?.verify();
     push?.verify();
-    pushRemotes?.verify();
+    pushObservation?.verify();
     return true;
   };
   if (!live()) throw unavailable();
@@ -532,7 +543,7 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
   const patch = unit?.editPatch;
   const ownedOutcome = commit?.observation ?? push?.observation ?? (patch?.action === 'edit-patch-apply' ? installedEditApplyObservation() : null);
   const treeAction = worktree?.worktreeAction;
-  const unsigned = Boolean(patch || commit || draftDiff || draftRef || push || pushRemotes)
+  const unsigned = Boolean(patch || commit || draftDiff || draftRef || push || pushObservation)
     || ['commit-worktree','draft-pr-worktree','edit-worktree'].includes(treeAction)
     || (treeAction === 'push-worktree' && Boolean(unit?.gitStamp));
   const rootIdentity = identity(workspace.path,unsigned), cwdIdentity = identity(cwd.absolutePath,unsigned);
@@ -562,14 +573,14 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
           ...(isolated ? {volume:isolated.volume} : {}),
           ...(options.deadlineAtMs > 0 ? {deadlineAtMs:Math.floor(options.deadlineAtMs)} : {})};
         let gitIdentity;
-        if (worktree || patch || commit || draftDiff || draftRef || push || pushRemotes) {
+        if (worktree || patch || commit || draftDiff || draftRef || push || pushObservation) {
           if (!path.isAbsolute(host.git.executable)) throw unavailable();
           const stat = fs.statSync(host.git.executable,{bigint:true});
           if (!stat.isFile()) throw unavailable();
           gitIdentity = pushGitDescriptorIdentity(stat);
           if (patch && !patch.gitStamp(host.git.executable,gitFileStamp(stat))) throw unavailable('EDIT_PATCH_STALE');
           if (unit?.gitStamp && !unit.gitStamp(host.git.executable,gitFileStamp(stat)))
-            throw unavailable(push || pushRemotes || worktree?.worktreeAction === 'push-worktree' ? 'PUBLISH_PUSH_UNAVAILABLE'
+            throw unavailable(push || pushObservation || worktree?.worktreeAction === 'push-worktree' ? 'PUBLISH_PUSH_UNAVAILABLE'
               : draftDiff || draftRef || worktree?.worktreeAction === 'draft-pr-worktree' ? 'DRAFT_PR_UNAVAILABLE' : 'PUBLISH_COMMIT_STALE');
         }
         const frame = installedActionEnvelope(context.principal, patch ? {
@@ -581,9 +592,11 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
           arguments:{action:'commit-command',workspace:workspace.alias,workId,host,coordinator:unit.coordinator,
             gitIdentity,verb:commit.verb,message:commit.message,index:commit.index,
             targetBytes:commit.targetBytes,targetSha256:commit.targetSha256}
-        } : pushRemotes ? {
+        } : pushObservation ? {
           method:'tools/call',tool:'relai_publish',
-          arguments:{action:'push-remotes',workspace:workspace.alias,workId,host,coordinator:unit.coordinator,gitIdentity}
+          arguments:{action:pushObservation.probe === null ? 'push-remotes' : 'push-ref',
+            workspace:workspace.alias,workId,host,coordinator:unit.coordinator,gitIdentity,
+            ...(pushObservation.probe !== null && {probe:pushObservation.probe})}
         } : push ? {
           method:'tools/call',tool:'relai_publish',
           arguments:{action:'push-command',workspace:workspace.alias,workId,host,coordinator:unit.coordinator,
@@ -618,7 +631,7 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
     if (isolated) isolated.started = true;
     // The fixed observation must not acquire/clear a mutation journal.
     // Keep the exact leased options object and the supervised process group.
-    const launch = worktree || draftDiff || draftRef || pushRemotes || patch?.action === 'edit-patch-check' || COMMIT_READ_COMMANDS.has(commit?.verb)
+    const launch = worktree || draftDiff || draftRef || pushObservation || patch?.action === 'edit-patch-check' || COMMIT_READ_COMMANDS.has(commit?.verb)
       ? runReadOnlyProcess : runProcess;
     const result = await launch(file,ownerArgs,owned,config);
     if (worktree) {

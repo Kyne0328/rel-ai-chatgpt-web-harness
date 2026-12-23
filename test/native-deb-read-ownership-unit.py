@@ -2232,7 +2232,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertEqual(modules, {
             "src/repo/publicPush.js": b"export { pushBranch } from '../mcp/installedPush.js';\n",
             "src/repo/pushEffectOwner.js":
-                b"export { executePushCommand as runPushEffect, executePushRemoteNames as readPushRemoteNames } from '../mcp/installedExec.js';\n",
+                b"export { executePushCommand as runPushEffect, executePushRemoteNames as readPushRemoteNames, executePushReference as readPushReference } from '../mcp/installedExec.js';\n",
         })
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_push_payload"]
@@ -4803,7 +4803,8 @@ class DebReadDispatch(unittest.TestCase):
                 uses_unit(490, "tools/call", params, **{**allowed, **change})
         for method, candidate in (("resources/read", params), ("tools/call", {"name": "relai_publish"}),
                                   ("tools/call", {"name": "relai_exec", "arguments": {"action": "push"}}),
-                                  ("tools/call", {"name": "relai_publish", "arguments": {"action": "commit"}})):
+                                  ("tools/call", {"name": "relai_publish", "arguments": {"action": "commit"}}),
+                                  ("tools/call", {"name": "relai_publish", "arguments": {"action": "push", "branch": "main"}})):
             with self.assertRaisesRegex(RuntimeError, "Push worktree witness assignment"):
                 uses_unit(490, method, candidate, **allowed)
 
@@ -4866,12 +4867,13 @@ class DebReadDispatch(unittest.TestCase):
     def test_push_unit_witness_rejects_missing_wrong_extra_or_public_pid(self):
         check = SMOKE["require_action_unit_witness"]
         public = {(71, 99): True}
-        pinned = {(72, 100): True, (73, 101): True, (74, 102): True}
-        check(public, pinned, True, "Push unit witness", unit_count=3)
-        for units in ({}, {(72, 100): True}, {(72, 100): True, (73, 101): True}, {**pinned, (75, 103): True},
-                      {**pinned, (72, 100): False}, {(71, 100): True, (73, 101): True, (74, 102): True}):
+        pinned = {(pid, pid + 28): True for pid in range(72, 77)}
+        check(public, pinned, True, "Push unit witness", unit_count=5)
+        for units in ({}, {(72, 100): True}, {key: True for key in pinned if key != (74, 102)},
+                      {**pinned, (77, 105): True}, {**pinned, (72, 100): False},
+                      {key: True for key in pinned if key != (72, 100)} | {(71, 100): True}):
             with self.assertRaisesRegex(RuntimeError, "Push unit witness"):
-                check(public, units, True, "Push unit witness", unit_count=3)
+                check(public, units, True, "Push unit witness", unit_count=5)
         check({}, {}, False, "Push unit witness")
         with self.assertRaisesRegex(RuntimeError, "Push unit witness"):
             check({}, {(72, 100): True}, False, "Push unit witness")
@@ -5937,7 +5939,7 @@ class DebReadDispatch(unittest.TestCase):
                 (expected, receipt["read_frames"]),
                 ([*expected[:index], (490, "tools/call", pid - 1), *expected[index + 1:]], frames),
                 (expected, [*frames[:frame_index], [*marker[0][:3], "relai_publish:commit"], *frames[frame_index + 1:]]),
-                # Push has three separately pinned guests, never two public dispatches.
+                # Push has five separately pinned guests, never two public dispatches.
                 (expected, [*frames[:frame_index + 1], [pid - 1, "tools/call",
                             "00000000-0000-4000-8000-000000099490", "relai_exec:default"], *frames[frame_index + 1:]]),
             ):
@@ -8672,8 +8674,7 @@ class DebReadDispatch(unittest.TestCase):
                     allowed = {
                         480: (status_v1,),
                         481: (status_v1,),
-                        490: (["remote", "get-url", "--push", "--all", "origin"],
-                              ["rev-parse", "--verify", "HEAD"]),
+                        490: (["remote", "get-url", "--push", "--all", "origin"],),
                     }
                     for args in (status_v1, status_v2, [*status_v1, "--ignored"],
                                  [*status_v1[:-1], "--untracked-files=all"],
@@ -8755,7 +8756,8 @@ class DebReadDispatch(unittest.TestCase):
                                                 self.assertNotIn(private, reason)
                                     self.assertEqual(samples, expected_samples)
                                     self.assertEqual(observed, {})
-                            if args in (["remote"], ["rev-parse", "--verify", "HEAD"], ["push", "origin", "fixture"]):
+                            if args in (["remote", "get-url", "--push", "--all", "origin"],
+                                        ["rev-parse", "--verify", "HEAD"], ["push", "origin", "fixture"]):
                                 # Keep real child identity: only its argument
                                 # read simulates the kernel exec window.
                                 exe = Path(f"/proc/{direct.pid}/exe")
@@ -8823,7 +8825,7 @@ class DebReadDispatch(unittest.TestCase):
                     (480, [argv] + [[*argv, "--exec-stdio"]] * 3, 1, None),
                     (481, [argv] + [[*argv, "--exec-stdio"]] * 11, 1, None),
                     (485, [argv] + [[*argv, "--exec-stdio"]] * 3, 1, None),
-                    (490, [argv] + [[*argv, "--exec-stdio"]] * 3, 1, None),
+                    (490, [argv] + [[*argv, "--exec-stdio"]] * 5, 1, None),
                     (432, [], 1, "zero"), (432, [[*argv, "--wrong-turn"]], 1, "wrong"),
                     (432, [argv, argv], 1, "extra"), (432, [argv, argv], 2, None),
                     (432, [argv], 0, "extra"), (432, [], 0, None),
@@ -8868,12 +8870,12 @@ class DebReadDispatch(unittest.TestCase):
 
                         status, response = request(send, sample, witnessed, expected_owners=expected,
                                                    diagnostic_units=diagnostic_units,
-                                                   unit_count={330: 4, 331: 5, 480: 3, 481: 11, 485: 3, 490: 3}.get(probe, 1))
+                                                   unit_count={330: 4, 331: 5, 480: 3, 481: 11, 485: 3, 490: 5}.get(probe, 1))
                         self.assertEqual((status, response), success)
                         self.assertNotIn(old_identity, witnessed)
                         if diagnostic_units is not None:
                             SMOKE["require_action_unit_witness"](witnessed, diagnostic_units, True,
-                                "Wrong live unit witness", unit_count={330: 4, 331: 5, 480: 3, 481: 11, 485: 3, 490: 3}.get(probe, 1))
+                                "Wrong live unit witness", unit_count={330: 4, 331: 5, 480: 3, 481: 11, 485: 3, 490: 5}.get(probe, 1))
                         if shape is None:
                             require_witness(witnessed, expected, probe, status=status, response=response)
                         else:

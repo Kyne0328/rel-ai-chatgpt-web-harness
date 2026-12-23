@@ -6,6 +6,12 @@ export function readPushRemoteNames({workspace,config,options}) {
   return runReadOnlyProcess('git',['remote'],{cwd:workspace.path,...options},config);
 }
 
+export function readPushReference({workspace,config,options,probe}) {
+  if (probe !== 'branch' && probe !== 'head') throw new TypeError('Invalid Push reference observation.');
+  return runReadOnlyProcess('git',['rev-parse',probe === 'branch' ? '--abbrev-ref' : '--verify','HEAD'],
+    {cwd:workspace.path,...options,...(probe === 'head' && {maxOutputBytes:4096})},config);
+}
+
 export function runPushEffect({workspace,config,options,remote,branch,dryRun,setUpstream,markAttempted}) {
   markAttempted();
   return runProcess('git',['push',...(dryRun ? ['--dry-run'] : []),
