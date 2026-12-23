@@ -16,6 +16,7 @@ import {
   buildSystemGitProbe, SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH, verifySystemGitProbe
 } from './build-system-git-probe.mjs';
 import { assertInstalledElectronDependencies } from './electron-package-dependencies.mjs';
+import { withStagedWindowsUpdaterVersion, verifyPackagedWindowsUpdaterVersion } from './packaged-windows-updater-version.mjs';
 import { buildIdFromFingerprint, createBuildProvenance, normalizeBuildProvenance, readRepositoryBuildState } from '../src/buildProvenance.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -163,9 +164,17 @@ function stageWindowsApplication(mode, stage, targetDirectory, electronBuilder, 
   ]);
   const archiveOwner = path.join(targetDirectory, 'release', 'relai-appimage-feed.exe');
   const archiveBytes = mode === '--windows-release-stage' ? fs.readFileSync(archiveOwner) : null;
-  runExecutable('Rust Windows unpacked staging', archiveOwner, [
-    mode, stage, process.execPath, electronBuilder, ...builderArgs
-  ], { cwd: electronRoot, env: { ...env, REL_AI_WINDOWS_BUILD_TARGET: targetDirectory } });
+  withStagedWindowsUpdaterVersion(root, expected => {
+    runExecutable('Rust Windows unpacked staging', archiveOwner, [
+      mode, stage, process.execPath, electronBuilder, ...builderArgs
+    ], { cwd: electronRoot, env: { ...env, REL_AI_WINDOWS_BUILD_TARGET: targetDirectory } });
+    const output = mode === '--windows-release-stage' ? stage : target;
+    const asar = path.join(output, platformSpec.unpackedDirectory, 'resources/app.asar');
+    const artifact = verifyPackagedWindowsUpdaterVersion(asar, root);
+    if (artifact.sha256 !== expected.sha256 || artifact.size !== expected.size) {
+      throw new Error('Windows ASAR updater owner differs from the exact Rust build.');
+    }
+  });
   return { archiveOwner, archiveBytes };
 }
 

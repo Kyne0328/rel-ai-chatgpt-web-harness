@@ -102,6 +102,17 @@ const LOCAL_MCP_BEARER = {
 export const buildLocalMcpBearerWasm = options => buildWasm(LOCAL_MCP_BEARER, options);
 export const verifyLocalMcpBearerWasm = bytes => verifyWasm(bytes, LOCAL_MCP_BEARER);
 
+export const WINDOWS_UPDATER_VERSION_WASM_PATH = 'bin/relai-native/windows-updater-version/project.wasm';
+export const MAX_WINDOWS_UPDATER_VERSION_WASM_BYTES = 64 * 1024;
+const WINDOWS_UPDATER_VERSION = {
+  label:'Windows Updater Version WASM', crate:'relai-windows-updater-version', assetPath:WINDOWS_UPDATER_VERSION_WASM_PATH,
+  maxBytes:MAX_WINDOWS_UPDATER_VERSION_WASM_BYTES, maxMemory:2 * 1024 * 1024, exactMemoryPages:32,
+  buffers:{ input_ptr:[512,1] },
+  functions:{ abi_version:0, input_ptr:0, admit:4 }
+};
+export const buildWindowsUpdaterVersionWasm = options => buildWasm(WINDOWS_UPDATER_VERSION, options);
+export const verifyWindowsUpdaterVersionWasm = bytes => verifyWasm(bytes, WINDOWS_UPDATER_VERSION);
+
 const TUNNEL_RECOVERY = {
   label:'Tunnel recovery WASM', crate:'relai-tunnel-recovery', assetPath:TUNNEL_RECOVERY_WASM_PATH,
   maxBytes:64 * 1024, maxMemory:2 * 1024 * 1024, buffers:{ input_ptr:[384,1] },

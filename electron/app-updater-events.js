@@ -1,9 +1,8 @@
 
 
 import { assessUpdateSynchronization, cleanText, isoNow, progressPayload, updateCompatibilityMetadata } from './app-updater-status.js';
-import { compareUpdateVersions, isUpdateVersion } from "./update-version.js";
 
-function bindUpdaterEvents({ autoUpdater, handlers, status, emit, handleError, handleEventError = handleError, store, now, log, currentCompatibility = {}, allowPrerelease = () => false, isCurrent = () => true }) {
+function bindUpdaterEvents({ autoUpdater, handlers, status, emit, handleError, handleEventError = handleError, store, now, log, currentCompatibility = {}, allowPrerelease = () => false, versionAdmission, isCurrent = () => true }) {
   const bind = (eventName, handler) => {
     const currentHandler = (...args) => { if (isCurrent()) return handler(...args); };
     autoUpdater.on(eventName, currentHandler);
@@ -14,13 +13,20 @@ function bindUpdaterEvents({ autoUpdater, handlers, status, emit, handleError, h
   bind('update-available', info => {
     const availableVersion = String(info?.version || '').trim();
     void store.writeLastCheck(now());
-    const versionOptions = { allowPrerelease: allowPrerelease() === true };
-    if (!isUpdateVersion(availableVersion, versionOptions)) return handleError(new Error('Update metadata contains an invalid version for the selected release channel.'));
-    if (!isUpdateVersion(status().currentVersion, { allowPrerelease: true })) {
-      return handleError(new Error('The installed application version is invalid, so the update cannot be trusted.'));
+    const installedVersion = status().currentVersion;
+    let decision;
+    try {
+      decision = versionAdmission.offer(availableVersion, String(installedVersion || '').trim(), allowPrerelease() === true);
+    } catch {
+      return handleError(new Error('The update version verifier is unavailable.'));
     }
-    if (compareUpdateVersions(availableVersion, status().currentVersion, { allowPrerelease: true }) <= 0) {
-      return handleError(new Error(`Update metadata version ${availableVersion} is not newer than installed version ${status().currentVersion}.`));
+    if (decision !== 1) {
+      const message = {
+        2:'Update metadata contains an invalid version for the selected release channel.',
+        3:'The installed application version is invalid, so the update cannot be trusted.',
+        4:`Update metadata version ${availableVersion} is not newer than installed version ${installedVersion}.`
+      }[decision] || 'The update version verifier is unavailable.';
+      return handleError(new Error(message));
     }
     const availableCompatibility = updateCompatibilityMetadata(info, availableVersion);
     const updateSynchronization = availableCompatibility
@@ -49,8 +55,17 @@ function bindUpdaterEvents({ autoUpdater, handlers, status, emit, handleError, h
   bind('download-progress', progress => emit({ state: 'downloading', progress: progressPayload(progress) }));
   bind('update-downloaded', info => {
     const downloadedVersion = String(info?.version || '').trim();
-    if (!isUpdateVersion(downloadedVersion, { allowPrerelease: allowPrerelease() === true }) || downloadedVersion !== status().availableVersion) {
-      return handleError(new Error(`Downloaded update version ${downloadedVersion || 'unknown'} does not match expected version ${status().availableVersion || 'unknown'}.`));
+    const expectedVersion = status().availableVersion;
+    let decision;
+    try {
+      decision = versionAdmission.downloaded(downloadedVersion, expectedVersion, allowPrerelease() === true);
+    } catch {
+      return handleError(new Error('The update version verifier is unavailable.'));
+    }
+    if (decision !== 1) {
+      return handleError(new Error(decision === 5
+        ? `Downloaded update version ${downloadedVersion || 'unknown'} does not match expected version ${expectedVersion || 'unknown'}.`
+        : 'The update version verifier is unavailable.'));
     }
     log(`Application update ${downloadedVersion} passed release-metadata integrity verification and is ready to install.`);
     emit({

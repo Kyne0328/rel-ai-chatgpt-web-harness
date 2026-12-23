@@ -61,7 +61,22 @@ async function createAppUpdater(options = {}) {
     busy: errorCodes.UPDATE_BUSY || 'update_busy',
     blocked: errorCodes.UPDATE_INSTALL_BLOCKED || 'update_install_blocked'
   };
-  const support = await detectUpdateSupport({ app, platform, env });
+  let support = await detectUpdateSupport({ app, platform, env });
+  let versionAdmission;
+  if (support.supported && platform !== 'darwin') {
+    if (app.isPackaged === true && platform === 'win32' && process.versions.electron) {
+      try {
+        // The owner, loader and WASM are in the same integrity-protected ASAR.
+        // No development resource resolution or policy fallback is permitted.
+        const owner = await import('./build/relai-windows-updater-version/src/bridge/windowsUpdaterVersion.js');
+        versionAdmission = owner.createWindowsUpdaterVersionAdmission();
+      } catch {
+        support = { supported:false, reason:'The installed Windows update version verifier is unavailable.' };
+      }
+    } else {
+      ({ legacyUpdateVersionAdmission:versionAdmission } = await import('./legacy-update-version-admission.js'));
+    }
+  }
   const installedCompatibility = currentCompatibility || runtimeMetadata();
   const store = createUpdateStateStore({ app, onLog });
   const macUpdater = platform === 'darwin' && support.supported
@@ -115,6 +130,7 @@ async function createAppUpdater(options = {}) {
         log,
         currentCompatibility: installedCompatibility,
         allowPrerelease,
+        versionAdmission,
         isCurrent: () => acceptsUpdaterEvent(generation)
       });
     }

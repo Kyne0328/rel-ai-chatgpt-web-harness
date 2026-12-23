@@ -9,6 +9,7 @@ import {
 } from './packaged-public-tool-catalog.mjs';
 import { WINDOWS_RUNTIME_BUILD_IDENTITY, WINDOWS_RUNTIME_BUILD_STATUS_HTTP, WINDOWS_RETIRED_BUILD_PROVENANCE,
   verifyWindowsRuntimeBuildStatus } from './packaged-windows-runtime-build-status.mjs';
+import { WINDOWS_UPDATER_VERSION_ASAR_FILES } from './packaged-windows-updater-version.mjs';
 
 // These package roots are authoring/type surfaces, not Electron runtime trees.
 const NON_ELECTRON_ROOTS = new Set(['examples', 'types']);
@@ -240,6 +241,7 @@ function assertElectronRuntimeCoverage({ electronRoot, electronPackage, asarEntr
     ['legacy-diagnostic-export.js', ['diagnostic export', 'diagnostic export']],
     ['legacy-desktop-lifecycle-state.js', ['lifecycle state', 'lifecycle state']],
     ['legacy-build-provenance-reader.js', ['build status reader', 'build status reader']],
+    ['legacy-update-version-admission.js', ['update version admission', 'update version admission']],
     [updateCheckStore, ['update-check state store', 'update-check state store']]
   ]);
   // Electron Builder normalizes the shared allowlist into a separate
@@ -279,6 +281,15 @@ function assertElectronRuntimeCoverage({ electronRoot, electronPackage, asarEntr
     assert.ok(included, `Electron files allowlist omits runtime source: ${file}`);
     if (asarEntries) assert.ok(asarEntries.has(file), `Packaged ASAR is missing Electron runtime source: ${file}`);
   }
+  for (const file of WINDOWS_UPDATER_VERSION_ASAR_FILES) {
+    assert.ok(winFiles.includes(file) && !fileEntries.includes(file) && !linuxFiles.includes(file)
+      && !electronPackage.build?.mac?.files?.includes(file),
+    'Only the Windows ASAR may package the Rust updater version owner.');
+    if (asarEntries) {
+      assert.equal(asarEntries.has(file), platform === 'win32', 'Incorrect packaged updater version owner: ' + file);
+    }
+  }
+  if (platform === 'win32') runtimeFiles.push(...WINDOWS_UPDATER_VERSION_ASAR_FILES);
   return runtimeFiles.sort();
 }
 

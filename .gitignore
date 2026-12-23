@@ -46,6 +46,9 @@
 /bin/relai-native/desktop-backend/relai-mcp
 /bin/relai-native/desktop-backend/relai-mcp.exe
 
+# Generated only while building the ordinary integrity-protected Windows ASAR.
+/electron/build/relai-windows-updater-version/
+
 # Embedded frontend staging for the native desktop build.
 /target/native-dashboard/
 /target/.native-dashboard-*/

@@ -207,6 +207,8 @@ if (platform === process.platform && targetArch === process.arch) {
       const { verifyUpdateHandoff } = await import('../test/update-install-marker-race-unit.mjs');
       const unchanged = fs.readFileSync(config);
       await verifyUpdateHandoff(resourcesRoot, profile, loadUpdateState);
+      const { verifyWindowsUpdaterVersionAdmission } = await import('../test/windows-updater-version-installed.mjs');
+      await verifyWindowsUpdaterVersionAdmission({ root, resourcesRoot, profile, asarPath });
       await verifyWindowsBuildStatus(profile, packagedBuildProvenance);
       await verifyWindowsDiagnosticExport(profile);
       await verifyWindowsNotificationPreferences(profile);

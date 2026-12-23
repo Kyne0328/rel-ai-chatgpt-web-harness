@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertElectronRuntimeCoverage, assertRuntimeResourceMappings } from '../scripts/packaged-runtime-parity.mjs';
+import { WINDOWS_UPDATER_VERSION_ASAR_FILES } from '../scripts/packaged-windows-updater-version.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const utils = await import(pathToFileURL(path.join(root, 'electron', 'launcher-utils.js')).href);
@@ -62,7 +63,7 @@ for (const target of ['win', 'linux', 'mac']) {
   const packagedElectronFiles = new Set([...electronPkg.build.files, ...(electronPkg.build[target].files || [])]
     .filter(file => typeof file === 'string' && !file.startsWith('!')));
   for (const file of packagedElectronFiles) {
-    if (file.includes('*') || !/\.(?:cjs|mjs|js)$/.test(file)) continue;
+    if (file.includes('*') || !/\.(?:cjs|mjs|js)$/.test(file) || WINDOWS_UPDATER_VERSION_ASAR_FILES.includes(file)) continue;
     const source = fs.readFileSync(path.join(root, 'electron', file), 'utf8');
     const localImports = [
       ...source.matchAll(/(?:import|export)\s+(?:.+?\s+from\s+)?['"](\.\/[^'"]+)['"]/g),
@@ -70,6 +71,16 @@ for (const target of ['win', 'linux', 'mac']) {
     ];
     for (const match of localImports) {
       const dependency = path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1]));
+      if (file === 'app-updater.js' && dependency === WINDOWS_UPDATER_VERSION_ASAR_FILES[0]) {
+        assert.match(source.slice(0, match.index), /if \(app\.isPackaged === true && platform === 'win32' && process\.versions\.electron\)/);
+        assert.equal(packagedElectronFiles.has(dependency), target === 'win');
+        continue;
+      }
+      if (target === 'win' && file === 'app-updater.js' && dependency === 'legacy-update-version-admission.js') {
+        assert.ok(source.slice(0, match.index).endsWith('} else {\n      ({ legacyUpdateVersionAdmission:versionAdmission } = await '));
+        assert.ok(!packagedElectronFiles.has(dependency), 'Windows ASAR must not contain its guarded legacy admission owner');
+        continue;
+      }
       if (target === 'win' && file === 'desktop-notifications.js'
         && dependency === 'legacy-notification-preferences.js'
         && source.slice(0, match.index).endsWith('windowsPackage ? null : await ')) {
