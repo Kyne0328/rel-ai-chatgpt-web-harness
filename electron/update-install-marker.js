@@ -4,6 +4,23 @@ import { execFile, spawnSync } from 'node:child_process';
 import * as path from 'node:path';
 
 const COMMAND = ['--desktop-update-handoff'];
+const LINUX_CHECK = ['--desktop-window-session', 'update-check'];
+
+// One awaited eligibility snapshot at construction, before any update
+// timer or feed request. Only the installed shell selects the resource root.
+async function linuxUpdateSupported(appImage) {
+  try {
+    const cwd = process.resourcesPath;
+    if (process.platform !== 'linux' || !path.isAbsolute(cwd)) return null;
+    const binary = path.join(cwd, 'bin/relai-native/desktop-backend/relai-mcp');
+    const state = await invoke(binary, LINUX_CHECK, {
+      cwd, env:{}, shell:false, timeout:4000, maxBuffer:4096, killSignal:'SIGKILL', encoding:'utf8'
+    }, { op:'checkSupport', appImage }, true);
+    return typeof state?.supported === 'boolean' && Object.keys(state).length === 1 ? state.supported : null;
+  } catch {
+    return null;
+  }
+}
 
 function updateInstallMarkerPath(app) {
   if (!app || typeof app.getPath !== 'function') throw new TypeError('Electron app path access is required.');
@@ -33,13 +50,8 @@ function sync(app, request) {
   return JSON.parse(result.stdout);
 }
 
-// Preserve write ordering through shutdown and updater failure callbacks.
-// Await process close before returning control to quitAndInstall.
-let pending = Promise.resolve();
-function write(app, request, linuxCheck = false) {
-  const { binary, options } = invocation(app, linuxCheck);
-  const args = linuxCheck ? ['--desktop-window-session', 'update-check'] : COMMAND;
-  const call = () => new Promise((resolve, reject) => {
+function invoke(binary, args, options, request, linuxCheck) {
+  return new Promise((resolve, reject) => {
     let inputFailed = false;
     const child = execFile(binary, args, options, (error, stdout, stderr) => {
       if (inputFailed || error || stderr) return reject(unavailable(linuxCheck));
@@ -51,6 +63,15 @@ function write(app, request, linuxCheck = false) {
     child.stdin.on('error', () => { inputFailed = true; });
     child.stdin.end(JSON.stringify(request));
   });
+}
+
+// Preserve write ordering through shutdown and updater failure callbacks.
+// Await process close before returning control to quitAndInstall.
+let pending = Promise.resolve();
+function write(app, request, linuxCheck = false) {
+  const { binary, options } = invocation(app, linuxCheck);
+  const args = linuxCheck ? LINUX_CHECK : COMMAND;
+  const call = () => invoke(binary, args, options, request, linuxCheck);
   const current = pending.then(call);
   pending = current.catch(() => {});
   return current;
@@ -119,5 +140,5 @@ async function completeUpdateInstallMarker(app, { phase, startedAt, events }) {
 }
 
 export {
-  clearUpdateInstallMarker, clearUpdateInstallMarkerSync, createUpdateInstallMarker, markUpdateInstallPhase, readUpdateInstallMarker, updateCheckTime, updateInstallLaunchGuard, updateInstallMarkerPath, completeUpdateInstallMarker
+  linuxUpdateSupported, clearUpdateInstallMarker, clearUpdateInstallMarkerSync, createUpdateInstallMarker, markUpdateInstallPhase, readUpdateInstallMarker, updateCheckTime, updateInstallLaunchGuard, updateInstallMarkerPath, completeUpdateInstallMarker
 };

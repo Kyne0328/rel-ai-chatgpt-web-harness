@@ -64,7 +64,7 @@ async function waitFor(condition, message, timeoutMs = 2000) {
   }
 }
 
-function createHarness({ currentVersion = '0.20.7', packaged = true, env = {}, platform = 'win32', manualMacUpdater = null, activeCalls = 0, activeTaskCount = 0, taskState = 'idle', tasks = [], checkFailures = [], downloadFailures = [], currentCompatibility = null, lastCheckAt = 0, fetchImpl = globalThis.fetch, now = () => Date.parse('2026-07-25T00:00:00.000Z'), autoDownloadUpdates = false, updateChannel = 'stable', beforeInstallError = null, commitCallback = null, onMacInstallerOpened } = {}) {
+async function createHarness({ currentVersion = '0.20.7', packaged = true, env = {}, platform = 'win32', manualMacUpdater = null, activeCalls = 0, activeTaskCount = 0, taskState = 'idle', tasks = [], checkFailures = [], downloadFailures = [], currentCompatibility = null, lastCheckAt = 0, fetchImpl = globalThis.fetch, now = () => Date.parse('2026-07-25T00:00:00.000Z'), autoDownloadUpdates = false, updateChannel = 'stable', beforeInstallError = null, commitCallback = null, onMacInstallerOpened } = {}) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-updater-'));
   roots.push(temp);
   if (lastCheckAt > 0) fs.writeFileSync(path.join(temp, 'update-state.json'), `${JSON.stringify({ lastCheckAt })}\n`);
@@ -77,7 +77,7 @@ function createHarness({ currentVersion = '0.20.7', packaged = true, env = {}, p
   let installCommit = 0;
   let installerLaunch = 0;
   let installRecovery = 0;
-  const updater = createAppUpdater({
+  const updater = await createAppUpdater({
     app: {
       isPackaged: packaged,
       getVersion: () => currentVersion,
@@ -153,20 +153,51 @@ const supportApp = {
   getVersion: () => '0.20.7',
   getPath: () => os.tmpdir()
 };
-assert.deepEqual(detectUpdateSupport({ app: { ...supportApp, isPackaged: false }, platform: 'win32', env: {} }), {
+assert.deepEqual(await detectUpdateSupport({ app: { ...supportApp, isPackaged: false }, platform: 'win32', env: {} }), {
   supported: false,
   reason: 'Updates are available only in an installed Rel.AI MCP build.'
 });
-assert.match(detectUpdateSupport({ app: supportApp, platform: 'win32', env: { PORTABLE_EXECUTABLE_DIR: 'C:\\Portable' } }).reason, /Portable builds/);
-assert.equal(detectUpdateSupport({ app: supportApp, platform: 'win32', env: {} }).supported, true);
-assert.equal(detectUpdateSupport({ app: supportApp, platform: 'linux', env: { APPIMAGE: '/opt/Rel.AI-MCP.AppImage' } }).supported, true);
-const debResources = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-updater-deb-'));
-roots.push(debResources);
-fs.writeFileSync(path.join(debResources, 'package-type'), 'deb\n');
-assert.equal(detectUpdateSupport({ app: supportApp, platform: 'linux', env: {}, resourcesPath: debResources }).supported, true,
-  'installed DEB builds must use electron-updater instead of sending users to App Center');
-assert.match(detectUpdateSupport({ app: supportApp, platform: 'linux', env: {}, resourcesPath: os.tmpdir() }).reason, /installed Linux AppImage and DEB builds/);
-assert.deepEqual(detectUpdateSupport({ app: supportApp, platform: 'darwin', env: {} }), { supported: true, reason: '' });
+assert.match((await detectUpdateSupport({ app: supportApp, platform: 'win32', env: { PORTABLE_EXECUTABLE_DIR: 'C:\\Portable' } })).reason, /Portable builds/);
+assert.equal((await detectUpdateSupport({ app: supportApp, platform: 'win32', env: {} })).supported, true);
+if (process.platform === 'linux') {
+  const resources = process.resourcesPath;
+  const appImage = { APPIMAGE:'/opt/Rel.AI-MCP.AppImage' };
+  const linux = env => detectUpdateSupport({ app:supportApp, platform:'linux', env });
+  assert.deepEqual(await linux(appImage), { supported:true, reason:'' });
+  const appImageUpdater = await createHarness({ platform:'linux', env:appImage });
+  assert.equal(appImageUpdater.updater.start().state, 'idle');
+  assert.equal((await appImageUpdater.updater.checkForUpdates()).ok, true);
+  assert.equal(appImageUpdater.fake.checkCalls, 1);
+  appImageUpdater.updater.stop();
+
+  const debResources = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-updater-deb-'));
+  roots.push(debResources);
+  const asset = 'bin/relai-native/desktop-backend/relai-mcp';
+  const marker = path.join(debResources, 'package-type');
+  Object.defineProperty(process, 'resourcesPath', { value:debResources, configurable:true });
+  try {
+    fs.writeFileSync(marker, 'deb\n');
+    const missing = await createHarness({ platform:'linux', env:appImage });
+    assert.equal(missing.updater.start().state, 'unsupported');
+    assert.equal((await missing.updater.checkForUpdates()).errorCode, 'update_not_supported');
+    assert.equal(missing.fake.checkCalls, 0);
+    assert.equal(missing.timers.length, 0);
+    missing.updater.stop();
+    assert.match((await linux({})).reason, /support check is unavailable/);
+    fs.mkdirSync(path.dirname(path.join(debResources, asset)), { recursive:true });
+    fs.copyFileSync(path.join(resources, asset), path.join(debResources, asset), fs.constants.COPYFILE_EXCL);
+    assert.equal((await linux({})).supported, true,
+      'installed DEB builds must use electron-updater instead of sending users to App Center');
+    fs.writeFileSync(marker, 'rpm\n');
+    assert.match((await linux({ APPIMAGE:'' })).reason, /installed Linux AppImage and DEB builds/);
+    assert.equal((await linux(appImage)).supported, true);
+    fs.unlinkSync(marker);
+    assert.match((await linux({})).reason, /installed Linux AppImage and DEB builds/);
+  } finally {
+    Object.defineProperty(process, 'resourcesPath', { value:resources, configurable:true });
+  }
+}
+assert.deepEqual(await detectUpdateSupport({ app: supportApp, platform: 'darwin', env: {} }), { supported: true, reason: '' });
 assert.deepEqual(progressPayload({ percent: 44.44, transferred: -2, total: 100.8, bytesPerSecond: 20.2 }), {
   percent: 44.4,
   transferred: 0,
@@ -203,7 +234,7 @@ assert.equal(normalizeStatus({ supported: true, state: 'downloaded', integrityVe
 assert.equal(normalizeStatus({ supported: true, installMode: 'open_dmg' }).installMode, 'open_dmg');
 assert.equal(normalizeStatus({ supported: true, installMode: 'unexpected' }).installMode, 'restart');
 
-const valid = createHarness();
+const valid = await createHarness();
 assert.equal(valid.updater.start().state, 'idle');
 assert.equal(valid.fake.autoDownload, false);
 assert.equal(valid.fake.autoInstallOnAppQuit, false);
@@ -245,7 +276,7 @@ const macManualUpdater = {
     return { ok: true };
   }
 };
-const mac = createHarness({ platform: 'darwin', manualMacUpdater: macManualUpdater });
+const mac = await createHarness({ platform: 'darwin', manualMacUpdater: macManualUpdater });
 assert.equal(mac.updater.start().state, 'idle');
 assert.equal(mac.updater.getStatus().installMode, 'open_dmg');
 assert.equal((await mac.updater.checkForUpdates()).ok, true);
@@ -268,7 +299,7 @@ for (const interrupted of [false, true]) {
   const gate = Promise.withResolvers();
   let opens = 0;
   let shutdowns = 0;
-  const harness = createHarness({ platform: 'darwin', manualMacUpdater: {
+  const harness = await createHarness({ platform: 'darwin', manualMacUpdater: {
     checkForUpdates: async () => ({ version: '0.21.0' }),
     downloadUpdate: async () => ({ version: '0.21.0' }),
     openDownloaded: () => { opens++; return gate.promise; }
@@ -303,7 +334,7 @@ for (const interrupted of [false, true]) {
   } else assert.equal(result.opened, true, 'the legitimate shutdown callback may stop the updater');
 }
 
-const recentLaunch = createHarness({ lastCheckAt: Date.parse('2026-07-24T23:59:00.000Z') });
+const recentLaunch = await createHarness({ lastCheckAt: Date.parse('2026-07-24T23:59:00.000Z') });
 recentLaunch.updater.start();
 await waitFor(
   () => recentLaunch.timers.some(timer => timer.delay === AUTO_CHECK_INTERVAL_MS - 60 * 1000),
@@ -315,7 +346,7 @@ await waitFor(
 );
 
 let sameVersionFetches = 0;
-const sameVersionDiscovery = createHarness({
+const sameVersionDiscovery = await createHarness({
   currentVersion: '0.27.4',
   fetchImpl: async () => {
     sameVersionFetches += 1;
@@ -331,7 +362,7 @@ const throttledDiscovery = await sameVersionDiscovery.updater.discoverUpdate();
 assert.equal(throttledDiscovery.skipped, true, 'rapid focus events must reuse the discovery throttle');
 assert.equal(sameVersionFetches, 1);
 
-const newerVersionDiscovery = createHarness({
+const newerVersionDiscovery = await createHarness({
   currentVersion: '0.27.4',
   fetchImpl: async () => ({ status: 302, headers: { get: name => name.toLowerCase() === 'location' ? 'https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/releases/download/0.27.5/latest.yml' : null } })
 });
@@ -341,7 +372,7 @@ assert.equal(newerVersionDiscovery.fake.checkCalls, 1, 'a newer published releas
 assert.ok(newerVersionDiscovery.logs.some(entry => /Newly published release 0\.27\.5 detected/.test(entry.message)));
 
 let resolveStoppedDiscovery;
-const stoppedDiscovery = createHarness({
+const stoppedDiscovery = await createHarness({
   currentVersion: '0.27.4',
   fetchImpl: () => new Promise(resolve => { resolveStoppedDiscovery = resolve; })
 });
@@ -358,7 +389,7 @@ assert.equal(stoppedDiscoveryResult.skipped, true, 'an in-flight release discove
 assert.equal(stoppedDiscovery.fake.checkCalls, 0, 'shutdown discovery must not restart the full updater check');
 assert.equal(stoppedDiscovery.updater.getStatus().state, 'idle', 'shutdown discovery must not move updater state back to checking');
 
-const failedDiscovery = createHarness({
+const failedDiscovery = await createHarness({
   currentVersion: '0.27.4',
   fetchImpl: async () => ({ status: 503, headers: { get: () => null } })
 });
@@ -378,7 +409,7 @@ await waitFor(
 );
 
 const transientNetworkError = () => Object.assign(new Error('net::ERR_HTTP2_SERVER_REFUSED_STREAM'), { code: 'ERR_HTTP2_SERVER_REFUSED_STREAM' });
-const transientCheck = createHarness({ checkFailures: [transientNetworkError()] });
+const transientCheck = await createHarness({ checkFailures: [transientNetworkError()] });
 transientCheck.updater.start();
 const transientCheckResult = await transientCheck.updater.checkForUpdates();
 assert.equal(transientCheckResult.ok, true, 'transient HTTP/2 stream refusals should recover inside one update action');
@@ -387,7 +418,7 @@ assert.equal(transientCheck.logs.some(entry => entry.options.code === 'update_fa
 assert.ok(transientCheck.logs.some(entry => entry.options.code === 'update_retry'), 'transient updater retries should remain diagnosable');
 
 const exhaustedFailures = Array.from({ length: 20 }, () => transientNetworkError());
-const exhaustedCheck = createHarness({ checkFailures: exhaustedFailures });
+const exhaustedCheck = await createHarness({ checkFailures: exhaustedFailures });
 exhaustedCheck.updater.start();
 const exhaustedCheckResult = await exhaustedCheck.updater.checkForUpdates();
 assert.equal(exhaustedCheckResult.ok, false);
@@ -397,7 +428,7 @@ assert.equal(exhaustedCheck.logs.filter(entry => entry.options.code === 'update_
 assert.equal(exhaustedCheck.updater.getStatus().state, 'error');
 assert.match(exhaustedCheck.updater.getStatus().error, /could not reach the update service/i, 'network internals must be converted to recovery guidance');
 
-const nonTransientCheck = createHarness({ checkFailures: [Object.assign(new Error('certificate rejected'), { code: 'ERR_CERT_AUTHORITY_INVALID' })] });
+const nonTransientCheck = await createHarness({ checkFailures: [Object.assign(new Error('certificate rejected'), { code: 'ERR_CERT_AUTHORITY_INVALID' })] });
 nonTransientCheck.updater.start();
 const nonTransientResult = await nonTransientCheck.updater.checkForUpdates();
 assert.equal(nonTransientResult.ok, false);
@@ -423,14 +454,14 @@ assert.deepEqual(valid.updater.getStatus().releaseNotes, [{
   note: '### Improvements\n- Faster updater\n- Clearer release notes'
 }]);
 
-const automaticDownload = createHarness({ autoDownloadUpdates: true });
+const automaticDownload = await createHarness({ autoDownloadUpdates: true });
 automaticDownload.updater.start();
 automaticDownload.fake.emit('update-available', { version: '0.21.0' });
 await waitFor(() => automaticDownload.fake.downloadCalls === 1, 'opted-in update downloads must start automatically after an update becomes available');
 assert.equal(automaticDownload.updater.getStatus().state, 'downloading');
 assert.equal(automaticDownload.fake.autoDownload, false, 'Rel.AI must keep electron-updater autoDownload disabled so its own verified policy remains authoritative');
 
-const beta = createHarness({ updateChannel: 'beta' });
+const beta = await createHarness({ updateChannel: 'beta' });
 beta.updater.start();
 beta.fake.emit('update-available', { version: '0.21.0-beta.1' });
 assert.equal(beta.updater.getStatus().state, 'available', 'beta channel must accept prerelease updater metadata');
@@ -445,7 +476,7 @@ assert.equal(valid.updater.getStatus().progress.percent, 52.5);
 valid.fake.emit('update-downloaded', { version: '0.21.0' });
 assert.equal(valid.updater.getStatus().state, 'downloaded');
 
-const transientDownload = createHarness({ downloadFailures: [transientNetworkError()] });
+const transientDownload = await createHarness({ downloadFailures: [transientNetworkError()] });
 transientDownload.updater.start();
 transientDownload.fake.emit('update-available', { version: '0.21.0' });
 const transientDownloadResult = await transientDownload.updater.downloadUpdate();
@@ -493,7 +524,7 @@ assert.deepEqual(valid.fake.installCalls, [{ silent: true, forceRunAfter: true }
 assert.ok(valid.logs.some(entry => entry.options.source === 'updater'));
 assert.ok(valid.statuses.some(status => status.state === 'downloaded' && status.integrityVerified === true));
 
-const preparationFailure = createHarness({ beforeInstallError: new Error('service cleanup failed') });
+const preparationFailure = await createHarness({ beforeInstallError: new Error('service cleanup failed') });
 preparationFailure.updater.start();
 preparationFailure.fake.emit('update-available', { version: '0.21.0' });
 await preparationFailure.updater.downloadUpdate();
@@ -518,7 +549,7 @@ async function readyToInstall(harness) {
 
 for (const failureMode of ['emitted', 'rejected', 'thrown']) {
   let harness;
-  harness = createHarness({ commitCallback: () => harness.updater.stop() });
+  harness = await createHarness({ commitCallback: () => harness.updater.stop() });
   await readyToInstall(harness);
   const installFailure = new Error('fixture installer launch failed');
   harness.fake.quitAndInstall = () => {
@@ -544,7 +575,7 @@ for (const failureMode of ['emitted', 'rejected', 'thrown']) {
 }
 
 let lateInstall;
-lateInstall = createHarness({ commitCallback: () => lateInstall.updater.stop() });
+lateInstall = await createHarness({ commitCallback: () => lateInstall.updater.stop() });
 await readyToInstall(lateInstall);
 const acceptedInstall = await lateInstall.updater.installUpdate();
 assert.equal(acceptedInstall.installing, true);
@@ -559,7 +590,7 @@ assert.equal(lateInstall.fake.installCalls.length, 1);
 
 let recoverableCommit;
 let failCommit = true;
-recoverableCommit = createHarness({ commitCallback: () => {
+recoverableCommit = await createHarness({ commitCallback: () => {
   recoverableCommit.updater.stop();
   if (failCommit) throw new Error('fixture late shutdown failure');
 } });
@@ -583,7 +614,7 @@ for (const shutdown of [{ ok: false, clean: false, errors: [{ step: 'marker', me
     shutdownCoordinator: { prepare: async () => shutdown }
   };
   runInNewContext(commitSource + '\n globalThis.commit = commitApplicationUpdate;', context);
-  const composed = createHarness({ commitCallback: context.commit });
+  const composed = await createHarness({ commitCallback: context.commit });
   composed.updater.start();
   composed.fake.emit('update-available', { version: '0.21.0' });
   await composed.updater.downloadUpdate();
@@ -694,7 +725,7 @@ assert.equal(starts, 1);
 assert.equal(restarts, 1);
 
 for (const candidate of ['bad-version', 'v0.21.0', '0.21.0-beta.1', '0.20.7', '0.19.9']) {
-  const harness = createHarness();
+  const harness = await createHarness();
   harness.updater.start();
   harness.fake.emit('update-available', { version: candidate });
   assert.equal(harness.updater.getStatus().state, 'error', candidate);
@@ -702,7 +733,7 @@ for (const candidate of ['bad-version', 'v0.21.0', '0.21.0-beta.1', '0.20.7', '0
   assert.equal(harness.updater.getStatus().integrityVerified, false, candidate);
 }
 
-const schemaChange = createHarness();
+const schemaChange = await createHarness();
 schemaChange.updater.start();
 schemaChange.fake.emit('update-available', {
   version: '0.21.0',
@@ -710,7 +741,7 @@ schemaChange.fake.emit('update-available', {
 });
 assert.deepEqual(schemaChange.updater.getStatus().updateSynchronization, { status: 'tool_refresh_required', toolRefreshRequired: true, deviceUpdateRequired: false });
 
-const deviceChange = createHarness();
+const deviceChange = await createHarness();
 deviceChange.updater.start();
 deviceChange.fake.emit('update-available', {
   version: '0.21.0',
@@ -718,7 +749,7 @@ deviceChange.fake.emit('update-available', {
 });
 assert.deepEqual(deviceChange.updater.getStatus().updateSynchronization, { status: 'device_update_required', toolRefreshRequired: false, deviceUpdateRequired: true });
 
-const metadataUnknown = createHarness();
+const metadataUnknown = await createHarness();
 metadataUnknown.updater.start();
 metadataUnknown.fake.emit('update-available', { version: '0.21.0' });
 assert.equal(metadataUnknown.updater.getStatus().updateSynchronization, null, 'missing compatibility metadata must not invent a refresh warning');
@@ -738,14 +769,14 @@ assert.deepEqual(multiReleaseNotes.releaseNotes, [
   { version: '0.20.9', note: 'Previous notes' }
 ]);
 
-const invalidInstalled = createHarness({ currentVersion: 'development' });
+const invalidInstalled = await createHarness({ currentVersion: 'development' });
 invalidInstalled.updater.start();
 invalidInstalled.fake.emit('update-available', { version: '1.0.0' });
 assert.equal(invalidInstalled.updater.getStatus().state, 'error');
 assert.match(invalidInstalled.updater.getStatus().error, /could not verify this update/i);
 assert.ok(invalidInstalled.logs.some(entry => /installed application version is invalid/i.test(entry.message)), 'invalid-version detail must remain in diagnostics');
 
-const mismatch = createHarness();
+const mismatch = await createHarness();
 mismatch.updater.start();
 mismatch.fake.emit('update-available', { version: '0.21.0' });
 mismatch.fake.emit('update-downloaded', { version: '0.21.1' });
@@ -758,7 +789,7 @@ const mismatchInstall = await mismatch.updater.installUpdate();
 assert.equal(mismatchInstall.ok, false);
 assert.match(mismatchInstall.error, /Download and verify/);
 
-const unsupported = createHarness({ packaged: false });
+const unsupported = await createHarness({ packaged: false });
 assert.equal(unsupported.updater.start().state, 'unsupported');
 assert.equal((await unsupported.updater.checkForUpdates()).errorCode, 'update_not_supported');
 
@@ -766,7 +797,7 @@ if (nativeCheckTime) {
   // Queue this final real store hydration and explicit fake-updater check
   // after all earlier event writes, before deleting synthetic profiles.
   const prior = Date.parse('2026-07-24T23:59:00.000Z');
-  const tail = createHarness({ lastCheckAt:prior });
+  const tail = await createHarness({ lastCheckAt:prior });
   const state = path.join(roots.at(-1), 'update-state.json');
   tail.updater.start();
   assert.equal((await tail.updater.checkForUpdates()).ok, true);

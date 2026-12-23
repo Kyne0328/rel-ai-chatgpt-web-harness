@@ -1,9 +1,8 @@
 
 
-import fs from 'node:fs';
 import * as path from "node:path";
 import { cleanText } from './app-updater-status.js';
-import { updateCheckTime } from './update-install-marker.js';
+import { linuxUpdateSupported, updateCheckTime } from './update-install-marker.js';
 
 const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const AUTO_CHECK_DELAY_MS = 15 * 1000;
@@ -54,7 +53,7 @@ function createUpdateStateStore({ app, onLog = () => {} }) {
   return { readLastCheck, writeLastCheck };
 }
 
-function detectUpdateSupport({ app, platform, env, resourcesPath = process.resourcesPath }) {
+async function detectUpdateSupport({ app, platform, env }) {
   if (!app.isPackaged) return { supported: false, reason: 'Updates are available only in an installed Rel.AI MCP build.' };
   if (platform === 'win32') {
     if (env.PORTABLE_EXECUTABLE_DIR || env.PORTABLE_EXECUTABLE_FILE) {
@@ -63,19 +62,13 @@ function detectUpdateSupport({ app, platform, env, resourcesPath = process.resou
     return { supported: true, reason: '' };
   }
   if (platform === 'linux') {
-    if (env.APPIMAGE || readLinuxPackageType(resourcesPath) === 'deb') return { supported: true, reason: '' };
+    const supported = await linuxUpdateSupported(Boolean(env.APPIMAGE));
+    if (supported === null) return { supported: false, reason: 'The installed Linux update support check is unavailable.' };
+    if (supported) return { supported: true, reason: '' };
     return { supported: false, reason: 'Automatic updates are available for installed Linux AppImage and DEB builds.' };
   }
   if (platform === 'darwin') return { supported: true, reason: '' };
   return { supported: false, reason: 'Automatic updates are not available for this operating system.' };
-}
-
-function readLinuxPackageType(resourcesPath) {
-  try {
-    return fs.readFileSync(path.join(String(resourcesPath || ''), 'package-type'), 'utf8').trim().toLowerCase();
-  } catch {
-    return '';
-  }
 }
 
 function createLogger(onLog) {

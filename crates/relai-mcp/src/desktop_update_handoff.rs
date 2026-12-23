@@ -1,5 +1,5 @@
-//! Private desktop updater: Windows install handoff and Windows/Linux check time.
-//! The shell selects the profile as cwd. No path, guard clock,
+//! Private desktop updater: Windows install handoff, Linux package support,
+//! and Windows/Linux check time. Only the shell selects cwd. No path, guard clock,
 //! liveness override, executable, or update URL is accepted over this pipe.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -61,6 +61,10 @@ enum Request {
     },
     Read {},
     Clear {},
+    #[cfg(all(target_os = "linux", feature = "desktop-window-session"))]
+    CheckSupport {
+        app_image: bool,
+    },
     ReadCheck {},
     SaveCheck {
         last_check_at: u64,
@@ -628,6 +632,9 @@ fn handle(profile: &Path, request: Request, staged: impl FnOnce()) -> io::Result
         }
         Request::Read {} => Ok(json!(read(&path)?)),
         Request::Clear {} => Ok(json!(clear(&path)?)),
+        // The journal/profile interface never selects package resources.
+        #[cfg(all(target_os = "linux", feature = "desktop-window-session"))]
+        Request::CheckSupport { .. } => Err(invalid()),
         Request::ReadCheck {} => check_time(profile, None, staged),
         Request::SaveCheck { last_check_at } => check_time(profile, Some(last_check_at), staged),
     }
@@ -651,14 +658,40 @@ pub(super) fn serve() -> io::Result<()> {
 }
 
 #[cfg(all(target_os = "linux", feature = "desktop-window-session"))]
+fn linux_update_supported(resources: &Path, app_image: bool) -> bool {
+    // APPIMAGE is only a presence signal. Never open or copy its value.
+    app_image
+        || read_bytes(&resources.join("package-type"))
+            .ok()
+            .flatten()
+            .is_some_and(|bytes| {
+                std::str::from_utf8(&bytes).is_ok_and(|text| {
+                    relai_config_domain::config::trim(text).eq_ignore_ascii_case("deb")
+                })
+            })
+}
+
+#[cfg(all(target_os = "linux", feature = "desktop-window-session"))]
 pub(super) fn serve_check_time() -> io::Result<()> {
-    let request = read_request()?;
-    if !matches!(request, Request::ReadCheck {} | Request::SaveCheck { .. }) {
-        return Err(invalid());
-    }
-    // Stay on the inherited profile directory, even across a rename. The
-    // absolute spelling also keeps tempfile from resolving cwd by name.
-    let result = handle(Path::new("/proc/self/cwd/."), request, || {})?;
+    // Stay on the inherited directory, even across a rename. The absolute
+    // spelling also keeps tempfile from resolving the profile cwd by name.
+    let cwd = Path::new("/proc/self/cwd/.");
+    let result = match read_request()? {
+        Request::CheckSupport { app_image } => {
+            // Only the fixed sibling in this desktop package is eligible,
+            // never a marker in the caller's profile or a supplied path.
+            if std::env::current_exe()?
+                != std::env::current_dir()?.join("bin/relai-native/desktop-backend/relai-mcp")
+            {
+                return Err(invalid());
+            }
+            json!({"supported":linux_update_supported(cwd, app_image)})
+        }
+        request @ (Request::ReadCheck {} | Request::SaveCheck { .. }) => {
+            handle(cwd, request, || {})?
+        }
+        _ => return Err(invalid()),
+    };
     let mut reply = io::stdout().lock();
     serde_json::to_writer(&mut reply, &result)?;
     reply.flush()
@@ -698,6 +731,36 @@ mod tests {
             json!(install_timing("complete", "", &legacy, now + 42)),
             json!({"totalMs":42,"preparingMs":0})
         );
+    }
+
+    #[cfg(all(target_os = "linux", feature = "desktop-window-session"))]
+    #[test]
+    fn linux_support_uses_presence_or_the_fixed_deb_marker_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let file = dir.join("package-type");
+        assert!(!linux_update_supported(dir, false));
+        assert!(linux_update_supported(dir, true));
+        for (value, expected) in [
+            ("deb\n", true),
+            ("\u{feff} DeB \r\n", true),
+            ("rpm", false),
+            ("debian", false),
+            ("\u{85}deb", false),
+        ] {
+            fs::write(&file, value).unwrap();
+            assert_eq!(linux_update_supported(dir, false), expected);
+        }
+        fs::write(&file, "deb").unwrap();
+        let other = dir.join("other");
+        fs::hard_link(&file, &other).unwrap();
+        assert!(!linux_update_supported(dir, false));
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&other, &file).unwrap();
+        assert!(!linux_update_supported(dir, false));
+        assert!(linux_update_supported(dir, true));
+        assert_eq!(fs::read(&other).unwrap(), b"deb");
+        assert!(handle(dir, Request::CheckSupport { app_image: true }, || {}).is_err());
     }
 
     #[test]

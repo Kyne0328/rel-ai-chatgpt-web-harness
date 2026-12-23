@@ -25,7 +25,7 @@ const TRANSIENT_UPDATE_ERROR_CODES = Object.freeze([
   'ERR_NETWORK_CHANGED'
 ]);
 
-function createAppUpdater(options = {}) {
+async function createAppUpdater(options = {}) {
   const {
     app,
     autoUpdater,
@@ -61,7 +61,7 @@ function createAppUpdater(options = {}) {
     busy: errorCodes.UPDATE_BUSY || 'update_busy',
     blocked: errorCodes.UPDATE_INSTALL_BLOCKED || 'update_install_blocked'
   };
-  const support = detectUpdateSupport({ app, platform, env });
+  const support = await detectUpdateSupport({ app, platform, env });
   const installedCompatibility = currentCompatibility || runtimeMetadata();
   const store = createUpdateStateStore({ app, onLog });
   const macUpdater = platform === 'darwin' && support.supported

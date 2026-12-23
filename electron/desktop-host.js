@@ -402,7 +402,7 @@ async function createDesktopHost(options = {}) {
     flushLogs: () => runtimeLogs.flush(),
     onLog: (message, logOptions) => runtimeLogs.append(message, logOptions)
   });
-  appUpdater = createAppUpdater({
+  appUpdater = await createAppUpdater({
     app,
     autoUpdater,
     getTaskActivity: desktopPower.getStatus,

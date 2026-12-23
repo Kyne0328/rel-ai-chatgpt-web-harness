@@ -200,7 +200,7 @@ export async function verifyUpdateHandoff(resources, profile, loadUpdateState = 
   }
 }
 
-// Linux has only the timestamp operation on its existing private desktop
+// Linux has package eligibility and timestamps on its existing private desktop
 // interface. Do not install, check a feed or enable the Windows journal.
 export async function verifyLinuxUpdateCheck(resources, profile, loadUpdateState) {
   assert.equal(process.platform, 'linux');
@@ -221,6 +221,39 @@ export async function verifyLinuxUpdateCheck(resources, profile, loadUpdateState
       assert.equal(rejected.stdout, '');
       assert.match(rejected.stderr, /Desktop update-check time unavailable/);
     }
+    // Use the exact ASAR adapter and already-verified backend, without
+    // installing, making a feed request, or reading any real profile.
+    const { detectUpdateSupport } = await loadUpdateState();
+    const app = { isPackaged:true };
+    const detect = env => detectUpdateSupport({ app, platform:'linux', env });
+    const appImage = { APPIMAGE:'/inert/Rel.AI-MCP.AppImage' };
+    assert.deepEqual(await detect(appImage), { supported:true, reason:'' });
+    const request = { op:'checkSupport', appImage:true };
+    assert.equal(direct(request).status, 1, 'the profile is not the installed resources directory');
+    for (const bad of [{ ...request, path:'package-type' }, { ...request, appImage:'yes' },
+      { ...request, lastCheckAt:1 }, { op:'checkSupport' }]) {
+      const invalid = spawnSync(binary, args, { ...options, cwd:resources, input:JSON.stringify(bad) });
+      assert.equal(invalid.status, 1);
+      assert.equal(invalid.stdout, '');
+    }
+    const withheld = path.join(profile, 'withheld-support-owner');
+    fs.mkdirSync(withheld, { mode:0o700 });
+    try {
+      // Affirmative evidence for both legacy branches must not bypass Rust.
+      fs.writeFileSync(path.join(withheld, 'package-type'), 'deb\n', { flag:'wx', mode:0o600 });
+      Object.defineProperty(process, 'resourcesPath', { value:withheld, configurable:true });
+      for (const env of [appImage, {}]) {
+        const rejected = await detect(env);
+        assert.equal(rejected.supported, false);
+        assert.match(rejected.reason, /support check is unavailable/);
+      }
+      assert.deepEqual(fs.readdirSync(withheld), ['package-type']);
+    } finally {
+      Object.defineProperty(process, 'resourcesPath', { value:resources, configurable:true });
+      fs.rmSync(withheld, { recursive:true });
+    }
+    assert.deepEqual(await detect(appImage), { supported:true, reason:'' });
+    console.log('RELAI_LINUX_UPDATE_SUPPORT=rust appimage fixed-package owner-withheld no-fallback restored');
     await verifyCheckTime(resources, profile, direct, loadUpdateState, true);
     assert.deepEqual(fs.readdirSync(profile), before);
   } finally {
