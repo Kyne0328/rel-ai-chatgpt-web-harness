@@ -274,6 +274,64 @@ def exercise_owner_health_probe_diagnostic():
         assert driver.classify_desktop_setup(log) == ("child-exited-before-ready", None)
 
 
+def exercise_pristine_start_wait():
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    supervisor = (ROOT / "crates/relai-mcp/src/desktop_service.rs").read_text()
+    assert "const READY_TIMEOUT: Duration = Duration::from_secs(60);" in supervisor
+    assert "const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);" in supervisor
+    assert driver.PRISTINE_SERVICE_TIMEOUT == 60 + 3 + 1
+
+    def observe(*, profile_at=None, pair=None, child_exit=None, expected=None):
+        with tempfile.TemporaryDirectory(prefix="relai-mac-pristine-wait-") as name:
+            profile = Path(name) / "connection.json"
+            config, credentials = profile.with_name("config.json"), profile.with_name(".env")
+            now = 0.0
+
+            def sleep(seconds):
+                nonlocal now
+                now = round(now + seconds, 6)
+                if pair and now == 1:
+                    write(config, b"private synthetic data")
+                    config.chmod(0o600)
+                    if pair == "regular":
+                        write(credentials, b"private fixture bearer")
+                        credentials.chmod(0o600)
+                    elif pair == "linked":
+                        credentials.symlink_to(config)
+                if now == profile_at:
+                    write(profile, b"synthetic profile")
+
+            child = SimpleNamespace(pid=4321, poll=lambda: 11 if child_exit == now else None)
+            with patch.object(driver.time, "monotonic", side_effect=lambda: now), \
+                    patch.object(driver.time, "sleep", side_effect=sleep), \
+                    patch.object(driver, "owned_service_children", return_value=[1234]) as observe_children:
+                try:
+                    driver.wait_for_pristine_connector_profile(child, config, credentials, profile, None, None)
+                except SystemExit as error:
+                    assert expected is not None and str(error).endswith(expected)
+                    assert name not in str(error) and "private fixture bearer" not in str(error)
+                else:
+                    assert expected is None
+                assert observe_children.call_count == int(bool(expected and "bundled-process-observed" in expected))
+                return now
+
+    # The former unconditional 25-second deadline could kill a healthy
+    # accepted Start while the Rust supervisor still waits for its child.
+    assert observe(pair="regular", profile_at=37) == 37
+    assert observe(expected="desktop-alive initial-pair-not-observed bundled-process-not-probed") == 25
+    assert observe(pair="partial",
+                   expected="desktop-alive initial-pair-not-observed bundled-process-not-probed") == 25
+    assert observe(pair="linked",
+                   expected="desktop-alive initial-pair-not-observed bundled-process-not-probed") == 25
+    assert observe(pair="regular", child_exit=3,
+                   expected="desktop-exited initial-pair-observed bundled-process-not-probed") == 3
+    assert observe(pair="regular",
+                   expected="desktop-alive initial-pair-observed bundled-process-observed") == 65
+
+
 def exercise_hdiutil_failure_diagnostic():
     spec = importlib.util.spec_from_file_location(
         "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
@@ -1152,6 +1210,7 @@ def exercise(arch):
 if __name__ == "__main__":
     exercise_hdiutil_failure_diagnostic()
     exercise_owner_health_probe_diagnostic()
+    exercise_pristine_start_wait()
     exercise_service_state_diagnostic()
     exercise_workspace_queue()
     exercise_local_setup_owner()

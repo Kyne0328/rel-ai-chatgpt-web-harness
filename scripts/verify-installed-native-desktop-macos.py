@@ -1131,6 +1131,46 @@ def prove_node_local_setup_absent(node, entry, env, home, state):
                 "The installed Mac HTTP CLI did not refuse a retired bootstrap flag without changing state.")
 
 
+# Keep the original AX-to-initial-files window. Once Rust publishes its
+# private config/credential pair, its child may take READY_TIMEOUT (60 s)
+# plus HEALTH_TIMEOUT (3 s). Round up for the owner/probe polling interval.
+PRISTINE_PAIR_TIMEOUT = 25
+PRISTINE_SERVICE_TIMEOUT = 64
+
+
+def wait_for_pristine_connector_profile(child, config, credentials, profile, node, entry):
+    def private_file(path):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return False
+        return stat.S_ISREG(info.st_mode) and info.st_mode & 0o777 == 0o600 and info.st_uid == os.getuid()
+
+    deadline = time.monotonic() + PRISTINE_PAIR_TIMEOUT
+    pair_observed = False
+    while not profile.is_file():
+        alive = child.poll() is None
+        now = time.monotonic()
+        if not alive or now >= deadline:
+            desktop = "alive" if alive else "exited"
+            pair = "observed" if pair_observed else "not-observed"
+            bundled = "not-probed"
+            if alive and pair_observed:
+                children = owned_service_children(child.pid, node, entry)
+                bundled = "multiple" if len(children) > 1 else "observed" if children else "not-observed"
+            raise SystemExit(
+                "The installed app did not write a pristine connector profile after Start. "
+                "RELAI_MACOS_PRISTINE_START_EVIDENCE="
+                f"desktop-{desktop} initial-pair-{pair} bundled-process-{bundled}"
+            )
+        if not pair_observed and private_file(config) and private_file(credentials):
+            # Files were absent before the owned dashboard's AX press.
+            # Do not grant the supervisor budget for an unobserved Start.
+            pair_observed = True
+            deadline = now + PRISTINE_SERVICE_TIMEOUT
+        time.sleep(0.2)
+
+
 def prove_pristine_local_setup(work, executable, service_root, probe, *, release_input):
     home = (work / "pristine-profile").resolve()
     home.mkdir(mode=0o700)
@@ -1164,11 +1204,8 @@ def prove_pristine_local_setup(work, executable, service_root, probe, *, release
             start = run(*probe, str(child.pid), "start-local", timeout=45)
             require(start.stdout.strip() == "RELAI_MACOS_PRISTINE_START_PRESSED",
                     "The installed macOS app did not accept its native Start action.")
-            deadline = time.monotonic() + 25
-            while not profile.is_file():
-                require(child.poll() is None and time.monotonic() < deadline,
-                        "The installed app did not write a pristine connector profile after Start.")
-                time.sleep(0.2)
+            wait_for_pristine_connector_profile(child, config, credentials, profile,
+                                                service_node, service_entry)
             for path in (config, credentials, profile):
                 require(path.is_file() and not path.is_symlink() and path.stat().st_mode & 0o777 == 0o600,
                         "The installed local setup did not create private regular files.")
