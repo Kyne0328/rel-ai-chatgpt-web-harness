@@ -729,7 +729,7 @@ def exercise_desktop_bridges():
             target = service / relative
             return {"path": relative, "bytes": target.stat().st_size, "sha256": digest(target), "executable": False}
 
-        registrations = (driver.CORE_BARREL, driver.CORE_PACKAGE)
+        registrations = (driver.CORE_BARREL, driver.CORE_PACKAGE, driver.DESKTOP_DISPATCH)
         for relative in [*(path for path, _ in bridges), *registrations]:
             write(service / relative, (ROOT / relative).read_bytes())
             stock["files"].append(row(relative))
@@ -767,8 +767,26 @@ def exercise_desktop_bridges():
         assert (adapter.read_bytes(), barrel.read_bytes(), metadata.read_bytes()) == (
             source_adapter, source_barrel, source_metadata + b" ")
         metadata.write_bytes(source_metadata)
+        dispatcher = service / driver.DESKTOP_DISPATCH
+        original = dispatcher.read_bytes()
+        dispatcher.write_bytes(original + b" ")
+        refusal = driver.subprocess.run(command, cwd=ROOT, capture_output=True, check=False, timeout=10)
+        assert refusal.returncode == 1 and b"expected exact Mac desktop adapter and registration inputs" in refusal.stderr
+        assert (adapter.read_bytes(), barrel.read_bytes(), metadata.read_bytes()) == (
+            source_adapter, source_barrel, source_metadata)
+        dispatcher.write_bytes(original)
         driver.run(*command, cwd=ROOT, timeout=10)
         assert not adapter.exists()
+        assert (ROOT / driver.DESKTOP_DISPATCH).read_bytes() == original
+        native = dispatcher.read_bytes()
+        for marker in (b"configureDesktopNativeBridge", b"nativeDesktopBridge", b"clipboard_read",
+                       b"clipboard_write", b"normalizeClipboardText", b"assertDesktopClipboardSize"):
+            assert marker in original and marker not in native
+        assert native.count(b"args, context, null") == 4
+        assert (native.index(b"throwIfAborted") < native.index(b"assertComputerControlEnabled(config)")
+                < native.index(b"Structured desktop operations require the Rel.AI desktop launcher."))
+        write(service / "package.json", (ROOT / "package.json").read_bytes())
+        driver.run(driver.build_node(), "--check", dispatcher, cwd=ROOT, timeout=10)
         assert (ROOT / driver.ELECTRON_DESKTOP_OPERATIONS).read_bytes() == source_adapter
         assert (ROOT / driver.CORE_BARREL).read_bytes() == source_barrel
         assert (ROOT / driver.CORE_PACKAGE).read_bytes() == source_metadata

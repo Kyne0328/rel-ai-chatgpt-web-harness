@@ -62,6 +62,10 @@ MAC_WINDOWS_COMPUTER_HELPERS = (
 )
 CORE_BARREL = "src/core/index.ts"
 CORE_PACKAGE = "src/core/package.json"
+DESKTOP_DISPATCH = "src/desktopManager.ts"
+# Same no-bridge dispatcher as the native Debian release. Verify independently
+# of the staged inventory so a re-inventoried Electron owner cannot pass.
+NATIVE_DISPATCH_SHA256 = "815509988f9bae4ba51b563bdb8c6e187fea420f8c791ddebff80bcb0acd1c53"
 PROJECT_FOLDER_ACCEPTED = b"[relai-desktop] configured project folder accepted"
 SERVICE_STAGER = REPO / "scripts/stage-node-service-resources.mjs"
 SERVICE_VERIFIER = REPO / "scripts/verify-node-service-resources.mjs"
@@ -372,6 +376,13 @@ def verify_desktop_bridges(service_root, receipt, *, release_input):
                     and measure_service_file(service_root, receipt, relative, limit)
                     == (REPO / relative).read_bytes(),
                     f"The unselected Mac candidate changed the legacy desktop {role}.")
+    dispatcher = measure_service_file(service_root, receipt, DESKTOP_DISPATCH, 16 * 1024)
+    if release_input:
+        require(hashlib.sha256(dispatcher).hexdigest() == NATIVE_DISPATCH_SHA256,
+                "The Mac release changed the native desktop operations dispatcher.")
+    else:
+        require(dispatcher == (REPO / DESKTOP_DISPATCH).read_bytes(),
+                "The unselected Mac candidate changed the desktop operations dispatcher.")
     barrel = measure_service_file(service_root, receipt, CORE_BARREL, 4096)
     metadata = measure_service_file(service_root, receipt, CORE_PACKAGE, 4096)
     stock_barrel, stock_metadata = ((REPO / relative).read_bytes() for relative in (CORE_BARREL, CORE_PACKAGE))

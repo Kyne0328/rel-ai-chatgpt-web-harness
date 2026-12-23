@@ -256,10 +256,10 @@ function withoutLegacyGitAdmission(manifest, lock) {
 }
 
 // The signed native Mac app has no Electron utility or IPC dispatcher.
-// Drop only its orphaned adapter and the two local private registrations;
+// Remove its orphaned adapter, private registrations and unreachable clipboard bridge;
 // ordinary HTTP still uses the underlying analytics, onboarding and task code.
 async function retireMacElectronDesktopOperations(destination, rootDir) {
-  const staged = ['src/core/desktop-operations.ts', 'src/core/index.ts', 'src/core/package.json']
+  const staged = ['src/core/desktop-operations.ts', 'src/core/index.ts', 'src/core/package.json', 'src/desktopManager.ts']
     .map(relative => {
       const path = join(destination, relative);
       const info = lstatSync(path);
@@ -273,7 +273,23 @@ async function retireMacElectronDesktopOperations(destination, rootDir) {
       }
       return { path, bytes };
     });
-  const [adapter, barrel, metadata] = staged;
+  const [adapter, barrel, metadata, dispatcher] = staged;
+  // Only Electron's service-process registers this bridge. Preserve the
+  // existing null-bridge refusal after cancellation and Computer policy,
+  // including all four non-clipboard calls, just like native Debian.
+  if (createHash('sha256').update(dispatcher.bytes).digest('hex')
+      !== '1d81198a1d83d2b133d0718cb6f9adac3b065ee4877c3d0f003785b227a9f59c') {
+    fail('expected the stock desktop dispatcher before Mac bridge retirement');
+  }
+  const stock = dispatcher.bytes.toString('utf8');
+  const nativeDispatcher = stock.slice(0, stock.indexOf('type NativeDesktopResult ='))
+    .replace("import { assertDesktopClipboardSize } from './contracts/desktopValidation.js';\n", '')
+    + stock.slice(stock.indexOf('async function runDesktopAction('), stock.indexOf('  const base ='))
+      .replace('  const bridge = nativeDesktopBridge;\n', '')
+      .replaceAll('context, bridge', 'context, null')
+      .replace('if (!bridge) ', '')
+    + '}\n\n' + stock.slice(stock.indexOf('function resolveDesktopPath('), stock.indexOf('function normalizeClipboardText('))
+    + 'export { runDesktopAction };\n';
   const nativeBarrel = "export { createRelaiCoreRuntime } from './runtime.ts';\n"
     + "export type { CoreShutdownResult, RelaiCoreRuntime, RelaiCoreRuntimeOptions } from './runtime.ts';\n";
   const stockBarrel = barrel.bytes.toString('utf8');
@@ -290,6 +306,7 @@ async function retireMacElectronDesktopOperations(destination, rootDir) {
     fail('expected only the stock Mac desktop adapter package export');
   }
   delete options['./desktop-operations'];
+  await writeFile(dispatcher.path, nativeDispatcher);
   await writeFile(barrel.path, nativeBarrel);
   await writeFile(metadata.path, JSON.stringify(info, null, 2) + '\n');
   await unlink(adapter.path);
