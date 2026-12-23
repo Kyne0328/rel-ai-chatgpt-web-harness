@@ -77,6 +77,7 @@ if (process.platform === 'win32') {
 } else {
   await verifyShutdown('SIGINT', false);
   await verifyShutdown('SIGTERM', true);
+  if (!prefix) await verifyParentControl(true);
   await verifyParentControl();
   console.log('HTTP CLI closes gracefully on POSIX and bounds an open dashboard stream.');
 }
@@ -370,7 +371,7 @@ async function verifyShutdown(signal, openStream, cohort=false) {
   }
 }
 
-async function verifyParentControl() {
+async function verifyParentControl(refuseTransport = false) {
   const root = productRoot;
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-cli-parent-control-'));
   const home = path.join(fixture, 'home');
@@ -378,7 +379,24 @@ async function verifyParentControl() {
   const config = path.join(fixture, 'config.json');
   for (const directory of [home, state]) fs.mkdirSync(directory, { mode: 0o700 });
   fs.writeFileSync(config, JSON.stringify({ version: 7, stateDir: state, workspaces: {} }), { mode: 0o600 });
-  const child = spawn(process.execPath, [launcher('rel-ai-mcp-http'), '--host', '127.0.0.1', '--port', '0', '--no-profile-write'], {
+  // Reject the cold transport import after an event-loop turn. A listener
+  // opened before the import settles would already have sent its receipt.
+  const blocked = `
+    import { registerHooks } from 'node:module';
+    registerHooks({
+      resolve(specifier, context, next) {
+        if (specifier === './mcpTransport.ts' && context.parentURL?.endsWith('/src/http/routes.ts')) {
+          const code = "await new Promise(resolve => setImmediate(resolve)); throw new Error('test: MCP import refused');";
+          return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(code) };
+        }
+        return next(specifier, context);
+      }
+    });
+  `;
+  const args = [launcher('rel-ai-mcp-http'), '--host', '127.0.0.1', '--port', '0', '--no-profile-write'];
+  if (refuseTransport) args.unshift('--import', 'data:text/javascript,' + encodeURIComponent(blocked));
+  const token = 'cli-parent-control-test-token-0123456789';
+  const child = spawn(process.execPath, args, {
     cwd: root,
     shell: false,
     stdio: ['pipe', 'ignore', 'pipe'],
@@ -387,7 +405,7 @@ async function verifyParentControl() {
       HOME: home,
       REL_AI_MCP_CONFIG: config,
       REL_AI_MCP_STATE_DIR: state,
-      REL_AI_MCP_TOKEN: 'cli-parent-control-test-token-0123456789',
+      REL_AI_MCP_TOKEN: token,
       REL_AI_MCP_ISOLATED: '1',
       REL_AI_MCP_PARENT_CONTROL: '1'
     }
@@ -400,10 +418,25 @@ async function verifyParentControl() {
     const deadline = Date.now() + 20_000;
     const ready = /HTTP server listening on http:\/\/127\.0\.0\.1:(\d+)/;
     while (Date.now() < deadline && !ready.test(stderr)) {
-      if (child.exitCode != null || child.signalCode != null) throw new Error(`service exited before readiness\n${stderr}`);
+      if (child.exitCode != null || child.signalCode != null) {
+        if (!refuseTransport) throw new Error(`service exited before readiness\n${stderr}`);
+        assert.deepEqual(await closed, [1, null]);
+        assert.ok(stderr.includes('[rel-ai-mcp-http] fatal: Error: test: MCP import refused'));
+        assert.ok(!ready.test(stderr), 'failed transport import announced readiness');
+        assert.equal(fs.readdirSync(state).length, 0, 'failed transport import must not initialize profile state');
+        return;
+      }
       await delay(25);
     }
+    assert.equal(refuseTransport, false, 'cannot announce readiness before MCP transport settles');
     assert.match(stderr, ready);
+    const base = 'http://127.0.0.1:' + stderr.match(ready)[1];
+    for (const [route, authorized, expected] of [['/health', false, 200], ['/mcp', false, 401], ['/mcp', true, 405]]) {
+      const headers = authorized ? { Authorization: 'Bearer ' + token } : {};
+      const response = await fetch(base + route, { headers, signal: AbortSignal.timeout(5000) });
+      assert.equal(response.status, expected);
+      await response.arrayBuffer();
+    }
     // EOF models the native parent disappearing. The private parent-controlled
     // CLI path must close the existing server without a network control route.
     child.stdin.end();

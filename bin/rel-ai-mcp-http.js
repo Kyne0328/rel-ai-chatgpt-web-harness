@@ -101,6 +101,13 @@ async function stop(signal) {
 
 try {
   const { startStandaloneHttpServer } = await import('../src/httpServer.ts');
+  if (parentControlled) {
+    // The desktop starts its health and MCP probes at the listening receipt.
+    // Finish the same cold transport import before opening the listener; a
+    // failed import must take the startup error path, not advertise readiness.
+    const { prewarmHttpRoutes } = await import('../src/http/routes.ts');
+    await prewarmHttpRoutes();
+  }
   server = startStandaloneHttpServer({
     ...(parsed.host ? { host: parsed.host } : {}),
     ...(parsed.port != null ? { port: parsed.port } : {}),
