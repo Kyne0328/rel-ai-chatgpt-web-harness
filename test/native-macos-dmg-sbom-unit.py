@@ -353,6 +353,23 @@ def exercise_pristine_start_wait():
                    expected="desktop-alive initial-pair-observed bundled-process-observed") == 65
 
 
+def exercise_queue_client_failure_diagnostic():
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    classify = driver.classify_queue_client_failure
+    prefix = driver.QUEUE_CLIENT_PREFIX
+    exact = prefix + "held-independent:deadline\n"
+    assert classify(exact) == "held-independent:deadline"
+    assert classify("private fixture output\n" + prefix + "held-diagnostics:assertion\n") == "held-diagnostics:assertion"
+    assert classify(prefix + "queue-cancel-drain:other\n") == "queue-cancel-drain:other"
+    for bad in (None, b"", "", exact[:-1], exact + exact, " " + exact,
+                exact.replace("deadline", "private"), exact.replace("held-independent", "private/path"),
+                exact.replace("\n", "\r\n"), exact + "a" * 4096, exact + prefix + "private"):
+        assert classify(bad) == "unreported:other"
+
+
 def exercise_hdiutil_failure_diagnostic():
     spec = importlib.util.spec_from_file_location(
         "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
@@ -1352,6 +1369,7 @@ def exercise(arch):
 if __name__ == "__main__":
     exercise_hdiutil_failure_diagnostic()
     exercise_owner_health_probe_diagnostic()
+    exercise_queue_client_failure_diagnostic()
     exercise_pristine_start_wait()
     exercise_service_state_diagnostic()
     exercise_workspace_queue()

@@ -1568,6 +1568,22 @@ def prove_mutation_health_owner_withheld(work, node, service_root, env, store):
             "The Mac mutation health check did not restore the selected owner.")
 
 
+QUEUE_CLIENT_PREFIX = "RELAI_MACOS_QUEUE_CLIENT_FAILURE="
+QUEUE_CLIENT_DIAGNOSTIC = re.compile(
+    r"(?m)^RELAI_MACOS_QUEUE_CLIENT_FAILURE=(mcp-session|dashboard-login|dashboard-denial|"
+    r"connection-read|connection-write-denial|warm-health|queue-admission|held-record|"
+    r"held-overview|held-diagnostics|held-independent|held-record-recheck|queue-cancel-drain|"
+    r"queue-receipt):(assertion|deadline|other)\n"
+)
+
+
+def classify_queue_client_failure(stderr):
+    if not isinstance(stderr, str) or len(stderr) > 4096 or stderr.count(QUEUE_CLIENT_PREFIX) != 1:
+        return "unreported:other"
+    marker = QUEUE_CLIENT_DIAGNOSTIC.search(stderr)
+    return f"{marker[1]}:{marker[2]}" if marker else "unreported:other"
+
+
 def prove_installed_workspace_queue(work, executable, service_root, probe, staged_binding):
     """The one-project UI and pristine proofs stay intact. This separate home needs two aliases."""
     home = work / "queue-profile"
@@ -1610,7 +1626,7 @@ def prove_installed_workspace_queue(work, executable, service_root, probe, stage
         # shared fixture's process.execPath pins the guest to the bundled Node.
         client = """
 import assert from 'node:assert/strict';
-import {lstatSync, readFileSync, readdirSync} from 'node:fs';
+import {lstatSync, readFileSync, readdirSync, writeSync} from 'node:fs';
 import {execFile} from 'node:child_process';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
@@ -1620,85 +1636,134 @@ const token = readFileSync(0,'utf8');
 const [port, project, store, pkg, independent] = process.argv.slice(1);
 const base = 'http://127.0.0.1:' + port;
 const workspace = 'MacQueueProof';
-const session = await createHttpMcpSession(base,{token});
-const boot = await fetch(base + '/dashboard?token=' + encodeURIComponent(token),{
-  redirect:'error',signal:AbortSignal.timeout(4500)
-});
-assert.equal(boot.status,200);
-await boot.body?.cancel();
-const cookie = boot.headers.getSetCookie().map(value => value.split(';',1)[0])
-  .find(value => /^relai_dashboard_session=[A-Za-z0-9_-]{43}$/u.test(value));
-assert(cookie,'the installed dashboard must issue an authenticated session');
-const routes = ['/api/dashboard/v10','/api/diagnostics?workspace=' + workspace];
-const readHealth = async (route, authorized) => {
-  const response = await fetch(base + route,{
-    headers:authorized ? {cookie,connection:'close'} : {connection:'close'},
+let stage = 'mcp-session';
+class HeldProbeFailure extends Error {
+  constructor(phase, cause) {
+    super('Held health probe failed.', {cause});
+    this.phase = phase;
+  }
+}
+const classifyHeldProbe = async (phase, run) => {
+  try { return await run(); }
+  catch (error) { throw new HeldProbeFailure(phase,error); }
+};
+async function verifyQueueFixture() {
+  const session = await createHttpMcpSession(base,{token});
+  stage = 'dashboard-login';
+  const boot = await fetch(base + '/dashboard?token=' + encodeURIComponent(token),{
     redirect:'error',signal:AbortSignal.timeout(4500)
   });
-  assert.equal(response.status,authorized ? 200 : 401);
-  return response.json();
-};
-await Promise.all([...routes,'/api/connection'].map(route => readHealth(route,false)));
-const connection = await readHealth('/api/connection',true);
-assert(connection.ok === true && connection.tunnelId === 'MacHistoricalTunnelFixture'
-  && connection.token === 'set' && connection.localMcpUrl === base + '/mcp'
-  && !JSON.stringify(connection).includes(token),
-  'the authenticated Connection view must read the saved profile without exposing its credential');
-const unsupportedWrite = await fetch(base + '/api/connection',{
-  method:'POST',headers:{cookie,'content-type':'application/json',connection:'close'},
-  body:'{}',redirect:'error',signal:AbortSignal.timeout(4500)
-});
-assert.equal(unsupportedWrite.status,404,'the signed local service has no Connection mutation route');
-await unsupportedWrite.body?.cancel();
-// Warm the same authenticated routes before starting the bounded Exec.
-await Promise.all(routes.map(route => readHealth(route,true)));
-let observed = false;
-const observeHeld = async ({workId}) => {
-  const root = join(store,'active-mutations-v3');
-  const dirs = readdirSync(root,{withFileTypes:true});
-  assert(dirs.length > 0 && dirs.length <= 4);
-  const owned = [];
-  for (const dir of dirs) {
-    assert(dir.isDirectory() && /^[a-f0-9]{64}$/u.test(dir.name));
-    const files = readdirSync(join(root,dir.name),{withFileTypes:true});
-    assert(files.length <= 8);
-    for (const file of files) {
-      const pathname = join(root,dir.name,file.name);
-      const st = lstatSync(pathname);
-      assert(file.isFile() && file.name.endsWith('.json') && st.nlink === 1 && st.size <= 65536);
-      const bytes = readFileSync(pathname);
-      const row = JSON.parse(bytes);
-      if (row.workspace === workspace && row.taskId === workId && row.phase === 'active') {
-        assert(Number.isSafeInteger(row.pid) && row.pid > 1);
-        owned.push({pathname,bytes});
+  assert.equal(boot.status,200);
+  await boot.body?.cancel();
+  const cookie = boot.headers.getSetCookie().map(value => value.split(';',1)[0])
+    .find(value => /^relai_dashboard_session=[A-Za-z0-9_-]{43}$/u.test(value));
+  assert(cookie,'the installed dashboard must issue an authenticated session');
+  const routes = ['/api/dashboard/v10','/api/diagnostics?workspace=' + workspace];
+  const readHealth = async (route, authorized) => {
+    const response = await fetch(base + route,{
+      headers:authorized ? {cookie,connection:'close'} : {connection:'close'},
+      redirect:'error',signal:AbortSignal.timeout(4500)
+    });
+    assert.equal(response.status,authorized ? 200 : 401);
+    return response.json();
+  };
+  stage = 'dashboard-denial';
+  await Promise.all([...routes,'/api/connection'].map(route => readHealth(route,false)));
+  stage = 'connection-read';
+  const connection = await readHealth('/api/connection',true);
+  assert(connection.ok === true && connection.tunnelId === 'MacHistoricalTunnelFixture'
+    && connection.token === 'set' && connection.localMcpUrl === base + '/mcp'
+    && !JSON.stringify(connection).includes(token),
+    'the authenticated Connection view must read the saved profile without exposing its credential');
+  stage = 'connection-write-denial';
+  const unsupportedWrite = await fetch(base + '/api/connection',{
+    method:'POST',headers:{cookie,'content-type':'application/json',connection:'close'},
+    body:'{}',redirect:'error',signal:AbortSignal.timeout(4500)
+  });
+  assert.equal(unsupportedWrite.status,404,'the signed local service has no Connection mutation route');
+  await unsupportedWrite.body?.cancel();
+  // Warm the same authenticated routes before starting the bounded Exec.
+  stage = 'warm-health';
+  await Promise.all(routes.map(route => readHealth(route,true)));
+  let observed = false;
+  const observeHeld = async ({workId}) => {
+    stage = 'held-record';
+    const root = join(store,'active-mutations-v3');
+    const dirs = readdirSync(root,{withFileTypes:true});
+    assert(dirs.length > 0 && dirs.length <= 4);
+    const owned = [];
+    for (const dir of dirs) {
+      assert(dir.isDirectory() && /^[a-f0-9]{64}$/u.test(dir.name));
+      const files = readdirSync(join(root,dir.name),{withFileTypes:true});
+      assert(files.length <= 8);
+      for (const file of files) {
+        const pathname = join(root,dir.name,file.name);
+        const st = lstatSync(pathname);
+        assert(file.isFile() && file.name.endsWith('.json') && st.nlink === 1 && st.size <= 65536);
+        const bytes = readFileSync(pathname);
+        const row = JSON.parse(bytes);
+        if (row.workspace === workspace && row.taskId === workId && row.phase === 'active') {
+          assert(Number.isSafeInteger(row.pid) && row.pid > 1);
+          owned.push({pathname,bytes});
+        }
       }
     }
-  }
-  assert.equal(owned.length,1,'the real held Work turn must own a single durable marker');
-  const [overview, diagnostics, cold] = await Promise.all([
-    ...routes.map(route => readHealth(route,true)),
-    promisify(execFile)(process.execPath,['--input-type=module','--eval',independent,'active',store],
-      {cwd:pkg,timeout:4500,maxBuffer:65536})
-  ]);
-  assert.equal(overview.health?.workspaces?.find(row => row.alias === workspace)?.mutationBlock,null);
-  assert.equal(diagnostics.scope?.workspace,workspace);
-  assert(Array.isArray(diagnostics.findings) && !diagnostics.findings.some(row => row.code === 'workspace_mutation_blocked'));
-  assert.equal(cold.stdout,'independent-recovery');
-  assert(readFileSync(owned[0].pathname).equals(owned[0].bytes),'health probes changed the owned record');
-  observed = true;
-};
-const ok = await checkAliasQueue({workspace,alias:'MacQueueAlias',project,transport:'http',observeHeld,
-  call:async (method, params) => {
-    const {response, body} = await session.request(method, params);
-    assert.equal(response.status,200);
-    return body;
-  }});
-assert.equal(ok,true);
-assert.equal(observed,true);
-console.log('RELAI_MACOS_QUEUE_CALLS_AND_MUTATION_HEALTH_OK');
+    assert.equal(owned.length,1,'the real held Work turn must own a single durable marker');
+    const [overview, diagnostics, cold] = await Promise.all([
+      classifyHeldProbe('held-overview',() => readHealth(routes[0],true)),
+      classifyHeldProbe('held-diagnostics',() => readHealth(routes[1],true)),
+      classifyHeldProbe('held-independent',() =>
+        promisify(execFile)(process.execPath,['--input-type=module','--eval',independent,'active',store],
+          {cwd:pkg,timeout:4500,maxBuffer:65536}))
+    ]);
+    stage = 'held-overview';
+    assert.equal(overview.health?.workspaces?.find(row => row.alias === workspace)?.mutationBlock,null);
+    stage = 'held-diagnostics';
+    assert.equal(diagnostics.scope?.workspace,workspace);
+    assert(Array.isArray(diagnostics.findings) && !diagnostics.findings.some(row => row.code === 'workspace_mutation_blocked'));
+    stage = 'held-independent';
+    assert.equal(cold.stdout,'independent-recovery');
+    stage = 'held-record-recheck';
+    assert(readFileSync(owned[0].pathname).equals(owned[0].bytes),'health probes changed the owned record');
+    observed = true;
+    stage = 'queue-cancel-drain';
+  };
+  stage = 'queue-admission';
+  const ok = await checkAliasQueue({workspace,alias:'MacQueueAlias',project,transport:'http',observeHeld,
+    call:async (method, params) => {
+      const {response, body} = await session.request(method, params);
+      assert.equal(response.status,200);
+      return body;
+    }});
+  stage = 'queue-receipt';
+  assert.equal(ok,true);
+  assert.equal(observed,true);
+  console.log('RELAI_MACOS_QUEUE_CALLS_AND_MUTATION_HEALTH_OK');
+}
+try {
+  await verifyQueueFixture();
+} catch (failure) {
+  const phase = failure instanceof HeldProbeFailure ? failure.phase : stage;
+  const error = failure instanceof HeldProbeFailure ? failure.cause : failure;
+  // execFile's configured timeout kills the child without TimeoutError.
+  const deadline = error?.name === 'TimeoutError' || error?.code === 'ETIMEDOUT'
+    || (phase === 'held-independent' && error?.killed === true && error?.signal === 'SIGTERM');
+  const kind = error?.code === 'ERR_ASSERTION' ? 'assertion' : deadline ? 'deadline' : 'other';
+  // Never forward raw output, paths, error messages, or the input credential.
+  writeSync(2, 'RELAI_MACOS_QUEUE_CLIENT_FAILURE=' + phase + ':' + kind + '\\n');
+  process.exit(1);
+}
 """
-        result = run(node, "--input-type=module", "--eval", client, str(SERVICE_PORT), project, store, service_root,
-                     MUTATION_HEALTH_INDEPENDENT, input=token, env=env, cwd=REPO, timeout=45)
+        try:
+            result = run(node, "--input-type=module", "--eval", client, str(SERVICE_PORT), project, store, service_root,
+                         MUTATION_HEALTH_INDEPENDENT, input=token, env=env, cwd=REPO, timeout=45)
+        except subprocess.CalledProcessError as error:
+            category = classify_queue_client_failure(error.stderr)
+            raise SystemExit(f"Installed Mac queue client failed (exit {error.returncode}). "
+                             f"RELAI_MACOS_QUEUE_CLIENT_EVIDENCE={category}") from None
+        except subprocess.TimeoutExpired:
+            raise SystemExit("Installed Mac queue client exceeded its existing deadline. "
+                             "RELAI_MACOS_QUEUE_CLIENT_EVIDENCE=unreported:outer-deadline") from None
         require(result.stdout == "RELAI_MACOS_QUEUE_CALLS_AND_MUTATION_HEALTH_OK\n"
                 and owned_service_children(child.pid, node, entry, forbidden=token) == [service],
                 "The installed Mac queue calls did not retain the original app-owned service.")
