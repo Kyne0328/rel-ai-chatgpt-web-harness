@@ -194,11 +194,27 @@ fn macos_resource_root_for(executable: &Path) -> Result<PathBuf, String> {
     Ok(root)
 }
 
+#[cfg(all(target_os = "linux", not(feature = "linux-appimage")))]
+fn ordinary_debian_default_setup(
+    resource_root: &Path,
+    source: &ConfigLocation,
+    state: &Path,
+    config: &Path,
+) -> bool {
+    // The installed owner already matched current_exe to this package root.
+    // A default-looking config name alone does not select Debian setup.
+    resource_root == Path::new(LINUX_RELEASE_RESOURCE_ROOT)
+        && state == source.home().join(".rel-ai-mcp")
+        && config == state.join("config.json")
+}
+
 #[derive(Clone)]
 pub struct ServiceResources {
     command: NodeServiceCommand,
     config_path: PathBuf,
     state_dir: PathBuf,
+    #[cfg(all(target_os = "linux", not(feature = "linux-appimage")))]
+    ordinary_debian_default_setup: bool,
     options: ServiceLaunchOptions,
 }
 
@@ -252,6 +268,9 @@ impl ServiceResources {
             lexical_absolute(&source.cwd().join(state_dir))
         };
         let config_path = source.absolute_path().to_path_buf();
+        #[cfg(all(target_os = "linux", not(feature = "linux-appimage")))]
+        let ordinary_debian_default_setup =
+            ordinary_debian_default_setup(resource_root, source, &state_dir, &config_path);
         let command =
             NodeServiceCommand::from_trusted_paths(node, entry, resource_root.to_path_buf())?;
         #[cfg(target_os = "macos")]
@@ -260,6 +279,8 @@ impl ServiceResources {
             command,
             config_path,
             state_dir,
+            #[cfg(all(target_os = "linux", not(feature = "linux-appimage")))]
+            ordinary_debian_default_setup,
             options: ServiceLaunchOptions::default(),
         }))
     }
@@ -463,9 +484,16 @@ impl NativeServiceOwner {
             all(target_os = "linux", not(feature = "linux-appimage"))
         ))]
         let verify_initial_files = {
-            let receipt =
-                unix_local_setup::initialize(&resources.config_path, &resources.state_dir)
-                    .map_err(|_| LOCAL_SETUP_RECOVERY.to_owned())?;
+            #[cfg(target_os = "macos")]
+            let setup = unix_local_setup::initialize;
+            #[cfg(target_os = "linux")]
+            let setup = if resources.ordinary_debian_default_setup {
+                unix_local_setup::initialize_debian
+            } else {
+                unix_local_setup::initialize
+            };
+            let receipt = setup(&resources.config_path, &resources.state_dir)
+                .map_err(|_| LOCAL_SETUP_RECOVERY.to_owned())?;
             move || receipt.verify()
         };
         #[cfg(all(target_os = "linux", feature = "linux-appimage"))]
@@ -897,6 +925,45 @@ mod tests {
         assert!(!resources.authentication_configured().unwrap());
     }
 
+    #[cfg(all(target_os = "linux", not(feature = "linux-appimage")))]
+    #[test]
+    fn ordinary_debian_setup_requires_the_release_root_and_default_profile_pair() {
+        let home = PathBuf::from("/synthetic-home");
+        let source = ConfigLocation::from_parts(home.clone(), home.clone(), None, None).unwrap();
+        let state = home.join(".rel-ai-mcp");
+        let config = source.absolute_path();
+        let release = Path::new(LINUX_RELEASE_RESOURCE_ROOT);
+        assert!(ordinary_debian_default_setup(
+            release, &source, &state, config
+        ));
+        let candidate = Path::new(LINUX_RESOURCE_ROOT);
+        assert!(!ordinary_debian_default_setup(
+            candidate, &source, &state, config
+        ));
+        assert!(!ordinary_debian_default_setup(
+            &home, &source, &state, config
+        ));
+        let custom = home.join("custom-state");
+        assert!(!ordinary_debian_default_setup(
+            release,
+            &source,
+            &custom,
+            &custom.join("config.json")
+        ));
+        assert!(!ordinary_debian_default_setup(
+            release,
+            &source,
+            &state,
+            &state.join("custom.json")
+        ));
+        assert!(!ordinary_debian_default_setup(
+            release,
+            &source,
+            &state,
+            &custom.join("config.json")
+        ));
+    }
+
     #[test]
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     fn reusable_saved_auth_accepts_legacy_nonsecret_config_mode() {
@@ -931,6 +998,8 @@ mod tests {
             command,
             config_path: config.clone(),
             state_dir: state,
+            #[cfg(all(target_os = "linux", not(feature = "linux-appimage")))]
+            ordinary_debian_default_setup: false,
             options: ServiceLaunchOptions::default(),
         };
         let before = fs::read(&config).unwrap();

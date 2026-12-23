@@ -52,15 +52,20 @@ impl FileId {
 }
 
 #[derive(Clone)]
+enum HeldFile {
+    Claim(Arc<File>),
+    Publication(Arc<File>),
+}
+
+#[derive(Clone)]
 struct Entry {
     parent: Arc<OwnedFd>,
     leaf: OsString,
     identity: FileId,
     directory: bool,
-    // Only setup claims hold the file as well as its parent. Keep the
-    // inode alive through rollback so it cannot be recycled into a stale
-    // pathname replacement before identity-checked removal.
-    held_claim: Option<Arc<OwnedFd>>,
+    // Pin claims and published files through rollback. A removed inode
+    // must not be recycled into an unrelated pathname replacement.
+    held_file: Option<HeldFile>,
 }
 
 impl Entry {
@@ -70,7 +75,7 @@ impl Entry {
             leaf: leaf.to_owned(),
             identity: FileId::from_stat(stat),
             directory,
-            held_claim: None,
+            held_file: None,
         }
     }
 
@@ -84,9 +89,12 @@ impl Entry {
         if FileId::from_stat(&stat) != self.identity
             || stat.st_uid != geteuid().as_raw()
             || FileType::from_raw_mode(stat.st_mode) != expected
-            || self.held_claim.as_ref().is_some_and(|fd| {
-                stat.st_nlink != 1
-                    || !fs::fstat(&**fd).is_ok_and(|held| FileId::from_stat(&held) == self.identity)
+            || self.held_file.as_ref().is_some_and(|held| {
+                let file = match held {
+                    HeldFile::Claim(_) if stat.st_nlink != 1 => return true,
+                    HeldFile::Claim(file) | HeldFile::Publication(file) => file,
+                };
+                !fs::fstat(&**file).is_ok_and(|held| FileId::from_stat(&held) == self.identity)
             })
         {
             return Err(io::Error::other("native local setup state changed"));
@@ -272,7 +280,7 @@ fn claim_plain_setup(
             FILE_MODE,
         )?;
         let mut entry = Entry::new(directory.fd.clone(), name, &fs::fstat(&marker)?, false);
-        entry.held_claim = Some(Arc::new(marker));
+        entry.held_file = Some(HeldFile::Claim(Arc::new(File::from(marker))));
         txn.entries.push(entry.clone());
         claims.push(entry);
     }
@@ -312,6 +320,8 @@ fn publish(
     directory: &Directory,
     leaf: &OsStr,
     contents: &[u8],
+    mode: SetupMode,
+    before_link: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Entry> {
     let nonce = os_random::<16>()?;
     let name = OsString::from(format!(
@@ -326,28 +336,67 @@ fn publish(
         FILE_MODE,
     )?;
     let stat = fs::fstat(&opened)?;
-    let staged = Entry::new(directory.fd.clone(), &name, &stat, false);
+    let file = Arc::new(File::from(opened));
+    let mut staged = Entry::new(directory.fd.clone(), &name, &stat, false);
+    let mut published = Entry::new(directory.fd.clone(), leaf, &stat, false);
+    if mode.debian() {
+        let pin = HeldFile::Publication(file.clone());
+        staged.held_file = Some(pin.clone());
+        published.held_file = Some(pin);
+    }
     let staged_index = txn.entries.len();
     txn.entries.push(staged.clone());
     // Never rely on umask for the exact private file mode.
-    fs::fchmod(&opened, FILE_MODE)?;
-    let mut file = File::from(opened);
-    file.write_all(contents)?;
+    fs::fchmod(&*file, FILE_MODE)?;
+    (&*file).write_all(contents)?;
     file.sync_all()?;
-    staged.observed()?;
-    fs::linkat(
-        &*directory.fd,
-        &name,
-        &*directory.fd,
-        leaf,
-        AtFlags::empty(),
-    )?;
-    let published = Entry::new(directory.fd.clone(), leaf, &stat, false);
+    before_link()?;
+    let observed = staged.observed()?;
+    if mode.debian() && observed.st_nlink != 1 {
+        return Err(io::Error::other("native local setup stage changed"));
+    }
+    link_staged(directory, &staged, &published)?;
+    finish_publication(txn, directory, &staged, published, staged_index)
+}
+
+fn finish_publication(
+    txn: &mut Transaction,
+    directory: &Directory,
+    staged: &Entry,
+    published: Entry,
+    staged_index: usize,
+) -> io::Result<Entry> {
+    // Record the exact published inode before looking up the staged name
+    // again. Even if staging was renamed, rollback owns its published link.
     txn.entries.push(published.clone());
     staged.remove_owned()?;
     txn.entries.remove(staged_index);
     fs::fsync(&*directory.fd)?;
     Ok(published)
+}
+
+fn link_staged(directory: &Directory, staged: &Entry, published: &Entry) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(HeldFile::Publication(file)) = &staged.held_file {
+        // Link the held inode, not the temporary name. A replacement at the
+        // temporary name must never be published as the config or credential.
+        fs::linkat(
+            fs::CWD,
+            format!("/proc/self/fd/{}", file.as_raw_fd()),
+            &*directory.fd,
+            &published.leaf,
+            AtFlags::SYMLINK_FOLLOW,
+        )?;
+        return Ok(());
+    }
+    fs::linkat(
+        &*directory.fd,
+        &staged.leaf,
+        &*directory.fd,
+        &published.leaf,
+        AtFlags::empty(),
+    )?;
+    Ok(())
 }
 
 pub struct SetupReceipt {
@@ -384,19 +433,109 @@ impl SetupReceipt {
 }
 
 pub fn initialize(config_path: &Path, state: &Path) -> io::Result<SetupReceipt> {
-    initialize_pair(config_path, state, false)
+    initialize_pair(config_path, state, SetupMode::Plain)
 }
 
 #[cfg(target_os = "linux")]
 pub fn initialize_cli(config_path: &Path, state: &Path) -> io::Result<SetupReceipt> {
-    initialize_pair(config_path, state, true)
+    initialize_pair(config_path, state, SetupMode::Cli)
 }
 
-fn initialize_pair(
-    config_path: &Path,
-    state: &Path,
-    refuse_writer_slot: bool,
-) -> io::Result<SetupReceipt> {
+/// The checked ordinary Debian desktop caller supplies its default config/state
+/// pair; this still creates only a plain profile, never a Work writer slot.
+#[cfg(target_os = "linux")]
+pub fn initialize_debian(config_path: &Path, state: &Path) -> io::Result<SetupReceipt> {
+    if config_path.parent() != Some(state)
+        || config_path.file_name() != Some(OsStr::new("config.json"))
+    {
+        return Err(io::Error::other(
+            "native local setup requires the usual config/state pair",
+        ));
+    }
+    initialize_pair(config_path, state, SetupMode::Debian)
+}
+
+#[derive(Clone, Copy)]
+enum SetupMode {
+    Plain,
+    #[cfg(target_os = "linux")]
+    Cli,
+    #[cfg(target_os = "linux")]
+    Debian,
+}
+
+impl SetupMode {
+    fn debian(self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Debian => true,
+            _ => false,
+        }
+    }
+
+    fn cli(self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Cli => true,
+            _ => false,
+        }
+    }
+}
+
+// First-run Debian setup may create a plain profile, but it must not
+// adopt an orphaned database or compete with another setup owner. Only
+// inspect the reserved names; opening a SQLite lock inode can drop locks.
+#[cfg(target_os = "linux")]
+fn verify_debian_setup(
+    state: &Directory,
+    config: &Directory,
+    claims: &[Entry],
+    published: Option<(&Entry, &[u8])>,
+) -> io::Result<()> {
+    use relai_config_domain::storage::{Slot, c_name, read_slot};
+    use std::os::unix::fs::MetadataExt;
+    if claims.len() != 1 {
+        return Err(io::Error::other("native local setup claim changed"));
+    }
+    state.verify()?;
+    config.verify()?;
+    verify_plain_claims(claims)?;
+    if let Some((entry, expected)) = published {
+        let stat = entry.observed()?;
+        if stat.st_mode & 0o7777 != 0o600 || stat.st_size as usize != expected.len() {
+            return Err(io::Error::other("native local setup config changed"));
+        }
+        // Reuse the bounded, nonblocking, no-follow config reader. A
+        // same-inode edit between config and .env must also be refused.
+        let directory = File::from(config.fd.try_clone()?);
+        let Slot::Valid(snapshot, _) = read_slot(&directory, &c_name(&entry.leaf)?)? else {
+            return Err(io::Error::other("native local setup config changed"));
+        };
+        if snapshot.metadata().dev() != entry.identity.device
+            || snapshot.metadata().ino() != entry.identity.inode
+            || snapshot.bytes() != expected
+        {
+            return Err(io::Error::other("native local setup config changed"));
+        }
+    }
+    for name in [
+        "work-writer-lifetime-v1.sqlite",
+        "work-writer-lifetime-v1.sqlite-wal",
+        "work-writer-lifetime-v1.sqlite-shm",
+        "work-writer-lifetime-v1.sqlite-journal",
+        "durable-state.sqlite",
+        "durable-state.sqlite-wal",
+        "durable-state.sqlite-shm",
+        "durable-state.sqlite-journal",
+        "durable-state.sqlite.bak",
+        "durable-state.sqlite.validated.json",
+    ] {
+        require_absent(state, OsStr::new(name))?;
+    }
+    verify_plain_claims(claims)
+}
+
+fn initialize_pair(config_path: &Path, state: &Path, mode: SetupMode) -> io::Result<SetupReceipt> {
     let state_text = state
         .to_str()
         .filter(|_| state.is_absolute())
@@ -430,7 +569,9 @@ fn initialize_pair(
     let mut txn = Transaction::default();
     let state_dir = open_directory(state, Some(&mut txn))?;
     let config_dir = open_directory(config_parent, Some(&mut txn))?;
-    let claims = if refuse_writer_slot {
+    // The Debian desktop uses the same one-shot claim as the Linux CLI
+    // and Node enrollment. Other callers keep their existing mode.
+    let claims = if mode.cli() || mode.debian() {
         claim_plain_setup(&mut txn, &state_dir, &config_dir)?
     } else {
         Vec::new()
@@ -443,9 +584,22 @@ fn initialize_pair(
     }
     // A partial explicit enrollment is not an ordinary fresh profile. Check
     // the reserved name through the held directory; do not open the writer DB.
-    if refuse_writer_slot {
+    if mode.cli() {
         require_absent(&state_dir, OsStr::new("work-writer-lifetime-v1.sqlite"))?;
     }
+    let verify_setup = |_config: Option<&Entry>| {
+        #[cfg(target_os = "linux")]
+        if mode.debian() {
+            return verify_debian_setup(
+                &state_dir,
+                &config_dir,
+                &claims,
+                _config.map(|entry| (entry, config_bytes.as_slice())),
+            );
+        }
+        verify_plain_claims(&claims)
+    };
+    verify_setup(None)?;
 
     let random = os_random::<32>()?;
     let token = Zeroizing::new(URL_SAFE_NO_PAD.encode(&*random));
@@ -453,15 +607,28 @@ fn initialize_pair(
         "# Rel.AI MCP local launch secrets.\n# Keep this file private. It is generated by the Rel.AI MCP desktop app.\nREL_AI_MCP_PORT=3333\nREL_AI_MCP_TOKEN=\"{}\"\nREL_AI_MCP_LOCAL_ONLY=1\n",
         &*token,
     ));
-    verify_plain_claims(&claims)?;
-    let config = publish(&mut txn, &config_dir, config_leaf, &config_bytes)?;
-    verify_plain_claims(&claims)?;
+    let config = publish(
+        &mut txn,
+        &config_dir,
+        config_leaf,
+        &config_bytes,
+        mode,
+        || verify_setup(None),
+    )?;
+    // Credentials remain last. Recheck the named config and the held
+    // claim after staging and syncing the secret, just before its link.
     let credentials = publish(
         &mut txn,
         &state_dir,
         OsStr::new(".env"),
         credentials.as_bytes(),
+        mode,
+        || verify_setup(Some(&config)),
     )?;
+    #[cfg(target_os = "linux")]
+    if mode.debian() {
+        verify_setup(Some(&config))?;
+    }
     let receipt = SetupReceipt {
         config_dir,
         config,
@@ -469,7 +636,7 @@ fn initialize_pair(
         credentials,
     };
     receipt.verify()?;
-    if refuse_writer_slot {
+    if mode.cli() {
         require_absent(
             &receipt.state_dir,
             OsStr::new("work-writer-lifetime-v1.sqlite"),
@@ -559,6 +726,178 @@ mod tests {
         assert!(initialize_cli(&guarded.join("config.json"), &guarded).is_err());
         assert_eq!(std_fs::read(&slot).unwrap(), b"inert reserved name");
         assert_eq!(std_fs::read_dir(guarded).unwrap().count(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn debian_desktop_refuses_other_owner_and_orphaned_work_without_adopting_state() {
+        let work = tempfile::tempdir().unwrap();
+        let state = work.path().join("state");
+        private_directory(&state);
+        let config = state.join("config.json");
+        let marker = state.join(".relai-local-setup-claim-v1");
+        {
+            let dir = open_directory(&state, None).unwrap();
+            let mut txn = Transaction::default();
+            let claims = claim_plain_setup(&mut txn, &dir, &dir).unwrap();
+            assert!(initialize_debian(&config, &state).is_err());
+            assert!(initialize_cli(&config, &state).is_err());
+            verify_plain_claims(&claims).unwrap();
+            assert!(!config.exists() && !state.join(".env").exists());
+        }
+        assert!(!marker.exists());
+        for leaf in [
+            "work-writer-lifetime-v1.sqlite",
+            "work-writer-lifetime-v1.sqlite-wal",
+            "work-writer-lifetime-v1.sqlite-shm",
+            "work-writer-lifetime-v1.sqlite-journal",
+            "durable-state.sqlite",
+            "durable-state.sqlite-wal",
+            "durable-state.sqlite-shm",
+            "durable-state.sqlite-journal",
+            "durable-state.sqlite.bak",
+            "durable-state.sqlite.validated.json",
+        ] {
+            let saved = state.join(leaf);
+            std_fs::write(&saved, b"saved").unwrap();
+            let inode = saved.metadata().unwrap().ino();
+            assert!(initialize_debian(&config, &state).is_err(), "{leaf}");
+            assert_eq!(saved.metadata().unwrap().ino(), inode);
+            assert_eq!(std_fs::read(&saved).unwrap(), b"saved");
+            assert_eq!(std_fs::read_dir(&state).unwrap().count(), 1);
+            std_fs::remove_file(saved).unwrap();
+        }
+        let receipt = initialize_debian(&config, &state).unwrap();
+        receipt.verify().unwrap();
+        let bytes = std_fs::read(&config).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(value.get("requiredWorkWriterEpoch").is_none());
+        assert_eq!(std_fs::read_dir(&state).unwrap().count(), 2);
+        // A normal saved profile can acquire state *after* first run.
+        std_fs::write(state.join("durable-state.sqlite"), b"existing").unwrap();
+        receipt.verify().unwrap();
+        assert!(initialize_debian(&config, &state).is_err());
+        assert_eq!(std_fs::read(config).unwrap(), bytes);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn debian_precredential_recheck_prevents_publication_across_changed_state() {
+        for change in ["config", "claim", "directory", "database", "edit"] {
+            let work = tempfile::tempdir().unwrap();
+            let state = work.path().join("state");
+            private_directory(&state);
+            let mut txn = Transaction::default();
+            let dir = open_directory(&state, None).unwrap();
+            let claims = claim_plain_setup(&mut txn, &dir, &dir).unwrap();
+            let name = OsStr::new("config.json");
+            let bytes = br#"{"version":7}"#;
+            let config = publish(&mut txn, &dir, name, bytes, SetupMode::Debian, || {
+                verify_debian_setup(&dir, &dir, &claims, None)
+            })
+            .unwrap();
+            let check = || verify_debian_setup(&dir, &dir, &claims, Some((&config, bytes)));
+            check().unwrap();
+            let moved = work.path().join("moved");
+            let foreign = match change {
+                "config" => {
+                    let path = state.join(name);
+                    std_fs::rename(&path, &moved).unwrap();
+                    std_fs::write(&path, bytes).unwrap();
+                    Some(path)
+                }
+                "claim" => {
+                    let path = state.join(".relai-local-setup-claim-v1");
+                    std_fs::rename(&path, &moved).unwrap();
+                    std_fs::write(&path, b"foreign").unwrap();
+                    Some(path)
+                }
+                "directory" => {
+                    std_fs::rename(&state, &moved).unwrap();
+                    private_directory(&state);
+                    None
+                }
+                "database" => {
+                    let path = state.join("durable-state.sqlite");
+                    std_fs::write(&path, b"foreign").unwrap();
+                    Some(path)
+                }
+                "edit" => {
+                    std_fs::write(state.join(name), br#"{"version":6}"#).unwrap();
+                    None
+                }
+                _ => unreachable!(),
+            };
+            assert!(
+                publish(
+                    &mut txn,
+                    &dir,
+                    OsStr::new(".env"),
+                    b"inert",
+                    SetupMode::Debian,
+                    check
+                )
+                .is_err()
+            );
+            assert!(!state.join(".env").exists() && !moved.join(".env").exists());
+            drop(txn);
+            if let Some(path) = foreign {
+                assert!(path.is_file());
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn debian_stage_replacement_cannot_publish_unrelated_bytes_or_leak_the_final_link() {
+        for replace_before_link in [true, false] {
+            let work = tempfile::tempdir().unwrap();
+            let state = work.path().join("state");
+            private_directory(&state);
+            let directory = open_directory(&state, None).unwrap();
+            let temporary = OsStr::new("staged.tmp");
+            let final_name = OsStr::new(".env");
+            let file = fs::openat(
+                &*directory.fd,
+                temporary,
+                OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                FILE_MODE,
+            )
+            .unwrap();
+            let stat = fs::fstat(&file).unwrap();
+            let mut staged = Entry::new(directory.fd.clone(), temporary, &stat, false);
+            let mut published = Entry::new(directory.fd.clone(), final_name, &stat, false);
+            let mut file = File::from(file);
+            file.write_all(b"owned placeholder").unwrap();
+            file.sync_all().unwrap();
+            let pinned = HeldFile::Publication(Arc::new(file));
+            staged.held_file = Some(pinned.clone());
+            published.held_file = Some(pinned);
+            let mut txn = Transaction {
+                entries: vec![staged.clone()],
+            };
+            assert_eq!(staged.observed().unwrap().st_nlink, 1);
+            let old = state.join(temporary);
+            let moved = state.join("moved-stage");
+            let switch_stage = || {
+                std_fs::rename(&old, &moved).unwrap();
+                std_fs::write(&old, b"unrelated replacement").unwrap();
+            };
+            if replace_before_link {
+                switch_stage();
+            }
+            link_staged(&directory, &staged, &published).unwrap();
+            let final_path = state.join(final_name);
+            assert_eq!(std_fs::read(&final_path).unwrap(), b"owned placeholder");
+            if !replace_before_link {
+                switch_stage();
+            }
+            assert!(finish_publication(&mut txn, &directory, &staged, published, 0).is_err());
+            drop(txn);
+            assert!(!final_path.exists());
+            assert_eq!(std_fs::read(old).unwrap(), b"unrelated replacement");
+            assert_eq!(std_fs::read(moved).unwrap(), b"owned placeholder");
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -666,10 +1005,28 @@ mod tests {
         let mut txn = Transaction::default();
         let dir = open_directory(&state, Some(&mut txn)).unwrap();
         let config = state.join("config.json");
-        publish(&mut txn, &dir, OsStr::new("config.json"), b"new config").unwrap();
+        publish(
+            &mut txn,
+            &dir,
+            OsStr::new("config.json"),
+            b"new config",
+            SetupMode::Plain,
+            || Ok(()),
+        )
+        .unwrap();
         // Model a second ordinary initializer winning the credential target.
         std_fs::write(&preserved, b"foreign credential sentinel").unwrap();
-        assert!(publish(&mut txn, &dir, OsStr::new(".env"), b"new secret").is_err());
+        assert!(
+            publish(
+                &mut txn,
+                &dir,
+                OsStr::new(".env"),
+                b"new secret",
+                SetupMode::Plain,
+                || Ok(())
+            )
+            .is_err()
+        );
         drop(txn);
         assert!(!config.exists());
         assert_eq!(
