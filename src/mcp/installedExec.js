@@ -287,22 +287,42 @@ export async function executePushWorktree(options) {
   return executeGitWorktree('push-worktree',options);
 }
 
-/** @knipdynamic The selected Debian package replaces the stock Push effect with this private owner. */
-export async function executePushCommand({workspace,config,context,options,remote,branch,dryRun,setUpstream,
-  coordinator,clearRevision,rootIdentity,gitStamp,verify,beforeGo,markAttempted}) {
+async function verifyPushOwner(workspace,context,coordinator,gitStamp,verify) {
   if (INSTALLED_READ_OWNER !== 'linux-x64-deb-rust'
     || installedActionTransport(context.principal) !== 'authenticated-http'
     || workspace.directFilesystem === true || context.isolatedExecution
-    || typeof coordinator !== 'string' || typeof gitStamp !== 'function' || typeof verify !== 'function'
-    || typeof beforeGo !== 'function' || typeof markAttempted !== 'function'
-    || typeof remote !== 'string' || typeof branch !== 'string'
-    || typeof dryRun !== 'boolean' || typeof setUpstream !== 'boolean') throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
+    || typeof coordinator !== 'string' || typeof gitStamp !== 'function' || typeof verify !== 'function')
+    throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
   const {pushBranch} = await import('./installedPush.js');
   const publicOwner = await import('../repo/publicPush.js');
   const effectOwner = await import('../repo/pushEffectOwner.js');
-  if (publicOwner.pushBranch !== pushBranch || effectOwner.runPushEffect !== executePushCommand)
-    throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
+  if (publicOwner.pushBranch !== pushBranch || effectOwner.runPushEffect !== executePushCommand
+    || effectOwner.readPushRemoteNames !== executePushRemoteNames) throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
   verify();
+}
+
+/** @knipdynamic Debian selects this fixed observation instead of the stock Git listing. */
+export async function executePushRemoteNames({workspace,config,context,options,coordinator,
+  clearRevision,rootIdentity,gitStamp,verify}) {
+  await verifyPushOwner(workspace,context,coordinator,gitStamp,verify);
+  const {signal,timeout} = options;
+  const deadlineAtMs = Math.min(context.deadlineAtMs > 0 ? context.deadlineAtMs : Infinity,Date.now() + timeout);
+  const result = await runAdmittedCommand({workspace,config,context,args:{},invocation:{executable:'git'},
+    cwd:{absolutePath:workspace.path,relativePath:'.'},
+    options:{signal,timeout,deadlineAtMs,resourceOwner:workspace.alias}
+  },{clearRevision,rootIdentity,coordinator,gitStamp,pushRemotes:{verify}});
+  if (result.receiptMissing) throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
+  const {internalReadOnlyProcessOutcome} = await import('../process.js');
+  return internalReadOnlyProcessOutcome(result);
+}
+
+/** @knipdynamic The selected Debian package replaces the stock Push effect with this private owner. */
+export async function executePushCommand({workspace,config,context,options,remote,branch,dryRun,setUpstream,
+  coordinator,clearRevision,rootIdentity,gitStamp,verify,beforeGo,markAttempted}) {
+  if (typeof beforeGo !== 'function' || typeof markAttempted !== 'function'
+    || typeof remote !== 'string' || typeof branch !== 'string'
+    || typeof dryRun !== 'boolean' || typeof setUpstream !== 'boolean') throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
+  await verifyPushOwner(workspace,context,coordinator,gitStamp,verify);
   const observation = installedPushCommandObservation(markAttempted,beforeGo);
   const {signal,timeout} = options;
   const deadlineAtMs = Math.min(context.deadlineAtMs > 0 ? context.deadlineAtMs : Infinity,Date.now() + timeout);
@@ -495,7 +515,8 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
   const clearRevision = revision();
   if (workId && (!Number.isSafeInteger(clearRevision) || clearRevision < 0)) throw unavailable('TASK_HISTORY_UNAVAILABLE');
   const scope = {workspaceAlias:workspace.alias,workId,workPhase:workId ? 'active' : 'independent',clearRevision};
-  const commit = unit?.commitCommand, draftDiff = unit?.draftDiff, draftRef = unit?.draftRef, push = unit?.pushEffect;
+  const commit = unit?.commitCommand, draftDiff = unit?.draftDiff, draftRef = unit?.draftRef;
+  const push = unit?.pushEffect, pushRemotes = unit?.pushRemotes;
   const live = () => {
     if (options.signal?.aborted || (options.deadlineAtMs > 0 && Date.now() >= options.deadlineAtMs)
       || clearRevision !== revision() || installedActionTransport(context.principal) !== role) return false;
@@ -503,6 +524,7 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
     draftDiff?.verify();
     draftRef?.verify();
     push?.verify();
+    pushRemotes?.verify();
     return true;
   };
   if (!live()) throw unavailable();
@@ -510,7 +532,7 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
   const patch = unit?.editPatch;
   const ownedOutcome = commit?.observation ?? push?.observation ?? (patch?.action === 'edit-patch-apply' ? installedEditApplyObservation() : null);
   const treeAction = worktree?.worktreeAction;
-  const unsigned = Boolean(patch || commit || draftDiff || draftRef || push)
+  const unsigned = Boolean(patch || commit || draftDiff || draftRef || push || pushRemotes)
     || ['commit-worktree','draft-pr-worktree','edit-worktree'].includes(treeAction)
     || (treeAction === 'push-worktree' && Boolean(unit?.gitStamp));
   const rootIdentity = identity(workspace.path,unsigned), cwdIdentity = identity(cwd.absolutePath,unsigned);
@@ -540,14 +562,14 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
           ...(isolated ? {volume:isolated.volume} : {}),
           ...(options.deadlineAtMs > 0 ? {deadlineAtMs:Math.floor(options.deadlineAtMs)} : {})};
         let gitIdentity;
-        if (worktree || patch || commit || draftDiff || draftRef || push) {
+        if (worktree || patch || commit || draftDiff || draftRef || push || pushRemotes) {
           if (!path.isAbsolute(host.git.executable)) throw unavailable();
           const stat = fs.statSync(host.git.executable,{bigint:true});
           if (!stat.isFile()) throw unavailable();
           gitIdentity = pushGitDescriptorIdentity(stat);
           if (patch && !patch.gitStamp(host.git.executable,gitFileStamp(stat))) throw unavailable('EDIT_PATCH_STALE');
           if (unit?.gitStamp && !unit.gitStamp(host.git.executable,gitFileStamp(stat)))
-            throw unavailable(push || worktree?.worktreeAction === 'push-worktree' ? 'PUBLISH_PUSH_UNAVAILABLE'
+            throw unavailable(push || pushRemotes || worktree?.worktreeAction === 'push-worktree' ? 'PUBLISH_PUSH_UNAVAILABLE'
               : draftDiff || draftRef || worktree?.worktreeAction === 'draft-pr-worktree' ? 'DRAFT_PR_UNAVAILABLE' : 'PUBLISH_COMMIT_STALE');
         }
         const frame = installedActionEnvelope(context.principal, patch ? {
@@ -559,6 +581,9 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
           arguments:{action:'commit-command',workspace:workspace.alias,workId,host,coordinator:unit.coordinator,
             gitIdentity,verb:commit.verb,message:commit.message,index:commit.index,
             targetBytes:commit.targetBytes,targetSha256:commit.targetSha256}
+        } : pushRemotes ? {
+          method:'tools/call',tool:'relai_publish',
+          arguments:{action:'push-remotes',workspace:workspace.alias,workId,host,coordinator:unit.coordinator,gitIdentity}
         } : push ? {
           method:'tools/call',tool:'relai_publish',
           arguments:{action:'push-command',workspace:workspace.alias,workId,host,coordinator:unit.coordinator,
@@ -593,7 +618,7 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
     if (isolated) isolated.started = true;
     // The fixed observation must not acquire/clear a mutation journal.
     // Keep the exact leased options object and the supervised process group.
-    const launch = worktree || draftDiff || draftRef || patch?.action === 'edit-patch-check' || COMMIT_READ_COMMANDS.has(commit?.verb)
+    const launch = worktree || draftDiff || draftRef || pushRemotes || patch?.action === 'edit-patch-check' || COMMIT_READ_COMMANDS.has(commit?.verb)
       ? runReadOnlyProcess : runProcess;
     const result = await launch(file,ownerArgs,owned,config);
     if (worktree) {

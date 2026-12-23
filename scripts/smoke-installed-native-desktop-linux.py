@@ -2380,7 +2380,6 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                     hardened = hardened_fixed_git_argv(args)
                     if fixed_git_probe == 490:
                         require(hardened and args[11:] in (
-                            [b"remote"],
                             [b"remote", b"get-url", b"--push", b"--all", b"origin"],
                             [b"rev-parse", b"--verify", b"HEAD"],
                         ), message + " Argument shape: push-preflight.")
@@ -6634,7 +6633,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             # observer, and an unsampled process is not proof.
             fixed_git_probe = request_id if request_id in FIXED_GIT_PROBES else None
             forbidden_git = Path("/usr/bin/git").stat() if fixed_git_probe is not None else None
-            unit_count = {330: 4, 331: 5, 480: 3, 481: 11, 490: 2}.get(request_id, 3 if edit_unit else 1)
+            unit_count = {330: 4, 331: 5, 480: 3, 481: 11, 490: 3}.get(request_id, 3 if edit_unit else 1)
             prior_children = (preexisting_action_children(node_pid)
                               if (canonical or forbidden_git is not None)
                               and finite_owner is None and pending_exec is None else ())
@@ -6692,7 +6691,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     observed, diagnostic_units, canonical or worktree_denial,
                     "A refused Git cwd lacked its separate pinned Rust worktree check." if worktree_denial else
                     "Commit did not have its exact separate pinned command-stream guests." if commit_unit else
-                    "Push did not have separate pinned worktree and effect guests." if push_unit else
+                    "Push did not have separate pinned worktree, remote listing and effect guests." if push_unit else
                     "Draft PR did not have its separate pinned worktree, ref and paired diff guests." if draft_unit else
                     "Unified Edit did not have exactly three separate pinned command-stream guests." if edit_unit else
                     "Validation did not have exactly one separate pinned check process.",

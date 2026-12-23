@@ -3,9 +3,9 @@
 import fs from 'node:fs';
 import { redactCommandSecrets } from '../commandDisplay.js';
 import { runReadOnlyProcess, summarizeCommand } from '../process.js';
-import { executePushWorktree, pushGitDescriptorIdentity } from './installedExec.js';
+import { executePushWorktree, executePushRemoteNames, pushGitDescriptorIdentity } from './installedExec.js';
 import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
-import { runPushEffect } from '../repo/pushEffectOwner.js';
+import { readPushRemoteNames, runPushEffect } from '../repo/pushEffectOwner.js';
 
 const fixedDebianPush = INSTALLED_READ_OWNER === 'linux-x64-deb-rust';
 import { invokeInstalledPush } from './installedRustActions.ts';
@@ -74,9 +74,7 @@ function pushTurn(project, config, args, context, ops, workId, authorize) {
     }
     verify(signal);
     const ctx = {...context,signal};
-    const git = async (argv,observationContext = ctx) => {
-      const observation = await runReadOnlyProcess('git',argv,
-        {cwd:project.path,...gitOperationOptions(observationContext,30000)},config);
+    const remoteLines = observation => {
       check(completeGitCommand(observation) && !observation.stdoutTruncated && !observation.stdoutSpillTruncated);
       return configuredRemoteNames(observation.stdout);
     };
@@ -95,12 +93,18 @@ function pushTurn(project, config, args, context, ops, workId, authorize) {
     if (phase === 'configured') {
       check(keys === 2 && query.step === 'pushConfigured' && query.remote === remote
         && /^[A-Za-z0-9._/-]{1,200}$/.test(remote) && !remote.startsWith('-') && !remote.includes('..'));
-      const names = await git(['remote']);
+      if (fixedDebianPush) check(readPushRemoteNames === executePushRemoteNames);
+      const names = remoteLines(await readPushRemoteNames({
+        workspace:project,config,context:ctx,options:gitOperationOptions(ctx,30000),...scope,
+        gitStamp,verify:() => verify(signal)
+      }));
       verify(signal);
       phase = 'urls';
       return names.includes(remote);
     }
-    const pushUrls = observationContext => git(['remote','get-url','--push','--all',remote],observationContext);
+    const pushUrls = async (observationContext = ctx) => remoteLines(await runReadOnlyProcess(
+      'git',['remote','get-url','--push','--all',remote],
+      {cwd:project.path,...gitOperationOptions(observationContext,30000)},config));
     if (phase === 'urls') {
       check(keys === 2 && query.step === 'pushUrls' && query.remote === remote);
       offered = await pushUrls();

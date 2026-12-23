@@ -311,13 +311,14 @@ pub(super) fn admit_draft_diff(arguments: Value) -> Result<(Request, Admission),
         return Err(DENIED);
     }
     let argv = draft_diff_args(unit.commits, unit.name_only)?;
-    admit_draft_observation(
+    admit_git_observation(
         unit.workspace,
         unit.work_id,
         unit.coordinator,
         unit.git_identity,
         unit.host,
         argv,
+        "DRAFT_PR_UNAVAILABLE",
     )
 }
 
@@ -422,23 +423,54 @@ pub(super) fn admit_draft_ref(arguments: Value) -> Result<(Request, Admission), 
         return Err(DENIED);
     }
     let argv = draft_ref_args(unit.probe)?;
-    admit_draft_observation(
+    admit_git_observation(
         unit.workspace,
         unit.work_id,
         unit.coordinator,
         unit.git_identity,
         unit.host,
         argv,
+        "DRAFT_PR_UNAVAILABLE",
     )
 }
 
-fn admit_draft_observation(
+// The public Push coordinator asks only for configured names. This guest
+// has no command, remote, URL, probe, or other caller-selected arguments.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PushRemotesUnit {
+    action: String,
+    workspace: String,
+    work_id: Option<String>,
+    coordinator: String,
+    git_identity: [String; 2],
+    host: Grant,
+}
+
+pub(super) fn admit_push_remotes(arguments: Value) -> Result<(Request, Admission), &'static str> {
+    let unit: PushRemotesUnit = serde_json::from_value(arguments).map_err(|_| INVALID)?;
+    if unit.action != "push-remotes" {
+        return Err(DENIED);
+    }
+    admit_git_observation(
+        unit.workspace,
+        unit.work_id,
+        unit.coordinator,
+        unit.git_identity,
+        unit.host,
+        draft_ref_args(DraftRefProbe::Remotes {})?,
+        "PUBLISH_PUSH_UNAVAILABLE",
+    )
+}
+
+fn admit_git_observation(
     workspace: String,
     work_id: Option<String>,
     coordinator: String,
     git_identity: [String; 2],
     mut host: Grant,
     argv: Vec<String>,
+    unavailable: &'static str,
 ) -> Result<(Request, Admission), &'static str> {
     if !super::super::uuid(&coordinator)
         || host.root_identity != host.cwd_identity
@@ -450,7 +482,7 @@ fn admit_draft_observation(
     {
         return Err(DENIED);
     }
-    let git = PinnedGit::new(&mut host, &git_identity, "DRAFT_PR_UNAVAILABLE")?;
+    let git = PinnedGit::new(&mut host, &git_identity, unavailable)?;
     let request = Request {
         workspace,
         work_id,
@@ -642,6 +674,33 @@ mod tests {
         for labels in ["", "dir/./file\0", excessive.as_str()] {
             assert!(fixed_args(Verb::StatusExact, labels, None).is_err());
         }
+    }
+
+    #[test]
+    fn push_remote_list_is_fixed_read_only_and_pinned() {
+        if !std::path::Path::new(GIT).is_file() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let base = unit(temp.path(), temp.path(), "verify-head", "", Value::Null, Value::Null);
+        let frame = json!({
+            "action":"push-remotes", "workspace":"fixture", "workId":null,
+            "coordinator":base["coordinator"], "gitIdentity":base["gitIdentity"], "host":base["host"]
+        });
+        let (request, admission) = admit_push_remotes(frame.clone()).unwrap();
+        assert!(request.argv.is_empty() && admission.index.is_none() && !admission.inherit_stdin);
+        assert_eq!(admission.argv, ["remote"]);
+        for field in ["argv", "remote", "probe", "command", "setUpstream"] {
+            let mut extra = frame.clone();
+            extra[field] = json!(true);
+            assert!(admit_push_remotes(extra).is_err());
+        }
+        let mut stale = frame.clone();
+        stale["gitIdentity"][1] = json!("0");
+        assert!(admit_push_remotes(stale).is_err());
+        let mut untrusted = frame;
+        untrusted["host"]["environment"]["GIT_DIR"] = json!("/another");
+        assert!(admit_push_remotes(untrusted).is_err());
     }
 
     #[test]

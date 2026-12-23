@@ -1947,9 +1947,9 @@ fn push_effect_unit(request: &InstalledRequest) -> bool {
         if arguments.get("action").and_then(Value::as_str) == Some("push-command"))
 }
 
-fn draft_git_observation_unit(request: &InstalledRequest) -> bool {
+fn fixed_git_observation_unit(request: &InstalledRequest) -> bool {
     matches!(request, InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. }
-        if matches!(arguments.get("action").and_then(Value::as_str), Some("draft-diff" | "draft-ref")))
+        if matches!(arguments.get("action").and_then(Value::as_str), Some("draft-diff" | "draft-ref" | "push-remotes")))
 }
 
 fn edit_command_unit(request: &InstalledRequest) -> bool {
@@ -1977,7 +1977,7 @@ fn serve_frame(
         .filter(|frame| {
             // These fixed effects are for the selected Debian app's
             // authenticated HTTP owner, not npm or developer transports.
-            if (commit_effect_unit(&frame.request) || draft_git_observation_unit(&frame.request)
+            if (commit_effect_unit(&frame.request) || fixed_git_observation_unit(&frame.request)
                 || push_effect_unit(&frame.request))
                 && transport != InstalledTransport::AuthenticatedHttp
             {
@@ -1997,7 +1997,7 @@ fn serve_frame(
                     if matches!(arguments.get("action").and_then(Value::as_str), Some("push-worktree" | "commit-worktree" | "draft-pr-worktree")))
                 || commit_effect_unit(&frame.request)
                 || push_effect_unit(&frame.request)
-                || draft_git_observation_unit(&frame.request)
+                || fixed_git_observation_unit(&frame.request)
                 || edit_command_unit(&frame.request);
             let exec = matches!(frame.request, InstalledRequest::Call { tool: InstalledTool::Exec, .. });
             // A local dashboard command is not an MCP principal or a general
@@ -2598,8 +2598,8 @@ mod tests {
     }
 
     #[test]
-    fn draft_git_guests_require_authenticated_http_command_stream() {
-        for action in ["draft-diff", "draft-ref"] {
+    fn git_observations_require_authenticated_http_command_stream() {
+        for action in ["draft-diff", "draft-ref", "push-remotes"] {
             for transport in [
                 InstalledTransport::Stdio,
                 InstalledTransport::DeveloperLoopbackHttp,
@@ -2615,8 +2615,8 @@ mod tests {
                     transport,
                     |role, _, request| {
                         assert_eq!(role, InstalledTransport::AuthenticatedHttp);
-                        assert!(draft_git_observation_unit(&request));
-                        InstalledAction::Complete(Err("DRAFT_GIT_FIXTURE_ONLY"))
+                        assert!(fixed_git_observation_unit(&request));
+                        InstalledAction::Complete(Err("GIT_OBSERVATION_FIXTURE_ONLY"))
                     },
                     serde_json::to_vec(&frame).unwrap(),
                     true,
@@ -2624,7 +2624,7 @@ mod tests {
                 .unwrap();
                 let refusal: Value = serde_json::from_slice(&output).unwrap();
                 let expected = if transport == InstalledTransport::AuthenticatedHttp {
-                    "DRAFT_GIT_FIXTURE_ONLY"
+                    "GIT_OBSERVATION_FIXTURE_ONLY"
                 } else {
                     "INVALID_NATIVE_ACTION_FRAME"
                 };
