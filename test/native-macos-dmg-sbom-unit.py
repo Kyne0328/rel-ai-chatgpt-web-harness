@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import plistlib
 import shutil
+import subprocess
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -364,6 +365,7 @@ def exercise_queue_client_failure_diagnostic():
     assert classify(exact) == "held-independent:deadline"
     assert classify("private fixture output\n" + prefix + "held-diagnostics:assertion\n") == "held-diagnostics:assertion"
     assert classify(prefix + "queue-cancel-drain:other\n") == "queue-cancel-drain:other"
+    assert classify(prefix + "independent-ready:deadline\n") == "independent-ready:deadline"
     for bad in (None, b"", "", exact[:-1], exact + exact, " " + exact,
                 exact.replace("deadline", "private"), exact.replace("held-independent", "private/path"),
                 exact.replace("\n", "\r\n"), exact + "a" * 4096, exact + prefix + "private"):
@@ -874,11 +876,37 @@ def exercise_dashboard_tool_catalog():
 
 
 def exercise_mutation_health():
-    """Inventory tamper control; actual ABI and behavior are proved during the native install."""
+    """Inventory tamper and one-shot launch controls for the installed health proof."""
     spec = importlib.util.spec_from_file_location(
         "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
     driver = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(driver)
+    with tempfile.TemporaryDirectory(prefix="relai-mac-independent-go-") as name:
+        root = Path(name).resolve()
+        write(root / "package.json", b'{"type":"module"}')
+        write(root / "src/config.js", b"""
+import {writeFileSync} from 'node:fs';
+export function readConfig() {
+  writeFileSync('config-observed','yes',{flag:'wx'});
+  return {stateDir:process.argv[2]};
+}
+""")
+        write(root / "src/productUx.js", b"""
+export const doctorFix = () => { throw Error('Not an active observation.'); };
+export function healthMonitorIndependent() {
+  return {ok:false,findings:[{code:'workspace_mutation_blocked',workspace:'MacQueueProof',
+    mutationBlock:{code:'WORKSPACE_MUTATION_TERMINATION_UNCERTAIN'}}]};
+}
+""")
+        for go, allowed in (("", False), ("observe\nx", False), ("observe\n", True)):
+            result = subprocess.run(
+                [driver.build_node(), "--input-type=module", "--eval", driver.MUTATION_HEALTH_INDEPENDENT,
+                 "active", root], cwd=root, env={"HOME": str(root)}, input=go,
+                capture_output=True, text=True, timeout=10)
+            assert result.returncode == (0 if allowed else 1)
+            assert result.stdout == "independent-ready\n" + ("independent-recovery" if allowed else "")
+            assert (root / "config-observed").exists() == allowed
+
     with tempfile.TemporaryDirectory(prefix="relai-mac-mutation-health-") as name:
         service = Path(name).resolve()
         owner = service / driver.MUTATION_HEALTH_OWNER

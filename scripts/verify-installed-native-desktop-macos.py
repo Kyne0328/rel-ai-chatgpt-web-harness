@@ -1522,9 +1522,21 @@ def check_saved_service_state(roots, controls, selected=None):
 
 MUTATION_HEALTH_INDEPENDENT = """
 import assert from 'node:assert/strict';
+import {writeSync} from 'node:fs';
 import {doctorFix, healthMonitorIndependent} from './src/productUx.js';
 import {readConfig} from './src/config.js';
 const [mode, state] = process.argv.slice(1);
+if (mode === 'active') {
+  // Imports are ready, but no config or health observation has run. The
+  // private verifier sends this one-shot command only with a held record.
+  writeSync(1, 'independent-ready\\n');
+  let go = '';
+  for await (const chunk of process.stdin) {
+    assert(go.length + chunk.length <= 8);
+    go += chunk.toString('latin1');
+  }
+  assert.equal(go, 'observe\\n');
+}
 const config = readConfig();
 assert.equal(config.stateDir, state);
 if (mode === 'withheld') {
@@ -1571,7 +1583,7 @@ def prove_mutation_health_owner_withheld(work, node, service_root, env, store):
 QUEUE_CLIENT_PREFIX = "RELAI_MACOS_QUEUE_CLIENT_FAILURE="
 QUEUE_CLIENT_DIAGNOSTIC = re.compile(
     r"(?m)^RELAI_MACOS_QUEUE_CLIENT_FAILURE=(mcp-session|dashboard-login|dashboard-denial|"
-    r"connection-read|connection-write-denial|warm-health|queue-admission|held-record|"
+    r"connection-read|connection-write-denial|warm-health|independent-ready|queue-admission|held-record|"
     r"held-overview|held-diagnostics|held-independent|held-record-recheck|queue-cancel-drain|"
     r"queue-receipt):(assertion|deadline|other)\n"
 )
@@ -1627,16 +1639,66 @@ def prove_installed_workspace_queue(work, executable, service_root, probe, stage
         client = """
 import assert from 'node:assert/strict';
 import {lstatSync, readFileSync, readdirSync, writeSync} from 'node:fs';
-import {execFile} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import {join} from 'node:path';
-import {promisify} from 'node:util';
 import {checkAliasQueue} from './test/helpers/installed-workspace-queue.mjs';
 import {createHttpMcpSession} from './test/helpers/http-mcp.mjs';
 const token = readFileSync(0,'utf8');
 const [port, project, store, pkg, independent] = process.argv.slice(1);
 const base = 'http://127.0.0.1:' + port;
 const workspace = 'MacQueueProof';
+const INDEPENDENT_READY = 'independent-ready\\n';
+const INDEPENDENT_DONE = INDEPENDENT_READY + 'independent-recovery';
 let stage = 'mcp-session';
+
+async function bounded(operation, ms) {
+  let timer;
+  try {
+    const expire = new Promise((_,reject) => {
+      timer = setTimeout(() => reject(new DOMException('Queue probe deadline.', 'TimeoutError')),ms);
+    });
+    return await Promise.race([operation,expire]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function withIndependentProbe(verify) {
+  // Separate, one-shot bundled Node: absorb the cold module import before
+  // starting the 15 s guest. Its first profile access and only health read
+  // still happen on Go, with no shared cache or active-record custody.
+  const child = spawn(process.execPath,['--input-type=module','--eval',independent,'active',store],
+    {cwd:pkg,stdio:['pipe','pipe','ignore']});
+  const ready = Promise.withResolvers();
+  const closed = new Promise(resolve => child.once('close', (code, signal) => resolve([code,signal])));
+  child.once('error',() => ready.resolve(false));
+  child.stdin.on('error',() => ready.resolve(false));
+  let output = '';
+  child.stdout.on('data', bytes => {
+    if (output.length + bytes.length > INDEPENDENT_DONE.length) {
+      child.kill('SIGKILL');
+      ready.resolve(false);
+      return;
+    }
+    output += bytes.toString('latin1');
+    if (output === INDEPENDENT_READY) ready.resolve(true);
+  });
+  try {
+    const started = await bounded(Promise.race([ready.promise,closed.then(() => false)]),10_000);
+    assert(started && output === INDEPENDENT_READY && child.exitCode === null && child.signalCode === null);
+    return await verify(async () => {
+      assert.equal(output,INDEPENDENT_READY);
+      child.stdin.end('observe\\n');
+      assert.deepEqual(await bounded(closed,4500),[0,null]);
+      assert.equal(output,INDEPENDENT_DONE);
+    });
+  } finally {
+    // An earlier fixture failure never grants Go; always join the child.
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
+  }
+}
+
 class HeldProbeFailure extends Error {
   constructor(phase, cause) {
     super('Held health probe failed.', {cause});
@@ -1685,6 +1747,11 @@ async function verifyQueueFixture() {
   // Warm the same authenticated routes before starting the bounded Exec.
   stage = 'warm-health';
   await Promise.all(routes.map(route => readHealth(route,true)));
+  stage = 'independent-ready';
+  return withIndependentProbe(observe => verifyHeldQueue(session, routes, readHealth, observe));
+}
+
+async function verifyHeldQueue(session, routes, readHealth, observeIndependent) {
   let observed = false;
   const observeHeld = async ({workId}) => {
     stage = 'held-record';
@@ -1704,27 +1771,26 @@ async function verifyQueueFixture() {
         const row = JSON.parse(bytes);
         if (row.workspace === workspace && row.taskId === workId && row.phase === 'active') {
           assert(Number.isSafeInteger(row.pid) && row.pid > 1);
-          owned.push({pathname,bytes});
+          owned.push({pathname,bytes,dev:st.dev,ino:st.ino});
         }
       }
     }
     assert.equal(owned.length,1,'the real held Work turn must own a single durable marker');
-    const [overview, diagnostics, cold] = await Promise.all([
+    const [overview, diagnostics] = await Promise.all([
       classifyHeldProbe('held-overview',() => readHealth(routes[0],true)),
       classifyHeldProbe('held-diagnostics',() => readHealth(routes[1],true)),
-      classifyHeldProbe('held-independent',() =>
-        promisify(execFile)(process.execPath,['--input-type=module','--eval',independent,'active',store],
-          {cwd:pkg,timeout:4500,maxBuffer:65536}))
+      classifyHeldProbe('held-independent',observeIndependent)
     ]);
     stage = 'held-overview';
     assert.equal(overview.health?.workspaces?.find(row => row.alias === workspace)?.mutationBlock,null);
     stage = 'held-diagnostics';
     assert.equal(diagnostics.scope?.workspace,workspace);
     assert(Array.isArray(diagnostics.findings) && !diagnostics.findings.some(row => row.code === 'workspace_mutation_blocked'));
-    stage = 'held-independent';
-    assert.equal(cold.stdout,'independent-recovery');
     stage = 'held-record-recheck';
-    assert(readFileSync(owned[0].pathname).equals(owned[0].bytes),'health probes changed the owned record');
+    const {pathname,bytes,dev,ino} = owned[0];
+    const after = lstatSync(pathname);
+    assert(after.isFile() && after.nlink === 1 && after.dev === dev && after.ino === ino
+      && after.size === bytes.length && readFileSync(pathname).equals(bytes),'health probes changed the owned record');
     observed = true;
     stage = 'queue-cancel-drain';
   };
@@ -1745,9 +1811,7 @@ try {
 } catch (failure) {
   const phase = failure instanceof HeldProbeFailure ? failure.phase : stage;
   const error = failure instanceof HeldProbeFailure ? failure.cause : failure;
-  // execFile's configured timeout kills the child without TimeoutError.
-  const deadline = error?.name === 'TimeoutError' || error?.code === 'ETIMEDOUT'
-    || (phase === 'held-independent' && error?.killed === true && error?.signal === 'SIGTERM');
+  const deadline = error?.name === 'TimeoutError' || error?.code === 'ETIMEDOUT';
   const kind = error?.code === 'ERR_ASSERTION' ? 'assertion' : deadline ? 'deadline' : 'other';
   // Never forward raw output, paths, error messages, or the input credential.
   writeSync(2, 'RELAI_MACOS_QUEUE_CLIENT_FAILURE=' + phase + ':' + kind + '\\n');
