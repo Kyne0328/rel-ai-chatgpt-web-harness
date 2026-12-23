@@ -366,7 +366,7 @@ impl ServiceSupervisor {
         // A readiness line alone is not proof that this child owns a healthy
         // listener. Probe the existing authenticated service's public health
         // endpoint on loopback before exposing Running to the desktop owner.
-        if let Err(_probe) = health_check(port, &token) {
+        if let Err((_probe, _outcome)) = health_check(port, &token) {
             let stdin = child.stdin.take();
             let mut supervisor = Self {
                 status: Arc::clone(&status),
@@ -379,8 +379,9 @@ impl ServiceSupervisor {
             #[cfg(target_os = "macos")]
             let _ = writeln!(
                 io::stderr().lock(),
-                "RELAI_MACOS_SERVICE_OWNER_HEALTH_PROBE={}",
-                _probe.label()
+                "RELAI_MACOS_SERVICE_OWNER_HEALTH_PROBE={} last-outcome={}",
+                _probe.label(),
+                _outcome.label()
             );
             return Err("HTTP service health check failed".into());
         }
@@ -929,16 +930,51 @@ impl OwnerHealthProbe {
     }
 }
 
-fn health_check(port: u16, token: &str) -> Result<(), OwnerHealthProbe> {
+// Outcome of the last failed check, not a replacement for its HTTP status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OwnerHttpFailure {
+    NotProbed,
+    NoAddress,
+    ConnectRefused,
+    ConnectTimeout,
+    ConnectError,
+    WriteError,
+    ReadTimeout,
+    ReadError,
+    ResponseEof,
+    StatusUnparsed,
+    UnexpectedStatus,
+}
+
+#[cfg(target_os = "macos")]
+impl OwnerHttpFailure {
+    fn label(self) -> &'static str {
+        match self {
+            Self::NotProbed => "not-probed",
+            Self::NoAddress => "no-address",
+            Self::ConnectRefused => "connect-refused",
+            Self::ConnectTimeout => "connect-timeout",
+            Self::ConnectError => "connect-error",
+            Self::WriteError => "write-error",
+            Self::ReadTimeout => "read-timeout",
+            Self::ReadError => "read-error",
+            Self::ResponseEof => "response-eof",
+            Self::StatusUnparsed => "status-unparsed",
+            Self::UnexpectedStatus => "unexpected-status",
+        }
+    }
+}
+
+fn health_check(port: u16, token: &str) -> Result<(), (OwnerHealthProbe, OwnerHttpFailure)> {
     let deadline = Instant::now() + HEALTH_TIMEOUT;
-    let mut failed = OwnerHealthProbe::NotProbed;
+    let mut failed = (OwnerHealthProbe::NotProbed, OwnerHttpFailure::NotProbed);
     while Instant::now() < deadline {
-        failed = if request_status(port, "/health", None) != Some(200) {
-            OwnerHealthProbe::Health
-        } else if request_status(port, "/mcp", None) != Some(401) {
-            OwnerHealthProbe::UnauthenticatedMcp
-        } else if request_status(port, "/mcp", Some(token)) != Some(405) {
-            OwnerHealthProbe::AuthenticatedMcp
+        failed = if let Err(outcome) = expect_status(request_status(port, "/health", None), 200) {
+            (OwnerHealthProbe::Health, outcome)
+        } else if let Err(outcome) = expect_status(request_status(port, "/mcp", None), 401) {
+            (OwnerHealthProbe::UnauthenticatedMcp, outcome)
+        } else if let Err(outcome) = expect_status(request_status(port, "/mcp", Some(token)), 405) {
+            (OwnerHealthProbe::AuthenticatedMcp, outcome)
         } else {
             return Ok(());
         };
@@ -947,12 +983,29 @@ fn health_check(port: u16, token: &str) -> Result<(), OwnerHealthProbe> {
     Err(failed)
 }
 
-fn request_status(port: u16, path: &str, token: Option<&str>) -> Option<u16> {
+fn expect_status(
+    received: Result<u16, OwnerHttpFailure>,
+    expected: u16,
+) -> Result<(), OwnerHttpFailure> {
+    match received? {
+        status if status == expected => Ok(()),
+        _ => Err(OwnerHttpFailure::UnexpectedStatus),
+    }
+}
+
+fn request_status(port: u16, path: &str, token: Option<&str>) -> Result<u16, OwnerHttpFailure> {
     let address = (LOOPBACK_HOST, port)
         .to_socket_addrs()
         .ok()
-        .and_then(|mut addresses| addresses.next())?;
-    let mut stream = TcpStream::connect_timeout(&address, POLL_INTERVAL * 4).ok()?;
+        .and_then(|mut addresses| addresses.next())
+        .ok_or(OwnerHttpFailure::NoAddress)?;
+    let mut stream = TcpStream::connect_timeout(&address, POLL_INTERVAL * 4).map_err(|error| {
+        match error.kind() {
+            io::ErrorKind::ConnectionRefused => OwnerHttpFailure::ConnectRefused,
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => OwnerHttpFailure::ConnectTimeout,
+            _ => OwnerHttpFailure::ConnectError,
+        }
+    })?;
     let _ = stream.set_read_timeout(Some(POLL_INTERVAL * 4));
     let authorization = token
         .map(|token| format!("Authorization: Bearer {token}\r\n"))
@@ -960,17 +1013,25 @@ fn request_status(port: u16, path: &str, token: Option<&str>) -> Option<u16> {
     let request = format!(
         "GET {path} HTTP/1.1\r\nHost: {LOOPBACK_HOST}:{port}\r\n{authorization}Connection: close\r\n\r\n"
     );
-    stream.write_all(request.as_bytes()).ok()?;
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|_| OwnerHttpFailure::WriteError)?;
     let mut response = [0_u8; 1024];
-    let size = stream.read(&mut response).ok()?;
-    let status = String::from_utf8_lossy(&response[..size]);
-    status
+    let size = stream
+        .read(&mut response)
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => OwnerHttpFailure::ReadTimeout,
+            _ => OwnerHttpFailure::ReadError,
+        })?;
+    if size == 0 {
+        return Err(OwnerHttpFailure::ResponseEof);
+    }
+    String::from_utf8_lossy(&response[..size])
         .lines()
-        .next()?
-        .split_whitespace()
-        .nth(1)?
-        .parse()
-        .ok()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|status| status.parse().ok())
+        .ok_or(OwnerHttpFailure::StatusUnparsed)
 }
 
 fn canonical_matches(path: &Path, canonical: &Path) -> bool {
@@ -1480,9 +1541,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(service.status().port, Some(port));
-        assert_eq!(request_status(port, "/health", None), Some(200));
-        assert_eq!(request_status(port, "/mcp", None), Some(401));
-        assert_eq!(request_status(port, "/mcp", Some(token)), Some(405));
+        assert_eq!(request_status(port, "/health", None), Ok(200));
+        assert_eq!(request_status(port, "/mcp", None), Ok(401));
+        assert_eq!(request_status(port, "/mcp", Some(token)), Ok(405));
         let mut response = TcpStream::connect((LOOPBACK_HOST, port)).unwrap();
         response
             .set_read_timeout(Some(Duration::from_secs(3)))

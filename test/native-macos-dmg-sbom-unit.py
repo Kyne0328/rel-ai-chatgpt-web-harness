@@ -248,7 +248,7 @@ def exercise_owner_health_probe_diagnostic():
         log = Path(name) / "desktop.log"
         for label in ("not-probed", "health", "unauthenticated-mcp", "authenticated-mcp"):
             log.write_bytes(secret + b"\n" + marker + label.encode("ascii") + b"\n" + health)
-            assert driver.classify_desktop_setup(log) == ("owner-health-check-failed", label)
+            assert driver.classify_desktop_setup(log) == ("owner-health-check-failed", label, None)
             try:
                 driver.report_service_startup_evidence(
                     SimpleNamespace(poll=lambda: 101), bundled_observed=True,
@@ -260,18 +260,39 @@ def exercise_owner_health_probe_diagnostic():
             else:
                 raise AssertionError("Owner health startup failure did not fail closed.")
 
+        # New owner detail must come from a single exact bounded record.
+        for outcome in ("connect-refused", "connect-timeout", "read-timeout", "response-eof",
+                        "status-unparsed", "unexpected-status"):
+            evidence = marker + b"health last-outcome=" + outcome.encode("ascii") + b"\n"
+            log.write_bytes(secret + b"\n" + evidence + health)
+            assert driver.classify_desktop_setup(log) == ("owner-health-check-failed", "health", outcome)
+            try:
+                driver.report_service_startup_evidence(
+                    SimpleNamespace(poll=lambda: 101), bundled_observed=True,
+                    authenticated_ready=False, category="bundled-process-not-health-ready",
+                    phase="candidate-saved-profile", last_health="no-http-response", desktop_log=log)
+            except SystemExit as error:
+                assert str(error).endswith(f"owner-health-probe=health owner-health-last-outcome={outcome}")
+                assert secret.decode() not in str(error)
+            else:
+                raise AssertionError("Owner HTTP diagnostics did not fail closed.")
+        for bad in (evidence + evidence, marker + b"health last-outcome=" + secret + b"\n",
+                    marker + b"health last-outcome=read-timeout " + secret + b"\n"):
+            log.write_bytes(health + bad)
+            assert driver.classify_desktop_setup(log) == ("owner-health-check-failed", None, None)
+
         valid = marker + b"health\n"
         for log_bytes in (
             health, health + marker + secret + b"\n", health + valid + valid,
             health + b"not-a-line " + valid, health + marker + b"health\r\n",
         ):
             log.write_bytes(log_bytes)
-            assert driver.classify_desktop_setup(log) == ("owner-health-check-failed", None)
+            assert driver.classify_desktop_setup(log) == ("owner-health-check-failed", None, None)
         for log_bytes in (health + valid[:-1], valid + health + health, valid + health + b"x" * (16 * 1024)):
             log.write_bytes(log_bytes)
-            assert driver.classify_desktop_setup(log) == ("unknown", None)
+            assert driver.classify_desktop_setup(log) == ("unknown", None, None)
         log.write_bytes(valid + setup + b"HTTP service exited before becoming ready\n")
-        assert driver.classify_desktop_setup(log) == ("child-exited-before-ready", None)
+        assert driver.classify_desktop_setup(log) == ("child-exited-before-ready", None, None)
 
 
 def exercise_pristine_start_wait():
