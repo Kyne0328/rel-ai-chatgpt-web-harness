@@ -3079,7 +3079,8 @@ def prove_deb_push(call, project, work, git, node_pid, owner):
             value = call(positive, "tools/call", params, canonical=True)["structuredContent"]
             require(value.get("ok") is True and value.get("workspace") == PROJECT_ALIAS
                     and value.get("push", {}).get("exitCode") == 0
-                    and not {"remote", "branch", "setUpstream", "work_id"}.intersection(value)
+                    and value.get("branch") == branch
+                    and not {"remote", "setUpstream", "work_id"}.intersection(value)
                     and remote_refs() == head + b" refs/heads/" + branch.encode() + b"\n"
                     and not hook_marker.exists()
                     and (project / ".git/index").read_bytes() == index,
