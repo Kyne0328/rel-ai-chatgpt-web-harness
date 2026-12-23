@@ -43,6 +43,8 @@ MUTATION_HEALTH_HOST = ("src/bridge/diagnosticProjection.js", "src/mutationProce
                         "src/productUx.js", "src/core/diagnostics.ts")
 LOCAL_BEARER_OWNER = "src/http/configuredLocalBearerOwner.js"
 LOCAL_BEARER_WASM = "bin/relai-native/local-mcp-bearer/project.wasm"
+DASHBOARD_CATALOG_OWNER = "src/tools/surface.js"
+DASHBOARD_CATALOG_WASM = "bin/relai-native/dashboard-tool-catalog/project.wasm"
 PUBLIC_CATALOG_OWNER = "src/tools/publicToolCatalog.js"
 PUBLIC_CATALOG_RETIRED = "src/tools/publicSchema.js"
 PUBLIC_CATALOG_WASM = "bin/relai-native/public-tool-catalog/project.wasm"
@@ -352,6 +354,31 @@ def verify_local_bearer(service_root, receipt, *, release_input):
             "The Mac release changed the configured local MCP bearer loader.")
 
 
+def verify_dashboard_catalog(service_root, receipt, *, release_input):
+    surface = measure_service_file(service_root, receipt, DASHBOARD_CATALOG_OWNER, 16 * 1024)
+    stock = (REPO / DASHBOARD_CATALOG_OWNER).read_bytes()
+    asset = service_root / DASHBOARD_CATALOG_WASM
+    if not release_input:
+        require(surface == stock and not os.path.lexists(asset.parent),
+                "Candidate Dashboard tool catalog must remain unselected.")
+        return
+    wasm = measure_service_file(service_root, receipt, DASHBOARD_CATALOG_WASM, MAX_PUBLIC_CATALOG_WASM)
+    digest = hashlib.sha256(wasm).hexdigest().encode("ascii")
+    # Only getToolMetadata is replaced; require the exact generated reader
+    # after removing its per-build digest and retain the other stock exports.
+    prefix = stock[:stock.index(b"function getToolMetadata() {")]
+    suffix = stock[stock.index(b"function getToolSurfaceManifest() {"):]
+    loader = surface[len(prefix):-len(suffix)]
+    require(wasm.startswith(b"\0asm\1\0\0\0") and len(wasm) > 8 and list(asset.parent.iterdir()) == [asset]
+            and surface.startswith(prefix) and surface.endswith(suffix) and loader.count(digest) == 1
+            and hashlib.sha256(loader.replace(digest, b"0" * 64)).hexdigest()
+                == "9c08b6fc42ecea404883c96fafd75f18b4823c78d25712a384ac689b53868c3b",
+            "The native Mac Dashboard must use the sole sealed Rust metadata reader.")
+    for relative in ("src/bridge/packagedProjection.js", "src/core/dashboard-runtime.ts", "src/http/dashboard.ts"):
+        require(measure_service_file(service_root, receipt, relative, 64 * 1024) == (REPO / relative).read_bytes(),
+                "The Mac Dashboard catalog changed a stock loader or handler.")
+
+
 def verify_public_catalog(service_root, receipt, *, release_input):
     owner = measure_service_file(service_root, receipt, PUBLIC_CATALOG_OWNER, 4096)
     source = (REPO / PUBLIC_CATALOG_OWNER).read_bytes()
@@ -454,6 +481,7 @@ def service_expected_files(app, *, verify=True, release_input=False):
     verify_dashboard_bootstrap_owner(service_root, receipt, release_input=release_input)
     verify_local_bearer(service_root, receipt, release_input=release_input)
     verify_public_catalog(service_root, receipt, release_input=release_input)
+    verify_dashboard_catalog(service_root, receipt, release_input=release_input)
     verify_desktop_bridges(service_root, receipt, release_input=release_input)
     expected = {SERVICE_RECEIPT}
     for item in receipt.get("files", []):
@@ -1017,7 +1045,7 @@ process.stdout.write(reference);
     return catalog_bytes, len(expected)
 
 
-def prove_owned_dashboard_browser_session(token, *, port=SERVICE_PORT):
+def prove_owned_dashboard_browser_session(token, expected_tools, *, port=SERVICE_PORT):
     """Use only the disposable saved-profile bearer against the existing loopback child."""
     require(re.fullmatch(r"[0-9a-f]{64}", token), "Expected a disposable dashboard bearer fixture.")
 
@@ -1027,6 +1055,9 @@ def prove_owned_dashboard_browser_session(token, *, port=SERVICE_PORT):
         try:
             connection.request("GET", path, headers=headers)
             response = connection.getresponse()
+            if path == "/api/tools" and cookie is not None:
+                require(response.status == 200 and response.read(MAX_PUBLIC_CATALOG_JSON + 2) == expected_tools + b"\n",
+                        "The app-owned Dashboard did not return the complete, ordered stock tool metadata.")
             return response.status, response.getheader("Set-Cookie")
         except (HTTPException, OSError):
             raise SystemExit("The installed browser dashboard did not answer its private probe.") from None
@@ -1036,7 +1067,7 @@ def prove_owned_dashboard_browser_session(token, *, port=SERVICE_PORT):
     # A request presenting the removed launcher input must not mint a new
     # session even when paired with the otherwise valid fixture bearer.
     for path in ("/dashboard", "/dashboard?bootstrap=retired&token=" + token,
-                 "/api/onboarding/status?token=" + token):
+                 "/api/onboarding/status?token=" + token, "/api/tools", "/api/tools?token=" + token):
         require(request(path) == (401, None),
                 "The installed browser dashboard admitted an unauthorized session request.")
     status, cookie = request("/dashboard?token=" + token)
@@ -1046,6 +1077,29 @@ def prove_owned_dashboard_browser_session(token, *, port=SERVICE_PORT):
             "The installed browser dashboard did not preserve its local token-to-cookie session.")
     require(request("/api/onboarding/status", cookie=cookie.split(";", 1)[0])[0] == 200,
             "The installed browser dashboard did not accept its own session cookie.")
+    request("/api/tools", cookie=cookie.split(";", 1)[0])
+
+
+def prove_dashboard_catalog_owner_withheld(work, node, service_root, env):
+    """The stopped disposable service must not regenerate the catalog in Node."""
+    asset = service_root / DASHBOARD_CATALOG_WASM
+    held = work / "withheld-dashboard-tool-catalog.wasm"
+    require(not os.path.lexists(held) and port_closed(SERVICE_PORT),
+            "Expected a stopped disposable Mac service before the Dashboard owner-loss check.")
+    original = asset.lstat()
+    asset.rename(held)
+    try:
+        program = """
+import assert from 'node:assert/strict';
+import { getToolMetadata } from './src/tools/surface.js';
+assert.throws(() => getToolMetadata(), {message:'Installed dashboard tool catalog unavailable.'});
+"""
+        run(node, "--input-type=module", "--eval", program, cwd=service_root, env=env,
+            stdin=subprocess.DEVNULL, timeout=12)
+    finally:
+        held.rename(asset)
+    require(os.path.samestat(original, asset.lstat()),
+            "The installed Mac Dashboard owner changed during restoration.")
 
 
 def prove_local_bearer_owner_withheld(work, node, entry, service_root, env):
@@ -1809,7 +1863,15 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
             if release_input:
                 catalog_bytes, catalog_count = prove_owned_public_catalog(
                     child.pid, service_pid, service_node, service_entry, service_root, token, env)
-                prove_owned_dashboard_browser_session(token)
+                # Measure the unmodified source, not the staged package or its receipt.
+                program = ("import { getToolMetadata } from './src/tools/surface.js';"
+                           "process.stdout.write(JSON.stringify(getToolMetadata()));")
+                dashboard_tools = run(service_node, "--input-type=module", "--eval", program, cwd=REPO, env=env,
+                                      stdin=subprocess.DEVNULL, timeout=12).stdout.encode("utf-8")
+                require(2 < len(dashboard_tools) <= MAX_PUBLIC_CATALOG_JSON
+                        and len(json.loads(dashboard_tools)) == catalog_count,
+                        "Invalid reference Dashboard tool metadata.")
+                prove_owned_dashboard_browser_session(token, dashboard_tools)
             database = check_saved_service_state(roots, state, selected)
             owned_service_children(child.pid, service_node, service_entry,
                                    forbidden=token, expected_pid=service_pid)
@@ -1851,6 +1913,7 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
     if release_input:
         queue_digest, mutation_health_digest = prove_installed_workspace_queue(
             work, executable, service_root, probe, staged_binding)
+        prove_dashboard_catalog_owner_withheld(work, service_node, service_root, env)
         prove_local_bearer_owner_withheld(work, service_node, service_entry, service_root, env)
         require(check_saved_service_state(roots, state, selected) == database,
                 "The bearer owner-loss check changed the installed Mac service state identity.")
@@ -1869,6 +1932,10 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
         print(f"RELAI_MACOS_INSTALLED_DASHBOARD_BOOTSTRAP=retired arch={native_node_arch()} dmg={image_sha} "
               "native-webview-ready exact-sealed-omission old-bootstrap-denied local-browser-cookie-preserved",
               flush=True)
+        print(f"RELAI_MACOS_INSTALLED_DASHBOARD_TOOLS=rust-wasm arch={native_node_arch()} "
+              f"sha256={sha(service_root / DASHBOARD_CATALOG_WASM)} dmg={image_sha} "
+              f"catalogBytes={len(dashboard_tools)} tools={catalog_count} "
+              "cookie-authorized exact-stock-rows absent-cookie-denied withheld-reader-refused", flush=True)
         catalog_asset = service_root / PUBLIC_CATALOG_WASM
         print(f"RELAI_MACOS_INSTALLED_PUBLIC_TOOL_CATALOG=rust-wasm arch={native_node_arch()} "
               f"sha256={sha(catalog_asset)} wasmBytes={catalog_asset.stat().st_size} "

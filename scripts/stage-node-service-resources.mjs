@@ -417,7 +417,7 @@ async function main() {
     const { LOCAL_MCP_BEARER_WASM_PATH, PUBLIC_TOOL_CATALOG_WASM_PATH } =
       await import('./build-work-history-wasm.mjs');
     const { stageConfiguredLocalBearer } = await import('./packaged-local-mcp-bearer.mjs');
-    const { stagePublicToolCatalog } = await import('./packaged-public-tool-catalog.mjs');
+    const { stagePublicToolCatalog, stageMacDashboardToolCatalog } = await import('./packaged-public-tool-catalog.mjs');
     if (lstatSync(dirname(join(destination, LOCAL_MCP_BEARER_WASM_PATH)), { throwIfNoEntry: false })) {
       fail('expected no prebuilt local MCP bearer owner before macOS release staging');
     }
@@ -426,6 +426,7 @@ async function main() {
     }
     stageConfiguredLocalBearer(destination, { rootDir: root });
     stagePublicToolCatalog(destination, { rootDir: root });
+    stageMacDashboardToolCatalog(destination, { rootDir: root });
     // Native Settings uses desktop_git_status. The old Node bridge is only
     // imported by packaged Linux Electron, never by the standalone service.
     await unlink(join(destination, 'src/core/desktopGitVersionProbe.js'));

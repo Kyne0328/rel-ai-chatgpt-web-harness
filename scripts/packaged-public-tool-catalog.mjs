@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  buildPublicToolCatalogWasm, verifyPublicToolCatalogWasm, PUBLIC_TOOL_CATALOG_WASM_PATH,
+  buildPublicToolCatalogWasm, verifyPublicToolCatalogWasm, PUBLIC_TOOL_CATALOG_WASM_PATH, DASHBOARD_TOOL_CATALOG_WASM_PATH,
   MAX_PUBLIC_TOOL_CATALOG_BYTES, MAX_PUBLIC_TOOL_CATALOG_WASM_BYTES
 } from './build-work-history-wasm.mjs';
 
@@ -35,10 +35,48 @@ export function stagePublicToolCatalog(stagingRoot, options, { prepareOnly = fal
     owner:{assetPath:OWNER, bytes, label:'Public Tool Catalog Owner', omitted:[COMPACTOR]}};
 }
 
-function measureStockCatalog(root) {
-  const result = spawnSync(process.execPath, ['--input-type=module', '--eval',
-    "import { getPublicToolSchemas } from './src/tools/schema.js';"
-    + 'process.stdout.write(JSON.stringify(getPublicToolSchemas()));'], {
+// Only the same-ID native Mac service selects this owner. The Dashboard's
+// metadata is a separate, config-independent projection of the same registry.
+// Keep actionMetadata, the MCP manifest and group callers intact.
+export function stageMacDashboardToolCatalog(stagingRoot, options) {
+  const root = fs.realpathSync(stagingRoot), relative = 'src/tools/surface.js';
+  const file = path.join(root, relative), info = fs.lstatSync(file);
+  const source = fs.readFileSync(path.join(options.rootDir, relative), 'utf8');
+  const begin = 'function getToolMetadata() {', end = 'function getToolSurfaceManifest() {';
+  if (!info.isFile() || info.nlink !== 1 || fs.realpathSync(file) !== file
+      || !fs.readFileSync(file).equals(Buffer.from(source))
+      || source.split(begin).length !== 2 || source.split(end).length !== 2
+      || source.indexOf(begin) >= source.indexOf(end)
+      || fs.lstatSync(path.dirname(path.join(root, DASHBOARD_TOOL_CATALOG_WASM_PATH)), {throwIfNoEntry:false})) {
+    throw new Error('Expected the pristine dashboard tool metadata owner.');
+  }
+  const artifact = buildPublicToolCatalogWasm(measureStockCatalog(root, true), {
+    rootDir:options.rootDir, outputRoot:root, toolchainBin:options.toolchainBin
+  }, {dashboard:true});
+  const loader = `import { loadPackagedProjection } from '../bridge/packagedProjection.js';
+function getToolMetadata() {
+  const unavailable = () => new Error('Installed dashboard tool catalog unavailable.');
+  try {
+${catalogReader(artifact.sha256, 'dashboard-tool-catalog')}
+    const registered = getCatalogTools();
+    if (!Array.isArray(tools) || !tools.length || tools.length > 64 || tools.length !== registered.length
+      || tools.some((row, index) => row?.name !== registered[index].definition.name)) throw unavailable();
+    return tools;
+  } catch {
+    throw unavailable();
+  }
+}
+
+`;
+  fs.writeFileSync(file, source.slice(0, source.indexOf(begin)) + loader + source.slice(source.indexOf(end)));
+  return artifact;
+}
+
+function measureStockCatalog(root, dashboard = false) {
+  const program = dashboard
+    ? "import { getToolMetadata } from './src/tools/surface.js'; process.stdout.write(JSON.stringify(getToolMetadata()));"
+    : "import { getPublicToolSchemas } from './src/tools/schema.js'; process.stdout.write(JSON.stringify(getPublicToolSchemas()));";
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', program], {
     cwd:root, env:{LC_ALL:'C', ...(process.platform === 'win32' && process.env.SystemRoot
       ? {SystemRoot:process.env.SystemRoot} : {})}, windowsHide:true,
     timeout:15_000, maxBuffer:MAX_PUBLIC_TOOL_CATALOG_BYTES
@@ -72,8 +110,19 @@ export function verifyPackagedPublicToolCatalog(stagingRoot, rootDir) {
   return {artifact, bytes, owner, tools:JSON.parse(expected.toString('utf8'))};
 }
 
-function ownerSource(sha256) {
+function catalogReader(sha256, folder) {
   if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid public catalog artifact digest.');
+  return `    const abi = new Map([['abi_version', 0], ['catalog_ptr', 0], ['catalog_len', 0]]);
+    const {api} = loadPackagedProjection('${folder}', abi, {}, ${MAX_PUBLIC_TOOL_CATALOG_WASM_BYTES},
+      2 * 1024 * 1024, unavailable, '${sha256}');
+    const offset = api.catalog_ptr(), length = api.catalog_len();
+    if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(length) || length <= 2
+      || length > ${MAX_PUBLIC_TOOL_CATALOG_BYTES} || offset + length > api.memory.buffer.byteLength) throw unavailable();
+    const bytes = new Uint8Array(api.memory.buffer, offset, length);
+    const tools = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes));`;
+}
+
+function ownerSource(sha256) {
   // Installed code only observes immutable Rust-owned catalog bytes; the
   // stock projector and its schema compactor are absent from this archive.
   return `import { loadPackagedProjection } from '../bridge/packagedProjection.js';
@@ -81,14 +130,7 @@ function ownerSource(sha256) {
 export function loadPublicToolCatalog() {
   const unavailable = () => new Error('Installed public tool catalog unavailable.');
   try {
-    const abi = new Map([['abi_version', 0], ['catalog_ptr', 0], ['catalog_len', 0]]);
-    const {api} = loadPackagedProjection('public-tool-catalog', abi, {}, ${MAX_PUBLIC_TOOL_CATALOG_WASM_BYTES},
-      2 * 1024 * 1024, unavailable, '${sha256}');
-    const offset = api.catalog_ptr(), length = api.catalog_len();
-    if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(length) || length <= 2
-      || length > ${MAX_PUBLIC_TOOL_CATALOG_BYTES} || offset + length > api.memory.buffer.byteLength) throw unavailable();
-    const bytes = new Uint8Array(api.memory.buffer, offset, length);
-    const tools = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes));
+${catalogReader(sha256, 'public-tool-catalog')}
     if (!Array.isArray(tools) || !tools.length || tools.length > 64 || tools.some(tool => !tool
       || Object.keys(tool).sort().join(',') !== '_meta,annotations,description,inputSchema,name,outputSchema,title'
       || ['name', 'title', 'description'].some(key => typeof tool[key] !== 'string')

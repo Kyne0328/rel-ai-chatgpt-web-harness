@@ -806,6 +806,56 @@ assert.equal(auth('/api/dashboard/v10',session),false);
         driver.run(driver.build_node(), "--input-type=module", "--eval", script, cwd=service, timeout=10)
 
 
+def exercise_dashboard_tool_catalog():
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    token = "a" * 64
+    cookie = "relai_dashboard_session=" + "b" * 43
+    expected = b'[{"name":"one"},{"name":"two"}]'
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            assert host == "127.0.0.1" and timeout == 5
+
+        def request(self, method, path, headers):
+            assert method == "GET"
+            admitted = headers.get("Cookie") == cookie
+            self.login = path == "/dashboard?token=" + token
+            self.status = 200 if self.login or admitted or (path == "/api/tools" and allow_anonymous) else 401
+            if path == "/api/tools" and admitted:
+                calls.append(path)
+
+        def getresponse(self):
+            return self
+
+        def read(self, limit):
+            assert limit == driver.MAX_PUBLIC_CATALOG_JSON + 2
+            return body[:limit]
+
+        def getheader(self, key):
+            assert key == "Set-Cookie"
+            return cookie + "; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200" if self.login else None
+
+        def close(self):
+            pass
+
+    with patch.object(driver, "HTTPConnection", Connection):
+        for body, allow_anonymous, accepted in [
+            (expected + b"\n", False, True), (expected + b"\n", True, False),
+            (b'[{"name":"two"},{"name":"one"}]\n', False, False),
+            (expected + b"\nx", False, False), (b"[]\n", False, False)
+        ]:
+            calls = []
+            try:
+                driver.prove_owned_dashboard_browser_session(token, expected)
+            except SystemExit:
+                assert not accepted
+            else:
+                assert accepted and calls == ["/api/tools"]
+
+
 def exercise_mutation_health():
     """Inventory tamper control; actual ABI and behavior are proved during the native install."""
     spec = importlib.util.spec_from_file_location(
@@ -1308,6 +1358,7 @@ if __name__ == "__main__":
     exercise_local_setup_owner()
     exercise_connector_publish_owner()
     exercise_dashboard_bootstrap_owner()
+    exercise_dashboard_tool_catalog()
     exercise_mutation_health()
     exercise_desktop_bridges()
     exercise_windows_job_artifact_retirement()

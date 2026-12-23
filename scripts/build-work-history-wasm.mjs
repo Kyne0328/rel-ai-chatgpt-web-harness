@@ -75,10 +75,14 @@ const PUBLIC_TOOL_CATALOG = {
   maxBytes:MAX_PUBLIC_TOOL_CATALOG_WASM_BYTES, maxMemory:2 * 1024 * 1024, exactMemoryPages:32, buffers:{},
   functions:{ abi_version:0, catalog_ptr:0, catalog_len:0 }
 };
-export function buildPublicToolCatalogWasm(bytes, options) {
+export const DASHBOARD_TOOL_CATALOG_WASM_PATH = 'bin/relai-native/dashboard-tool-catalog/project.wasm';
+export function buildPublicToolCatalogWasm(bytes, options, { dashboard = false } = {}) {
   check(Buffer.isBuffer(bytes) && bytes.length > 2 && bytes.length <= MAX_PUBLIC_TOOL_CATALOG_BYTES,
     'invalid staged public tool catalog');
-  return buildWasm(PUBLIC_TOOL_CATALOG, options, bytes);
+  // Same immutable Rust ABI, but the browser view and SDK schemas have
+  // different wire shapes. They must never replace each other's bytes.
+  const spec = dashboard ? { ...PUBLIC_TOOL_CATALOG, assetPath:DASHBOARD_TOOL_CATALOG_WASM_PATH } : PUBLIC_TOOL_CATALOG;
+  return buildWasm(spec, options, bytes);
 }
 
 export function verifyPublicToolCatalogWasm(wasm, catalog) {
