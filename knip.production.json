@@ -4,6 +4,7 @@
     ".": {
       "entry": [
         "scripts/knip-production-runtime.mjs!",
+        "src/bridge/windowsUpdaterVersion.js!",
         "bin/**/*.js!",
         "src/connectionProfile.js!",
         "src/config.js!",

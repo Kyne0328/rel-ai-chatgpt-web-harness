@@ -5,6 +5,7 @@
       "entry": [
         "bin/*.js",
         "scripts/*.mjs",
+        "src/bridge/windowsUpdaterVersion.js",
         "test/*.mjs",
         "test/helpers/installed-native-first-read.mjs",
         "test/helpers/installed-workspace-queue.mjs"

@@ -303,18 +303,18 @@ async function verifyPushOwner(workspace,context,coordinator,gitStamp,verify) {
   verify();
 }
 
-/** @knipdynamic Debian selects this fixed observation instead of the stock Git listing. */
+// Debian selects this fixed observation instead of the stock Git listing.
 export function executePushRemoteNames(options) {
   return executePushObservation(options,{action:'push-remotes'});
 }
 
-/** @knipdynamic The same configured-name probe runs for selection and both pre-Go checks. */
+// The same configured-name probe runs for selection and both pre-Go checks.
 export function executePushRemoteUrls(options) {
   if (typeof options.remote !== 'string') throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
   return executePushObservation(options,{action:'push-urls',remote:options.remote});
 }
 
-/** @knipdynamic Debian selects this fixed reference observation in the installed Push host. */
+// Debian selects this fixed reference observation in the installed Push host.
 export function executePushReference(options) {
   if (options.probe !== 'branch' && options.probe !== 'head') throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
   return executePushObservation(options,{action:'push-ref',probe:options.probe});
