@@ -140,8 +140,11 @@ try {
     })
     $target.Refresh()
     [System.Windows.Forms.Application]::DoEvents()
+    # The reader treats existence as readiness. Publish only the closed JSON file.
+    $pendingReadyPath = $DispatchReadyPath + '.tmp'
     [pscustomobject]@{ windowId = $targetHandle.ToInt64().ToString(); processId = $PID; app = $ownProcess.ProcessName; title = $target.Text; occluderWindowId = $occluderHandle.ToInt64().ToString() } |
-      ConvertTo-Json -Compress | Set-Content -LiteralPath $DispatchReadyPath -Encoding UTF8
+      ConvertTo-Json -Compress | Set-Content -LiteralPath $pendingReadyPath -Encoding UTF8
+    [System.IO.File]::Move($pendingReadyPath, $DispatchReadyPath)
     $until = [DateTime]::UtcNow.AddSeconds(18)
     while (-not (Test-Path -LiteralPath $DispatchStopPath)) {
       if ([DateTime]::UtcNow -gt $until) { throw 'Owned dispatch fixture exceeded its 18-second lifetime.' }

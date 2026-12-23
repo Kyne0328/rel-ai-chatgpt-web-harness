@@ -85,9 +85,10 @@ export async function runOwnedDispatchAcceptance(root, scratch) {
     receipt.stderr = stderr; receipt.stdout = stdout;
     fs.writeFileSync(path.join(scratch, 'dispatch-result.json'), JSON.stringify(receipt, null, 2));
   }
-  assert.ok(receipt.helpers.length > 0 && receipt.helpers.every(child => child.exitConfirmed), 'Every actual helper must confirm exit');
+  assert.ok(receipt.helpers.every(child => child.exitConfirmed), 'Every actual helper must confirm exit');
   assert.equal(receipt.cleanup.length, 2);
   assert.ok(receipt.cleanup.every(item => item.destroyed), 'Both fixture HWNDs must be destroyed');
   if (failure) throw failure;
+  assert.ok(receipt.helpers.length > 0, 'Owned dispatch must start an actual helper');
   return receipt;
 }
