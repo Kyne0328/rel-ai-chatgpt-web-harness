@@ -735,6 +735,77 @@ def exercise_connector_publish_owner():
         denied(True)
 
 
+def exercise_dashboard_bootstrap_owner():
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    with tempfile.TemporaryDirectory(prefix="relai-mac-dashboard-bootstrap-") as name:
+        service = Path(name).resolve()
+        paths = ("src/http/auth.ts", "src/http/dashboardSessions.ts")
+        stock = {relative: (ROOT / relative).read_bytes() for relative in paths}
+        for relative in paths:
+            write(service / relative, stock[relative])
+
+        def verify(release_input):
+            rows = [{"path": relative, "bytes": (service / relative).stat().st_size,
+                     "sha256": digest(service / relative), "executable": False} for relative in paths]
+            driver.verify_dashboard_bootstrap_owner(service, {"files": rows}, release_input=release_input)
+
+        def denied(release_input):
+            try:
+                verify(release_input)
+            except SystemExit:
+                return
+            raise AssertionError("Mac inventory accepted incompatible dashboard bootstrap ownership.")
+
+        verify(False)
+        denied(True)
+        command = [
+            driver.build_node(), "--input-type=module", "--eval",
+            "import {retireMacElectronDashboardBootstrap} from './scripts/node-runtime-utils.mjs';"
+            "await retireMacElectronDashboardBootstrap(process.argv[1],process.argv[2]);", service, ROOT
+        ]
+        state = service / paths[1]
+        state.write_bytes(stock[paths[1]] + b" ")
+        refusal = driver.subprocess.run(command, cwd=ROOT, capture_output=True, check=False, timeout=10)
+        assert refusal.returncode == 1 and b"expected exact stock dashboard resources" in refusal.stderr
+        assert (service / paths[0]).read_bytes() == stock[paths[0]]
+        state.write_bytes(stock[paths[1]])
+        driver.run(*command, cwd=ROOT, timeout=10)
+        verify(True)
+        denied(False)
+        for relative in paths:
+            file = service / relative
+            reduced = file.read_bytes()
+            file.write_bytes(stock[relative])
+            denied(True)  # Correct hashes for a reintroduced Electron file cannot qualify.
+            file.write_bytes(reduced)
+
+        (service / "node_modules").symlink_to(ROOT / "node_modules", target_is_directory=True)
+        script = r"""
+import assert from 'node:assert/strict';
+const {isDashboardAuthorized} = await import('./src/http/auth.ts');
+const {clearDashboardSessions} = await import('./src/http/dashboardSessions.ts');
+const options = {token:'synthetic-local-dashboard-token'};
+let cookie;
+const response = {setHeader(key, value) {assert.equal(key,'Set-Cookie'); cookie=value;}};
+const auth = (path, current) => isDashboardAuthorized({headers:current?{cookie:current}:{}},
+  new URL(path,'http://127.0.0.1'),options,response);
+assert.equal(auth('/dashboard?token=wrong'),false);
+assert.equal(auth('/dashboard?bootstrap=retired&token='+options.token),false);
+assert.equal(cookie,undefined);
+assert.equal(auth('/api/dashboard/v10?token='+options.token),false);
+assert.equal(auth('/dashboard?token='+options.token),true);
+assert.match(cookie,/^relai_dashboard_session=[^;]+; HttpOnly; SameSite=Strict; Path=\/; Max-Age=43200$/);
+const session = cookie.split(';')[0];
+assert.equal(auth('/api/dashboard/v10',session),true);
+clearDashboardSessions();
+assert.equal(auth('/api/dashboard/v10',session),false);
+"""
+        driver.run(driver.build_node(), "--input-type=module", "--eval", script, cwd=service, timeout=10)
+
+
 def exercise_mutation_health():
     """Inventory tamper control; actual ABI and behavior are proved during the native install."""
     spec = importlib.util.spec_from_file_location(
@@ -1236,6 +1307,7 @@ if __name__ == "__main__":
     exercise_workspace_queue()
     exercise_local_setup_owner()
     exercise_connector_publish_owner()
+    exercise_dashboard_bootstrap_owner()
     exercise_mutation_health()
     exercise_desktop_bridges()
     exercise_windows_job_artifact_retirement()

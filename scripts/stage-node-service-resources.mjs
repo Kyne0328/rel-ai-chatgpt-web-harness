@@ -6,7 +6,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   linuxTypeScriptLibraries, omittedPackageResource, retiredGitAdmissionPath, retireDebianNodePtyWindowsJs,
-  retireMacElectronDesktopOperations,
+  retireMacElectronDashboardBootstrap, retireMacElectronDesktopOperations,
   retireMacWindowsComputerAssets, retireMacWindowsJobArtifacts, sevenZipRuntimeDirectory, stagePinnedNode,
   targetKey, trimMacElectronHttpEntry, withoutLegacyGitAdmission
 } from './node-runtime-utils.mjs';
@@ -410,6 +410,9 @@ async function main() {
     await stageMacMutationHealth(destination);
     await retireMacNodeLocalSetup(destination);
     await retireMacNodeConnectorPublish(destination);
+    // The native WebView uses the embedded dashboard, not Electron's
+    // one-time URL bootstrap. Keep standalone browser token and cookies.
+    await retireMacElectronDashboardBootstrap(destination, root);
     await retireMacWindowsJobArtifacts(destination, root);
     const { LOCAL_MCP_BEARER_WASM_PATH, PUBLIC_TOOL_CATALOG_WASM_PATH } =
       await import('./build-work-history-wasm.mjs');

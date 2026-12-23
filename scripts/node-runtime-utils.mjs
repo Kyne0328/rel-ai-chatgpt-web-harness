@@ -376,6 +376,56 @@ function trimMacElectronHttpEntry(source) {
   return selected;
 }
 
+const MAC_DASHBOARD_BOOTSTRAP_INPUTS = Object.freeze([
+  ['src/http/auth.ts', 'de67c22dbf9ba34c0ec6cf0f643f1a96ad48d59f9aaabf0a1cb69f110e03f7bf'],
+  ['src/http/dashboardSessions.ts', 'eccc1b68fae8a9027356280db1c952f2d5b739b56dafa2b652ed0205d816ebf4']
+]);
+
+function macStandaloneDashboardModules(auth, sessions) {
+  if (![auth, sessions].every((bytes, index) =>
+    createHash('sha256').update(bytes).digest('hex') === MAC_DASHBOARD_BOOTSTRAP_INPUTS[index][1])) {
+    fail('expected the exact stock browser and dashboard bootstrap owners');
+  }
+  const authorization = auth.toString('utf8').replace(
+    "  const bootstrap = parsed.searchParams.get('bootstrap');\n"
+      + "  const queryToken = parsed.searchParams.get('token');\n"
+      + "  const sessionId = bootstrap\n"
+      + "    ? dashboardSessions.consumeDashboardBootstrap(bootstrap, options.token)\n"
+      + "    : dashboardSessions.createDashboardSession(queryToken, options.token);\n",
+    "  if (parsed.searchParams.get('bootstrap')) return false;\n"
+      + "  const sessionId = dashboardSessions.createDashboardSession(parsed.searchParams.get('token'), options.token);\n"
+  );
+  const original = sessions.toString('utf8');
+  const begin = original.indexOf('function createDashboardBootstrap(');
+  const end = original.indexOf('function createDashboardSession(');
+  if (begin < 0 || end <= begin) fail('missing stock one-time dashboard bootstrap');
+  const state = (original.slice(0, begin) + original.slice(end))
+    .replace('const BOOTSTRAP_TTL_MS = 60 * 1000;\n', '')
+    .replace('const bootstraps = new LRUCache<string, SessionRecord>({ max: 512, ttl: BOOTSTRAP_TTL_MS });\n', '')
+    .replace('  bootstraps.clear();\n', '')
+    .replace('  consumeDashboardBootstrap,\n  createDashboardBootstrap,\n', '');
+  if (/BOOTSTRAP_TTL_MS|bootstraps|(?:create|consume)DashboardBootstrap/u.test(authorization + state)) {
+    fail('the native Mac release retained Electron dashboard bootstrap code');
+  }
+  return [authorization, state];
+}
+
+async function retireMacElectronDashboardBootstrap(destination, rootDir) {
+  const staged = MAC_DASHBOARD_BOOTSTRAP_INPUTS.map(([relative]) => {
+    const path = join(destination, relative);
+    const meta = lstatSync(path);
+    if (!meta.isFile() || meta.nlink !== 1 || (meta.mode & 0o111) || meta.size < 1 || meta.size > 4096
+        || realpathSync(path) !== path) fail('expected an ordinary native Mac dashboard resource');
+    const bytes = readFileSync(path);
+    if (bytes.length !== meta.size || !bytes.equals(readFileSync(join(rootDir, relative)))) {
+      fail('expected exact stock dashboard resources before native Mac staging');
+    }
+    return { path, bytes };
+  });
+  const reduced = macStandaloneDashboardModules(...staged.map(item => item.bytes));
+  for (const [index, item] of staged.entries()) await writeFile(item.path, reduced[index]);
+}
+
 function darwinNodePtySpawnHelper(arch) {
   return `node_modules/node-pty/prebuilds/darwin-${arch}/spawn-helper`;
 }
@@ -395,6 +445,7 @@ export {
   omittedPackageResource,
   retiredGitAdmissionPath,
   retireDebianNodePtyWindowsJs,
+  retireMacElectronDashboardBootstrap,
   retireMacElectronDesktopOperations,
   retireMacWindowsComputerAssets,
   retireMacWindowsJobArtifacts,

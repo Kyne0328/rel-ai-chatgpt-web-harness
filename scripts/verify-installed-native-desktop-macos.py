@@ -294,6 +294,23 @@ def verify_connector_publish_owner(service_root, receipt, *, release_input):
                 "The Mac release must omit only the Node connector writers and Electron-only HTTP entry.")
 
 
+def verify_dashboard_bootstrap_owner(service_root, receipt, *, release_input):
+    # The ordinary native Dashboard is embedded. Preserve the selected
+    # standalone browser's exact token/cookie owner; do not require it to be Rust.
+    expected_release_sha = {
+        "src/http/auth.ts": "e956793f5276fbb9a8deb9b4be79dded27785ce8b3b9d1b9607468c574ce3db3",
+        "src/http/dashboardSessions.ts": "39442893cd3dcaec4e7d3bcdceeb7b68888acf9b222766912b0aacc135a8f5d3",
+    }
+    for relative, digest in expected_release_sha.items():
+        data = measure_service_file(service_root, receipt, relative, 4096)
+        if release_input:
+            require(hashlib.sha256(data).hexdigest() == digest,
+                    "The native Mac release retained Electron bootstrap or changed browser dashboard admission.")
+        else:
+            require(data == (REPO / relative).read_bytes(),
+                    "The unselected Mac candidate changed its stock dashboard bootstrap and browser owner.")
+
+
 def verify_mutation_health(service_root, receipt, *, release_input):
     owner = measure_service_file(service_root, receipt, MUTATION_HEALTH_OWNER, 16 * 1024)
     stock = (REPO / MUTATION_HEALTH_OWNER).read_bytes()
@@ -434,6 +451,7 @@ def service_expected_files(app, *, verify=True, release_input=False):
     verify_mutation_health(service_root, receipt, release_input=release_input)
     verify_local_setup_owner(service_root, receipt, release_input=release_input)
     verify_connector_publish_owner(service_root, receipt, release_input=release_input)
+    verify_dashboard_bootstrap_owner(service_root, receipt, release_input=release_input)
     verify_local_bearer(service_root, receipt, release_input=release_input)
     verify_public_catalog(service_root, receipt, release_input=release_input)
     verify_desktop_bridges(service_root, receipt, release_input=release_input)
@@ -997,6 +1015,37 @@ process.stdout.write(reference);
             and owned_service_children(parent, node, entry, forbidden=token) == [service],
             "The app-owned Mac HTTP catalog differs from the exact ordered public schema.")
     return catalog_bytes, len(expected)
+
+
+def prove_owned_dashboard_browser_session(token, *, port=SERVICE_PORT):
+    """Use only the disposable saved-profile bearer against the existing loopback child."""
+    require(re.fullmatch(r"[0-9a-f]{64}", token), "Expected a disposable dashboard bearer fixture.")
+
+    def request(path, *, cookie=None):
+        headers = {"Cookie": cookie} if cookie is not None else {}
+        connection = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            connection.request("GET", path, headers=headers)
+            response = connection.getresponse()
+            return response.status, response.getheader("Set-Cookie")
+        except (HTTPException, OSError):
+            raise SystemExit("The installed browser dashboard did not answer its private probe.") from None
+        finally:
+            connection.close()
+
+    # A request presenting the removed launcher input must not mint a new
+    # session even when paired with the otherwise valid fixture bearer.
+    for path in ("/dashboard", "/dashboard?bootstrap=retired&token=" + token,
+                 "/api/onboarding/status?token=" + token):
+        require(request(path) == (401, None),
+                "The installed browser dashboard admitted an unauthorized session request.")
+    status, cookie = request("/dashboard?token=" + token)
+    require(status == 200 and isinstance(cookie, str) and len(cookie) < 256 and re.fullmatch(
+                r"relai_dashboard_session=[A-Za-z0-9_-]{43}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200",
+                cookie),
+            "The installed browser dashboard did not preserve its local token-to-cookie session.")
+    require(request("/api/onboarding/status", cookie=cookie.split(";", 1)[0])[0] == 200,
+            "The installed browser dashboard did not accept its own session cookie.")
 
 
 def prove_local_bearer_owner_withheld(work, node, entry, service_root, env):
@@ -1760,6 +1809,7 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
             if release_input:
                 catalog_bytes, catalog_count = prove_owned_public_catalog(
                     child.pid, service_pid, service_node, service_entry, service_root, token, env)
+                prove_owned_dashboard_browser_session(token)
             database = check_saved_service_state(roots, state, selected)
             owned_service_children(child.pid, service_node, service_entry,
                                    forbidden=token, expected_pid=service_pid)
@@ -1816,6 +1866,9 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
               f"service={sha(copied_app / SERVICE_RECEIPT)} dmg={image_sha}", flush=True)
         print(f"RELAI_MACOS_INSTALLED_ELECTRON_IPC_REGISTRY=absent-from-bundle-and-receipt "
               f"arch={native_node_arch()} service={sha(copied_app / SERVICE_RECEIPT)} dmg={image_sha}", flush=True)
+        print(f"RELAI_MACOS_INSTALLED_DASHBOARD_BOOTSTRAP=retired arch={native_node_arch()} dmg={image_sha} "
+              "native-webview-ready exact-sealed-omission old-bootstrap-denied local-browser-cookie-preserved",
+              flush=True)
         catalog_asset = service_root / PUBLIC_CATALOG_WASM
         print(f"RELAI_MACOS_INSTALLED_PUBLIC_TOOL_CATALOG=rust-wasm arch={native_node_arch()} "
               f"sha256={sha(catalog_asset)} wasmBytes={catalog_asset.stat().st_size} "
