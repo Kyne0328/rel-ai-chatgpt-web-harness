@@ -8547,7 +8547,7 @@ class DebReadDispatch(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux") and Path("/usr/bin/echo").is_file(),
                          "requires the Linux process descriptor interface and an inert ELF")
     def test_commit_witnesses_latch_live_fds_but_require_verified_bytes_and_close(self):
-        witness_files = SMOKE["CommitWitnessFiles"]
+        witness_files = SMOKE["ActionWitnessFiles"]
         stamp = SMOKE["executable_witness_stamp"]
         assert_units = SMOKE["require_action_unit_witness"]
         owner, key = {(101, 1): True}, (102, 1)
@@ -8607,6 +8607,100 @@ class DebReadDispatch(unittest.TestCase):
                 check(owner, units, True, "Commit witness", unit_count=2, commit_probe=(481, 503, b"private"))
         check(owner, {key: True, (8, 1): True}, True, "Commit witness", unit_count=2)
 
+    @staticmethod
+    def blocked_child(args):
+        # Hold only the inert local ELF, not the production action.
+        reader, writer = os.pipe()
+        os.set_blocking(writer, False)
+        try:
+            while True:
+                os.write(writer, b"x" * 4096)
+        except BlockingIOError:
+            pass
+        os.set_blocking(writer, True)
+        try:
+            return subprocess.Popen(args, stdout=writer, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL), reader
+        except BaseException:
+            os.close(reader)
+            raise
+        finally:
+            os.close(writer)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and Path("/usr/bin/echo").is_file(),
+                         "requires the Linux process descriptor interface and an inert ELF")
+    def test_armed_sampler_pins_short_work_owners_before_the_next_thread_index(self):
+        observe = SMOKE["observe_owned_read_child"]
+        require_witness = SMOKE["require_action_child_witnesses"]
+        node = os.getpid()
+        with Path("/usr/bin/echo").open("rb") as elf:
+            pin, pin_hash = os.fstat(elf.fileno()), hashlib.file_digest(elf, "sha256").hexdigest()
+            argv = [f"/proc/{node}/fd/{elf.fileno()}", "--installed-mcp-action", "authenticated-http"]
+            # The actual child exits as soon as the next thread's index is
+            # read. Eager set collection deterministically misses it. Fake
+            # only task enumeration, not the PID, argv, executable or digest.
+            for probe, mode in ((181, "eager"), (181, "status"), (262, "result"),
+                                (262, "bad-hash"), (262, "late-error"),
+                                (262, "prior"), (262, "extra")):
+                with self.subTest(probe=probe, mode=mode):
+                    child, reader = self.blocked_child(argv)
+                    key = (child.pid, SMOKE["process_identity"](child.pid)[1])
+                    # A stale PID at a different start tick may not mask
+                    # the new child; an exact pre-existing identity must.
+                    prior = (key,) if mode == "prior" else ((child.pid, key[1] - 1),)
+                    extra = self.blocked_child(argv) if mode == "extra" else None
+                    seen = {}
+                    files = None if mode == "eager" else SMOKE["ActionWitnessFiles"](2)
+                    tasks = [Path("first"), Path("second")]
+
+                    def index(path):
+                        if path == tasks[0] / "children":
+                            return f"{child.pid} {child.pid}"  # duplicate index entry, one identity
+                        self.assertEqual(path, tasks[1] / "children")
+                        os.read(reader, 8192)
+                        self.assertEqual(child.wait(timeout=2), 0)
+                        if mode == "late-error":
+                            raise PermissionError("late index error")
+                        return str(extra[0].pid) if extra else ""
+
+                    try:
+                        with mock.patch.object(Path, "iterdir", return_value=tasks), \
+                                mock.patch.object(Path, "read_text", index):
+                            if mode == "late-error":
+                                with self.assertRaisesRegex(PermissionError, "late index error"):
+                                    observe(node, pin, pin_hash, seen, prior_children=prior, witness_files=files)
+                            else:
+                                observe(node, pin, pin_hash, seen, prior_children=prior, witness_files=files)
+                        self.assertEqual(child.returncode, 0)
+                        if mode in ("eager", "prior"):
+                            self.assertEqual(seen, {})
+                            with self.assertRaisesRegex(RuntimeError, "shape=zero"):
+                                require_witness(seen, 1, probe)
+                        elif extra:
+                            files.verify(pin_hash)
+                            self.assertEqual({pid for pid, _ in seen}, {child.pid, extra[0].pid})
+                            with self.assertRaisesRegex(RuntimeError, "shape=extra,"):
+                                require_witness(seen, 1, probe, status=200)
+                        else:
+                            self.assertEqual(seen, {key: None})
+                            self.assertEqual(len(files.files), 1)
+                            with self.assertRaisesRegex(RuntimeError, "shape=wrong"):
+                                require_witness(seen, 1, probe)
+                            if mode != "late-error":
+                                files.verify("0" * 64 if mode == "bad-hash" else pin_hash)
+                                if mode == "bad-hash":
+                                    with self.assertRaisesRegex(RuntimeError, "shape=wrong"):
+                                        require_witness(seen, 1, probe)
+                                else:
+                                    require_witness(seen, 1, probe)
+                    finally:
+                        if files is not None:
+                            files.close()
+                        for process, read_fd in [(child, reader)] + ([extra] if extra else []):
+                            if process.poll() is None:
+                                process.kill()
+                                process.wait(timeout=2)
+                            os.close(read_fd)
+
     def test_armed_sampler_requires_new_exact_live_children_for_status_and_result(self):
         from threading import Event
 
@@ -8619,24 +8713,7 @@ class DebReadDispatch(unittest.TestCase):
             pin, pin_hash = os.fstat(elf.fileno()), hashlib.file_digest(elf, "sha256").hexdigest()
             argv = [f"/proc/{node}/fd/{elf.fileno()}", "--installed-mcp-action", "authenticated-http"]
 
-            def blocked_child(args):
-                # Hold only the inert local ELF, not the production action.
-                reader, writer = os.pipe()
-                os.set_blocking(writer, False)
-                try:
-                    while True:
-                        os.write(writer, b"x" * 4096)
-                except BlockingIOError:
-                    pass
-                os.set_blocking(writer, True)
-                try:
-                    return subprocess.Popen(args, stdout=writer, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL), reader
-                except BaseException:
-                    os.close(reader)
-                    raise
-                finally:
-                    os.close(writer)
-
+            blocked_child = self.blocked_child
             previous, previous_reader = blocked_child(argv)
             known = {str(previous.pid)}
             enumerate_children = SMOKE["direct_children"]

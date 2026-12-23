@@ -1894,16 +1894,19 @@ def local_service_request(method, route, *, token=None, payload=None, ui_proof=F
         connection.close()
 
 
-def direct_children(pid):
+def iter_direct_children(pid):
     # /proc/<pid>/task/<tid>/children is per thread; an owned child can have
     # been spawned by any of the desktop/service threads.
-    children = set()
     for task in Path(f"/proc/{pid}/task").iterdir():
         try:
-            children.update((task / "children").read_text().split())
+            children = (task / "children").read_text().split()
         except FileNotFoundError:
             continue  # A parent thread may have exited mid-snapshot.
-    return children
+        yield from children
+
+
+def direct_children(pid):
+    return set(iter_direct_children(pid))
 
 
 def prove_owned_http_service(pid, token):
@@ -2281,7 +2284,7 @@ def executable_witness_stamp(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mode, info.st_mtime_ns, info.st_ctime_ns)
 
 
-class CommitWitnessFiles:
+class ActionWitnessFiles:
     """Bound live executable custody; never treat a held file as verified."""
 
     def __init__(self, maximum):
@@ -2289,7 +2292,7 @@ class CommitWitnessFiles:
         self.files = []
 
     def capture(self, executable, snapshot, target, key, owner_fds, launch_fd):
-        require(len(self.files) < self.maximum, "Commit exceeded the bounded live guest witness slots.")
+        require(len(self.files) < self.maximum, "Action exceeded the bounded live guest witness slots.")
         duplicate = os.dup(executable.fileno())
         try:
             held = os.fdopen(duplicate, "rb")
@@ -2315,11 +2318,16 @@ class CommitWitnessFiles:
 
 def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=False, diagnostic_units=None, owner_fds=None,
                              pending_exec=None, prior_children=(), forbidden_direct_git=None, fixed_git_probe=None,
-                             commit_witness_files=None):
+                             witness_files=None):
     expected = [b"--installed-mcp-action", b"authenticated-http"]
     if exec_owner:
         expected.append(b"--exec-stdio")
-    for child in direct_children(node_pid):
+    # For short Status/Result calls, open each live candidate before
+    # reading the next thread's index. Still exhaust every thread; repeated
+    # sightings are deduplicated by (PID, start tick), never by PID alone.
+    stream_work = witness_files is not None and diagnostic_units is None
+    children = iter_direct_children(node_pid) if stream_work else direct_children(node_pid)
+    for child in children:
         require(child.isdecimal(), "Invalid service child identity.")
         child_pid = int(child)
         proc = Path("/proc") / child
@@ -2407,14 +2415,14 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                 matches = ((info.st_dev, info.st_ino, info.st_size, info.st_mode) ==
                            (pin.st_dev, pin.st_ino, pin.st_size, pin.st_mode) and args[1:] == expected_argv)
                 key = (child_pid, started)
-                if commit_witness_files is not None:
-                    require(len(observed) + len(diagnostic_units) < commit_witness_files.maximum,
-                            "Commit exceeded the bounded live guest witness slots.")
+                if witness_files is not None:
+                    require(len(observed) + len(diagnostic_units or ()) < witness_files.maximum,
+                            "Action exceeded the bounded live guest witness slots.")
                     if matches:
                         # Both identity and argv were measured live above.
                         # Avoid hashing a large ELF while other short-lived
                         # owned children are still entering and leaving /proc.
-                        commit_witness_files.capture(
+                        witness_files.capture(
                             executable, executable_witness_stamp(info), target, key,
                             owner_fds if target is observed else None, args[0])
                         continue
@@ -6633,9 +6641,14 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                               if (canonical or forbidden_git is not None)
                               and finite_owner is None and pending_exec is None else ())
 
-            # Only the two admitted Commit probes defer full hashing.
-            # Their exact owner and command children must each be opened live.
-            commit_witness_files = CommitWitnessFiles(expected_owners + unit_count + 1) if commit_unit else None
+            # Commit and short Work observations pin each executable live;
+            # defer hashing so a first candidate cannot hide a second one.
+            # One extra slot retains a duplicate owner for the exact-count check.
+            work_probe = (canonical and admitted and refusal is None and method == "tools/call"
+                          and params.get("name") == "relai_work"
+                          and params.get("arguments", {}).get("action") in ("status", "result"))
+            slots = expected_owners + unit_count + 1 if commit_unit else 2 if work_probe else 0
+            witness_files = ActionWitnessFiles(slots) if slots else None
 
             def observe():
                 nonlocal budget_seen
@@ -6644,7 +6657,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                                          diagnostic_units=diagnostic_units, owner_fds=owner_fds,
                                          pending_exec=pending_exec, prior_children=prior_children,
                                          forbidden_direct_git=forbidden_git, fixed_git_probe=fixed_git_probe,
-                                         commit_witness_files=commit_witness_files)
+                                         witness_files=witness_files)
                 if needs_ceiling and not budget_seen:
                     budget_seen = observed_search_ceiling(node_pid, observed)
 
@@ -6672,11 +6685,11 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     observe, observed, expected_owners=expected_owners, diagnostic_units=diagnostic_units,
                     fixture_lease=lease, definition_running=definition_running,
                     unit_count=unit_count)
-                if commit_witness_files is not None:
-                    commit_witness_files.verify(sha256)
+                if witness_files is not None:
+                    witness_files.verify(sha256)
             finally:
-                if commit_witness_files is not None:
-                    commit_witness_files.close()
+                if witness_files is not None:
+                    witness_files.close()
             require(not needs_ceiling or budget_seen,
                     f"Missing the installed Search child address-space ceiling for request {request_id}.")
             require_action_child_witnesses(observed, expected_owners, request_id,
