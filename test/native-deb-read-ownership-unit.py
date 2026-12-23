@@ -2232,7 +2232,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertEqual(modules, {
             "src/repo/publicPush.js": b"export { pushBranch } from '../mcp/installedPush.js';\n",
             "src/repo/pushEffectOwner.js":
-                b"export { executePushCommand as runPushEffect, executePushRemoteNames as readPushRemoteNames, executePushReference as readPushReference } from '../mcp/installedExec.js';\n",
+                b"export { executePushCommand as runPushEffect, executePushRemoteNames as readPushRemoteNames, executePushRemoteUrls as readPushRemoteUrls, executePushReference as readPushReference } from '../mcp/installedExec.js';\n",
         })
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_push_payload"]
@@ -4867,13 +4867,13 @@ class DebReadDispatch(unittest.TestCase):
     def test_push_unit_witness_rejects_missing_wrong_extra_or_public_pid(self):
         check = SMOKE["require_action_unit_witness"]
         public = {(71, 99): True}
-        pinned = {(pid, pid + 28): True for pid in range(72, 77)}
-        check(public, pinned, True, "Push unit witness", unit_count=5)
+        pinned = {(pid, pid + 28): True for pid in range(72, 80)}
+        check(public, pinned, True, "Push unit witness", unit_count=8)
         for units in ({}, {(72, 100): True}, {key: True for key in pinned if key != (74, 102)},
-                      {**pinned, (77, 105): True}, {**pinned, (72, 100): False},
+                      {**pinned, (80, 108): True}, {**pinned, (72, 100): False},
                       {key: True for key in pinned if key != (72, 100)} | {(71, 100): True}):
             with self.assertRaisesRegex(RuntimeError, "Push unit witness"):
-                check(public, units, True, "Push unit witness", unit_count=5)
+                check(public, units, True, "Push unit witness", unit_count=8)
         check({}, {}, False, "Push unit witness")
         with self.assertRaisesRegex(RuntimeError, "Push unit witness"):
             check({}, {(72, 100): True}, False, "Push unit witness")
@@ -8674,7 +8674,6 @@ class DebReadDispatch(unittest.TestCase):
                     allowed = {
                         480: (status_v1,),
                         481: (status_v1,),
-                        490: (["remote", "get-url", "--push", "--all", "origin"],),
                     }
                     for args in (status_v1, status_v2, [*status_v1, "--ignored"],
                                  [*status_v1[:-1], "--untracked-files=all"],
@@ -8756,7 +8755,7 @@ class DebReadDispatch(unittest.TestCase):
                                                 self.assertNotIn(private, reason)
                                     self.assertEqual(samples, expected_samples)
                                     self.assertEqual(observed, {})
-                            if args in (["remote", "get-url", "--push", "--all", "origin"],
+                            if args in (status_v1, ["remote", "get-url", "--push", "--all", "origin"],
                                         ["rev-parse", "--verify", "HEAD"], ["push", "origin", "fixture"]):
                                 # Keep real child identity: only its argument
                                 # read simulates the kernel exec window.
@@ -8764,13 +8763,14 @@ class DebReadDispatch(unittest.TestCase):
                                 cmdline = exe.with_name("cmdline")
                                 orig_read, orig_stat = Path.read_bytes, Path.stat
                                 for probe, blanks, mode, count, rejection in (
-                                    (490, 2, None, 3, None if args in allowed[490] else "push-preflight"),
-                                    (490, 30, None, 25, "argv-unavailable"),
-                                    (490, 0, None, 1, None if args in allowed[490] else "push-preflight"),
-                                    (490, 1, "exit", 2, "argv-unavailable"),
-                                    (490, 1, "replace", 2, "changed while sampled"),
-                                    (490, 0, "malformed", 1, "argv-malformed"),
-                                    (490, 0, "nul-only", 1, "push-preflight"),
+                                    (480, 2, None, 3, None if args in allowed[480] else "non-status"),
+                                    (480, 30, None, 25, "argv-unavailable"),
+                                    (480, 0, None, 1, None if args in allowed[480] else "non-status"),
+                                    (480, 1, "exit", 2, "argv-unavailable"),
+                                    (480, 1, "replace", 2, "changed while sampled"),
+                                    (480, 0, "malformed", 1, "argv-malformed"),
+                                    (480, 0, "nul-only", 1, "hardening-mismatch"),
+                                    (490, 1, None, 0, "launched directly"),
                                     (497, 1, None, 0, "launched directly"),
                                 ):
                                     with self.subTest(git_probe=probe, blanks=blanks, mode=mode,
@@ -8825,7 +8825,7 @@ class DebReadDispatch(unittest.TestCase):
                     (480, [argv] + [[*argv, "--exec-stdio"]] * 3, 1, None),
                     (481, [argv] + [[*argv, "--exec-stdio"]] * 11, 1, None),
                     (485, [argv] + [[*argv, "--exec-stdio"]] * 3, 1, None),
-                    (490, [argv] + [[*argv, "--exec-stdio"]] * 5, 1, None),
+                    (490, [argv] + [[*argv, "--exec-stdio"]] * 8, 1, None),
                     (432, [], 1, "zero"), (432, [[*argv, "--wrong-turn"]], 1, "wrong"),
                     (432, [argv, argv], 1, "extra"), (432, [argv, argv], 2, None),
                     (432, [argv], 0, "extra"), (432, [], 0, None),
@@ -8870,12 +8870,12 @@ class DebReadDispatch(unittest.TestCase):
 
                         status, response = request(send, sample, witnessed, expected_owners=expected,
                                                    diagnostic_units=diagnostic_units,
-                                                   unit_count={330: 4, 331: 5, 480: 3, 481: 11, 485: 3, 490: 5}.get(probe, 1))
+                                                   unit_count={330: 4, 331: 5, 480: 3, 481: 11, 485: 3, 490: 8}.get(probe, 1))
                         self.assertEqual((status, response), success)
                         self.assertNotIn(old_identity, witnessed)
                         if diagnostic_units is not None:
                             SMOKE["require_action_unit_witness"](witnessed, diagnostic_units, True,
-                                "Wrong live unit witness", unit_count={330: 4, 331: 5, 480: 3, 481: 11, 485: 3, 490: 5}.get(probe, 1))
+                                "Wrong live unit witness", unit_count={330: 4, 331: 5, 480: 3, 481: 11, 485: 3, 490: 8}.get(probe, 1))
                         if shape is None:
                             require_witness(witnessed, expected, probe, status=status, response=response)
                         else:
@@ -9305,7 +9305,7 @@ class WithheldObserverTests(unittest.TestCase):
         probes = SMOKE["FIXED_GIT_PROBES"]
         limits = SMOKE["FIXED_GIT_OBSERVATION_PROBES"]
         self.assertTrue({330, 331, 332, 338, 339, 482} <= probes)
-        self.assertEqual(limits, {480, 481, 490})
+        self.assertEqual(limits, {480, 481})
 
     # These are guard/shape tests. No sudo, unshare, nsenter, mount, service
     # launcher, or mutation of the installed filesystem is executed here.

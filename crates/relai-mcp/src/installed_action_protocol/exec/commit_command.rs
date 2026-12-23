@@ -463,6 +463,43 @@ pub(super) fn admit_push_remotes(arguments: Value) -> Result<(Request, Admission
     )
 }
 
+// Only the configured name crosses the private control channel. Git writes
+// its ordered, rewritten push destinations directly to the process host's
+// bounded stdout pipe; no URL is serialized into a frame or a receipt.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PushUrlsUnit {
+    action: String,
+    workspace: String,
+    work_id: Option<String>,
+    coordinator: String,
+    git_identity: [String; 2],
+    host: Grant,
+    remote: String,
+}
+
+pub(super) fn admit_push_urls(arguments: Value) -> Result<(Request, Admission), &'static str> {
+    let unit: PushUrlsUnit = serde_json::from_value(arguments).map_err(|_| INVALID)?;
+    if unit.action != "push-urls" || !crate::live_read::push_safe_remote(&unit.remote) {
+        return Err(INVALID);
+    }
+    admit_git_observation(
+        unit.workspace,
+        unit.work_id,
+        unit.coordinator,
+        unit.git_identity,
+        unit.host,
+        vec![
+            "remote".into(),
+            "get-url".into(),
+            "--push".into(),
+            "--all".into(),
+            unit.remote,
+        ],
+        "PUBLISH_PUSH_UNAVAILABLE",
+    )
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum PushRefProbe {
@@ -740,6 +777,60 @@ mod tests {
         let mut untrusted = frame;
         untrusted["host"]["environment"]["GIT_DIR"] = json!("/another");
         assert!(admit_push_remotes(untrusted).is_err());
+    }
+
+    #[test]
+    fn push_url_probe_preserves_order_and_rechecks_the_current_local_configuration() {
+        if !std::path::Path::new(GIT).is_file() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        git(root, root, &["init", "--template="]);
+        git(root, root, &["remote", "add", "fixture", "local-base/one"]);
+        git(root, root, &["config", "url.local-mirror/.pushInsteadOf", "local-base/"]);
+        let base = unit(root, root, "verify-head", "", Value::Null, Value::Null);
+        let frame = json!({
+            "action":"push-urls", "workspace":"fixture", "workId":null, "remote":"fixture",
+            "coordinator":base["coordinator"], "gitIdentity":base["gitIdentity"], "host":base["host"]
+        });
+        let observe = || {
+            let (request, admission) = admit_push_urls(frame.clone()).unwrap();
+            assert!(request.argv.is_empty() && admission.index.is_none() && !admission.inherit_stdin);
+            assert_eq!(admission.argv, ["remote", "get-url", "--push", "--all", "fixture"]);
+            let dir = File::open(root).unwrap();
+            let mut command = request.plan(".").unwrap();
+            admission.bind(&request, &mut command, dir.as_raw_fd()).unwrap();
+            command
+                .current_dir(root)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+                .unwrap()
+        };
+        let first = observe();
+        assert!(first.status.success());
+        assert_eq!(first.stdout, b"local-mirror/one\n");
+        git(root, root, &["config", "--add", "remote.fixture.pushurl", "local-two"]);
+        git(root, root, &["config", "--add", "remote.fixture.pushurl", "local-one"]);
+        let multiple = observe();
+        assert!(multiple.status.success());
+        assert_eq!(multiple.stdout, b"local-two\nlocal-one\n");
+        git(root, root, &["remote", "remove", "fixture"]);
+        assert!(!observe().status.success());
+        for remote in ["", "--all", "../origin", "scheme::label", "space here", "origin\n"] {
+            let mut invalid = frame.clone();
+            invalid["remote"] = json!(remote);
+            assert!(admit_push_urls(invalid).is_err());
+        }
+        for field in ["argv", "command", "probe", "url", "inheritCredentials"] {
+            let mut extra = frame.clone();
+            extra[field] = json!(true);
+            assert!(admit_push_urls(extra).is_err());
+        }
+        let mut stale = frame;
+        stale["gitIdentity"][1] = json!("0");
+        assert!(admit_push_urls(stale).is_err());
     }
 
     #[test]

@@ -298,30 +298,37 @@ async function verifyPushOwner(workspace,context,coordinator,gitStamp,verify) {
   const effectOwner = await import('../repo/pushEffectOwner.js');
   if (publicOwner.pushBranch !== pushBranch || effectOwner.runPushEffect !== executePushCommand
     || effectOwner.readPushRemoteNames !== executePushRemoteNames
+    || effectOwner.readPushRemoteUrls !== executePushRemoteUrls
     || effectOwner.readPushReference !== executePushReference) throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
   verify();
 }
 
 /** @knipdynamic Debian selects this fixed observation instead of the stock Git listing. */
 export function executePushRemoteNames(options) {
-  return executePushObservation(options,null);
+  return executePushObservation(options,{action:'push-remotes'});
+}
+
+/** @knipdynamic The same configured-name probe runs for selection and both pre-Go checks. */
+export function executePushRemoteUrls(options) {
+  if (typeof options.remote !== 'string') throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
+  return executePushObservation(options,{action:'push-urls',remote:options.remote});
 }
 
 /** @knipdynamic Debian selects this fixed reference observation in the installed Push host. */
 export function executePushReference(options) {
   if (options.probe !== 'branch' && options.probe !== 'head') throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
-  return executePushObservation(options,options.probe);
+  return executePushObservation(options,{action:'push-ref',probe:options.probe});
 }
 
 async function executePushObservation({workspace,config,context,options,coordinator,
-  clearRevision,rootIdentity,gitStamp,verify},probe) {
+  clearRevision,rootIdentity,gitStamp,verify},intent) {
   await verifyPushOwner(workspace,context,coordinator,gitStamp,verify);
   const {signal,timeout} = options;
   const deadlineAtMs = Math.min(context.deadlineAtMs > 0 ? context.deadlineAtMs : Infinity,Date.now() + timeout);
   const result = await runAdmittedCommand({workspace,config,context,args:{},invocation:{executable:'git'},
     cwd:{absolutePath:workspace.path,relativePath:'.'},
-    options:{signal,timeout,deadlineAtMs,...(probe === 'head' && {maxOutputBytes:4096}),resourceOwner:workspace.alias}
-  },{clearRevision,rootIdentity,coordinator,gitStamp,pushObservation:{probe,verify}});
+    options:{signal,timeout,deadlineAtMs,...(intent.probe === 'head' && {maxOutputBytes:4096}),resourceOwner:workspace.alias}
+  },{clearRevision,rootIdentity,coordinator,gitStamp,pushObservation:{intent,verify}});
   if (result.receiptMissing) throw unavailable('PUBLISH_PUSH_UNAVAILABLE');
   const {internalReadOnlyProcessOutcome} = await import('../process.js');
   return internalReadOnlyProcessOutcome(result);
@@ -594,9 +601,7 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
             targetBytes:commit.targetBytes,targetSha256:commit.targetSha256}
         } : pushObservation ? {
           method:'tools/call',tool:'relai_publish',
-          arguments:{action:pushObservation.probe === null ? 'push-remotes' : 'push-ref',
-            workspace:workspace.alias,workId,host,coordinator:unit.coordinator,gitIdentity,
-            ...(pushObservation.probe !== null && {probe:pushObservation.probe})}
+          arguments:{...pushObservation.intent,workspace:workspace.alias,workId,host,coordinator:unit.coordinator,gitIdentity}
         } : push ? {
           method:'tools/call',tool:'relai_publish',
           arguments:{action:'push-command',workspace:workspace.alias,workId,host,coordinator:unit.coordinator,

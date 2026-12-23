@@ -432,6 +432,13 @@ fn prepare(request: InstalledRequest) -> Result<InstalledAction, &'static str> {
             exec
         }
         InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. }
+            if arguments.get("action").and_then(Value::as_str) == Some("push-urls") =>
+        {
+            let (exec, owned) = commit_command::admit_push_urls(Value::Object(arguments))?;
+            commit = Some(owned);
+            exec
+        }
+        InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. }
             if arguments.get("action").and_then(Value::as_str) == Some("push-ref") =>
         {
             let (exec, owned) = commit_command::admit_push_ref(Value::Object(arguments))?;

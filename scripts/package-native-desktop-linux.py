@@ -1050,7 +1050,7 @@ def verify_released_draft_pr_payload(resources):
 def push_release_modules():
     return {
         "src/repo/publicPush.js": b"export { pushBranch } from '../mcp/installedPush.js';\n",
-        "src/repo/pushEffectOwner.js": b"export { executePushCommand as runPushEffect, executePushRemoteNames as readPushRemoteNames, executePushReference as readPushReference } from '../mcp/installedExec.js';\n",
+        "src/repo/pushEffectOwner.js": b"export { executePushCommand as runPushEffect, executePushRemoteNames as readPushRemoteNames, executePushRemoteUrls as readPushRemoteUrls, executePushReference as readPushReference } from '../mcp/installedExec.js';\n",
     }
 
 

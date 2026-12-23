@@ -2269,7 +2269,7 @@ def request_with_action_observation(send, observe, observed, *, expected_owners,
 
 GIT_WORKTREE_DENIAL_PROBES = frozenset((332, 482))
 FIXED_GIT_PROBES = frozenset((330, 331, 338, 339, 480, 481, 485, 486, 487, 488, 489, 490, 496, 497)) | GIT_WORKTREE_DENIAL_PROBES
-FIXED_GIT_OBSERVATION_PROBES = frozenset((480, 481, 490))
+FIXED_GIT_OBSERVATION_PROBES = frozenset((480, 481))
 
 
 def hardened_fixed_git_argv(args):
@@ -2378,10 +2378,6 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                     require(argv_snapshot.endswith(b"\0"), message + " Argument shape: argv-malformed.")
                     args = argv_snapshot[:-1].split(b"\0")
                     hardened = hardened_fixed_git_argv(args)
-                    if fixed_git_probe == 490:
-                        require(hardened and args[11:] ==
-                                [b"remote", b"get-url", b"--push", b"--all", b"origin"], message + " Argument shape: push-preflight.")
-                        continue
                     # Commit owns v2 and bounded literal v1. Only the separate
                     # Work integrity reconciliation remains a direct Node v1.
                     status = args[11:] == [b"--no-optional-locks", b"status", b"--porcelain=v1",
@@ -6627,12 +6623,12 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             # producer may overlap, never an arbitrary pre-existing child.
             # The exact release fixture uses Ubuntu's stock system Git. This
             # applies to Draft, unified Edit, Commit and Push, including
-            # denials. Only exact Work status v1 and local Push
-            # preflight may launch directly. No raw argv or paths leave the
-            # observer, and an unsampled process is not proof.
+            # denials. Only exact Work status v1 during Commit may launch
+            # directly. No raw argv or paths leave the observer, and an
+            # unsampled process is not proof.
             fixed_git_probe = request_id if request_id in FIXED_GIT_PROBES else None
             forbidden_git = Path("/usr/bin/git").stat() if fixed_git_probe is not None else None
-            unit_count = {330: 4, 331: 5, 480: 3, 481: 11, 490: 5}.get(request_id, 3 if edit_unit else 1)
+            unit_count = {330: 4, 331: 5, 480: 3, 481: 11, 490: 8}.get(request_id, 3 if edit_unit else 1)
             prior_children = (preexisting_action_children(node_pid)
                               if (canonical or forbidden_git is not None)
                               and finite_owner is None and pending_exec is None else ())
@@ -6690,7 +6686,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     observed, diagnostic_units, canonical or worktree_denial,
                     "A refused Git cwd lacked its separate pinned Rust worktree check." if worktree_denial else
                     "Commit did not have its exact separate pinned command-stream guests." if commit_unit else
-                    "Push did not have separate pinned worktree, remote list, branch, HEAD and effect guests." if push_unit else
+                    "Push lacked distinct pinned worktree, remote list, three URL, branch, HEAD and effect guests." if push_unit else
                     "Draft PR did not have its separate pinned worktree, ref and paired diff guests." if draft_unit else
                     "Unified Edit did not have exactly three separate pinned command-stream guests." if edit_unit else
                     "Validation did not have exactly one separate pinned check process.",

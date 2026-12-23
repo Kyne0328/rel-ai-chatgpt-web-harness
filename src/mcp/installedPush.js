@@ -2,10 +2,10 @@
 // Git effect. It does not select the remote, branch, flags, result or retry.
 import fs from 'node:fs';
 import { redactCommandSecrets } from '../commandDisplay.js';
-import { runReadOnlyProcess, summarizeCommand } from '../process.js';
-import { executePushWorktree, executePushRemoteNames, executePushReference, pushGitDescriptorIdentity } from './installedExec.js';
+import { summarizeCommand } from '../process.js';
+import { executePushWorktree, executePushRemoteNames, executePushRemoteUrls, executePushReference, pushGitDescriptorIdentity } from './installedExec.js';
 import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
-import { readPushRemoteNames, readPushReference, runPushEffect } from '../repo/pushEffectOwner.js';
+import { readPushRemoteNames, readPushRemoteUrls, readPushReference, runPushEffect } from '../repo/pushEffectOwner.js';
 
 const fixedDebianPush = INSTALLED_READ_OWNER === 'linux-x64-deb-rust';
 import { invokeInstalledPush } from './installedRustActions.ts';
@@ -102,9 +102,14 @@ function pushTurn(project, config, args, context, ops, workId, authorize) {
       phase = 'urls';
       return names.includes(remote);
     }
-    const pushUrls = async (observationContext = ctx) => remoteLines(await runReadOnlyProcess(
-      'git',['remote','get-url','--push','--all',remote],
-      {cwd:project.path,...gitOperationOptions(observationContext,30000)},config));
+    const pushUrls = async (observationContext = ctx) => {
+      if (fixedDebianPush) check(readPushRemoteUrls === executePushRemoteUrls);
+      return remoteLines(await readPushRemoteUrls({
+        workspace:project,config,context:observationContext,remote,
+        options:gitOperationOptions(observationContext,30000),...scope,
+        gitStamp,verify:() => verify(observationContext.signal)
+      }));
+    };
     if (phase === 'urls') {
       check(keys === 2 && query.step === 'pushUrls' && query.remote === remote);
       offered = await pushUrls();

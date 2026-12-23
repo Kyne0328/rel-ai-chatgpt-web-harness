@@ -1949,7 +1949,7 @@ fn push_effect_unit(request: &InstalledRequest) -> bool {
 
 fn fixed_git_observation_unit(request: &InstalledRequest) -> bool {
     matches!(request, InstalledRequest::Call { tool: InstalledTool::Publish, arguments, .. }
-        if matches!(arguments.get("action").and_then(Value::as_str), Some("draft-diff" | "draft-ref" | "push-remotes" | "push-ref")))
+        if matches!(arguments.get("action").and_then(Value::as_str), Some("draft-diff" | "draft-ref" | "push-remotes" | "push-urls" | "push-ref")))
 }
 
 fn edit_command_unit(request: &InstalledRequest) -> bool {
@@ -2599,7 +2599,7 @@ mod tests {
 
     #[test]
     fn git_observations_require_authenticated_http_command_stream() {
-        for action in ["draft-diff", "draft-ref", "push-remotes", "push-ref"] {
+        for action in ["draft-diff", "draft-ref", "push-remotes", "push-urls", "push-ref"] {
             for transport in [
                 InstalledTransport::Stdio,
                 InstalledTransport::DeveloperLoopbackHttp,
