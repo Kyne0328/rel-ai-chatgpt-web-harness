@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { extractFile } from '@electron/asar';
-import { WINDOWS_UPDATER_VERSION_ASAR_FILES, verifyPackagedWindowsUpdaterVersion } from '../scripts/packaged-windows-updater-version.mjs';
+import { WINDOWS_UPDATER_VERSION_ASAR_FILES, verifyPackagedWindowsUpdaterVersion } from '../../scripts/packaged-windows-updater-version.mjs';
 
 export async function verifyWindowsUpdaterVersionAdmission({ root, resourcesRoot, profile, asarPath }) {
   const extract = entry => extractFile(asarPath, entry, false);
