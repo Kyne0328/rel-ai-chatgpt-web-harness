@@ -101,12 +101,12 @@ for (const target of ['win', 'linux', 'mac']) {
         assert.ok(!packagedElectronFiles.has(dependency), 'Windows ASAR must not contain the guarded Build Status reader');
         continue;
       }
-      if (target === 'win' && file === 'app-updater-state.js' && dependency === 'legacy-update-check-store.js') {
+      if (['win', 'linux'].includes(target) && file === 'app-updater-state.js' && dependency === 'legacy-update-check-store.js') {
         const beforeImport = source.slice(0, match.index);
-        assert.ok(beforeImport.includes("const windows = process.platform === 'win32' && app.isPackaged === true;")
-          && beforeImport.endsWith('const legacy = windows ? null : '),
-          'Only the installed Windows state store may omit the guarded updater timestamp store');
-        assert.ok(!packagedElectronFiles.has(dependency), 'Windows ASAR must not contain the guarded updater timestamp store');
+        assert.ok(beforeImport.includes("const native = app.isPackaged === true && (process.platform === 'win32' || process.platform === 'linux');")
+          && beforeImport.endsWith('const legacy = native ? null : '),
+          'Only the installed Windows and Linux state stores may omit the guarded updater timestamp store');
+        assert.ok(!packagedElectronFiles.has(dependency), 'The native check-time ASAR must not contain the guarded updater timestamp store');
         continue;
       }
       assert.ok(packagedElectronFiles.has(dependency), `Electron ${target} packaging must include ${dependency}, imported by ${file}`);

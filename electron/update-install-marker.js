@@ -10,17 +10,18 @@ function updateInstallMarkerPath(app) {
   return path.join(app.getPath('userData'), 'update-installing.json');
 }
 
-function invocation(app) {
+function invocation(app, linuxCheck = false) {
   const cwd = path.dirname(updateInstallMarkerPath(app));
   if (!path.isAbsolute(cwd) || !path.isAbsolute(process.resourcesPath)) throw new Error('Desktop profile unavailable.');
-  const binary = path.join(process.resourcesPath, 'bin/relai-native/desktop-backend/relai-mcp.exe');
+  const binary = path.join(process.resourcesPath, 'bin/relai-native/desktop-backend',
+    linuxCheck ? 'relai-mcp' : 'relai-mcp.exe');
   const env = process.env.SystemRoot ? { SystemRoot:process.env.SystemRoot } : {};
   return { binary, options:{ cwd, env, shell:false, windowsHide:true, timeout:4000,
     maxBuffer:16 * 1024, killSignal:'SIGKILL', encoding:'utf8' } };
 }
 
-function unavailable() {
-  return new Error('The Windows update handoff is unavailable.');
+function unavailable(linuxCheck = false) {
+  return new Error(linuxCheck ? 'The update-check time store is unavailable.' : 'The Windows update handoff is unavailable.');
 }
 
 // The launch guard and the user's explicit discard run synchronously before
@@ -35,13 +36,14 @@ function sync(app, request) {
 // Preserve write ordering through shutdown and updater failure callbacks.
 // Await process close before returning control to quitAndInstall.
 let pending = Promise.resolve();
-function write(app, request) {
-  const { binary, options } = invocation(app);
+function write(app, request, linuxCheck = false) {
+  const { binary, options } = invocation(app, linuxCheck);
+  const args = linuxCheck ? ['--desktop-window-session', 'update-check'] : COMMAND;
   const call = () => new Promise((resolve, reject) => {
     let inputFailed = false;
-    const child = execFile(binary, COMMAND, options, (error, stdout, stderr) => {
-      if (inputFailed || error || stderr) return reject(unavailable());
-      try { resolve(JSON.parse(stdout)); } catch { reject(unavailable()); }
+    const child = execFile(binary, args, options, (error, stdout, stderr) => {
+      if (inputFailed || error || stderr) return reject(unavailable(linuxCheck));
+      try { resolve(JSON.parse(stdout)); } catch { reject(unavailable(linuxCheck)); }
     });
     // An input error must not let the next queued operation overlap a
     // possibly still-running writer. Settle only on execFile completion.
@@ -57,11 +59,12 @@ function write(app, request) {
 // A single queue also orders event and explicit update-check writes. No
 // timestamp request can select an installation phase, path, or launch clock.
 async function updateCheckTime(app, lastCheckAt) {
+  const linuxCheck = process.platform === 'linux' && app.isPackaged === true;
   const save = lastCheckAt !== undefined;
-  if (save && (!Number.isSafeInteger(lastCheckAt) || lastCheckAt < 0)) throw unavailable();
-  const state = await write(app, save ? { op:'saveCheck', lastCheckAt } : { op:'readCheck' });
+  if (save && (!Number.isSafeInteger(lastCheckAt) || lastCheckAt < 0)) throw unavailable(linuxCheck);
+  const state = await write(app, save ? { op:'saveCheck', lastCheckAt } : { op:'readCheck' }, linuxCheck);
   if (!Number.isSafeInteger(state?.lastCheckAt) || state.lastCheckAt < 0 || Object.keys(state).length !== 1
-    || (save && state.lastCheckAt !== lastCheckAt)) throw unavailable();
+    || (save && state.lastCheckAt !== lastCheckAt)) throw unavailable(linuxCheck);
   return state;
 }
 

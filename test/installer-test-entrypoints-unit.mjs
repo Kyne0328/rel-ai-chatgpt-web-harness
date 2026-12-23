@@ -319,7 +319,13 @@ assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32',
   asarEntries:new Set([...windowsRuntime, legacyBuildStatus]) }), /Windows ASAR contains its retired Node build status reader owner/);
 const legacyUpdateCheck = 'legacy-update-check-store.js';
-assert.ok(linuxRuntime.includes(legacyUpdateCheck));
+assert.ok(!linuxRuntime.includes(legacyUpdateCheck));
+assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere('linux', legacyUpdateCheck)),
+  /retired Linux update-check state store/);
+assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere('linux', '!' + legacyUpdateCheck)),
+  /retired Linux update-check state store/);
+assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'linux',
+  asarEntries:new Set([...linuxRuntime, legacyUpdateCheck]) }), /Linux ASAR contains its retired Node update-check state store owner/);
 assert.ok(assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'darwin' }).includes(legacyUpdateCheck));
 assert.ok(!windowsRuntime.includes(legacyUpdateCheck));
 assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere(null, legacyUpdateCheck)),

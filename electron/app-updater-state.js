@@ -9,18 +9,18 @@ const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const AUTO_CHECK_DELAY_MS = 15 * 1000;
 
 function createUpdateStateStore({ app, onLog = () => {} }) {
-  const windows = process.platform === 'win32' && app.isPackaged === true;
-  // Packaged Windows never resolves the JS state file or a fallback cwd.
+  const native = app.isPackaged === true && (process.platform === 'win32' || process.platform === 'linux');
+  // Neither installed owner resolves the JS state file or a fallback cwd.
   let statePath;
-  if (!windows) {
+  if (!native) {
     let profile;
     try { profile = app.getPath('userData'); } catch { profile = process.cwd(); }
     statePath = path.join(profile, 'update-state.json');
   }
-  const legacy = windows ? null : import('./legacy-update-check-store.js')
+  const legacy = native ? null : import('./legacy-update-check-store.js')
     .then(({ createLegacyUpdateCheckStore }) => createLegacyUpdateCheckStore(statePath));
   let lastCheckAt = 0;
-  const hydrated = (windows ? updateCheckTime(app) : legacy.then(store => store.read()))
+  const hydrated = (native ? updateCheckTime(app) : legacy.then(store => store.read()))
     .then(value => { lastCheckAt = Number(value.lastCheckAt || 0); })
     .catch(error => logStateError('read', error));
 
@@ -33,7 +33,7 @@ function createUpdateStateStore({ app, onLog = () => {} }) {
     await hydrated;
     lastCheckAt = Number(timestamp || 0);
     try {
-      if (windows) await updateCheckTime(app, lastCheckAt);
+      if (native) await updateCheckTime(app, lastCheckAt);
       else {
         // Capture this caller's value before loading the legacy store.
         const next = lastCheckAt;

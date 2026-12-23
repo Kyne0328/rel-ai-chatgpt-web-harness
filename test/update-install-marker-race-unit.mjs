@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -199,10 +200,74 @@ export async function verifyUpdateHandoff(resources, profile, loadUpdateState = 
   }
 }
 
-async function verifyCheckTime(resources, profile, direct, loadUpdateState) {
+// Linux has only the timestamp operation on its existing private desktop
+// interface. Do not install, check a feed or enable the Windows journal.
+export async function verifyLinuxUpdateCheck(resources, profile, loadUpdateState) {
+  assert.equal(process.platform, 'linux');
+  assert.equal(process.versions.electron, undefined);
+  const previous = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+  const binary = path.join(resources, 'bin/relai-native/desktop-backend/relai-mcp');
+  const args = ['--desktop-window-session', 'update-check'];
+  const options = { cwd:profile, env:{}, encoding:'utf8', timeout:15000, maxBuffer:16384 };
+  const direct = request => spawnSync(binary, args, { ...options, input:JSON.stringify(request) });
+  const before = fs.readdirSync(profile);
+  Object.defineProperty(process, 'resourcesPath', { value:resources, configurable:true });
+  try {
+    for (const request of [{ op:'read' }, { op:'clear' }, { op:'guard', updated:true },
+      { op:'create', sourcePid:process.pid, targetVersion:'1.0.0' },
+      { op:'saveCheck', lastCheckAt:Number.MAX_SAFE_INTEGER + 1 }]) {
+      const rejected = direct(request);
+      assert.equal(rejected.status, 1);
+      assert.equal(rejected.stdout, '');
+      assert.match(rejected.stderr, /Desktop update-check time unavailable/);
+    }
+    await verifyCheckTime(resources, profile, direct, loadUpdateState, true);
+    assert.deepEqual(fs.readdirSync(profile), before);
+  } finally {
+    if (previous) Object.defineProperty(process, 'resourcesPath', previous);
+    else delete process.resourcesPath;
+  }
+}
+
+async function verifyLinuxCheckInterruption(resources, dir, previous) {
+  const binary = path.join(resources, 'bin/relai-native/desktop-backend/relai-mcp');
+  const args = ['--desktop-window-session', 'update-check'];
+  const options = { cwd:dir, env:{}, timeout:15000, killSignal:'SIGKILL' };
+  const file = path.join(dir, 'update-state.json');
+  const read = name => fs.readFileSync(name, 'utf8');
+  const state = lastCheckAt => JSON.stringify({ lastCheckAt }, null, 2) + '\n';
+  const request = JSON.stringify({ op:'saveCheck', lastCheckAt:previous + 1 });
+  // No EOF: even a complete JSON prefix must not commit on cancellation.
+  const cancelled = spawn(binary, args, options);
+  const closed = once(cancelled, 'close');
+  await new Promise((resolve, reject) => {
+    cancelled.stdin.on('error', reject);
+    cancelled.stdin.write(request, resolve);
+  });
+  assert.ok(cancelled.kill('SIGKILL'));
+  assert.deepEqual(await closed, [null, 'SIGKILL']);
+  assert.equal(read(file), state(previous));
+  assert.equal(read(file + '.bak'), state(previous));
+  // Closing the reply pipe before EOF loses the receipt, not the commit.
+  // Exactly one write leaves the prior bytes, not the new value, in .bak.
+  const disconnected = spawn(binary, args, options);
+  const done = once(disconnected, 'close');
+  const ended = once(disconnected.stdout, 'close');
+  disconnected.stdout.destroy();
+  await ended;
+  disconnected.stdin.end(request);
+  assert.deepEqual(await done, [1, null]);
+  assert.equal(read(file), state(previous + 1));
+  assert.equal(read(file + '.bak'), state(previous));
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(file + '.bak').mode & 0o777, 0o600);
+}
+
+async function verifyCheckTime(resources, profile, direct, loadUpdateState, linux = false) {
   const dir = path.join(profile, 'Update check Ω');
   fs.mkdirSync(dir, { mode:0o700 });
-  const app = { isPackaged:true, getPath(key) { assert.equal(key, 'userData'); return dir; } };
+  // The standalone Windows feature test also runs on a non-packaged Unix host.
+  const app = { isPackaged:linux || process.platform === 'win32', getPath(key) { assert.equal(key, 'userData'); return dir; } };
   const file = path.join(dir, 'update-state.json');
   const backup = file + '.bak';
   const stamp = Date.parse('2026-07-24T23:59:00.000Z');
@@ -235,7 +300,16 @@ async function verifyCheckTime(resources, profile, direct, loadUpdateState) {
     await assert.rejects(updateCheckTime(app, stamp + 2));
     assert.equal(read(unrelated), pretty(stamp + 1));
     fs.unlinkSync(unrelated);
-    if (process.platform === 'win32') {
+    if (linux) {
+      fs.renameSync(file, unrelated);
+      fs.symlinkSync(unrelated, file);
+      await assert.rejects(updateCheckTime(app));
+      await assert.rejects(updateCheckTime(app, stamp + 2));
+      assert.equal(read(unrelated), pretty(stamp + 1));
+      fs.unlinkSync(file);
+      fs.renameSync(unrelated, file);
+    }
+    if (app.isPackaged) {
       // Same ASAR-verified store used by startup, explicit checks and events.
       const { createUpdateStateStore } = await loadUpdateState();
       const warnings = [];
@@ -264,7 +338,14 @@ async function verifyCheckTime(resources, profile, direct, loadUpdateState) {
       assert.equal(read(file), pretty(stamp + 2));
       assert.equal(read(backup), pretty(stamp + 2));
       assert.equal(warnings.length, 2);
-      console.log('RELAI_WINDOWS_UPDATE_CHECK=rust serialized fixed-state atomic-backup recovered owner-withheld no-fallback restored');
+      if (linux) {
+        await verifyLinuxCheckInterruption(resources, dir, stamp + 2);
+        assert.equal(await open().readLastCheck(), stamp + 3);
+        assert.equal(warnings.length, 2);
+        console.log('RELAI_LINUX_UPDATE_CHECK=rust serialized fixed-state atomic-backup recovered owner-withheld no-fallback restored cancelled lost-reply');
+      } else {
+        console.log('RELAI_WINDOWS_UPDATE_CHECK=rust serialized fixed-state atomic-backup recovered owner-withheld no-fallback restored');
+      }
     }
     assert.deepEqual(fs.readdirSync(dir).sort(), ['update-state.json', 'update-state.json.bak']);
   } finally {

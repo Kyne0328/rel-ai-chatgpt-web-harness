@@ -1,4 +1,7 @@
-#[cfg(feature = "desktop-update-handoff")]
+#[cfg(any(
+    feature = "desktop-update-handoff",
+    all(target_os = "linux", feature = "desktop-window-session")
+))]
 mod desktop_update_handoff;
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -65,6 +68,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let [mode, rest @ ..] = args.as_slice()
         && mode == "--desktop-window-session"
     {
+        #[cfg(target_os = "linux")]
+        if matches!(rest, [verb] if verb == "update-check") {
+            return desktop_update_handoff::serve_check_time()
+                .map_err(|_| "Desktop update-check time unavailable.".into());
+        }
         #[cfg(all(windows, feature = "desktop-update-handoff"))]
         if matches!(rest, [verb] if verb == "notification-preferences") {
             return desktop_update_handoff::notification_preferences::serve()

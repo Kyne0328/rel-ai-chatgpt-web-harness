@@ -44,12 +44,14 @@ class FakeUpdater extends EventEmitter {
   quitAndInstall(silent, forceRunAfter) { this.installCalls.push({ silent, forceRunAfter }); }
 }
 
-// The Windows source gate already built this exact, ordinary private backend.
+// The Windows and Linux source gates already built this ordinary private backend.
+const nativeCheckTime = process.platform === 'win32' || process.platform === 'linux';
 const resourcesDescriptor = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
-if (process.platform === 'win32') {
+if (nativeCheckTime) {
   assert.equal(process.versions.electron, undefined);
   const resources = fs.realpathSync(path.join(import.meta.dirname, '..'));
-  assert.ok(fs.lstatSync(path.join(resources, 'bin/relai-native/desktop-backend/relai-mcp.exe')).isFile());
+  const name = process.platform === 'win32' ? 'relai-mcp.exe' : 'relai-mcp';
+  assert.ok(fs.lstatSync(path.join(resources, 'bin/relai-native/desktop-backend', name)).isFile());
   Object.defineProperty(process, 'resourcesPath', { value:resources, configurable:true });
 }
 const roots = [];
@@ -760,7 +762,7 @@ const unsupported = createHarness({ packaged: false });
 assert.equal(unsupported.updater.start().state, 'unsupported');
 assert.equal((await unsupported.updater.checkForUpdates()).errorCode, 'update_not_supported');
 
-if (process.platform === 'win32') {
+if (nativeCheckTime) {
   // Queue this final real store hydration and explicit fake-updater check
   // after all earlier event writes, before deleting synthetic profiles.
   const prior = Date.parse('2026-07-24T23:59:00.000Z');

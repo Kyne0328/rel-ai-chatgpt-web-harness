@@ -178,17 +178,8 @@ if (platform === process.platform && targetArch === process.arch) {
     assert.equal(check.status, 0, 'Packaged canonical desktop project command did not run.');
     assert.equal(check.stderr, '', 'Unexpected output from private desktop command.');
     assert.deepEqual(JSON.parse(check.stdout), { state:'notFound' }, 'Path input must not be opened as a project.');
-    if (platform === 'win32') {
-      // Exercise the exact ASAR adapter and the already-verified Windows
-      // backend. No installer, updater network, or user profile is involved.
-      for (const entry of ['main.js', 'update-install-marker.js', 'desktop-host.js', 'build-provenance.js',
-        'app-updater.js', 'app-updater-state.js', 'app-updater-status.js', 'app-updater-events.js',
-        'desktop-notifications.js', 'desktop-lifecycle.js',
-        'diagnostic-files.js', 'ipc-security.js', 'ipc-handlers.js', 'ipc-handlers-dashboard.js']) {
-        assert.deepEqual(extractFile(asarPath, entry), fs.readFileSync(path.join(root, 'electron', entry)));
-      }
-      const { verifyUpdateHandoff } = await import('../test/update-install-marker-race-unit.mjs');
-      const unchanged = fs.readFileSync(config);
+    let loadUpdateState;
+    if (platform === 'win32' || platform === 'linux') {
       // Import the audited ASAR check-time adapter with only its live dependencies.
       const checkAdapter = path.join(profile, 'packaged-update-check', 'app');
       fs.mkdirSync(checkAdapter, { recursive:true });
@@ -199,10 +190,23 @@ if (platform === process.platform && targetArch === process.arch) {
       fs.copyFileSync(path.join(resourcesRoot, 'src', 'runtimeLifecycle.js'),
         path.join(adapterSrc, 'runtimeLifecycle.js'), fs.constants.COPYFILE_EXCL);
       for (const entry of ['app-updater-state.js', 'app-updater-status.js', 'update-install-marker.js']) {
-        fs.writeFileSync(path.join(checkAdapter, entry), extractFile(asarPath, entry), { flag:'wx' });
+        const bytes = extractFile(asarPath, entry);
+        assert.deepEqual(bytes, fs.readFileSync(path.join(root, 'electron', entry)));
+        fs.writeFileSync(path.join(checkAdapter, entry), bytes, { flag:'wx' });
       }
-      await verifyUpdateHandoff(resourcesRoot, profile,
-        () => import(pathToFileURL(path.join(checkAdapter, 'app-updater-state.js')).href));
+      loadUpdateState = () => import(pathToFileURL(path.join(checkAdapter, 'app-updater-state.js')).href);
+    }
+    if (platform === 'win32') {
+      // Exercise the exact ASAR adapter and the already-verified Windows
+      // backend. No installer, updater network, or user profile is involved.
+      for (const entry of ['main.js', 'desktop-host.js', 'build-provenance.js',
+        'app-updater.js', 'app-updater-events.js', 'desktop-notifications.js', 'desktop-lifecycle.js',
+        'diagnostic-files.js', 'ipc-security.js', 'ipc-handlers.js', 'ipc-handlers-dashboard.js']) {
+        assert.deepEqual(extractFile(asarPath, entry), fs.readFileSync(path.join(root, 'electron', entry)));
+      }
+      const { verifyUpdateHandoff } = await import('../test/update-install-marker-race-unit.mjs');
+      const unchanged = fs.readFileSync(config);
+      await verifyUpdateHandoff(resourcesRoot, profile, loadUpdateState);
       await verifyWindowsBuildStatus(profile, packagedBuildProvenance);
       await verifyWindowsDiagnosticExport(profile);
       await verifyWindowsNotificationPreferences(profile);
@@ -210,6 +214,15 @@ if (platform === process.platform && targetArch === process.arch) {
       assert.deepEqual(fs.readFileSync(config), unchanged);
       console.log('RELAI_WINDOWS_UPDATE_HANDOFF=rust preparing stopping closing installing updated-launch terminal stale disposable-profile fresh-preflight');
     } else {
+      if (platform === 'linux') {
+        for (const entry of ['desktop-host.js', 'app-updater.js', 'app-updater-events.js']) {
+          assert.deepEqual(extractFile(asarPath, entry), fs.readFileSync(path.join(root, 'electron', entry)));
+        }
+        const { verifyLinuxUpdateCheck } = await import('../test/update-install-marker-race-unit.mjs');
+        const unchanged = fs.readFileSync(config);
+        await verifyLinuxUpdateCheck(resourcesRoot, profile, loadUpdateState);
+        assert.deepEqual(fs.readFileSync(config), unchanged);
+      }
       for (const verb of ['--desktop-update-handoff', '--desktop-build-status', '--desktop-export-diagnostics']) {
         const absent = spawnSync(path.join(resourcesRoot, desktopBackendAssetPath(platform)), [verb],
           { input:'{"op":"read"}', cwd:profile, env, encoding:'utf8', timeout:15000, maxBuffer:2048, windowsHide:true });

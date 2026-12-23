@@ -1,5 +1,5 @@
-//! Windows updater handoff for the private desktop backend. The shell selects
-//! the profile as cwd before taking the single-instance lock. No path, guard clock,
+//! Private desktop updater: Windows install handoff and Windows/Linux check time.
+//! The shell selects the profile as cwd. No path, guard clock,
 //! liveness override, executable, or update URL is accepted over this pipe.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -633,16 +633,35 @@ fn handle(profile: &Path, request: Request, staged: impl FnOnce()) -> io::Result
     }
 }
 
-pub(super) fn serve() -> io::Result<()> {
+fn read_request() -> io::Result<Request> {
     let mut input = Vec::new();
     io::stdin().lock().take(LIMIT + 1).read_to_end(&mut input)?;
     if input.len() as u64 > LIMIT {
         return Err(invalid());
     }
-    let request: Request = serde_json::from_slice(&input).map_err(|_| invalid())?;
+    serde_json::from_slice(&input).map_err(|_| invalid())
+}
+
+#[cfg(feature = "desktop-update-handoff")]
+pub(super) fn serve() -> io::Result<()> {
+    let request = read_request()?;
     let result = handle(&std::env::current_dir()?, request, || {})?;
     serde_json::to_writer(io::stdout().lock(), &result)?;
     Ok(())
+}
+
+#[cfg(all(target_os = "linux", feature = "desktop-window-session"))]
+pub(super) fn serve_check_time() -> io::Result<()> {
+    let request = read_request()?;
+    if !matches!(request, Request::ReadCheck {} | Request::SaveCheck { .. }) {
+        return Err(invalid());
+    }
+    // Stay on the inherited profile directory, even across a rename. The
+    // absolute spelling also keeps tempfile from resolving cwd by name.
+    let result = handle(Path::new("/proc/self/cwd/."), request, || {})?;
+    let mut reply = io::stdout().lock();
+    serde_json::to_writer(&mut reply, &result)?;
+    reply.flush()
 }
 
 #[cfg(test)]
