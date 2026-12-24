@@ -50,6 +50,7 @@ on:
       - 'test/windows-stock-current-inventory-contract-unit.mjs'
       - 'test/computer-app-capture-native.mjs'
       - 'test/fixtures/app-capture-dispatch-probe.mjs'
+      - 'test/fixtures/electron-filter-probe/index.js'
       - 'test/fixtures/app-capture-probe.ps1'
       - 'src/windowsProcessJob.ts'
       - 'test/native-*-unit.mjs'
