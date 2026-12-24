@@ -7,7 +7,7 @@ import { extractFile } from '@electron/asar';
 import { WINDOWS_UPDATER_VERSION_ASAR_FILES, verifyPackagedWindowsUpdaterVersion } from '../../scripts/packaged-windows-updater-version.mjs';
 
 export async function verifyWindowsUpdaterVersionAdmission({ root, resourcesRoot, profile, asarPath }) {
-  const extract = entry => extractFile(asarPath, entry, false);
+  const extract = entry => extractFile(asarPath, path.normalize(entry), false);
   const fixture = path.join(profile, 'packaged-updater-version');
   const [adapter, , wasm] = WINDOWS_UPDATER_VERSION_ASAR_FILES;
   fs.mkdirSync(fixture);

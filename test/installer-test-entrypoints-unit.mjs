@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createPackage } from '@electron/asar';
 
 import { isSecureLinuxSandboxConfiguration, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
 import { assertElectronRuntimeCoverage } from '../scripts/packaged-runtime-parity.mjs';
+import { verifyPackagedWindowsUpdaterVersion } from '../scripts/packaged-windows-updater-version.mjs';
 import { omittedPackageResource, sevenZipRuntimeDirectory } from '../scripts/node-runtime-utils.mjs';
 
 assert.deepEqual(['linux', 'win32', 'darwin'].map(sevenZipRuntimeDirectory), ['linux', 'win', 'mac']);
@@ -267,6 +270,21 @@ assert.ok(updaterWasm);
 assert.ok(!linuxRuntime.includes(updaterWasm));
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32',
   asarEntries:new Set(windowsRuntime.filter(file => file !== updaterWasm)) }), /Incorrect packaged updater version owner/);
+// A nested packed entry reaches the WASM verifier even on Windows, where
+// ASAR requires backslashes to traverse its header. It must not pass the verifier.
+const updaterAsarFixture = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-updater-asar-'));
+try {
+  const input = path.join(updaterAsarFixture, 'input');
+  const member = path.join(input, updaterWasm);
+  const asar = path.join(updaterAsarFixture, 'app.asar');
+  fs.mkdirSync(path.dirname(member), { recursive:true });
+  fs.writeFileSync(member, 'inert', { flag:'wx' });
+  await createPackage(input, asar);
+  assert.throws(() => verifyPackagedWindowsUpdaterVersion(asar, root),
+    /Windows Updater Version WASM: invalid module size/);
+} finally {
+  fs.rmSync(updaterAsarFixture, { recursive:true, force:true });
+}
 const legacyNotifications = 'legacy-notification-preferences.js';
 assert.ok(linuxRuntime.includes(legacyNotifications));
 assert.ok(assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'darwin' }).includes(legacyNotifications));

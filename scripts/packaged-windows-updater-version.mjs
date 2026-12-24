@@ -42,11 +42,13 @@ export function withStagedWindowsUpdaterVersion(rootDir, build) {
 
 export function verifyPackagedWindowsUpdaterVersion(archive, root) {
   const extract = entry => {
-    const stat = statFile(archive, entry, false);
+    // The manifest uses portable names; ASAR traverses with the host separator.
+    const member = path.normalize(entry);
+    const stat = statFile(archive, member, false);
     if (stat.unpacked || stat.link || typeof stat.offset !== 'string' || stat.integrity?.algorithm !== 'SHA256') {
       throw new Error('The updater version owner must stay inside the integrity-protected Windows ASAR.');
     }
-    const bytes = extractFile(archive, entry, false);
+    const bytes = extractFile(archive, member, false);
     if (bytes.length !== stat.size || createHash('sha256').update(bytes).digest('hex') !== stat.integrity.hash) {
       throw new Error('Windows ASAR updater version entry failed its content integrity check.');
     }
