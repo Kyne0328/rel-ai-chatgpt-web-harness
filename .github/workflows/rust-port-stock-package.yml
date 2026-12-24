@@ -53,6 +53,7 @@ on:
       - 'test/fixtures/electron-filter-probe/index.js'
       - 'test/fixtures/app-capture-probe.ps1'
       - 'src/windowsProcessJob.ts'
+      - 'test/windows-process-job-native-unit.mjs'
       - 'test/native-*-unit.mjs'
       - 'test/plugin-package-unit.mjs'
       - 'test/process-cancellation-unit.mjs'

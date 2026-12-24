@@ -42,7 +42,12 @@ async function readJson(file) {
 async function prepare(name, executable, args, options = {}) {
   const directory = path.join(root, name);
   await fs.mkdir(directory);
-  const request = { protocol: 1, nonce: crypto.randomBytes(24).toString('hex'), executable, args, cwd: directory, ...options };
+  const gatedRead = Object.hasOwn(options, 'installedReadTurn');
+  const nonce = crypto.randomBytes(gatedRead ? 32 : 24).toString('hex');
+  const request = { protocol: 1, nonce, executable, args, cwd: directory, ...options };
+  // Match the production named, kill-on-close Job for this private gate;
+  // the native constructor requires the full 64 lowercase hex characters.
+  if (gatedRead) request.jobName = 'Local\\RelAiJob-' + request.nonce;
   request.environmentTransportKey = 'REL_AI_JOB_ENV_' + request.nonce;
   const files = { request: path.join(directory, 'request.json'), receipt: path.join(directory, 'receipt.json'), control: path.join(directory, 'control.json') };
   await fs.writeFile(files.request, JSON.stringify(request));
@@ -181,6 +186,44 @@ async function waitForBlockedReceipt(fixture, final, timeout = fixture.child.spa
   }));
 }
 
+const prelaunchReceiptFailure = new Map([
+  ['Invalid owned-job name binding', 'invalid-job-binding'],
+  ['Invalid installed read Job turn', 'invalid-read-turn'],
+  ['Expected the empty retained installed read Job', 'nonempty-job'],
+  ['Premature installed read Job continuation', 'premature-continuation'],
+  ['Installed read Job continuation timed out', 'continuation-timeout']
+]);
+
+async function waitForReadControllerReady(fixture) {
+  let terminal;
+  void fixture.exited.then(
+    () => { terminal = 'closed-before-ready'; },
+    () => { terminal = 'spawn-failed'; }
+  );
+  return poll(async () => {
+    let receipt;
+    try { receipt = await readJson(fixture.files.receipt); }
+    catch { throw new Error('Owned read controller did not become ready: receipt-unavailable'); }
+    const helperPid = fixture.child.pid;
+    const current = Number.isSafeInteger(helperPid) && helperPid > 0
+      && receipt?.protocol === fixture.request.protocol
+      && receipt.nonce === fixture.request.nonce && receipt.helperPid === helperPid;
+    // A final receipt can still contain the previous readiness marker. It
+    // must never admit the target or conceal a failed startup until timeout.
+    if (current && receipt.final === true) {
+      const reason = prelaunchReceiptFailure.get(receipt.error) ?? 'final-before-ready';
+      throw new Error('Owned read controller did not become ready: ' + reason);
+    }
+    if (terminal) throw new Error('Owned read controller did not become ready: ' + terminal);
+    if (!current || receipt.final !== false || receipt.installedReadTurn !== fixture.request.installedReadTurn) return false;
+    if (receipt.jobName !== fixture.request.jobName || receipt.killOnClose !== true
+      || typeof receipt.readChallenge !== 'string' || !/^[a-f0-9]{32}$/.test(receipt.readChallenge)) {
+      throw new Error('Owned read controller did not become ready: invalid-ready-receipt');
+    }
+    return receipt;
+  }, 'owned read controller ready without a root');
+}
+
 const detachedScript = path.join(root, 'detached-root.cjs');
 const heartbeatScript = path.join(root, 'heartbeat.cjs');
 await fs.writeFile(heartbeatScript, "const fs=require('fs'); const file=process.argv[2]; const until=Date.now()+Number(process.argv[3]); const timer=setInterval(()=>{fs.appendFileSync(file,'x');if(Date.now()>until||fs.existsSync(file+'.release')){clearInterval(timer);process.exit(0)}},40);");
@@ -272,10 +315,7 @@ try {
       const f = await launch(await prepare('read-job-gate-' + kind, process.execPath,
         ['-e', 'require("node:fs").writeFileSync("owned-effect", "synthetic")'],
         {consoleMode:'hidden', installedReadTurn:requestId}));
-      const ready = await poll(async () => {
-        const receipt = await readJson(f.files.receipt);
-        return receipt?.installedReadTurn === requestId && receipt;
-      }, 'owned read controller ready without a root');
+      const ready = await waitForReadControllerReady(f);
       assert.equal(ready.activeProcesses, 0);
       assert.equal(ready.rootPid, 0);
       assert.equal(ready.commandStarted, false);
