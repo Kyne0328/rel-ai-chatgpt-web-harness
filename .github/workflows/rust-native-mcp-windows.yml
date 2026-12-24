@@ -11,6 +11,7 @@ on:
       - 'crates/relai-ordinary-read/**'
       - 'crates/relai-snapshot/**'
       - 'crates/relai-config-domain/**'
+      - 'crates/relai-work/**'
       - 'scripts/with-windows-fixture-owner.ps1'
 
 permissions:
@@ -32,3 +33,14 @@ jobs:
           $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'relai-windows-mcp-target'
           pwsh -NoLogo -NoProfile -NonInteractive -File scripts/with-windows-fixture-owner.ps1 cargo +1.95.0 test --locked --manifest-path crates/relai-mcp/Cargo.toml --test windows_stdio_read
           exit $LASTEXITCODE
+      - name: Verify read-only live Work custody on synthetic NTFS state
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'relai-windows-mcp-target'
+          $workOutput = @(pwsh -NoLogo -NoProfile -NonInteractive -File scripts/with-windows-fixture-owner.ps1 cargo +1.95.0 test --locked --color never --manifest-path crates/relai-work/Cargo.toml --lib read_authority::live_windows::tests)
+          $workExit = $LASTEXITCODE
+          $workOutput | ForEach-Object { Write-Host $_ }
+          if ($workExit -ne 0) { exit $workExit }
+          if (@($workOutput | Where-Object { $_ -cmatch '^test read_authority::live_windows::tests::[a-zA-Z0-9_]+ \.\.\. ok$' }).Count -ne 4) {
+            throw 'The four exact Windows live Work custody fixtures did not all pass.'
+          }

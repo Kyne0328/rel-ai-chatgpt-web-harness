@@ -13,6 +13,11 @@ use subtle::ConstantTimeEq;
 mod live;
 #[cfg(target_os = "linux")]
 pub use live::LiveReadHistory;
+#[cfg(windows)]
+mod live_windows;
+#[cfg(windows)]
+pub use live_windows::{WindowsLiveWorkHistory, with_windows_live_work_history};
+
 
 pub const SETTLEMENT_KEY: &str = "task_history_read_settlement_v1";
 pub const CLEAR_REVISION_KEY: &str = "task_history_clear_revision_v1";

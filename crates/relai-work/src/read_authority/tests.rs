@@ -1,10 +1,15 @@
 use super::*;
 use serde_json::json;
 
-const WORK: &str = "work_fixture_01";
+pub(super) const WORK: &str = "work_fixture_01";
 
 fn db() -> Connection {
     let db = Connection::open_in_memory().unwrap();
+    seed_schema(&db);
+    db
+}
+
+pub(super) fn seed_schema(db: &Connection) {
     db.execute_batch(
         "CREATE TABLE state_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL) STRICT;
          INSERT INTO state_meta VALUES ('schema_version','2'),('extension_schema_version','6'),
@@ -23,7 +28,6 @@ fn db() -> Connection {
            DELETE FROM state_meta WHERE key='task_history_read_authority_v1:'||OLD.id;
          END;",
     ).unwrap();
-    db
 }
 
 fn row(principal: &str, status: &str, alias: &str) -> String {
@@ -32,7 +36,7 @@ fn row(principal: &str, status: &str, alias: &str) -> String {
     .to_string()
 }
 
-fn write(
+pub(super) fn write(
     db: &mut Connection,
     stamp: i64,
     principal: &str,

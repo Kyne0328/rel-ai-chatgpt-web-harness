@@ -10,6 +10,7 @@ pub use work_begin::begin;
 pub(crate) use work_begin::{OwnedBeginLabels, begin_owned, begin_owned_next, recover_owned_begin};
 mod work_close;
 pub use work_close::close;
+#[cfg(target_os = "linux")]
 pub(crate) use work_close::close_owned;
 mod operation_page;
 pub(crate) use operation_page::WorkChannel;
