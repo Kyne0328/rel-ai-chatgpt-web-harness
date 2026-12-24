@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPackage } from '@electron/asar';
-import { installedDescendantFailure, installedWindowFailureLine, runOwnedDispatchAcceptance } from './fixtures/app-capture-dispatch-probe.mjs';
+import { assertNativeButtonDestroyed, installedDescendantFailure, installedWindowFailureLine, runOwnedDispatchAcceptance } from './fixtures/app-capture-dispatch-probe.mjs';
 
 import { isSecureLinuxSandboxConfiguration, requireInstalledComputerWindowProof, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
 import { assertElectronRuntimeCoverage } from '../scripts/packaged-runtime-parity.mjs';
@@ -288,6 +288,11 @@ osFailure({...child,centerY:110},'descendant-bounds');
 osFailure({...fakeRoot,role:'Button',name:'TARGETCHILD',centerX:122,centerY:216},'descendant-bounds');
 for (const phase of ['child-identity','child-bounds']) {
   assert.match('owned-window-check-failed phase=ready category=child-exit native=' + phase + ' revoke=not-run cleanup=windows',failureShape);
+}
+assertNativeButtonDestroyed('7301',{windowId:'7301',destroyed:true});
+for (const invalid of [undefined,{windowId:'7301',destroyed:false},{windowId:'7302',destroyed:true},
+  {windowId:7301,destroyed:true}]) {
+  assert.throws(() => assertNativeButtonDestroyed('7301',invalid),/exact native child/);
 }
 const timing = stdout => requireWindowsUpdateTimingProof(stdout, installerSha, backendSha);
 assert.equal(timing(`${unrelatedChildLine}\r\n${timingReceipt}\r\n`), timingReceipt);

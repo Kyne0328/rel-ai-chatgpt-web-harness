@@ -25,11 +25,18 @@ $helperLibrary = $helperSource.Substring(0, $dispatchAt).Replace(". (Join-Path `
 . ([ScriptBlock]::Create($helperLibrary))
 
 $target = $null
-$child = $null
 $occluder = $null
 $targetHandle = [IntPtr]::Zero
+$childHandle = [IntPtr]::Zero
 $occluderHandle = [IntPtr]::Zero
 $failed = $false
+function Test-FixtureButton([IntPtr]$Handle, [IntPtr]$Root) {
+  if ($Handle -eq [IntPtr]::Zero -or $Handle -eq $Root -or $Root -eq [IntPtr]::Zero) { return $false }
+  $childPid = [uint32]0
+  $null = [RelaiAppCaptureNative]::GetWindowThreadProcessId($Handle, [ref]$childPid)
+  return ($childPid -eq $PID -and [RelaiAppCaptureNative]::GetAncestor($Handle, 1) -eq $Root -and
+    [RelaiAppCaptureNative]::GetAncestor($Handle, 2) -eq $Root -and [RelaiFixturePushButton]::Matches($Handle))
+}
 function Get-FixtureCapture([string]$App, [object]$Match) {
   $watch = [System.Diagnostics.Stopwatch]::StartNew()
   $capture = Get-AppPixelCapture $App $Match
@@ -80,21 +87,50 @@ try {
   $textLabel.BackColor = [System.Drawing.Color]::White
   $textLabel.ForeColor = [System.Drawing.Color]::Black
   $target.Controls.Add($textLabel)
-  if ($DispatchReadyPath) {
-    # Bind the inert provider's exact name and role before its first show.
-    $child = [System.Windows.Forms.Button]::new()
-    $child.Text = 'TARGETCHILD'
-    $child.AccessibleName = 'TARGETCHILD'
-    $child.AccessibleRole = [System.Windows.Forms.AccessibleRole]::PushButton
-    $child.Location = [System.Drawing.Point]::new(20, 116)
-    $child.Size = [System.Drawing.Size]::new(125, 40)
-    $target.Controls.Add($child)
-  }
   $target.TopMost = $true
   $target.Show()
   [System.Windows.Forms.Application]::DoEvents()
   $targetHandle = $target.Handle
-  $childHandle = if ($null -ne $child) { $child.Handle } else { [IntPtr]::Zero }
+  if ($DispatchReadyPath) {
+    $stage = 'child-identity'
+    # Match the native Observe fixture: a stock BUTTON child with the
+    # default push-button style, not a WinForms-defined accessibility role.
+    # No callback, focus, keyboard, mouse, or invoke operation is installed.
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class RelaiFixturePushButton {
+  private const uint WS_CHILD = 0x40000000, WS_VISIBLE = 0x10000000, BS_PUSHBUTTON = 0;
+  private const string Caption = "TARGETCHILD";
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+  private static extern IntPtr CreateWindowExW(uint ex, string windowClass, string title, uint style,
+    int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+  private static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int capacity);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+  private static extern int GetWindowTextW(IntPtr hwnd, StringBuilder text, int capacity);
+  [DllImport("user32.dll", ExactSpelling=true)]
+  public static extern bool DestroyWindow(IntPtr hwnd);
+  public static IntPtr Create(IntPtr root) {
+    return CreateWindowExW(0, "BUTTON", Caption, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+      20, 116, 125, 40, root, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+  }
+  public static bool Matches(IntPtr hwnd) {
+    var name = new StringBuilder(32);
+    var text = new StringBuilder(32);
+    return GetClassNameW(hwnd, name, name.Capacity) > 0
+      && String.Equals(name.ToString(), "Button", StringComparison.OrdinalIgnoreCase)
+      && GetWindowTextW(hwnd, text, text.Capacity) == Caption.Length
+      && String.Equals(text.ToString(), Caption, StringComparison.Ordinal);
+  }
+}
+'@
+    $childHandle = [RelaiFixturePushButton]::Create($targetHandle)
+    [System.Windows.Forms.Application]::DoEvents()
+    if (-not (Test-FixtureButton $childHandle $targetHandle)) { throw 'Could not create the owned Win32 push button.' }
+    $stage = 'target'
+  }
   $ownProcess = Get-Process -Id $PID
   $match = [pscustomobject]@{
     Element = [System.Windows.Automation.AutomationElement]::FromHandle($targetHandle)
@@ -159,14 +195,9 @@ try {
     # Verify only the explicit synthetic child and its held root. Do not
     # traverse UIA on this form-owning thread or ask it to send input.
     $stage = 'child-identity'
-    $childPid = [uint32]0
-    $null = [RelaiAppCaptureNative]::GetWindowThreadProcessId($childHandle, [ref]$childPid)
-    if ($childPid -ne $PID -or $childHandle -eq [IntPtr]::Zero -or $childHandle -eq $targetHandle -or
-        $child.Handle -ne $childHandle -or $child.Parent.Handle -ne $targetHandle -or
-        -not [RelaiAppCaptureNative]::IsWindowVisible($childHandle) -or
-        [RelaiAppCaptureNative]::GetAncestor($childHandle, 2) -ne $targetHandle -or
-        $child.AccessibleName -cne 'TARGETCHILD' -or $child.AccessibleRole -ne [System.Windows.Forms.AccessibleRole]::PushButton) {
-      throw 'The synthetic child did not preserve its exact accessible configuration and native root.'
+    if (-not (Test-FixtureButton $childHandle $targetHandle) -or
+        -not [RelaiAppCaptureNative]::IsWindowVisible($childHandle)) {
+      throw 'The Win32 push button did not preserve its exact native identity.'
     }
     $stage = 'child-bounds'
     $previousDpi = [RelaiAppCaptureNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
@@ -195,7 +226,7 @@ try {
       executablePath = $ownedIdentity.executablePath; app = $ownProcess.ProcessName; title = $target.Text
       occluderWindowId = $occluderHandle.ToInt64().ToString(); displayId = $display.DeviceName
       originX = $target.Left - $display.Bounds.Left; originY = $target.Top - $display.Bounds.Top
-      childBounds = $childBounds
+      childWindowId = $childHandle.ToInt64().ToString(); childBounds = $childBounds
     } |
       ConvertTo-Json -Compress | Set-Content -LiteralPath $pendingReadyPath -Encoding UTF8
     [System.IO.File]::Move($pendingReadyPath, $DispatchReadyPath)
@@ -281,6 +312,14 @@ try {
   $receipt.error = [string]$_.Exception.Message
 } finally {
   if ($null -ne $script:dispatchFont) { $script:dispatchFont.Dispose() }
+  if ($childHandle -ne [IntPtr]::Zero) {
+    # Check and destroy the exact synthetic child independently of closing
+    # either top-level window; an unverifiable HWND is never destroyed here.
+    $childGone = (Test-FixtureButton $childHandle $targetHandle) -and
+      [RelaiFixturePushButton]::DestroyWindow($childHandle) -and -not [RelaiAppCaptureNative]::IsWindow($childHandle)
+    $receipt.childCleanup = [pscustomobject]@{ windowId = $childHandle.ToInt64().ToString(); destroyed = $childGone }
+    if (-not $childGone) { $failed = $true }
+  }
   if ($null -ne $occluder) { $occluder.Close(); $occluder.Dispose() }
   if ($null -ne $target) { $target.Close(); $target.Dispose() }
   [System.Windows.Forms.Application]::DoEvents()

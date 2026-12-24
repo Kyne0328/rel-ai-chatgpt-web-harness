@@ -77,6 +77,11 @@ export function installedDescendantFailure(elements, owned) {
   return '';
 }
 
+export function assertNativeButtonDestroyed(windowId, cleanup) {
+  assert.match(windowId,/^[1-9]\d*$/);
+  assert.deepEqual(cleanup,{windowId,destroyed:true},'The exact native child must be independently destroyed.');
+}
+
 async function checkInstalledWindows({port, token}, fixture, owned, signal, probe) {
   probe.phase = 'identity'; probe.category = 'identity';
   const app = fixture.spawnfile, workspace = 'installed-bootstrap-fixture';
@@ -259,8 +264,10 @@ async function exerciseOwnedDispatch(root, scratch, installed, probe) {
     if (probe) probe.category = 'ready-record';
     const owned = JSON.parse(fs.readFileSync(readyPath, 'utf8').replace(/^\uFEFF/, ''));
     assert.equal(owned.processId, fixture.pid);
-    const {windowId,processId,app,title,occluderWindowId} = owned;
-    receipt.owned = {windowId,processId,app,title,occluderWindowId};
+    const {windowId,processId,app,title,occluderWindowId,childWindowId} = owned;
+    assert.match(childWindowId,/^[1-9]\d*$/);
+    assert(childWindowId !== windowId && childWindowId !== occluderWindowId);
+    receipt.owned = {windowId,processId,app,title,occluderWindowId,childWindowId};
     if (installed) await checkInstalledWindows(installed, fixture, owned, controller.signal, probe);
     else await checkSourceWindows(owned, fixture, controller, receipt, source);
   } catch (error) {
@@ -283,6 +290,7 @@ async function exerciseOwnedDispatch(root, scratch, installed, probe) {
     if (probe) probe.cleanup = 'receipt';
     const native = fs.existsSync(output) ? JSON.parse(fs.readFileSync(output, 'utf8').replace(/^\uFEFF/, '')) : {};
     receipt.cleanup = native.cleanup || [];
+    receipt.childCleanup = native.childCleanup;
     if (probe && nativeStages.has(native.failureStage)) probe.native = native.failureStage;
     receipt.durationMs = Date.now() - started;
     if (!installed) {
@@ -293,6 +301,7 @@ async function exerciseOwnedDispatch(root, scratch, installed, probe) {
     if (probe) probe.cleanup = 'windows';
     assert.equal(receipt.cleanup.length, 2);
     assert.ok(receipt.cleanup.every(item => item.destroyed), 'Both fixture HWNDs must be destroyed');
+    assertNativeButtonDestroyed(receipt.owned.childWindowId,receipt.childCleanup);
     if (probe) probe.cleanup = 'exit';
     assert.deepEqual(receipt.fixtureExit, {code:0,signal:null});
     if (probe) probe.cleanup = 'windows';
