@@ -41,6 +41,6 @@ jobs:
           $workExit = $LASTEXITCODE
           $workOutput | ForEach-Object { Write-Host $_ }
           if ($workExit -ne 0) { exit $workExit }
-          if (@($workOutput | Where-Object { $_ -cmatch '^test read_authority::live_windows::tests::[a-zA-Z0-9_]+ \.\.\. ok$' }).Count -ne 4) {
-            throw 'The four exact Windows live Work custody fixtures did not all pass.'
+          if (@($workOutput | Where-Object { $_ -cmatch '^test read_authority::live_windows::tests::[a-zA-Z0-9_]+ \.\.\. ok$' }).Count -ne 5) {
+            throw 'The five exact Windows live Work custody fixtures did not all pass.'
           }

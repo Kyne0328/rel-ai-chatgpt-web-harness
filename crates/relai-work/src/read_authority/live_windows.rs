@@ -2,9 +2,9 @@
 //! This does not adopt, initialize, repair or open sealed copies of history.
 //! A local owner must select the live state and independently establish that
 //! the same writer generation owns the Work turn; a path supplies no authority.
-use super::{ActiveWorkOwner, ActiveWorkPolicy, ReadWorkError, admit_active_work};
+use super::{ActiveWorkOwner, ActiveWorkPolicy, ReadWorkError, admit_active_work, verify_work_row};
 use relai_config_domain::PinnedWindowsDirectory;
-use rusqlite::{Connection, OpenFlags, config::DbConfig, ffi};
+use rusqlite::{Connection, OpenFlags, config::DbConfig, ffi, params};
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -153,6 +153,113 @@ pub fn with_windows_live_work_history<T>(
         Ok(observed())
     })
     .map_err(|_: io::Error| UNAVAILABLE)?
+}
+
+/// Comparison inputs borrowed from an already authenticated and admitted
+/// current owner turn, not a new lease or deserializable issue authority.
+/// The ordinary writer remains the sole source of the exact non-null receipt.
+/// `workspace = None` means an already-authorized projectless operation,
+/// never auto-selection or permission to bind Work.
+pub struct WindowsLeasedWorkRead<'turn> {
+    pub work_id: &'turn str,
+    pub principal: &'turn str,
+    pub workspace: Option<&'turn str>,
+    pub request_id: &'turn str,
+    pub exact_custody: &'turn str,
+    pub clear_revision: u64,
+}
+
+impl WindowsLeasedWorkRead<'_> {
+    fn admit(&self, db: &mut Connection) -> Result<ActiveWorkOwner> {
+        const MAX_CUSTODY: usize = 2048;
+        let token = self.request_id.as_bytes();
+        if token.len() != 36
+            || token[14] != b'4'
+            || !matches!(token[19], b'8' | b'9' | b'a' | b'b')
+            || !token.iter().enumerate().all(|(i, b)| match i {
+                8 | 13 | 18 | 23 => *b == b'-',
+                _ => b.is_ascii_digit() || matches!(b, b'a'..=b'f'),
+            })
+            || !(1..=MAX_CUSTODY).contains(&self.exact_custody.len())
+        {
+            return Err(UNAVAILABLE);
+        }
+        let policy = match self.workspace {
+            Some(alias) => ActiveWorkPolicy::Bound {
+                selected_workspace: Some(alias),
+            },
+            None => ActiveWorkPolicy::Unbound,
+        };
+        let mut matches = Ok(false);
+        let work = verify_work_row(
+            db,
+            self.work_id,
+            self.principal,
+            policy,
+            false,
+            |snapshot, work| {
+                if work.clear_revision == self.clear_revision {
+                    // Co-observe this claim in the same SQLite snapshot as the
+                    // settled Work. Compare opaque bytes, do not parse, mint or
+                    // recover a platform-specific process custody receipt.
+                    matches = snapshot.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM main.work_read_handoff_leases_v1
+                       WHERE work_id=?1 AND token=?2 AND typeof(custody)='text'
+                         AND length(CAST(custody AS BLOB)) BETWEEN 1 AND ?4
+                         AND CAST(custody AS BLOB)=?3
+                         AND EXISTS(SELECT 1 FROM main.sqlite_schema
+                           WHERE name='work_read_handoff_leases_v1' AND type='table'))",
+                        params![
+                            self.work_id,
+                            self.request_id,
+                            self.exact_custody.as_bytes(),
+                            MAX_CUSTODY
+                        ],
+                        |row| row.get::<_, bool>(0),
+                    );
+                }
+            },
+        )?;
+        matches?.then_some(ActiveWorkOwner(work)).ok_or(UNAVAILABLE)
+    }
+}
+
+/// Observe an already-admitted, still-leased Work through its synchronous
+/// read-only scope. A changed claim, Work or turn discards the result before
+/// disclosure. The writer and admitted request must independently remain
+/// current; a PID, path, echo or matching SQLite row is not that assurance.
+/// The caller remains responsible for stopping and draining any effect, then
+/// releasing its own lease. This function never begins a write, spawns a
+/// reader, creates a claim, or proves that any process has drained.
+pub fn with_windows_leased_work_read<T>(
+    state: &Path,
+    writer_and_turn_current: &dyn Fn() -> bool,
+    claim: WindowsLeasedWorkRead<'_>,
+    observe: impl FnOnce(&ActiveWorkOwner) -> Result<T>,
+) -> Result<T> {
+    let revoked = std::cell::Cell::new(false);
+    let current = || {
+        if !revoked.get() && writer_and_turn_current() {
+            true
+        } else {
+            revoked.set(true);
+            false
+        }
+    };
+    with_windows_live_work_history(state, &current, |held| {
+        held.verify()?;
+        let before = claim.admit(&mut held.db)?;
+        held.verify()?;
+        let result = observe(&before);
+        held.verify()?;
+        let after = claim.admit(&mut held.db)?;
+        if before.updated_at_ms() != after.updated_at_ms()
+            || before.payload_sha256() != after.payload_sha256()
+        {
+            return Err(UNAVAILABLE);
+        }
+        result
+    })
 }
 
 impl<'scope> WindowsLiveWorkHistory<'scope> {
@@ -448,6 +555,158 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn exact_read_claim_and_non_cancelled_authority_survive_until_disclosure() {
+        let (_fixture, state) = fixture();
+        let mut writer = Connection::open(state.join(SLOTS[0])).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE work_read_handoff_leases_v1(
+                 work_id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, custody TEXT
+             ) STRICT;",
+            )
+            .unwrap();
+        seed_schema(&writer);
+        let principal = URL_SAFE_NO_PAD.encode([1; 32]);
+        write(&mut writer, 10, &principal, "running", "fixture", true);
+
+        const TURN: &str = "01234567-89ab-4def-8abc-0123456789ab";
+        const REPLACEMENT: &str = "01234567-89ab-4def-8abc-0123456789ac";
+        // Test row only. No Windows process custody format or writer is minted.
+        const CUSTODY: &str = "{\"fixture\":\"existing owner receipt\"}";
+        let claim = || WindowsLeasedWorkRead {
+            work_id: WORK,
+            principal: &principal,
+            workspace: Some("fixture"),
+            request_id: TURN,
+            exact_custody: CUSTODY,
+            clear_revision: 0,
+        };
+        let set = |writer: &Connection, token: &str, custody: Option<&str>| {
+            writer
+                .execute(
+                    "INSERT INTO work_read_handoff_leases_v1 VALUES(?1,?2,?3)
+                 ON CONFLICT(work_id) DO UPDATE SET token=excluded.token,custody=excluded.custody",
+                    params![WORK, token, custody],
+                )
+                .unwrap();
+        };
+        let refuses = || -> Result<()> { panic!("unadmitted fixture read") };
+        assert_eq!(
+            with_windows_leased_work_read(&state, &|| true, claim(), |_| refuses()),
+            Err(UNAVAILABLE)
+        );
+        for (token, record) in [
+            (TURN, None),
+            (REPLACEMENT, Some(CUSTODY)),
+            (TURN, Some("decoy")),
+        ] {
+            set(&writer, token, record);
+            let before = contents(&state);
+            assert_eq!(
+                with_windows_leased_work_read(&state, &|| true, claim(), |_| refuses()),
+                Err(UNAVAILABLE)
+            );
+            assert_eq!(contents(&state), before);
+        }
+        set(&writer, TURN, Some(CUSTODY));
+        let before = contents(&state);
+        assert_eq!(
+            with_windows_leased_work_read(&state, &|| true, claim(), |owner| {
+                assert_eq!(owner.workspace(), "fixture");
+                assert_eq!(owner.clear_revision(), 0);
+                Ok("bounded fixture result")
+            }),
+            Ok("bounded fixture result")
+        );
+        assert_eq!(
+            with_windows_leased_work_read(
+                &state,
+                &|| true,
+                WindowsLeasedWorkRead {
+                    clear_revision: 1,
+                    ..claim()
+                },
+                |_| refuses(),
+            ),
+            Err(UNAVAILABLE)
+        );
+        assert_eq!(
+            with_windows_leased_work_read(
+                &state,
+                &|| true,
+                WindowsLeasedWorkRead {
+                    workspace: None,
+                    ..claim()
+                },
+                |_| refuses(),
+            ),
+            Err(ReadWorkError::WorkspaceMismatch)
+        );
+        assert_eq!(
+            with_windows_leased_work_read(&state, &|| false, claim(), |_| refuses()),
+            Err(UNAVAILABLE)
+        );
+        let live = Cell::new(true);
+        assert_eq!(
+            with_windows_leased_work_read(&state, &|| live.get(), claim(), |_| {
+                live.set(false);
+                Ok("cancelled: not disclosed")
+            }),
+            Err(UNAVAILABLE)
+        );
+        assert_eq!(
+            contents(&state),
+            before,
+            "cancellation never releases the writer's claim"
+        );
+        assert_eq!(
+            with_windows_leased_work_read(&state, &|| true, claim(), |_| {
+                set(&writer, REPLACEMENT, Some(CUSTODY));
+                Ok("replaced: not disclosed")
+            }),
+            Err(UNAVAILABLE)
+        );
+        let durable: String = writer
+            .query_row(
+                "SELECT token FROM work_read_handoff_leases_v1 WHERE work_id=?1",
+                [WORK],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(durable, REPLACEMENT, "observer cannot release any claim");
+        set(&writer, TURN, Some(CUSTODY));
+        assert_eq!(
+            with_windows_leased_work_read(&state, &|| true, claim(), |_| {
+                // An inert input changes the Work seal despite an otherwise
+                // matching fixture claim. The prior observation is stale.
+                write(&mut writer, 11, &principal, "running", "fixture", true);
+                Ok("updated Work: not disclosed")
+            }),
+            Err(UNAVAILABLE)
+        );
+        write(&mut writer, 12, &principal, "running", "", true);
+        set(&writer, TURN, Some(CUSTODY));
+        assert_eq!(
+            with_windows_leased_work_read(&state, &|| true, claim(), |_| refuses()),
+            Err(ReadWorkError::WorkspaceBindingRequired)
+        );
+        assert_eq!(
+            with_windows_leased_work_read(
+                &state,
+                &|| true,
+                WindowsLeasedWorkRead {
+                    workspace: None,
+                    ..claim()
+                },
+                |owner| Ok(owner.workspace().is_empty()),
+            ),
+            Ok(true),
+            "an already authorized projectless read does not bind Work"
+        );
     }
 
     #[test]

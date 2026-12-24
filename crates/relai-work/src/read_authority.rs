@@ -16,7 +16,10 @@ pub use live::LiveReadHistory;
 #[cfg(windows)]
 mod live_windows;
 #[cfg(windows)]
-pub use live_windows::{WindowsLiveWorkHistory, with_windows_live_work_history};
+pub use live_windows::{
+    WindowsLeasedWorkRead, WindowsLiveWorkHistory, with_windows_leased_work_read,
+    with_windows_live_work_history,
+};
 
 
 pub const SETTLEMENT_KEY: &str = "task_history_read_settlement_v1";
