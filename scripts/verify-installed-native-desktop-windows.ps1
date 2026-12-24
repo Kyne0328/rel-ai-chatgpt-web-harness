@@ -9,7 +9,8 @@ param(
     [string] $MigrationInventory,
     [string] $CurrentStockInventory,
     [string] $NativePredecessorDirectory,
-    [ValidateSet('1.2.0', '1.3.0')][string] $StockReleaseTag = '1.2.0'
+    [ValidateSet('1.2.0', '1.3.0')][string] $StockReleaseTag = '1.2.0',
+    [switch] $VerifyStagedMcpDiscovery
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -19,6 +20,10 @@ $currentLifecycle = $releaseFresh -or ($StockReleaseTag -ceq '1.3.0')
 $nativePredecessor = [bool]$NativePredecessorDirectory
 $updaterReopen = $upgrade -and ($StockReleaseTag -ceq '1.3.0' -or $nativePredecessor)
 $migration = [bool]($MigrationHelper -and $MigrationInventory)
+if ($VerifyStagedMcpDiscovery -and (-not $upgrade -or -not $ReleaseInput -or
+    $StockReleaseTag -cne '1.3.0' -or $nativePredecessor)) {
+    throw 'Staged MCP discovery is only for the closed stock 1.3.0 upgrade fixture.'
+}
 if ($nativePredecessor -and (-not $ReleaseInput -or $Mode -notin @('Package', 'InstalledUpgrade') -or
     ($Mode -eq 'Package' -and -not $migration) -or $CurrentStockInventory -or $StockReleaseTag -cne '1.2.0')) {
     throw 'The exact native predecessor is only for its same-run release-input fixture.'
@@ -1713,6 +1718,55 @@ if ($nativePredecessor) {
         throw 'The exact historical per-user stock installation did not land.'
     }
     Write-Host "RELAI_WINDOWS_STOCK_INSTALL_PRESENT=version=$StockReleaseTag same-default-location electron-installed"
+    if ($VerifyStagedMcpDiscovery) {
+        # The exact verified stock installation above remains closed. Exercise
+        # only the separate staged binary; the smoke owns its temporary profile.
+        $stagedTarget = Join-Path $env:RUNNER_TEMP 'relai-staged-mcp-discovery'
+        $stagedPlatform = Join-Path $stagedTarget 'x86_64-pc-windows-msvc'
+        $stagedRelease = Join-Path $stagedPlatform 'release'
+        foreach ($path in @($env:RUNNER_TEMP, $stagedTarget, $stagedPlatform, $stagedRelease)) {
+            $directory = Get-Item -LiteralPath $path -Force
+            if (-not $directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'The staged MCP build must be under the hosted runner temporary directory.'
+            }
+        }
+        $stagedBinary = Get-Item -LiteralPath (Join-Path $stagedRelease 'relai-service.exe') -Force
+        $stagedDigest = Get-Item -LiteralPath (Join-Path $stagedTarget 'staged-mcp-discovery.sha256') -Force
+        foreach ($item in @($stagedBinary, $stagedDigest)) {
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'The staged MCP input must be a regular file from the fixture build.'
+            }
+        }
+        if ($stagedBinary.Length -le 0 -or $stagedBinary.Length -gt 128MB -or $stagedDigest.Length -ne 64) {
+            throw 'The staged MCP build inputs are not bounded.'
+        }
+        $builtSha = [IO.File]::ReadAllText($stagedDigest.FullName)
+        if ($builtSha -cnotmatch '^[0-9a-f]{64}$' -or (Get-Sha $stagedBinary.FullName) -cne $builtSha) {
+            throw 'The staged MCP fixture binary differs from the verified build.'
+        }
+        $stockPublic = Join-Path $install 'resources/public'
+        foreach ($path in @($install, (Join-Path $install 'resources'), $stockPublic)) {
+            $directory = Get-Item -LiteralPath $path -Force
+            if (-not $directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'The archived stock renderer must be under its ordinary installed directories.'
+            }
+        }
+        $stockGraph = Get-Item -LiteralPath (Join-Path $stockPublic 'dashboard-generated-manifest.json') -Force
+        # Bind this fixture to the 1.3.0 graph from the audited stock inventory,
+        # not any other catalog entry. The Rust service verifies every leaf.
+        if ($stockGraph.PSIsContainer -or ($stockGraph.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $stockGraph.Length -ne 6856 -or
+            (Get-Sha $stockGraph.FullName) -cne '27fbafb05bebac0e3a323a816f979e8b2fc0b07b5a62cd2db0fdec0d6e6d351d') {
+            throw 'The installed stock renderer manifest differs from the archived fixture.'
+        }
+        if (-not (Test-LocalPortClosed $servicePort)) {
+            throw 'The stock service port must be vacant before staged discovery.'
+        }
+        # The fixture itself binds port zero and verifies its own loopback port.
+        python -B (Join-Path $root 'rust-port/backend/tests/backend-transport-smoke.py') $stagedBinary.FullName --assets $stockPublic --sha256 $builtSha
+        if ($LASTEXITCODE -ne 0) { throw 'The staged Windows MCP discovery subprocess fixture failed.' }
+        Write-Host "RELAI_WINDOWS_STAGED_MCP_DISCOVERY=$builtSha archived-renderer not-installed-owner"
+    }
 }
 # Keep the audited stock app closed. The current fixture exercises the exact
 # arguments produced by electron-updater; it does not simulate a feed or Settings.
