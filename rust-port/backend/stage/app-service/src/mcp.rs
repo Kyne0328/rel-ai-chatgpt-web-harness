@@ -67,7 +67,10 @@ pub(crate) fn dispatch_with_grant(
     dispatch_with_mode(message, cfg, id, grant, false, false)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    all(windows, feature = "windows-native-mcp-discovery")
+))]
 pub(crate) fn dispatch_release_http(
     message: &Value,
     cfg: &Value,

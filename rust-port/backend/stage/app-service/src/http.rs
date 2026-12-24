@@ -23,6 +23,8 @@ struct Preview {
     auth: Arc<LoopbackAuth>,
     read: Option<Arc<ScopedRead>>,
     release: bool,
+    #[cfg(all(windows, feature = "windows-native-mcp-discovery"))]
+    discovery_only: bool,
     #[cfg(target_os = "linux")]
     work: Option<Arc<ScopedWork>>,
     #[cfg(target_os = "linux")]
@@ -158,6 +160,8 @@ pub fn preview_router(
             auth: Arc::new(auth),
             read,
             release: false,
+            #[cfg(all(windows, feature = "windows-native-mcp-discovery"))]
+            discovery_only: false,
             #[cfg(target_os = "linux")]
             work: None,
             #[cfg(target_os = "linux")]
@@ -212,12 +216,41 @@ pub fn release_router(
     Ok((router, repository_lane))
 }
 
+/// The staged Windows owner mounts only discovery until it can carry an
+/// authoritative current Work turn. It reuses the normal local listener's
+/// bearer and wire checks without attaching a config, reader, or writer.
+#[cfg(all(windows, feature = "windows-native-mcp-discovery"))]
+pub fn windows_discovery_router(token: String, port: u16) -> Result<Router, &'static str> {
+    let auth = LoopbackAuth::normal(port, &token, false)?;
+    Ok(Router::new()
+        .route("/mcp", axum::routing::any(handle))
+        .with_state(Preview {
+            cfg: Arc::new(Value::Null),
+            auth: Arc::new(auth),
+            read: None,
+            release: true,
+            discovery_only: true,
+        }))
+}
+
 fn dispatch(
     app: &Preview,
     message: &Value,
     id: &Value,
     grant: Option<&ReadGrant>,
 ) -> Option<Value> {
+    #[cfg(all(windows, feature = "windows-native-mcp-discovery"))]
+    if app.discovery_only {
+        if message["method"] != "server/discover" {
+            return Some(mcp::error(id, -32601, "Method not found", None));
+        }
+        let mut frame = mcp::dispatch_release_http(message, &app.cfg, id, None)?;
+        // Do not advertise resources or tools on a discovery-only owner.
+        frame["result"]["capabilities"] = json!({});
+        frame["result"]["instructions"] =
+            json!("Local MCP discovery is available. Tools and resources are unavailable.");
+        return Some(frame);
+    }
     #[cfg(target_os = "linux")]
     if app.release {
         return mcp::dispatch_release_http(message, &app.cfg, id, grant);

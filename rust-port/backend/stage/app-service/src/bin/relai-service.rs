@@ -415,6 +415,15 @@ async fn run_service(
     };
     #[cfg(target_os = "linux")]
     let mut history = history;
+    #[cfg(all(windows, feature = "windows-native-mcp-discovery"))]
+    let windows_mcp = match rest {
+        [flag, config] if managed && flag == "--mcp-config" => {
+            let token = windows_discovery_token(Path::new(config))?;
+            rest = &[];
+            Some(token)
+        }
+        _ => None,
+    };
     #[cfg(not(unix))]
     if !rest.is_empty() {
         return Err("Unexpected service arguments.".into());
@@ -691,6 +700,11 @@ async fn run_service(
         Some(mcp_router) => router.merge(mcp_router),
         None => router,
     };
+    #[cfg(all(windows, feature = "windows-native-mcp-discovery"))]
+    let router = match windows_mcp {
+        Some(token) => router.merge(relai_rust::http::windows_discovery_router(token, addr.port())?),
+        None => router,
+    };
     #[cfg(target_os = "linux")]
     let storage_owner=storage_peer.map(|peer|peer.start(owned_layout)).transpose()?;
     #[cfg(target_os = "linux")]
@@ -742,6 +756,31 @@ async fn run_service(
         server.await?;
     }
     Ok(())
+}
+
+#[cfg(all(windows, feature = "windows-native-mcp-discovery"))]
+fn windows_discovery_token(config: &Path) -> Result<String, &'static str> {
+    const UNAVAILABLE: &str = "Verified Windows MCP configuration is unavailable.";
+    if !config.is_absolute() {
+        return Err(UNAVAILABLE);
+    }
+    let location = relai_config_domain::ConfigLocation::from_parts(
+        env::home_dir().ok_or(UNAVAILABLE)?,
+        env::current_dir().map_err(|_| UNAVAILABLE)?,
+        Some(config.as_os_str().to_owned()),
+        None,
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    let raw = location
+        .read_owned_windows_primary(relai_config_domain::CONFIG_LIMIT)
+        .map_err(|_| UNAVAILABLE)?;
+    if raw.get("version").and_then(serde_json::Value::as_u64) != Some(7) {
+        return Err(UNAVAILABLE);
+    }
+    // Like the Linux managed MCP role, the owner supplies the credential.
+    // Do not use an HTTP field, a Work credential or any configured grant.
+    env::var("REL_AI_MCP_TOKEN")
+        .map_err(|_| "Local MCP requires an owner-provided REL_AI_MCP_TOKEN.")
 }
 
 #[cfg(unix)]

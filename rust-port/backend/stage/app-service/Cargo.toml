@@ -8,6 +8,7 @@ publish = false
 [features]
 synthetic-git-fixtures = ["relai-git-system-probe/fixture-git"]
 extensions-installed-read-preview = []
+windows-native-mcp-discovery = []
 inspect-preview = ["dep:syn", "dep:proc-macro2"]
 released-rust-symbol = ["dep:syn", "dep:proc-macro2"]
 released-rust-references = ["released-rust-symbol"]

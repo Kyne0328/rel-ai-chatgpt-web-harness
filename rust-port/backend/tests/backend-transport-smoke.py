@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Run asset-free stdio smokes and optionally verify the local public HTTP transport."""
 import argparse
+import http.client
 import json
 import os
 from pathlib import Path
+import queue
 import runpy
 import select
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 TIMEOUT = 8
@@ -170,14 +173,124 @@ def http_smoke(service, assets, helper):
     }
 
 
+def windows_discovery_smoke(service, assets, helper):
+    fixed_assets(assets)
+    with tempfile.TemporaryDirectory(prefix="relai-native-windows-discovery-") as directory:
+        root = Path(directory).resolve()
+        home = root / "home"
+        profile = home / ".rel-ai-mcp"
+        profile.mkdir(parents=True)
+        config = profile / "config.json"
+        config.write_text('{"version":7,"workspaces":{}}\n', encoding="utf-8")
+        token = "inert-windows-discovery-test-only-1234"
+        env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR") if key in os.environ}
+        env.update(USERPROFILE=str(home), HOME=str(home), TMP=str(root), TEMP=str(root),
+                   REL_AI_MCP_TOKEN=token)
+        before = helper["snapshot"](root)
+
+        def argv(port, *, candidate=True, selected=config):
+            base = [service, "--public", assets, "--port", str(port), "--managed"]
+            return [*base, "--mcp-config", selected] if candidate else base
+
+        def refusal(command, fixture_env):
+            result = subprocess.run(command, cwd=root, env=fixture_env, input=b"",
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    timeout=TIMEOUT, check=False)
+            check(result.returncode != 0 and result.stdout == b"",
+                  "invalid Windows discovery launch reached private readiness")
+
+        def rpc(port, method, args, bearer=token, target="/mcp"):
+            revision = helper["CLIENT"]["io.modelcontextprotocol/protocolVersion"]
+            headers = {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json",
+                       "Mcp-Protocol-Version": revision, "Mcp-Method": method}
+            if bearer is not None:
+                headers["Authorization"] = "Bearer " + bearer
+            if method == "tools/call":
+                headers["Mcp-Name"] = args["name"]
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=TIMEOUT)
+            try:
+                conn.request("POST", target, body=helper["frame"](19, method, args), headers=headers)
+                response = conn.getresponse()
+                data = response.read(WIRE_LIMIT + 1)
+                check(len(data) <= WIRE_LIMIT, "Windows discovery response exceeded smoke limit")
+                return response.status, response.getheader("WWW-Authenticate"), json.loads(data)
+            finally:
+                conn.close()
+
+        def exercise(*, candidate):
+            with subprocess.Popen(argv(0, candidate=candidate), cwd=root, env=env,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL) as process:
+                output = queue.Queue(maxsize=1)
+                # Windows select() only handles sockets, not subprocess pipes.
+                reader = threading.Thread(
+                    target=lambda: output.put(process.stdout.readline(READY_LIMIT + 1)), daemon=True)
+                reader.start()
+                try:
+                    ready = output.get(timeout=TIMEOUT)
+                    check(len(ready) <= READY_LIMIT and ready.endswith(b"\n"),
+                          "Windows discovery did not emit bounded private readiness")
+                    port = json.loads(ready).get("port")
+                    check(type(port) is int and 1 <= port <= 65535, "invalid discovery port")
+                    status, _, body = rpc(port, "server/discover", {})
+                    if not candidate:
+                        check(status == 405 and "jsonrpc" not in body,
+                              "the default Windows service unexpectedly mounted MCP")
+                    else:
+                        result = body.get("result", {})
+                        check(status == 200 and body.get("id") == 19 and result.get("capabilities") == {}
+                              and result.get("supportedVersions") ==
+                              [helper["CLIENT"]["io.modelcontextprotocol/protocolVersion"]]
+                              and result.get("_meta", {}).get(
+                                  "io.modelcontextprotocol/serverInfo", {}).get("name") == "rel-ai-mcp",
+                              "Windows discovery advertised an unavailable capability")
+                        for denied in (None, "inert-other-discovery-test-only-1234"):
+                            status, challenge, body = rpc(port, "server/discover", {}, denied)
+                            check(status == 401 and challenge == "Bearer"
+                                  and body.get("error", {}).get("code") == -32001,
+                                  "Windows discovery accepted a missing or foreign bearer")
+                        status, _, body = rpc(port, "server/discover", {}, target="/mcp?extra=1")
+                        check(status == 403 and body.get("error", {}).get("code") == -32000,
+                              "Windows discovery bypassed normal loopback admission")
+                        for tool, action in (("relai_work", "begin"), ("relai_desktop", "clipboard_read")):
+                            status, _, body = rpc(port, "tools/call", {"name": tool,
+                                                                    "arguments": {"action": action}})
+                            check(status == 200 and body.get("error", {}).get("code") == -32601,
+                                  "discovery-only Windows owner admitted an effect")
+                        refusal(argv(port), env)  # A second owner on this same listener is refused.
+                        check(helper["snapshot"](root) == before,
+                              "serving discovery created or changed profile files or sidecars")
+                    process.stdin.close()
+                    check(process.wait(timeout=TIMEOUT) == 0, "Windows discovery did not drain on EOF")
+                    with socket.socket() as probe:
+                        probe.settimeout(1)
+                        check(probe.connect_ex(("127.0.0.1", port)) != 0,
+                              "the retired Windows listener is still live")
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=TIMEOUT)
+                    reader.join(timeout=TIMEOUT)
+
+        refusal(argv(0, selected=profile / "missing.json"), env)
+        refusal(argv(0), {key: value for key, value in env.items() if key != "REL_AI_MCP_TOKEN"})
+        refusal(argv(0) + ["--work-copy", root / "forbidden"], env)
+        exercise(candidate=False)
+        exercise(candidate=True)
+        check(helper["snapshot"](root) == before, "Windows discovery modified fixture state")
+    return {"status": "pass", "loopback_discovery_only": True, "clean_eof": True,
+            "authenticated": True, "fixture_unchanged": True, "writer_started": False}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("service", type=Path, help="path to the compiled Linux relai-service")
+    parser.add_argument("service", type=Path, help="path to the compiled relai-service")
     parser.add_argument("--assets", type=Path, help="optional matched dashboard public directory")
     parser.add_argument("--sha256", help="optional expected SHA-256 of the service")
     args = parser.parse_args()
     try:
-        check(sys.platform.startswith("linux"), "this smoke targets Linux")
+        windows = sys.platform == "win32"
+        check(windows or sys.platform.startswith("linux"), "this smoke targets Linux and Windows")
         service = args.service.resolve(strict=True)
         check(service.is_file() and os.access(service, os.X_OK), "service must be an executable file")
         if args.sha256 is not None:
@@ -185,9 +298,15 @@ def main():
                   "expected SHA-256 must contain 64 lowercase hexadecimal characters")
         scripts = Path(__file__).resolve().parent
         helper = runpy.run_path(str(scripts / "backend-smoke.py"))
-        granted = runpy.run_path(str(scripts / "backend-granted-read-smoke.py"))
         binary_sha = helper["digest"](service)
         check(args.sha256 is None or args.sha256 == binary_sha, "service SHA-256 mismatch")
+        if windows:
+            check(args.assets is not None, "Windows discovery needs the matched release assets")
+            result = windows_discovery_smoke(service, args.assets.resolve(strict=True), helper)
+            check(helper["digest"](service) == binary_sha, "service changed during the smoke")
+            print(json.dumps({**result, "service_sha256": binary_sha}, sort_keys=True))
+            return 0
+        granted = runpy.run_path(str(scripts / "backend-granted-read-smoke.py"))
         result = {
             "status": "pass", "service_sha256": binary_sha,
             "metadata_stdio": helper["run"](service, binary_sha),
@@ -197,8 +316,9 @@ def main():
         }
         check(helper["digest"](service) == binary_sha, "service changed during the smoke")
         print(json.dumps(result, sort_keys=True))
-    except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError, AttributeError) as exc:
-        print(f"Linux backend transport smoke failed: {exc}", file=sys.stderr)
+    except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError, AttributeError,
+            queue.Empty) as exc:
+        print(f"Backend transport smoke failed: {exc}", file=sys.stderr)
         return 1
     return 0
 
