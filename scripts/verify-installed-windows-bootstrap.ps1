@@ -375,8 +375,8 @@ try {
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0 -or $result.Count -ne 1 -or $result[0] -cne 'owned-window-check-complete') {
         $shape = '\Aowned-window-check-failed phase=(entry|admission|spawn|ready|identity|unapproved|approve|screenshot|observe|wrong-window|wrong-title|revoke|revoked|cleanup)' +
-            ' category=(unexpected|guard|start|deadline|child-exit|ready-record|identity|request|http-auth|http-status|rpc|tool-error|disabled|authorization|approval|stale|capture-unavailable|denial-payload|reply-shape|geometry|pixels|observation|descendant|ocr|cleanup)' +
-            ' native=(none|target|baseline|occluder|publish|window-loop) revoke=(not-run|verified|failed) cleanup=(not-run|verified|timeout|receipt|windows|exit|failed)\z'
+            ' category=(unexpected|guard|start|deadline|child-exit|ready-record|identity|request|http-auth|http-status|rpc|tool-error|disabled|authorization|approval|stale|capture-unavailable|denial-payload|reply-shape|geometry|pixels|observation|descendant-missing|descendant-source|descendant-role|descendant-identity|descendant-display|descendant-bounds|ocr|cleanup)' +
+            ' native=(none|target|baseline|occluder|child-identity|child-bounds|publish|window-loop) revoke=(not-run|verified|failed) cleanup=(not-run|verified|timeout|receipt|windows|exit|failed)\z'
         if ($exitCode -ne 0 -and $result.Count -eq 1 -and $result[0] -cmatch $shape) {
             throw "The authenticated installed Computer window proof failed ($($result[0]))."
         }

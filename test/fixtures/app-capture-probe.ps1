@@ -25,6 +25,7 @@ $helperLibrary = $helperSource.Substring(0, $dispatchAt).Replace(". (Join-Path `
 . ([ScriptBlock]::Create($helperLibrary))
 
 $target = $null
+$child = $null
 $occluder = $null
 $targetHandle = [IntPtr]::Zero
 $occluderHandle = [IntPtr]::Zero
@@ -79,10 +80,21 @@ try {
   $textLabel.BackColor = [System.Drawing.Color]::White
   $textLabel.ForeColor = [System.Drawing.Color]::Black
   $target.Controls.Add($textLabel)
+  if ($DispatchReadyPath) {
+    # Bind the inert provider's exact name and role before its first show.
+    $child = [System.Windows.Forms.Button]::new()
+    $child.Text = 'TARGETCHILD'
+    $child.AccessibleName = 'TARGETCHILD'
+    $child.AccessibleRole = [System.Windows.Forms.AccessibleRole]::PushButton
+    $child.Location = [System.Drawing.Point]::new(20, 116)
+    $child.Size = [System.Drawing.Size]::new(125, 40)
+    $target.Controls.Add($child)
+  }
   $target.TopMost = $true
   $target.Show()
   [System.Windows.Forms.Application]::DoEvents()
   $targetHandle = $target.Handle
+  $childHandle = if ($null -ne $child) { $child.Handle } else { [IntPtr]::Zero }
   $ownProcess = Get-Process -Id $PID
   $match = [pscustomobject]@{
     Element = [System.Windows.Automation.AutomationElement]::FromHandle($targetHandle)
@@ -136,12 +148,6 @@ try {
     # must read it through OCR, still confined to this explicit owned HWND.
     $target.Controls.Remove($textLabel)
     $textLabel.Dispose()
-    # Independent UIA descendant. It has no handler and is never invoked.
-    $child = [System.Windows.Forms.Button]::new()
-    $child.Text = 'TARGETCHILD'
-    $child.Location = [System.Drawing.Point]::new(20, 116)
-    $child.Size = [System.Drawing.Size]::new(125, 40)
-    $target.Controls.Add($child)
     $script:dispatchFont = [System.Drawing.Font]::new('Arial', 28, [System.Drawing.FontStyle]::Bold)
     $target.Add_Paint({
       param($sender, $eventArgs)
@@ -150,6 +156,37 @@ try {
     })
     $target.Refresh()
     [System.Windows.Forms.Application]::DoEvents()
+    # Verify only the explicit synthetic child and its held root. Do not
+    # traverse UIA on this form-owning thread or ask it to send input.
+    $stage = 'child-identity'
+    $childPid = [uint32]0
+    $null = [RelaiAppCaptureNative]::GetWindowThreadProcessId($childHandle, [ref]$childPid)
+    if ($childPid -ne $PID -or $childHandle -eq [IntPtr]::Zero -or $childHandle -eq $targetHandle -or
+        $child.Handle -ne $childHandle -or $child.Parent.Handle -ne $targetHandle -or
+        -not [RelaiAppCaptureNative]::IsWindowVisible($childHandle) -or
+        [RelaiAppCaptureNative]::GetAncestor($childHandle, 2) -ne $targetHandle -or
+        $child.AccessibleName -cne 'TARGETCHILD' -or $child.AccessibleRole -ne [System.Windows.Forms.AccessibleRole]::PushButton) {
+      throw 'The synthetic child did not preserve its exact accessible configuration and native root.'
+    }
+    $stage = 'child-bounds'
+    $previousDpi = [RelaiAppCaptureNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    if ($previousDpi -eq [IntPtr]::Zero) { throw 'Could not establish physical fixture coordinates.' }
+    try {
+      $rootRect = [RelaiAppCaptureNative+Rect]::new()
+      $childRect = [RelaiAppCaptureNative+Rect]::new()
+      if (-not [RelaiAppCaptureNative]::GetWindowRect($targetHandle, [ref]$rootRect) -or
+          -not [RelaiAppCaptureNative]::GetWindowRect($childHandle, [ref]$childRect) -or
+          $childRect.Left -lt $rootRect.Left -or $childRect.Top -lt $rootRect.Top -or
+          $childRect.Right -gt $rootRect.Right -or $childRect.Bottom -gt $rootRect.Bottom -or
+          $childRect.Left -ge $childRect.Right -or $childRect.Top -ge $childRect.Bottom) {
+        throw 'The synthetic child is not contained by the exact target in physical coordinates.'
+      }
+      $childBounds = [pscustomobject]@{
+        x = $childRect.Left - $rootRect.Left; y = $childRect.Top - $rootRect.Top
+        width = $childRect.Right - $childRect.Left; height = $childRect.Bottom - $childRect.Top
+      }
+    } finally { $null = [RelaiAppCaptureNative]::SetThreadDpiAwarenessContext($previousDpi) }
+    $stage = 'publish'
     # The reader treats existence as readiness. Publish only the closed JSON file.
     $pendingReadyPath = $DispatchReadyPath + '.tmp'
     $display = [System.Windows.Forms.Screen]::FromHandle($targetHandle)
@@ -158,6 +195,7 @@ try {
       executablePath = $ownedIdentity.executablePath; app = $ownProcess.ProcessName; title = $target.Text
       occluderWindowId = $occluderHandle.ToInt64().ToString(); displayId = $display.DeviceName
       originX = $target.Left - $display.Bounds.Left; originY = $target.Top - $display.Bounds.Top
+      childBounds = $childBounds
     } |
       ConvertTo-Json -Compress | Set-Content -LiteralPath $pendingReadyPath -Encoding UTF8
     [System.IO.File]::Move($pendingReadyPath, $DispatchReadyPath)

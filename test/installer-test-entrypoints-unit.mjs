@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPackage } from '@electron/asar';
-import { installedWindowFailureLine, runOwnedDispatchAcceptance } from './fixtures/app-capture-dispatch-probe.mjs';
+import { installedDescendantFailure, installedWindowFailureLine, runOwnedDispatchAcceptance } from './fixtures/app-capture-dispatch-probe.mjs';
 
 import { isSecureLinuxSandboxConfiguration, requireInstalledComputerWindowProof, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
 import { assertElectronRuntimeCoverage } from '../scripts/packaged-runtime-parity.mjs';
@@ -268,6 +268,27 @@ assert.match(refusedDiagnostic,failureShape);
 assert.match('owned-window-check-failed phase=screenshot category=geometry native=none revoke=failed cleanup=windows',failureShape);
 for (const invalid of [refusedDiagnostic + ' private-text', '\\n' + refusedDiagnostic, refusedDiagnostic + '\\n' + failedEntry,
   refusedDiagnostic.replace('guard','arbitrary-diagnostic')]) assert.doesNotMatch(invalid,failureShape);
+const ownedBounds = {displayId:'fixture',originX:40,originY:80,childBounds:{x:20,y:116,width:125,height:40}};
+const child = {targetId:'e1',source:'uia',role:'Button',name:'TARGETCHILD',displayId:'fixture',
+  x:60,y:196,width:125,height:40,centerX:122,centerY:216};
+const fakeRoot = {targetId:'root',source:'uia',role:'Window',name:'RelAI synthetic target only',displayId:'fixture',
+  x:40,y:80,width:320,height:180,centerX:200,centerY:170};
+const osFailure = (target, category) => {
+  assert.equal(installedDescendantFailure([target],ownedBounds),category);
+  assert.match('owned-window-check-failed phase=observe category=' + category + ' native=none revoke=verified cleanup=verified',failureShape);
+};
+assert.equal(installedDescendantFailure([fakeRoot,child],ownedBounds),'');
+osFailure(fakeRoot,'descendant-missing');
+osFailure({...fakeRoot,name:'TARGETCHILD'},'descendant-role');
+osFailure({...child,source:'ocr'},'descendant-source');
+osFailure({...child,targetId:''},'descendant-identity');
+osFailure({...child,displayId:'other'},'descendant-display');
+osFailure({...child,x:359},'descendant-bounds');
+osFailure({...child,centerY:110},'descendant-bounds');
+osFailure({...fakeRoot,role:'Button',name:'TARGETCHILD',centerX:122,centerY:216},'descendant-bounds');
+for (const phase of ['child-identity','child-bounds']) {
+  assert.match('owned-window-check-failed phase=ready category=child-exit native=' + phase + ' revoke=not-run cleanup=windows',failureShape);
+}
 const timing = stdout => requireWindowsUpdateTimingProof(stdout, installerSha, backendSha);
 assert.equal(timing(`${unrelatedChildLine}\r\n${timingReceipt}\r\n`), timingReceipt);
 assert.throws(() => timing(unrelatedChildLine), /Expected one installed Windows update timing proof/);

@@ -14,8 +14,9 @@ const phases = new Set(['entry','admission','spawn','ready','identity','unapprov
   'screenshot','observe','wrong-window','wrong-title','revoke','revoked','cleanup']);
 const categories = new Set(['unexpected','guard','start','deadline','child-exit','ready-record','identity','request',
   'http-auth','http-status','rpc','tool-error','disabled','authorization','approval','stale','capture-unavailable',
-  'denial-payload','reply-shape','geometry','pixels','observation','descendant','ocr','cleanup']);
-const nativeStages = new Set(['none','target','baseline','occluder','publish','window-loop']);
+  'denial-payload','reply-shape','geometry','pixels','observation','descendant-missing','descendant-source',
+  'descendant-role','descendant-identity','descendant-display','descendant-bounds','ocr','cleanup']);
+const nativeStages = new Set(['none','target','baseline','occluder','child-identity','child-bounds','publish','window-loop']);
 const revocations = new Set(['not-run','verified','failed']);
 const cleanupStates = new Set(['not-run','verified','timeout','receipt','windows','exit','failed']);
 
@@ -53,12 +54,37 @@ function requireInstalledFixture(scratch, {port, token}) {
   assert(Number.isSafeInteger(port) && port > 0 && port <= 65535 && /^[a-f0-9]{32}$/.test(token));
 }
 
+function insideOwnedWindow(target, originX, originY) {
+  return target.width > 0 && target.height > 0 && target.x >= originX && target.y >= originY
+    && target.x + target.width <= originX + 320 && target.y + target.height <= originY + 180;
+}
+
+export function installedDescendantFailure(elements, owned) {
+  const named = elements.filter(item => item.name === 'TARGETCHILD');
+  if (!named.length) return 'descendant-missing';
+  const uia = named.filter(item => item.source === 'uia');
+  if (!uia.length) return 'descendant-source';
+  const button = uia.find(item => item.role === 'Button');
+  if (!button) return 'descendant-role';
+  if (!button.targetId) return 'descendant-identity';
+  if (button.displayId !== owned.displayId) return 'descendant-display';
+  const {originX,originY,childBounds: child} = owned;
+  if (!insideOwnedWindow(button,originX,originY)
+    || (button.width === 320 && button.height === 180)
+    || !Number.isSafeInteger(button.centerX) || !Number.isSafeInteger(button.centerY)
+    || button.centerX < originX + child.x || button.centerX >= originX + child.x + child.width
+    || button.centerY < originY + child.y || button.centerY >= originY + child.y + child.height) return 'descendant-bounds';
+  return '';
+}
+
 async function checkInstalledWindows({port, token}, fixture, owned, signal, probe) {
   probe.phase = 'identity'; probe.category = 'identity';
   const app = fixture.spawnfile, workspace = 'installed-bootstrap-fixture';
   assert.equal(owned.executablePath.toLowerCase(), app.toLowerCase());
   assert.equal(owned.title, 'RelAI synthetic target only');
   assert(owned.displayId && Number.isSafeInteger(owned.originX) && Number.isSafeInteger(owned.originY));
+  assert(owned.childBounds && insideOwnedWindow(owned.childBounds,0,0)
+    && [owned.childBounds.x,owned.childBounds.y,owned.childBounds.width,owned.childBounds.height].every(Number.isSafeInteger));
   for (const value of [owned.windowId, owned.occluderWindowId, owned.processStartedAt]) assert.match(value, /^[1-9]\d*$/);
   assert.notEqual(owned.windowId, owned.occluderWindowId);
   const target = {windowId: owned.windowId, windowTitle: owned.title};
@@ -142,14 +168,12 @@ async function checkInstalledWindows({port, token}, fixture, owned, signal, prob
     probe.category = 'observation';
     assert(observed.semanticObservationId && observed.semanticAvailable && observed.ocrAvailable);
     assert.deepEqual([observed.window.processId,observed.window.title],[fixture.pid,owned.title]);
-    const button = observed.elements.find(item => item.source === 'uia' && item.role === 'Button' && item.name === 'TARGETCHILD');
+    probe.category = installedDescendantFailure(observed.elements,owned);
+    assert.equal(probe.category,'');
+    probe.category = 'ocr';
     const marker = observed.elements.find(item => item.source === 'ocr' && /APPONLY/.test(item.name));
-    for (const [category,target] of [['descendant',button],['ocr',marker]]) {
-      probe.category = category;
-      assert(target?.targetId && target.displayId === owned.displayId);
-      assert(target.width > 0 && target.height > 0 && target.x >= owned.originX && target.y >= owned.originY
-        && target.x + target.width <= owned.originX + 320 && target.y + target.height <= owned.originY + 180);
-    }
+    assert(marker?.targetId && marker.displayId === owned.displayId);
+    assert(insideOwnedWindow(marker,owned.originX,owned.originY));
     // Same process, different real HWND. Neither a matching executable nor
     // a matching title alone authorizes the occluding window's pixels.
     await call('wrong-window','observe',{...target,windowId:owned.occluderWindowId},'COMPUTER_APP_TARGET_STALE');
