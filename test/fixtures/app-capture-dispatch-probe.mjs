@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import sharp from 'sharp';
 import { mcpBody, mcpHeaders, readMcpResponse } from '../helpers/http-mcp.mjs';
@@ -12,10 +13,15 @@ import { mcpBody, mcpHeaders, readMcpResponse } from '../helpers/http-mcp.mjs';
 // PowerShell. No exception text, native output, requests or response data leave it.
 const phases = new Set(['entry','admission','spawn','ready','identity','unapproved','approve',
   'screenshot','observe','wrong-window','wrong-title','revoke','revoked','cleanup']);
+// Report role shape, not a provider-controlled string. Only exact Button
+// satisfies the existing installed observation assertion.
+const roleFailures = ['absent','empty','non-string','prefixed-button','case-variant','padded',
+  'custom','pane','window','text','known-other','unknown','multiple'];
 const categories = new Set(['unexpected','guard','start','deadline','child-exit','ready-record','identity','request',
   'http-auth','http-status','rpc','tool-error','disabled','authorization','approval','stale','capture-unavailable',
   'denial-payload','reply-shape','geometry','pixels','observation','descendant-missing','descendant-source',
-  'descendant-role','descendant-identity','descendant-display','descendant-bounds','ocr','cleanup']);
+  ...roleFailures.map(role => 'descendant-role-' + role),
+  'descendant-identity','descendant-display','descendant-bounds','ocr','cleanup']);
 const nativeStages = new Set(['none','target','baseline','occluder','child-identity','child-bounds','publish','window-loop']);
 const revocations = new Set(['not-run','verified','failed']);
 const cleanupStates = new Set(['not-run','verified','timeout','receipt','windows','exit','failed']);
@@ -59,13 +65,32 @@ function insideOwnedWindow(target, originX, originY) {
     && target.x + target.width <= originX + 320 && target.y + target.height <= originY + 180;
 }
 
+function boundedRoleKind(row) {
+  if (!Object.hasOwn(row,'role') || row.role == null) return 'absent';
+  const role = row.role;
+  if (typeof role !== 'string') return 'non-string';
+  if (!role.trim()) return 'empty';
+  if (role !== role.trim()) return 'padded';
+  if (role === 'Button') return 'button';
+  if (role === 'ControlType.Button') return 'prefixed-button';
+  if (role.toLowerCase() === 'button') return 'case-variant';
+  if (['Custom','Pane','Window','Text'].includes(role)) return role.toLowerCase();
+  if (['Group','Hyperlink','Image','Edit','CheckBox','RadioButton','SplitButton','MenuItem','ListItem'].includes(role)) return 'known-other';
+  return 'unknown';
+}
+
+function matchingRoleKind(elements) {
+  const kinds = new Set(elements.filter(item => item?.name === 'TARGETCHILD' && item?.source === 'uia').map(boundedRoleKind));
+  return kinds.size === 0 ? 'no-row' : kinds.size === 1 ? [...kinds][0] : 'multiple';
+}
+
 export function installedDescendantFailure(elements, owned) {
   const named = elements.filter(item => item.name === 'TARGETCHILD');
   if (!named.length) return 'descendant-missing';
   const uia = named.filter(item => item.source === 'uia');
   if (!uia.length) return 'descendant-source';
   const button = uia.find(item => item.role === 'Button');
-  if (!button) return 'descendant-role';
+  if (!button) return 'descendant-role-' + matchingRoleKind(uia);
   if (!button.targetId) return 'descendant-identity';
   if (button.displayId !== owned.displayId) return 'descendant-display';
   const {originX,originY,childBounds: child} = owned;
@@ -226,7 +251,9 @@ async function exerciseOwnedDispatch(root, scratch, installed, probe) {
   const source = installed ? null : {
     runComputerAction: (await import('../../src/computerManager.js')).runComputerAction,
     createWindowsUiaAdapter: (await import('../../src/computer/windowsUiaAdapter.ts')).createWindowsUiaAdapter,
-    resolveToolOperation: (await import('../../src/tools/actionCatalog.js')).resolveToolOperation
+    resolveToolOperation: (await import('../../src/tools/actionCatalog.js')).resolveToolOperation,
+    serializeConnectorResult: (await import('../../src/tools/connector.js')).serializeConnectorResult,
+    toolResult: (await import('../../src/mcp/results.js')).toolResult
   };
   const started = Date.now();
   const readyPath = path.join(scratch, 'dispatch-ready.json');
@@ -320,14 +347,39 @@ async function exerciseOwnedDispatch(root, scratch, installed, probe) {
 }
 
 async function checkSourceWindows(owned, fixture, controller, receipt, source) {
-  const { runComputerAction, createWindowsUiaAdapter, resolveToolOperation } = source;
+  const { runComputerAction, createWindowsUiaAdapter, resolveToolOperation, serializeConnectorResult, toolResult } = source;
   const helpers = [];
-  const semantic = createWindowsUiaAdapter({ platform: 'win32', spawnProcess(...args) { const child = spawn(...args); helpers.push(child); return child; } });
+  const roleTrace = {powerShellWire:'no-frame', adapter:'no-row', manager:'no-row', publicShape:'no-row'};
+  const semantic = createWindowsUiaAdapter({ platform: 'win32', spawnProcess(...args) {
+    const child = spawn(...args);
+    helpers.push(child);
+    // Read only the existing helper's bounded JSON frame for this fixture's
+    // hybrid observation; never persist the line, role text, or body.
+    const lines = createInterface({input:child.stdout,crlfDelay:Infinity});
+    lines.on('line', line => {
+      if (line.length > 256 * 1024) return;
+      try {
+        const message = JSON.parse(line);
+        const result = message.ok === true ? message.result : undefined;
+        const capture = result?.pixelProvenance;
+        if (capture?.scope !== 'app-window' || capture.windowId !== owned.windowId
+          || capture.processId !== fixture.pid || capture.processStartedAt !== owned.processStartedAt
+          || !Array.isArray(result.elements)) return;
+        roleTrace.powerShellWire = matchingRoleKind(result.elements);
+      } catch {}
+    });
+    return child;
+  } });
+  const semanticAdapter = {...semantic, async observe(...args) {
+    const result = await semantic.observe(...args);
+    roleTrace.adapter = matchingRoleKind(result.elements || []);
+    return result;
+  }};
   const computer = { engine: 'actual-native-window-bridge',
     screenshotApp: (app, display, options) => semantic.screenshotApp(app, display, options) };
   const workspace = { alias: 'owned-native-fixture' };
   const config = { computerControl: { enabled: true } };
-  const context = { computerAdapter: computer, semanticAdapter: semantic, signal: controller.signal,
+  const context = { computerAdapter: computer, semanticAdapter, signal: controller.signal,
     conversationId: 'owned-native-dispatch-' + fixture.pid, principal: 'owned-native-dispatch-' + fixture.pid };
   const dispatch = args => {
     const resolved = resolveToolOperation('relai_computer', { workspace: workspace.alias, ...args });
@@ -348,7 +400,14 @@ async function checkSourceWindows(owned, fixture, controller, receipt, source) {
     const aliasImage = await dispatch({ action: 'screenshot', app: 'Windows PowerShell', windowId: owned.windowId, profile: 'detail', forceImage: true });
     assert.equal(aliasImage.capture.processId, owned.processId);
     receipt.approvedCanonicalAlias = true;
-    const observation = await dispatch({ action: 'observe', app: owned.app, windowId: owned.windowId, perception: 'hybrid', maxElements: 120 });
+    const args = { workspace:workspace.alias, action:'observe', app:owned.app, windowId:owned.windowId, perception:'hybrid', maxElements:120 };
+    const observation = await dispatch(args);
+    roleTrace.manager = matchingRoleKind(observation.elements || []);
+    const value = serializeConnectorResult({publicName:'relai_computer',action:'observe',
+      operationName:resolveToolOperation('relai_computer',args).operationName,value:observation,args});
+    const wire = JSON.parse(JSON.stringify(toolResult(value,false)));
+    roleTrace.publicShape = matchingRoleKind(wire.structuredContent.elements || []);
+    receipt.roleTrace = roleTrace;
     assert.equal(observation.ocrAvailable, true, 'Native OCR must actually be available for this acceptance');
     const text = (observation.elements || []).filter(element => element.source === 'ocr').map(element => element.name).join(' ');
     assert.match(text, /APPONLY/);

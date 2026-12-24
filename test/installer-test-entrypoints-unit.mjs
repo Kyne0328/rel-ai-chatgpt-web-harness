@@ -279,13 +279,20 @@ const osFailure = (target, category) => {
 };
 assert.equal(installedDescendantFailure([fakeRoot,child],ownedBounds),'');
 osFailure(fakeRoot,'descendant-missing');
-osFailure({...fakeRoot,name:'TARGETCHILD'},'descendant-role');
+osFailure({...fakeRoot,name:'TARGETCHILD'},'descendant-role-window');
 osFailure({...child,source:'ocr'},'descendant-source');
 osFailure({...child,targetId:''},'descendant-identity');
 osFailure({...child,displayId:'other'},'descendant-display');
 osFailure({...child,x:359},'descendant-bounds');
 osFailure({...child,centerY:110},'descendant-bounds');
 osFailure({...fakeRoot,role:'Button',name:'TARGETCHILD',centerX:122,centerY:216},'descendant-bounds');
+for (const [role,kind] of [[undefined,'absent'],[null,'absent'],['','empty'],[42,'non-string'],
+  [['Button'],'non-string'],['ControlType.Button','prefixed-button'],['BUTTON','case-variant'],
+  [' Button ','padded'],['Custom','custom'],['Pane','pane'],['Text','text'],['Edit','known-other'],
+  ['Private provider text must not leak','unknown']]) {
+  osFailure({...child,role},'descendant-role-' + kind);
+}
+assert.equal(installedDescendantFailure([{...child,role:'Text'},{...child,role:'Pane'}],ownedBounds),'descendant-role-multiple');
 for (const phase of ['child-identity','child-bounds']) {
   assert.match('owned-window-check-failed phase=ready category=child-exit native=' + phase + ' revoke=not-run cleanup=windows',failureShape);
 }
