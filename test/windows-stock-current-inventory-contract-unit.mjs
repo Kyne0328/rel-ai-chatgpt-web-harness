@@ -84,13 +84,18 @@ assert.match(verifier, /TaoClass = "Tao Thread Event Target"[\s\S]*?TaoStyle = 0
 assert.match(verifier, /!GetWindowRect\(window, out outer\) \|\| !outer\.IsZeroSize\(\)[\s\S]*?!GetClientRect\(window, out client\) \|\| !client\.IsZeroSize\(\)/);
 assert.match(verifier, /SetLastError\(0\);\s*int captionLength = GetWindowTextLengthW\(window\);\s*int captionError = Marshal\.GetLastWin32Error\(\);\s*return captionLength == 0 && captionError == 0 &&\s*GetWindowThreadProcessId\(window, out owner\) == thread && owner == processId/);
 assert.match(verifier, /if \(duplicate && !sawTaoThreadTarget && IsTaoThreadTarget\(current, processId\)\)/);
-assert.match(verifier, /ExpectTestWindow\(module, TaoClass, "", 0, 0, TaoStyle, TaoExStyle, true\)/);
-assert.match(verifier, /ExpectTestWindow\(module, TaoClass, "", 64, 64, TaoStyle, TaoExStyle, false\)/);
-assert.match(verifier, /ExpectTestWindow\(module, TaoClass, "fixture caption", 0, 0, TaoStyle, TaoExStyle, false\)/);
-assert.match(verifier, /ExpectTestWindow\(module, other, "", 0, 0, TaoStyle, TaoExStyle, false\)/);
-assert.match(verifier, /ExpectTestWindow\(module, TaoClass, "", 0, 0, TaoStyle \| 0x08000000, TaoExStyle, false\)/);
-assert.match(verifier, /ExpectTestWindow\(module, TaoClass, "", 0, 0, TaoStyle, TaoExStyle \^ 0x20, false\)/);
+assert.match(verifier, /ExpectTestWindow\(TestCase\.ExactEmpty, module, TaoClass, null, 0, 0, TaoStyle, TaoExStyle, true\)/);
+assert.match(verifier, /ExpectTestWindow\(TestCase\.NonzeroArea, module, TaoClass, null, 64, 64, TaoStyle, TaoExStyle, false\)/);
+assert.match(verifier, /ExpectTestWindow\(TestCase\.Caption, module, TaoClass, "fixture caption", 0, 0, TaoStyle, TaoExStyle, false\)/);
+assert.match(verifier, /ExpectTestWindow\(TestCase\.OtherClass, module, other, null, 0, 0, TaoStyle, TaoExStyle, false\)/);
+assert.match(verifier, /ExpectTestWindow\(TestCase\.OtherStyle, module, TaoClass, null, 0, 0, TaoStyle \| 0x08000000, TaoExStyle, false\)/);
+assert.match(verifier, /ExpectTestWindow\(TestCase\.OtherExtendedStyle, module, TaoClass, null, 0, 0, TaoStyle, TaoExStyle \^ 0x20, false\)/);
 assert.match(verifier, /Exactly one inert event target may be excluded/);
+assert.match(verifier, /size = \(uint\)Marshal\.SizeOf\(typeof\(TestWindowClass\)\)[\s\S]*?RegisterClassExW\(ref tao\)/);
+assert.match(verifier, /CreateWindowExW\(exStyle, name, caption, 0, 0, 0, width, height,[\s\S]*?SetLastError\(0\);\s*IntPtr before = SetWindowLongPtrW\(hwnd, -16, new IntPtr\(\(long\)style\)\);\s*int updateError = Marshal\.GetLastWin32Error\(\);/);
+assert.match(verifier, /\(before == IntPtr\.Zero && updateError != 0\)[\s\S]*?GetWindowLongW\(hwnd, -16\)\) != style/);
+assert.match(verifier, /if \(!ready && !DestroyWindow\(hwnd\)\)/, 'destroy the inert window even when setup fails');
+assert.match(verifier, /Inert Tao case " \+ test \+ " classification failed:[\s\S]*?expectedDuplicateCounted=/);
 assert.match(verifier, /\[RelaiInstalledWindow\]::AssertInertTaoThreadTargetProof\(\)/);
 assert.match(nsis, /\$\{VersionCompare\} "\$\{APP_VERSION\}" "1\.3\.0"[\s\S]*?Goto already_present/,
   'same-version and downgrade attempts must not stage current stock');

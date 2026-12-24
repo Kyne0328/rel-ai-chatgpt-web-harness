@@ -1313,11 +1313,16 @@ public static class RelaiInstalledWindow {
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct TestWindowClass {
-        public uint style;
+        public uint size, style;
         public TestWindowProcedure procedure;
         public int classExtra, windowExtra;
         public IntPtr module, icon, cursor, background;
         public string menu, name;
+        public IntPtr smallIcon;
+    }
+
+    private enum TestCase {
+        ExactEmpty, NonzeroArea, Caption, OtherStyle, OtherExtendedStyle, OtherClass, FirstExact, SecondExact
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
@@ -1327,7 +1332,7 @@ public static class RelaiInstalledWindow {
     private static extern uint GetCurrentProcessId();
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern ushort RegisterClassW(ref TestWindowClass windowClass);
+    private static extern ushort RegisterClassExW(ref TestWindowClass windowClass);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern bool UnregisterClassW(string name, IntPtr module);
@@ -1339,35 +1344,86 @@ public static class RelaiInstalledWindow {
     private static extern IntPtr CreateWindowExW(uint exStyle, string name, string caption, uint style,
         int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr module, IntPtr param);
 
-    [DllImport("user32.dll")]
-    private static extern int SetWindowLongW(IntPtr window, int index, int value);
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtrW(IntPtr window, int index, IntPtr value);
 
     [DllImport("user32.dll")]
     private static extern bool DestroyWindow(IntPtr window);
 
     private static readonly TestWindowProcedure testWindowProcedure = DefWindowProcW;
 
-    private static IntPtr CreateTestWindow(IntPtr module, string name, string caption, int width, int height,
-        uint style, uint exStyle) {
-        var hwnd = CreateWindowExW(exStyle, name, caption, 0, 0, 0, width, height,
-            IntPtr.Zero, IntPtr.Zero, module, IntPtr.Zero);
-        if (hwnd == IntPtr.Zero) { throw new InvalidOperationException("Inert window creation failed."); }
-        SetWindowLongW(hwnd, -16, unchecked((int)style));
-        return hwnd;
+    private static TestWindowClass FixtureClass(IntPtr module, string name) {
+        return new TestWindowClass {
+            size = (uint)Marshal.SizeOf(typeof(TestWindowClass)),
+            module = module,
+            name = name,
+            procedure = testWindowProcedure
+        };
     }
 
-    private static void ExpectTestWindow(IntPtr module, string name, string caption, int width, int height,
-        uint style, uint exStyle, bool ignoreInDuplicate) {
-        var hwnd = CreateTestWindow(module, name, caption, width, height, style, exStyle);
+    private static string TestWindowShape(IntPtr hwnd) {
+        // Report a fixed vector of observed categories, never a caption, class
+        // value, handle, PID, coordinate, or other runner/window data.
+        var windowClass = new StringBuilder(64);
+        int classLength = GetClassNameW(hwnd, windowClass, windowClass.Capacity);
+        Rect outer, client;
+        bool outerKnown = GetWindowRect(hwnd, out outer);
+        bool clientKnown = GetClientRect(hwnd, out client);
+        SetLastError(0);
+        int captionLength = GetWindowTextLengthW(hwnd);
+        int captionError = Marshal.GetLastWin32Error();
+        return "owner=" + (IsOwnedWindow(hwnd, GetCurrentProcessId()) ? "same" : "unknown") +
+            " visible=" + (IsWindowVisible(hwnd) ? "yes" : "no") +
+            " unowned=" + (GetWindow(hwnd, 4) == IntPtr.Zero ? "yes" : "no") +
+            " class=" + (classLength == 0 ? "unknown" : windowClass.ToString() == TaoClass ? "tao" : "other") +
+            " style=" + (unchecked((uint)GetWindowLongW(hwnd, -16)) == TaoStyle ? "exact" : "other") +
+            " exstyle=" + (unchecked((uint)GetWindowLongW(hwnd, -20)) == TaoExStyle ? "exact" : "other") +
+            " outer=" + (!outerKnown ? "unknown" : outer.IsZeroSize() ? "zero" : "nonzero") +
+            " client=" + (!clientKnown ? "unknown" : client.IsZeroSize() ? "zero" : "nonzero") +
+            " caption=" + (captionError != 0 ? "unknown" : captionLength == 0 ? "empty" : "present");
+    }
+
+    private static IntPtr CreateTestWindow(TestCase test, IntPtr module, string name, string caption,
+        int width, int height, uint style, uint exStyle) {
+        // Match Tao's registration and create/mutate sequence for ExactEmpty:
+        // a null title, WS_OVERLAPPED (0), then pointer-sized GWL_STYLE, not a
+        // pre-visible popup or a ShowWindow/SetWindowPos workaround.
+        var hwnd = CreateWindowExW(exStyle, name, caption, 0, 0, 0, width, height,
+            IntPtr.Zero, IntPtr.Zero, module, IntPtr.Zero);
+        if (hwnd == IntPtr.Zero) { throw new InvalidOperationException("Inert Tao case " + test + " create failed."); }
+        bool ready = false;
+        try {
+            SetLastError(0);
+            IntPtr before = SetWindowLongPtrW(hwnd, -16, new IntPtr((long)style));
+            int updateError = Marshal.GetLastWin32Error();
+            if ((before == IntPtr.Zero && updateError != 0) ||
+                unchecked((uint)GetWindowLongW(hwnd, -16)) != style) {
+                throw new InvalidOperationException("Inert Tao case " + test + " style update/readback failed: " +
+                    TestWindowShape(hwnd));
+            }
+            ready = true;
+            return hwnd;
+        } finally {
+            if (!ready && !DestroyWindow(hwnd)) {
+                throw new InvalidOperationException("Inert Tao case " + test + " cleanup after setup failure failed.");
+            }
+        }
+    }
+
+    private static void ExpectTestWindow(TestCase test, IntPtr module, string name, string caption,
+        int width, int height, uint style, uint exStyle, bool ignoreInDuplicate) {
+        var hwnd = CreateTestWindow(test, module, name, caption, width, height, style, exStyle);
         try {
             uint pid = GetCurrentProcessId();
             bool countedInPrimary = Array.IndexOf(VisibleUnownedWindows(pid), hwnd) >= 0;
             bool countedInDuplicate = Array.IndexOf(VisibleUnownedDuplicateWindows(pid), hwnd) >= 0;
             if (!countedInPrimary || countedInDuplicate == ignoreInDuplicate) {
-                throw new InvalidOperationException("Inert Tao event target classification did not match its shape.");
+                throw new InvalidOperationException("Inert Tao case " + test + " classification failed:" +
+                    " primaryCounted=" + countedInPrimary + " duplicateCounted=" + countedInDuplicate +
+                    " expectedDuplicateCounted=" + !ignoreInDuplicate + " " + TestWindowShape(hwnd));
             }
         } finally {
-            if (!DestroyWindow(hwnd)) { throw new InvalidOperationException("Inert window cleanup failed."); }
+            if (!DestroyWindow(hwnd)) { throw new InvalidOperationException("Inert Tao case " + test + " cleanup failed."); }
         }
     }
 
@@ -1375,21 +1431,23 @@ public static class RelaiInstalledWindow {
         const string other = "RelAI duplicate proof inert test";
         IntPtr module = GetModuleHandleW(IntPtr.Zero);
         if (module == IntPtr.Zero) { throw new InvalidOperationException("Inert window module unavailable."); }
-        var tao = new TestWindowClass { module = module, name = TaoClass, procedure = testWindowProcedure };
-        if (RegisterClassW(ref tao) == 0) { throw new InvalidOperationException("Inert Tao class registration failed."); }
+        if (IntPtr.Size != 8) { throw new InvalidOperationException("The inert Tao proof requires the native Windows x64 host."); }
+        var tao = FixtureClass(module, TaoClass);
+        if (RegisterClassExW(ref tao) == 0) { throw new InvalidOperationException("Inert Tao class registration failed."); }
         try {
-            ExpectTestWindow(module, TaoClass, "", 0, 0, TaoStyle, TaoExStyle, true);
-            ExpectTestWindow(module, TaoClass, "", 64, 64, TaoStyle, TaoExStyle, false);
-            ExpectTestWindow(module, TaoClass, "fixture caption", 0, 0, TaoStyle, TaoExStyle, false);
-            ExpectTestWindow(module, TaoClass, "", 0, 0, TaoStyle | 0x08000000, TaoExStyle, false);
-            ExpectTestWindow(module, TaoClass, "", 0, 0, TaoStyle, TaoExStyle ^ 0x20, false);
-            var first = CreateTestWindow(module, TaoClass, "", 0, 0, TaoStyle, TaoExStyle);
+            ExpectTestWindow(TestCase.ExactEmpty, module, TaoClass, null, 0, 0, TaoStyle, TaoExStyle, true);
+            ExpectTestWindow(TestCase.NonzeroArea, module, TaoClass, null, 64, 64, TaoStyle, TaoExStyle, false);
+            ExpectTestWindow(TestCase.Caption, module, TaoClass, "fixture caption", 0, 0, TaoStyle, TaoExStyle, false);
+            ExpectTestWindow(TestCase.OtherStyle, module, TaoClass, null, 0, 0, TaoStyle | 0x08000000, TaoExStyle, false);
+            ExpectTestWindow(TestCase.OtherExtendedStyle, module, TaoClass, null, 0, 0, TaoStyle, TaoExStyle ^ 0x20, false);
+            var first = CreateTestWindow(TestCase.FirstExact, module, TaoClass, null, 0, 0, TaoStyle, TaoExStyle);
             try {
-                var second = CreateTestWindow(module, TaoClass, "", 0, 0, TaoStyle, TaoExStyle);
+                var second = CreateTestWindow(TestCase.SecondExact, module, TaoClass, null, 0, 0, TaoStyle, TaoExStyle);
                 try {
                     var counted = VisibleUnownedDuplicateWindows(GetCurrentProcessId());
                     if ((Array.IndexOf(counted, first) >= 0) == (Array.IndexOf(counted, second) >= 0)) {
-                        throw new InvalidOperationException("Exactly one inert event target may be excluded.");
+                        throw new InvalidOperationException("Exactly one inert event target may be excluded." +
+                            " first: " + TestWindowShape(first) + " second: " + TestWindowShape(second));
                     }
                 } finally {
                     if (!DestroyWindow(second)) { throw new InvalidOperationException("Second inert window cleanup failed."); }
@@ -1397,10 +1455,10 @@ public static class RelaiInstalledWindow {
             } finally {
                 if (!DestroyWindow(first)) { throw new InvalidOperationException("First inert window cleanup failed."); }
             }
-            var wrong = new TestWindowClass { module = module, name = other, procedure = testWindowProcedure };
-            if (RegisterClassW(ref wrong) == 0) { throw new InvalidOperationException("Inert control class registration failed."); }
+            var wrong = FixtureClass(module, other);
+            if (RegisterClassExW(ref wrong) == 0) { throw new InvalidOperationException("Inert control class registration failed."); }
             try {
-                ExpectTestWindow(module, other, "", 0, 0, TaoStyle, TaoExStyle, false);
+                ExpectTestWindow(TestCase.OtherClass, module, other, null, 0, 0, TaoStyle, TaoExStyle, false);
             } finally {
                 if (!UnregisterClassW(other, module)) { throw new InvalidOperationException("Inert control class cleanup failed."); }
             }
