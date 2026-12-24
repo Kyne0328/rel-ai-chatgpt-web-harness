@@ -10,7 +10,7 @@ import { preparePackagedSevenZipExecutable } from '../../scripts/packaged-seven-
 import { LOCAL_MCP_BEARER_WASM_PATH, PUBLIC_TOOL_CATALOG_WASM_PATH } from '../../scripts/build-work-history-wasm.mjs';
 import { stagePublicToolCatalog } from '../../scripts/packaged-public-tool-catalog.mjs';
 import { stageConfiguredLocalBearer } from '../../scripts/packaged-local-mcp-bearer.mjs';
-import { stageWindowsRuntimeBuildStatus } from '../../scripts/packaged-windows-runtime-build-status.mjs';
+import { stageLinuxRuntimeBuildStatus, stageWindowsRuntimeBuildStatus } from '../../scripts/packaged-windows-runtime-build-status.mjs';
 
 export default async function hardenElectronBinary(context) {
   const executable = resolveExecutable(context);
@@ -40,6 +40,8 @@ export default async function hardenElectronBinary(context) {
     stagePublicToolCatalog(resources, { rootDir });
     stageConfiguredLocalBearer(resources, { rootDir, windowsUtility:true });
     stageWindowsRuntimeBuildStatus(resources, rootDir);
+  } else if (context.electronPlatformName === 'linux') {
+    stageLinuxRuntimeBuildStatus(resources, path.resolve(import.meta.dirname, '../..'));
   }
   writeBuildProvenance(context);
 };

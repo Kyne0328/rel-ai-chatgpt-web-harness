@@ -155,7 +155,8 @@ for (const relativePath of ['preload.cjs', 'chatgpt-goal-helper.js', 'startup-ba
 
 const rootPackage = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const parityOptions = { sourceRoot: root, resourcesRoot, rootPackage, electronPackage, platform,
-  ...(platform === 'win32' ? { windowsPublicToolCatalog:true, windowsLocalMcpBearer:true, windowsRuntimeBuildStatus:true } : {}) };
+  ...(platform === 'win32' ? { windowsPublicToolCatalog:true, windowsLocalMcpBearer:true, windowsRuntimeBuildStatus:true } : {}),
+  ...(platform === 'linux' ? { linuxRuntimeBuildStatus:true } : {}) };
 const systemGitProbeDirectory = path.posix.dirname(SYSTEM_GIT_PROBE_BINARY_PATH);
 assert.ok(!fs.lstatSync(path.join(root, systemGitProbeDirectory), { throwIfNoEntry: false }),
   'The source bin tree must not contain generated Linux native resources.');
@@ -368,16 +369,15 @@ async function verifyDesktopBuildStatus(profile, provenance) {
     assert.equal(native.stderr, '');
     assert.deepEqual(JSON.parse(native.stdout), expected, 'The installed executable must select its own provenance.');
     const runtimeOwner = path.join(resourcesRoot, 'src', 'runtimeBuildIdentity.js');
-    if (windows) {
-      const { runtimeBuildIdentity } = await import(pathToFileURL(runtimeOwner).href);
-      const identity = runtimeBuildIdentity('windows-packaged-build-identity');
-      assert.ok(Number.isFinite(Date.parse(identity.startedAt)));
-      assert.deepEqual(identity, { state:recorded.state, buildId:recorded.buildId,
-        sourceRevision:recorded.sourceRevision, dirty:recorded.sourceDirty,
-        sourceFingerprint:recorded.sourceFingerprint, builtAt:recorded.builtAt, startedAt:identity.startedAt,
-        schemaDigest:'windows-packaged-build-identity', provenanceSchemaVersion:1 });
-      assert.equal(runtimeBuildIdentity('different'), identity, 'The launched runtime must retain its first identity.');
-    } else {
+    const { runtimeBuildIdentity } = await import(pathToFileURL(runtimeOwner).href);
+    const identity = runtimeBuildIdentity('packaged-build-identity');
+    assert.ok(Number.isFinite(Date.parse(identity.startedAt)));
+    assert.deepEqual(identity, { state:recorded.state, buildId:recorded.buildId,
+      sourceRevision:recorded.sourceRevision, dirty:recorded.sourceDirty,
+      sourceFingerprint:recorded.sourceFingerprint, builtAt:recorded.builtAt, startedAt:identity.startedAt,
+      schemaDigest:'packaged-build-identity', provenanceSchemaVersion:1 });
+    assert.equal(runtimeBuildIdentity('different'), identity, 'The launched runtime must retain its first identity.');
+    if (!windows) {
       const wrongRoot = direct(profile);
       assert.equal(wrongRoot.status, 1);
       assert.equal(wrongRoot.stdout, '');
@@ -397,18 +397,18 @@ async function verifyDesktopBuildStatus(profile, provenance) {
     fs.writeFileSync(file, original, { flag:'wx' });
     use(detached);
     assert.deepEqual(readBuildStatus({ app, resourcesPath:resourcesRoot }), unavailable);
-    if (windows) {
-      const detachedSrc = path.join(detached, 'src');
-      fs.mkdirSync(detachedSrc);
-      fs.copyFileSync(runtimeOwner, path.join(detachedSrc, 'runtimeBuildIdentity.js'));
-      fs.copyFileSync(path.join(resourcesRoot, 'src', 'packageMetadata.js'), path.join(detachedSrc, 'packageMetadata.js'));
-      fs.copyFileSync(path.join(resourcesRoot, 'package.json'), path.join(detached, 'package.json'));
-      const detachedOwner = await import(pathToFileURL(path.join(detachedSrc, 'runtimeBuildIdentity.js')).href);
-      const unavailableRuntime = detachedOwner.runtimeBuildIdentity('windows-packaged-build-identity');
-      assert.equal(unavailableRuntime.state, 'unavailable', 'A valid legacy document cannot replace unavailable Rust.');
-      assert.equal(unavailableRuntime.sourceFingerprint, null);
-      assert.equal(unavailableRuntime.provenanceSchemaVersion, null);
-    } else {
+    const detachedSrc = path.join(detached, 'src');
+    fs.mkdirSync(detachedSrc);
+    fs.copyFileSync(runtimeOwner, path.join(detachedSrc, 'runtimeBuildIdentity.js'));
+    fs.copyFileSync(path.join(resourcesRoot, 'src', 'packageMetadata.js'), path.join(detachedSrc, 'packageMetadata.js'));
+    fs.copyFileSync(path.join(resourcesRoot, 'package.json'), path.join(detached, 'package.json'));
+    const detachedOwner = await import(pathToFileURL(path.join(detachedSrc, 'runtimeBuildIdentity.js')).href);
+    const unavailableRuntime = detachedOwner.runtimeBuildIdentity('packaged-build-identity');
+    assert.deepEqual(unavailableRuntime, { state:'unavailable', buildId:null, sourceRevision:null, dirty:null,
+      sourceFingerprint:null, builtAt:null, startedAt:unavailableRuntime.startedAt,
+      schemaDigest:'packaged-build-identity', provenanceSchemaVersion:null },
+    'A valid legacy document cannot replace unavailable Rust.');
+    if (!windows) {
       // Even a second real resources directory with valid proof cannot
       // select the installed backend's receipt.
       assert.equal(direct(detached).status, 1);
@@ -437,12 +437,9 @@ async function verifyDesktopBuildStatus(profile, provenance) {
     use(resourcesRoot);
     assert.deepEqual(readBuildStatus({ app }), expected);
     assert.deepEqual(fs.readFileSync(receipt), original);
-    if (windows) {
-      console.log('RELAI_WINDOWS_BUILD_STATUS=rust verified-package version-bound fixed-input owner-withheld no-fallback restored');
-      console.log('RELAI_WINDOWS_RUNTIME_BUILD_IDENTITY=rust cached owner-withheld no-fallback node-provenance-absent');
-    } else {
-      console.log('RELAI_LINUX_BUILD_STATUS=rust verified-package version-bound fixed-input owner-withheld no-fallback restored');
-    }
+    const platformName = windows ? 'WINDOWS' : 'LINUX';
+    console.log('RELAI_' + platformName + '_BUILD_STATUS=rust verified-package version-bound fixed-input owner-withheld no-fallback restored');
+    console.log('RELAI_' + platformName + '_RUNTIME_BUILD_IDENTITY=rust cached owner-withheld no-fallback node-provenance-absent');
   } finally {
     if (previous) Object.defineProperty(process, 'resourcesPath', previous);
     else delete process.resourcesPath;

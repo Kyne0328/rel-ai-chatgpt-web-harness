@@ -5,9 +5,10 @@ import path from 'node:path';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { stageWindowsRuntimeBuildStatus, verifyWindowsRuntimeBuildStatus,
+import { stageLinuxRuntimeBuildStatus, verifyLinuxRuntimeBuildStatus, stageWindowsRuntimeBuildStatus, verifyWindowsRuntimeBuildStatus,
   WINDOWS_RETIRED_BUILD_PROVENANCE, WINDOWS_RUNTIME_BUILD_IDENTITY, WINDOWS_RUNTIME_BUILD_STATUS_HTTP } from '../scripts/packaged-windows-runtime-build-status.mjs';
 import { createRuntimeBuildIdentityReader, assessSourceParity } from '../src/runtimeBuildIdentity.js';
+import { assertPackagedRuntimeParity } from '../scripts/packaged-runtime-parity.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-runtime-identity-'));
 const stamp = '2026-10-05T00:02:26.913Z';
@@ -110,6 +111,26 @@ try {
     assert.deepEqual(fs.readFileSync(path.join(packageRoot, WINDOWS_RETIRED_BUILD_PROVENANCE)), oldSource);
   }
 
+  const linux = httpStageFixture(originalHttp);
+  for (const side of [linux.sourceRoot, linux.packageRoot]) {
+    fs.copyFileSync(path.join(staged, 'src', 'packageMetadata.js'), path.join(side, 'src', 'packageMetadata.js'));
+  }
+  fs.copyFileSync(path.join(staged, 'package.json'), path.join(linux.packageRoot, 'package.json'));
+  fs.copyFileSync(path.join(staged, 'build-provenance.json'), path.join(linux.packageRoot, 'build-provenance.json'));
+  stageLinuxRuntimeBuildStatus(linux.packageRoot, linux.sourceRoot);
+  const parity = { platform:'linux', linuxRuntimeBuildStatus:true, sourceRoot:linux.sourceRoot, resourcesRoot:linux.packageRoot,
+    rootPackage:{ files:['src/'] }, electronPackage:{ build:{ extraResources:[{ from:'../src', to:'src', filter:['**/*'] }] } } };
+  assert.deepEqual(assertPackagedRuntimeParity(parity), [{ root:'src', files:3 }]);
+  assert.throws(() => assertPackagedRuntimeParity({ ...parity, platform:'darwin' }), /exact Linux source/);
+  const linuxOwner = path.join(linux.packageRoot, WINDOWS_RUNTIME_BUILD_IDENTITY);
+  const retired = path.join(linux.packageRoot, WINDOWS_RETIRED_BUILD_PROVENANCE);
+  assert.deepEqual(verifyLinuxRuntimeBuildStatus(linux.packageRoot, linux.sourceRoot).httpEntry, httpEntry);
+  assert.throws(() => verifyWindowsRuntimeBuildStatus(linux.packageRoot, linux.sourceRoot), /Rust projection/);
+  assert.equal(fs.existsSync(retired), false);
+  fs.writeFileSync(retired, oldSource);
+  assert.throws(() => verifyLinuxRuntimeBuildStatus(linux.packageRoot, linux.sourceRoot), /legacy owner/);
+  fs.unlinkSync(retired);
+
   // Execute the generated production module with the process boundary mocked.
   // The real Windows package test exercises the same module and exact PE.
   const actualExec = childProcess.execFile;
@@ -174,11 +195,33 @@ try {
     assert.equal(withoutOwner.runtimeBuildIdentity('schema').sourceFingerprint, null);
     assert.equal(calls, 2, 'a valid old provenance document must not cause another attempt or fallback');
     assert.equal(closedInputs, 2);
+
+    const linuxURL = pathToFileURL(linuxOwner).href;
+    const linuxPositive = await beforeNativeClose(linuxURL);
+    assert.deepEqual(command.slice(0, 2), [
+      path.join(linux.packageRoot, 'bin', 'relai-native', 'desktop-backend', 'relai-mcp'),
+      ['--desktop-window-session', 'build-status']
+    ]);
+    assert.equal(path.resolve(command[2].cwd), linux.packageRoot);
+    assert.deepEqual(command[2].env, {});
+    assert.equal(command[2].shell, false);
+    assert.equal(command[2].timeout, 4000);
+    completeChild(null, JSON.stringify(native), '');
+    const linuxBuild = (await linuxPositive.importing).runtimeBuildIdentity('schema');
+    assert.deepEqual(linuxBuild, { ...nativeIdentity, startedAt:linuxBuild.startedAt });
+    assert.equal(calls, 3);
+    assert.equal(closedInputs, 3);
+    const linuxNegative = await beforeNativeClose(linuxURL + '?withheld');
+    completeChild(Object.assign(new Error('Synthetic owner unavailable'), { code:'ENOENT' }), '', '');
+    assert.equal((await linuxNegative.importing).runtimeBuildIdentity('schema').state, 'unavailable');
+    assert.equal(calls, 4, 'Linux must not fall back to the receipt even when the document remains available');
+    assert.equal(closedInputs, 4);
+
   } finally {
     childProcess.execFile = actualExec;
     syncBuiltinESMExports();
   }
-  console.log('Windows staging retires the Node provenance reader and preserves the cached fixed Rust projection.');
+  console.log('Windows and Linux staging retire the Node provenance reader and preserve the cached fixed Rust projection.');
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }

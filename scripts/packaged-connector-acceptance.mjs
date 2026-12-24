@@ -15,7 +15,7 @@ import { resolveCurrentUnpacked } from './current-unpacked.mjs';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from './electron-platform.mjs';
 import { verifyPackagedPublicToolCatalog } from './packaged-public-tool-catalog.mjs';
 import { verifyPackagedWindowsLocalMcpBearer } from './packaged-local-mcp-bearer.mjs';
-import { verifyWindowsRuntimeBuildStatus } from './packaged-windows-runtime-build-status.mjs';
+import { verifyLinuxRuntimeBuildStatus, verifyWindowsRuntimeBuildStatus } from './packaged-windows-runtime-build-status.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const releaseManifest = JSON.parse(fs.readFileSync(path.join(root, 'release-manifest.json'), 'utf8'));
@@ -35,6 +35,8 @@ const windowsPublicCatalog = platform === 'win32' ? verifyPackagedPublicToolCata
 if (platform === 'win32') {
   verifyPackagedWindowsLocalMcpBearer(resources, root);
   verifyWindowsRuntimeBuildStatus(resources, root);
+} else if (platform === 'linux') {
+  verifyLinuxRuntimeBuildStatus(resources, root);
 }
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-packaged-connector-'));
@@ -211,9 +213,10 @@ try {
   assert.equal(identity.buildId, packagedProvenance.sourceFingerprint.slice(0, 12));
   assert.ok(Number.isFinite(Date.parse(identity.startedAt)));
   assert.ok(identity.schemaDigest.length > 0);
-  if (platform === 'win32') {
+  if (platform === 'win32' || platform === 'linux') {
+    assert.equal(identity.builtAt, packagedProvenance.builtAt);
     assert.equal(identity.provenanceSchemaVersion, 1);
-    assert.deepEqual(status.runtime?.buildIdentity, identity, 'Windows Work status and dashboard must share the Rust build identity.');
+    assert.deepEqual(status.runtime?.buildIdentity, identity, 'Work status and dashboard must share the packaged Rust build identity.');
   }
   const boundedStatus = await mcp(primarySession, 'bounded-status', 'tools/call', { name: 'relai_work', arguments: {
     action: 'status', workspace: 'acceptance', work_id: taskId, maxResponseBytes: 2048
@@ -369,6 +372,7 @@ try {
     assert.equal(response.status, 404, `${removedPath} must remain removed`);
   }
 
+  if (platform === 'linux') console.log('RELAI_LINUX_HTTP_RUNTIME_BUILD_IDENTITY=rust dashboard work-status node-provenance-absent');
   console.log('Packaged connector acceptance passed: bearer authentication, strict MCP 2026-07-28 discovery, stateless ChatGPT initialization, adaptive direct/native execution, release/tool versions, guarded write attribution, validation, dashboard history, reconnect persistence, and removed routes verified.');
 } finally {
   if (reconnectSession) await closeMcpSession(reconnectSession).catch(() => {});
