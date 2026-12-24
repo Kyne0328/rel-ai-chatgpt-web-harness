@@ -33,7 +33,7 @@ const SLOTS: [&str; 3] = [
 ];
 
 #[derive(PartialEq, Eq)]
-struct Identity(u64, [u8; 16]);
+pub(crate) struct Identity(pub(crate) u64, pub(crate) [u8; 16]);
 
 fn information<T: Default>(file: RawHandle, class: FILE_INFO_BY_HANDLE_CLASS) -> Result<T> {
     let mut data = T::default();
@@ -53,7 +53,7 @@ fn information<T: Default>(file: RawHandle, class: FILE_INFO_BY_HANDLE_CLASS) ->
     Ok(data)
 }
 
-fn identity(handle: RawHandle, directory: bool) -> Result<Identity> {
+pub(crate) fn identity(handle: RawHandle, directory: bool) -> Result<Identity> {
     // SAFETY: this call only queries the live handle.
     if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
         return Err(UNAVAILABLE);
@@ -75,13 +75,13 @@ fn identity(handle: RawHandle, directory: bool) -> Result<Identity> {
     Ok(Identity(id.VolumeSerialNumber, id.FileId.Identifier))
 }
 
-struct Slot {
-    file: File,
-    identity: Identity,
+pub(crate) struct Slot {
+    pub(crate) file: File,
+    pub(crate) identity: Identity,
 }
 
 impl Slot {
-    fn open(state: &Path, name: &str, volume: u64) -> Result<Self> {
+    pub(crate) fn open(state: &Path, name: &str, volume: u64) -> Result<Self> {
         let file = OpenOptions::new()
             .read(true)
             // Read-data access makes this handle participate in share
@@ -104,19 +104,37 @@ impl Slot {
     }
 }
 
-fn uri(path: &Path) -> Result<String> {
+pub(crate) fn sqlite_win32_file_uri(path: &Path) -> Result<String> {
     let path = path.to_str().ok_or(UNAVAILABLE)?;
     if !path.starts_with(r"\\?\Volume{") || path.bytes().any(|byte| byte < 0x20) {
         return Err(UNAVAILABLE);
     }
     // SQLite's URI parser unescapes the extended-path '?' before passing the
-    // fixed physical filename to its Win32 VFS. Only readonly_shm and mode
-    // are URI parameters; a literal '%' or '#' in an owned directory is data.
+    // fixed physical filename to its Win32 VFS. Caller-selected fixed URI
+    // parameters are appended by the observer; a literal '%' or '#' in an owned directory is data.
     let path = path
         .replace('%', "%25")
         .replace('?', "%3F")
         .replace('#', "%23");
-    Ok(format!("file:{path}?mode=ro&readonly_shm=1"))
+    Ok(format!("file:{path}"))
+}
+
+pub(crate) fn sqlite_main_identity(db: &Connection) -> Result<Identity> {
+    let mut main: RawHandle = null_mut();
+    // SAFETY: SQLite owns the connection and handle. This Win32 VFS
+    // control only writes the immediate HANDLE-sized output.
+    let status = unsafe {
+        ffi::sqlite3_file_control(
+            db.handle(),
+            c"main".as_ptr(),
+            ffi::SQLITE_FCNTL_WIN32_GET_HANDLE,
+            (&mut main as *mut RawHandle).cast(),
+        )
+    };
+    if status != ffi::SQLITE_OK || main.is_null() {
+        return Err(UNAVAILABLE);
+    }
+    identity(main, false)
 }
 
 /// A scoped Work observer, never a connection to share with a writer.
@@ -295,7 +313,10 @@ impl<'scope> WindowsLiveWorkHistory<'scope> {
         // replacements. Unlike in the stock Unix VFS, HAS_MOVED is unsupported;
         // obtain and check the actual SQLite main handle before doing SQL.
         let db = Connection::open_with_flags_and_vfs(
-            uri(&state.join(SLOTS[0]))?,
+            format!(
+                "{}?mode=ro&readonly_shm=1",
+                sqlite_win32_file_uri(&state.join(SLOTS[0]))?
+            ),
             OpenFlags::SQLITE_OPEN_READ_ONLY
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW
                 | OpenFlags::SQLITE_OPEN_URI,
@@ -345,21 +366,7 @@ impl<'scope> WindowsLiveWorkHistory<'scope> {
                 return Err(UNAVAILABLE);
             }
         }
-        let mut main: RawHandle = null_mut();
-        // SAFETY: SQLite owns the connection and returned HANDLE throughout;
-        // this control writes only the immediate HANDLE-sized output slot.
-        let status = unsafe {
-            ffi::sqlite3_file_control(
-                self.db.handle(),
-                c"main".as_ptr(),
-                ffi::SQLITE_FCNTL_WIN32_GET_HANDLE,
-                (&mut main as *mut RawHandle).cast(),
-            )
-        };
-        if status != ffi::SQLITE_OK
-            || main.is_null()
-            || identity(main, false)? != self.slots[0].identity
-        {
+        if sqlite_main_identity(&self.db)? != self.slots[0].identity {
             return Err(UNAVAILABLE);
         }
         (self.writer_current)().then_some(()).ok_or(UNAVAILABLE)
@@ -379,13 +386,13 @@ impl<'scope> WindowsLiveWorkHistory<'scope> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::read_authority::tests::{WORK, seed_schema, write};
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use std::{cell::Cell, fs, path::PathBuf};
 
-    fn fixture() -> (tempfile::TempDir, PathBuf) {
+    pub(crate) fn fixture() -> (tempfile::TempDir, PathBuf) {
         let temp = tempfile::tempdir().unwrap();
         // A literal directory with URI punctuation must not change the VFS
         // query string. NTFS excludes '?', but allows '#' and '%'.
@@ -406,7 +413,7 @@ mod tests {
         rows
     }
 
-    fn posix_replace(state: &Path, source: &str, destination: &str) -> bool {
+    pub(crate) fn posix_replace(state: &Path, source: &str, destination: &str) -> bool {
         use std::{mem::offset_of, os::windows::ffi::OsStrExt};
         use windows_sys::Win32::Storage::FileSystem::{
             DELETE, FILE_RENAME_INFO, FileRenameInfoEx, SetFileInformationByHandle,

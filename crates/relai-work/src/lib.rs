@@ -10,3 +10,7 @@ pub mod read_authority;
 pub mod session;
 #[cfg(target_os = "linux")]
 pub mod writer_lifetime;
+
+#[cfg(windows)]
+#[path = "writer_lifetime/windows.rs"]
+pub mod writer_lifetime;

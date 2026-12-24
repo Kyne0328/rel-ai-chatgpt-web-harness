@@ -44,3 +44,24 @@ jobs:
           if (@($workOutput | Where-Object { $_ -cmatch '^test read_authority::live_windows::tests::[a-zA-Z0-9_]+ \.\.\. ok$' }).Count -ne 5) {
             throw 'The five exact Windows live Work custody fixtures did not all pass.'
           }
+      - name: Verify the existing-only v2 producer lifetime on synthetic NTFS state
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'relai-windows-mcp-target'
+          $lifetimeOutput = @(pwsh -NoLogo -NoProfile -NonInteractive -File scripts/with-windows-fixture-owner.ps1 cargo +1.95.0 test --locked --color never --manifest-path crates/relai-work/Cargo.toml --lib writer_lifetime::tests)
+          $lifetimeExit = $LASTEXITCODE
+          $lifetimeOutput | ForEach-Object { Write-Host $_ }
+          if ($lifetimeExit -ne 0) { exit $lifetimeExit }
+          $expected = @(
+            'writer_lifetime::tests::actual_sqlite_handle_must_match_the_retained_slot_and_database'
+            'writer_lifetime::tests::epoch_identity_keeps_all_ntfs_volume_and_identifier_bits'
+            'writer_lifetime::tests::real_sqlite_shared_and_exclusive_lifetimes_never_touch_state_database'
+            'writer_lifetime::tests::refuses_aliases_nonempty_slots_sidecars_and_weak_acl'
+          )
+          $passed = @($lifetimeOutput | ForEach-Object {
+            if ($_ -cmatch '^test ([a-zA-Z0-9_:]+) \.\.\. ok$') { $Matches[1] }
+          })
+          $missing = @($expected | Where-Object { $passed -cnotcontains $_ })
+          if ($passed.Count -ne $expected.Count -or $missing.Count -ne 0) {
+            throw 'The four exact Windows v2 producer lifetime fixtures did not all pass.'
+          }

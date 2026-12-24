@@ -14,7 +14,7 @@ mod live;
 #[cfg(target_os = "linux")]
 pub use live::LiveReadHistory;
 #[cfg(windows)]
-mod live_windows;
+pub(crate) mod live_windows;
 #[cfg(windows)]
 pub use live_windows::{
     WindowsLeasedWorkRead, WindowsLiveWorkHistory, with_windows_leased_work_read,
