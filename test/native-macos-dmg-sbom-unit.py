@@ -1,10 +1,12 @@
 """Synthetic receipt/hash and macOS command-shape tests for the native DMG SBOM."""
 
 from contextlib import redirect_stdout
+import errno
 import hashlib
 import io
 import importlib.util
 import json
+import os
 from pathlib import Path
 import plistlib
 import shutil
@@ -370,6 +372,102 @@ def exercise_queue_client_failure_diagnostic():
                 exact.replace("deadline", "private"), exact.replace("held-independent", "private/path"),
                 exact.replace("\n", "\r\n"), exact + "a" * 4096, exact + prefix + "private"):
         assert classify(bad) == "unreported:other"
+
+
+def exercise_release_input_cleanup():
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    real_rmdir, real_stat = os.rmdir, os.stat
+
+    for case in ("normal", "late-file", "symlink", "directory", "hardlink", "wrong-owner",
+                 "wrong-device", "root-swap", "missing-root", "persistent", "too-many", "nested",
+                 "different-error", "mount-failed", "body-not-empty"):
+        with tempfile.TemporaryDirectory(prefix="relai-mac-cleanup-") as base:
+            parent = Path(base).resolve()
+            sentinel = parent / "outside"
+            sentinel.write_bytes(b"unchanged")
+            outer = []
+            root = None
+
+            def remove(path, *, dir_fd=None):
+                if os.fspath(path) == str(root):
+                    outer.append("original")
+                    if case in ("late-file", "wrong-owner", "wrong-device", "persistent"):
+                        (root / "late").write_bytes(b"fixture")
+                    elif case == "symlink":
+                        (root / "late").symlink_to(sentinel)
+                    elif case == "directory":
+                        (root / "late").mkdir()
+                    elif case == "hardlink":
+                        os.link(sentinel, root / "late")
+                    elif case == "root-swap":
+                        root.rename(parent / "original-root")
+                        root.mkdir(mode=0o700)
+                        (root / "late").write_bytes(b"replacement")
+                    elif case == "missing-root":
+                        real_rmdir(path, dir_fd=dir_fd)
+                        raise OSError(errno.ENOTEMPTY, "synthetic missing root", path)
+                    elif case == "different-error":
+                        raise OSError(errno.EBUSY, "synthetic busy root", path)
+                    elif case == "too-many":
+                        for i in range(17):
+                            (root / ("late-" + str(i))).touch()
+                elif dir_fd is not None and path == root.name:
+                    outer.append("retry")
+                    if case == "persistent":
+                        (root / "later").touch()
+                elif case == "nested" and os.path.basename(path) == "nested":
+                    (root / "nested" / "late").touch()
+                return real_rmdir(path, dir_fd=dir_fd)
+
+            def observed_stat(path, *args, **kwargs):
+                result = real_stat(path, *args, **kwargs)
+                if path == "late" and kwargs.get("dir_fd") is not None and case in ("wrong-owner", "wrong-device"):
+                    fields = list(result)
+                    fields[4 if case == "wrong-owner" else 2] += 1
+                    return os.stat_result(fields)
+                return result
+
+            try:
+                with patch.object(os, "rmdir", remove), patch.object(os, "stat", observed_stat):
+                    with driver.release_input_workspace(parent, "fixture-") as root:
+                        (root / "existing").write_bytes(b"ordinary earlier file")
+                        if case == "nested":
+                            (root / "nested").mkdir()
+                        if case == "mount-failed":
+                            raise driver.subprocess.CalledProcessError(1, ["/usr/bin/hdiutil", "detach"])
+                        if case == "body-not-empty":
+                            raise OSError(errno.ENOTEMPTY, "synthetic body failure", root)
+            except driver.subprocess.CalledProcessError as error:
+                assert case == "mount-failed" and error.cmd[-1] == "detach"
+                assert outer == ["original"] and not os.path.lexists(root)
+            except OSError as error:
+                if case == "nested":
+                    assert error.errno == errno.ENOTEMPTY and outer == [] and (root / "nested" / "late").is_file()
+                elif case == "different-error":
+                    assert error.errno == errno.EBUSY and outer == ["original"]
+                else:
+                    assert case == "body-not-empty" and error.errno == errno.ENOTEMPTY
+                    assert outer == ["original"] and not os.path.lexists(root)
+            except SystemExit as error:
+                assert case in ("symlink", "directory", "hardlink", "wrong-owner", "wrong-device",
+                                "root-swap", "missing-root", "persistent", "too-many")
+                assert "private macOS release-input cleanup" in str(error)
+                assert os.path.lexists(root) == (case != "missing-root")
+                if case == "persistent":
+                    assert outer == ["original", "retry"] and (root / "later").is_file()
+                else:
+                    assert outer == ["original"]
+                if case == "root-swap":
+                    assert (root / "late").read_bytes() == b"replacement"
+                    assert (parent / "original-root").is_dir()
+            else:
+                assert case in ("normal", "late-file")
+                assert outer == (["original"] if case == "normal" else ["original", "retry"])
+                assert not os.path.lexists(root)
+            assert sentinel.read_bytes() == b"unchanged"
 
 
 def exercise_hdiutil_failure_diagnostic():
@@ -1456,6 +1554,7 @@ def exercise(arch):
 
 
 if __name__ == "__main__":
+    exercise_release_input_cleanup()
     exercise_hdiutil_failure_diagnostic()
     exercise_owner_health_probe_diagnostic()
     exercise_queue_client_failure_diagnostic()

@@ -1,6 +1,6 @@
 """Build or verify the hosted macOS native desktop candidate or release input."""
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import ctypes
 from http.client import HTTPConnection, HTTPException
 import hashlib
@@ -2201,6 +2201,73 @@ def report_ax_error(error):
         if message in (error.stderr or ""):
             print(message, file=sys.stderr)
 
+@contextmanager
+def release_input_workspace(work, prefix):
+    """Retain the normal cleanup; recover only a late file in the verified outer root."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+    def checked(path, descriptor):
+        snapshot = path.lstat()
+        require(path.resolve(strict=True) == path and stat.S_ISDIR(snapshot.st_mode)
+                and snapshot.st_uid == os.getuid() and snapshot.st_mode & 0o077 == 0
+                and os.path.samestat(snapshot, os.fstat(descriptor)),
+                "The private macOS release-input cleanup directory changed.")
+        return snapshot
+
+    def late_file(name, root_fd, root_device):
+        witness = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+        require(stat.S_ISREG(witness.st_mode) and witness.st_nlink == 1
+                and witness.st_uid == os.getuid() and witness.st_dev == root_device,
+                "Unexpected entry in the private macOS release-input cleanup directory.")
+        return witness
+
+    with ExitStack() as held:
+        parent_fd = os.open(work, flags)
+        held.callback(os.close, parent_fd)
+        checked(work, parent_fd)
+        temporary = tempfile.TemporaryDirectory(prefix=prefix, dir=work)
+        complete = False
+        try:
+            with temporary as isolated:
+                private = Path(isolated)
+                require(private.parent == work, "Unexpected private macOS release-input cleanup path.")
+                root_fd = os.open(private.name, flags, dir_fd=parent_fd)
+                held.callback(os.close, root_fd)
+                checked(private, root_fd)
+                yield private
+                complete = True
+        except OSError as error:
+            if not complete or error.errno != errno.ENOTEMPTY or error.filename != os.fspath(private):
+                raise
+            # The original fd-based rmtree reached the outer rmdir after
+            # normal application drain and DMG detach. Never reenter a
+            # directory, bypass a failed body, or repeat the installed test.
+            try:
+                checked(work, parent_fd)
+                device = checked(private, root_fd).st_dev
+                residual = []
+                with os.scandir(root_fd) as entries:
+                    for entry in entries:
+                        require(len(residual) < 16, "Too many late entries in the private macOS release-input cleanup directory.")
+                        residual.append((entry.name, late_file(entry.name, root_fd, device)))
+                for name, previous in residual:
+                    require(os.path.samestat(previous, late_file(name, root_fd, device)),
+                            "An entry in the private macOS release-input cleanup directory changed.")
+                    os.unlink(name, dir_fd=root_fd)
+                checked(work, parent_fd)
+                checked(private, root_fd)
+                os.rmdir(private.name, dir_fd=parent_fd)
+            except OSError:
+                raise SystemExit("The private macOS release-input cleanup did not complete.") from None
+        checked(work, parent_fd)
+        try:
+            os.stat(private.name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise SystemExit("The private macOS release-input cleanup directory still exists.")
+
+
 def hdiutil_failure_message(error, mode):
     # Never include argv paths or raw subprocess output. An incomplete or
     # ambiguous capture cannot identify a create-failure reason.
@@ -2283,8 +2350,7 @@ def main():
                     "Only the ordinary release workflow may export a native DMG artifact.")
             # Same-ID artifacts stay within this private fixture. Never copy
             # to host Applications, register with Finder, or publish them.
-            with tempfile.TemporaryDirectory(prefix=f"{native_node_arch()}-release-input-", dir=work) as isolated:
-                private = Path(isolated)
+            with release_input_workspace(work, f"{native_node_arch()}-release-input-") as private:
                 receipt = package(private, binary, mcp, release_input=True)
                 image_sha = sha(private / receipt[0]) if candidate_gate else None
                 installed_smoke(private, binary, mcp, release_receipt=receipt,
