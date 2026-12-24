@@ -503,8 +503,8 @@ app.whenReady().then(async () => {
         value: { writeText: async value => { copiedValue = String(value || ''); } }
       });
       location.hash = '#browser';
-      const started = Date.now();
-      while (document.querySelectorAll('.browser-tab-item').length !== 2 && Date.now() - started < 4000) await delay(50);
+      const browserReadyBy = Date.now() + 4000;
+      while (document.querySelectorAll('.browser-tab-item').length !== 2 && Date.now() < browserReadyBy) await delay(50);
       const before = {
         count: document.querySelectorAll('.browser-tab-item').length,
         activeCount: document.querySelectorAll('.browser-tab-item.active').length,
@@ -512,13 +512,44 @@ app.whenReady().then(async () => {
         closeLabels: [...document.querySelectorAll('.browser-tab-close')].map(button => button.getAttribute('aria-label')),
         listLabel: document.querySelector('.browser-tab-list')?.getAttribute('aria-label') || ''
       };
-      document.querySelector('.browser-copy-url')?.click();
-      await delay(20);
-      const copyFeedback = {
-        copiedValue,
-        label: document.querySelector('.browser-copy-url')?.getAttribute('aria-label') || '',
-        liveText: document.querySelector('.browser-omnibox [role="status"]')?.textContent.trim() || ''
-      };
+      const copyFeedback = await new Promise((resolve, reject) => {
+        const omnibox = document.querySelector('.browser-omnibox');
+        const button = omnibox?.querySelector('.browser-copy-url');
+        if (!button || !omnibox.querySelector('[role="status"]')) {
+          reject(new Error('Browser copy feedback controls did not mount.'));
+          return;
+        }
+        const readFeedback = () => ({
+          copiedValue,
+          label: omnibox.querySelector('.browser-copy-url')?.getAttribute('aria-label') || '',
+          liveText: omnibox.querySelector('[role="status"]')?.textContent.trim() || ''
+        });
+        const initial = readFeedback();
+        const observer = new MutationObserver(() => {
+          const feedback = readFeedback();
+          if (feedback.label === initial.label && feedback.liveText === initial.liveText) return;
+          cleanup();
+          resolve(feedback);
+        });
+        // Register before the click and capture the real React commit in the
+        // renderer, before the transient announcement can be reset by a timer.
+        // A wrong label or live message is still checked by the outer asserts.
+        const timeout = setTimeout(() => {
+          cleanup();
+          reject(new Error('Copy feedback did not change within the browser readiness budget.'));
+        }, Math.max(0, browserReadyBy - Date.now()));
+        const cleanup = () => {
+          clearTimeout(timeout);
+          observer.disconnect();
+        };
+        try {
+          observer.observe(omnibox, { subtree: true, attributes: true, attributeFilter: ['aria-label'], childList: true, characterData: true });
+          button.click();
+        } catch (error) {
+          cleanup();
+          reject(error);
+        }
+      });
       document.querySelectorAll('.browser-tab-select')[1]?.click();
       await delay(50);
       const selectedSecond = document.querySelectorAll('.browser-tab-item')[1]?.classList.contains('active') === true;
