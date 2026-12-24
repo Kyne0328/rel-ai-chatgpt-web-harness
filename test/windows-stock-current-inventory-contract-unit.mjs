@@ -67,36 +67,26 @@ const owner = await read('../crates/relai-windows-migration/src/registration.rs'
 const verifier = await read('../scripts/verify-installed-native-desktop-windows.ps1');
 const upgrade = await read('../.github/workflows/rust-native-desktop-windows-upgrade.yml');
 const stdio = await read('../scripts/verify-installed-native-mcp-windows.ps1');
-const taoLock = await read('../crates/relai-desktop/Cargo.lock');
-assert.equal((taoLock.match(/^name = "tao"$/gm) ?? []).length, 1, 'the window signature must refer to the sole locked Tao');
-assert.match(taoLock, /name = "tao"\r?\nversion = "0\.38\.0"\r?\nsource = [^\r\n]+\r?\nchecksum = "018765afffb658648fbdfa825af8f117ceee0499296811802d8359663932e7b7"/,
-  'review the exact inert window shape when the pinned Tao version changes');
-const duplicateProof = verifier.slice(verifier.indexOf('function Assert-InstalledDuplicateActivation'),
-  verifier.indexOf('Add-Type -AssemblyName UIAutomationClient'));
+const evidenceAt = verifier.indexOf('function Write-InstalledDuplicateWindowEvidence');
+const duplicateAt = verifier.indexOf('function Assert-InstalledDuplicateActivation');
+const duplicateProof = verifier.slice(duplicateAt, verifier.indexOf('Add-Type -AssemblyName UIAutomationClient'));
+const evidence = verifier.slice(evidenceAt, duplicateAt);
 assert.equal((duplicateProof.match(/VisibleUnownedWindows\(\$Primary\.Id\)/g) ?? []).length, 2,
   'do not filter the existing primary baseline or new primary window delta');
-assert.match(duplicateProof, /VisibleUnownedDuplicateWindows\(\$duplicate\.Id\)\.Length -ne 0/);
+assert.match(duplicateProof, /\$primaryExtra = @\(\$currentWindows \| Where-Object \{ \$_ -notin \$baselineWindows \}\)\s*if \(\$primaryExtra\.Count -ne 0\) \{\s*Write-InstalledDuplicateWindowEvidence 'primary' \$Primary\.Id \$primaryExtra\s*throw/);
+assert.match(duplicateProof, /if \(-not \$duplicate\.HasExited\) \{\s*\$duplicateWindows = @\(\[RelaiInstalledWindow\]::VisibleUnownedWindows\(\$duplicate\.Id\)\)\s*if \(\$duplicateWindows\.Count -ne 0\) \{\s*Write-InstalledDuplicateWindowEvidence 'duplicate' \$duplicate\.Id \$duplicateWindows\s*throw/);
 assert.match(duplicateProof, /Duplicate launch replaced the installed dashboard window/);
 assert.match(duplicateProof, /Duplicate launch initialized a second WebView profile/);
 assert.match(duplicateProof, /TotalSeconds -ge 3[\s\S]*TotalSeconds -lt 8/);
+assert.equal((duplicateProof.match(/Start-Sleep -Milliseconds 50/g) ?? []).length, 2);
 assert.match(duplicateProof, /GetForegroundWindow\(\) -eq \$handle/);
-assert.match(verifier, /TaoClass = "Tao Thread Event Target"[\s\S]*?TaoStyle = 0x90000000[\s\S]*?TaoExStyle = 0x080800A0/);
-assert.match(verifier, /!GetWindowRect\(window, out outer\) \|\| !outer\.IsZeroSize\(\)[\s\S]*?!GetClientRect\(window, out client\) \|\| !client\.IsZeroSize\(\)/);
-assert.match(verifier, /SetLastError\(0\);\s*int captionLength = GetWindowTextLengthW\(window\);\s*int captionError = Marshal\.GetLastWin32Error\(\);\s*return captionLength == 0 && captionError == 0 &&\s*GetWindowThreadProcessId\(window, out owner\) == thread && owner == processId/);
-assert.match(verifier, /if \(duplicate && !sawTaoThreadTarget && IsTaoThreadTarget\(current, processId\)\)/);
-assert.match(verifier, /ExpectTestWindow\(TestCase\.ExactEmpty, module, TaoClass, null, 0, 0, TaoStyle, TaoExStyle, true\)/);
-assert.match(verifier, /ExpectTestWindow\(TestCase\.NonzeroArea, module, TaoClass, null, 64, 64, TaoStyle, TaoExStyle, false\)/);
-assert.match(verifier, /ExpectTestWindow\(TestCase\.Caption, module, TaoClass, "fixture caption", 0, 0, TaoStyle, TaoExStyle, false\)/);
-assert.match(verifier, /ExpectTestWindow\(TestCase\.OtherClass, module, other, null, 0, 0, TaoStyle, TaoExStyle, false\)/);
-assert.match(verifier, /ExpectTestWindow\(TestCase\.OtherStyle, module, TaoClass, null, 0, 0, TaoStyle \| 0x08000000, TaoExStyle, false\)/);
-assert.match(verifier, /ExpectTestWindow\(TestCase\.OtherExtendedStyle, module, TaoClass, null, 0, 0, TaoStyle, TaoExStyle \^ 0x20, false\)/);
-assert.match(verifier, /Exactly one inert event target may be excluded/);
-assert.match(verifier, /size = \(uint\)Marshal\.SizeOf\(typeof\(TestWindowClass\)\)[\s\S]*?RegisterClassExW\(ref tao\)/);
-assert.match(verifier, /CreateWindowExW\(exStyle, name, caption, 0, 0, 0, width, height,[\s\S]*?SetLastError\(0\);\s*IntPtr before = SetWindowLongPtrW\(hwnd, -16, new IntPtr\(\(long\)style\)\);\s*int updateError = Marshal\.GetLastWin32Error\(\);/);
-assert.match(verifier, /\(before == IntPtr\.Zero && updateError != 0\)[\s\S]*?GetWindowLongW\(hwnd, -16\)\) != style/);
-assert.match(verifier, /if \(!ready && !DestroyWindow\(hwnd\)\)/, 'destroy the inert window even when setup fails');
-assert.match(verifier, /Inert Tao case " \+ test \+ " classification failed:[\s\S]*?expectedDuplicateCounted=/);
-assert.match(verifier, /\[RelaiInstalledWindow\]::AssertInertTaoThreadTargetProof\(\)/);
+assert.match(verifier, /return IsOwnedWindow\(window, processId\) && IsWindowVisible\(window\)\s*&& GetWindow\(window, GW_OWNER\) == IntPtr\.Zero;/);
+assert.match(verifier, /if \(IsOwnedVisibleWindow\(current, processId\)\) \{\s*windows\.Add\(current\);\s*\}/);
+assert.doesNotMatch(verifier, /IsTaoThreadTarget|VisibleUnownedDuplicateWindows|AssertInertTaoThreadTargetProof/);
+assert.match(evidence, /\$Windows\.Length -gt 3\) \{ '4plus' \}/);
+assert.match(evidence, /\[Math\]::Min\(\$Windows\.Length, 3\)/);
+assert.match(evidence, /DescribeExtraWindow\(\$Windows\[\$i\], \$ProcessId\)/);
+assert.match(verifier, /if \(GetWindowThreadProcessId\(window, out owner\) != thread \|\| owner != processId\) \{\s*return "owner=changed metadata=unavailable";/);
 assert.match(nsis, /\$\{VersionCompare\} "\$\{APP_VERSION\}" "1\.3\.0"[\s\S]*?Goto already_present/,
   'same-version and downgrade attempts must not stage current stock');
 assert.match(nsis, /reserve-stage "\$MigrationStockReceipt" "\$\{APP_VERSION\}"/);
