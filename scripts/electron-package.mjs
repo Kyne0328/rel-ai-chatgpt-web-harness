@@ -101,7 +101,7 @@ if (mode === 'unpacked') {
       stageWindowsApplication('--windows-unpacked-stage', targetDirectory, targetDirectory,
         electronBuilderCli, options.builderArgs, platformEnvironment);
     } else {
-      runNode(`Electron ${platform} unpacked packaging`, electronBuilderCli, [
+      const build = () => runNode(`Electron ${platform} unpacked packaging`, electronBuilderCli, [
         platformSpec.builderFlag,
         ...architectureArgs(platformSpec),
         '--dir',
@@ -110,6 +110,11 @@ if (mode === 'unpacked') {
         '--publish', 'never',
         ...options.builderArgs
       ], { cwd: electronRoot, env: platformEnvironment });
+      if (platform === 'linux') {
+        stageUpdaterVersionOwner(path.join(target, platformSpec.unpackedDirectory), platformSpec, build);
+      } else {
+        build();
+      }
     }
   } catch (error) {
     if (targetDirectory) removeDirectory(targetDirectory);
@@ -153,6 +158,24 @@ async function packageRelease(electronBuilder, builderArgs, spec) {
   await packageLinuxRelease(electronBuilder, builderArgs, spec);
 }
 
+function assertUpdaterVersionOwner(directory, spec, expected) {
+  const asar = path.join(directory, spec.resourcesDirectory, 'app.asar');
+  const artifact = verifyPackagedWindowsUpdaterVersion(asar, root);
+  if (artifact.sha256 !== expected.sha256 || artifact.size !== expected.size) {
+    throw new Error('Packaged ASAR updater owner differs from the exact Rust build.');
+  }
+}
+
+function stageUpdaterVersionOwner(directory, spec, build) {
+  let receipt;
+  withStagedWindowsUpdaterVersion(root, expected => {
+    build();
+    assertUpdaterVersionOwner(directory, spec, expected);
+    receipt = expected;
+  });
+  return receipt;
+}
+
 function stageWindowsApplication(mode, stage, targetDirectory, electronBuilder, builderArgs, env) {
   // Build first and launch the owner directly. Keeping Cargo out of the
   // process chain preserves the Node parent-loss job and leaves the target
@@ -164,17 +187,11 @@ function stageWindowsApplication(mode, stage, targetDirectory, electronBuilder, 
   ]);
   const archiveOwner = path.join(targetDirectory, 'release', 'relai-appimage-feed.exe');
   const archiveBytes = mode === '--windows-release-stage' ? fs.readFileSync(archiveOwner) : null;
-  withStagedWindowsUpdaterVersion(root, expected => {
-    runExecutable('Rust Windows unpacked staging', archiveOwner, [
+  const output = mode === '--windows-release-stage' ? stage : target;
+  stageUpdaterVersionOwner(path.join(output, platformSpec.unpackedDirectory), platformSpec,
+    () => runExecutable('Rust Windows unpacked staging', archiveOwner, [
       mode, stage, process.execPath, electronBuilder, ...builderArgs
-    ], { cwd: electronRoot, env: { ...env, REL_AI_WINDOWS_BUILD_TARGET: targetDirectory } });
-    const output = mode === '--windows-release-stage' ? stage : target;
-    const asar = path.join(output, platformSpec.unpackedDirectory, 'resources/app.asar');
-    const artifact = verifyPackagedWindowsUpdaterVersion(asar, root);
-    if (artifact.sha256 !== expected.sha256 || artifact.size !== expected.size) {
-      throw new Error('Windows ASAR updater owner differs from the exact Rust build.');
-    }
-  });
+    ], { cwd: electronRoot, env: { ...env, REL_AI_WINDOWS_BUILD_TARGET: targetDirectory } }));
   return { archiveOwner, archiveBytes };
 }
 
@@ -310,14 +327,15 @@ async function packageLinuxRelease(electronBuilder, builderArgs, spec) {
     fs.mkdirSync(probeRoot);
     const systemGitProbe = buildSystemGitProbe({ rootDir: root, outputRoot: probeRoot });
     const stagingStartedAt = Date.now();
-    runNode('Electron Linux release staging', electronBuilder, [
-      spec.builderFlag,
-      ...architectureArgs(spec),
-      '--dir',
-      stagingOutputArg,
-      '--publish', 'never',
-      ...builderArgs
-    ], { cwd: electronRoot, env: environment });
+    const updaterOwner = stageUpdaterVersionOwner(prepackaged, spec,
+      () => runNode('Electron Linux release staging', electronBuilder, [
+        spec.builderFlag,
+        ...architectureArgs(spec),
+        '--dir',
+        stagingOutputArg,
+        '--publish', 'never',
+        ...builderArgs
+      ], { cwd: electronRoot, env: environment }));
     assertPrepackagedApp(prepackaged, spec);
     const resources = path.join(prepackaged, spec.resourcesDirectory);
     const provenanceBytes = fs.readFileSync(path.join(resources, 'build-provenance.json'));
@@ -348,6 +366,8 @@ async function packageLinuxRelease(electronBuilder, builderArgs, spec) {
         ...builderArgs
       ], { cwd: electronRoot, env: environment });
       verifyConfig();
+      // AppImage and the optional stock Electron DEB use this same prepackaged ASAR.
+      assertUpdaterVersionOwner(prepackaged, spec, updaterOwner);
       if (!provenanceBytes.equals(fs.readFileSync(path.join(resources, 'build-provenance.json')))) {
         throw new Error('The Linux archive builder changed the staged build provenance.');
       }

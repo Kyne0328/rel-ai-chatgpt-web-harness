@@ -263,11 +263,12 @@ assert.doesNotThrow(() => assertElectronRuntimeCoverage({ ...runtimeOptions, pla
 const windowsRuntime = assertElectronRuntimeCoverage({ ...runtimeOptions, platform: 'win32' });
 assert.ok(windowsRuntime.includes('build/update-status-helper.ps1'), 'Windows updater helper must remain packaged');
 const legacyUpdaterAdmission = 'legacy-update-version-admission.js';
-assert.ok(linuxRuntime.includes(legacyUpdaterAdmission));
+assert.ok(!linuxRuntime.includes(legacyUpdaterAdmission));
 assert.ok(!windowsRuntime.includes(legacyUpdaterAdmission));
+assert.ok(assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'darwin' }).includes(legacyUpdaterAdmission));
 const updaterWasm = windowsRuntime.find(file => file.includes('/windows-updater-version/') && file.endsWith('.wasm'));
 assert.ok(updaterWasm);
-assert.ok(!linuxRuntime.includes(updaterWasm));
+assert.ok(linuxRuntime.includes(updaterWasm));
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32',
   asarEntries:new Set(windowsRuntime.filter(file => file !== updaterWasm)) }), /Incorrect packaged updater version owner/);
 // A nested packed entry reaches the WASM verifier even on Windows, where

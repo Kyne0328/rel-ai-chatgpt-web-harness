@@ -6,7 +6,10 @@ import { pathToFileURL } from 'node:url';
 import { extractFile } from '@electron/asar';
 import { WINDOWS_UPDATER_VERSION_ASAR_FILES, verifyPackagedWindowsUpdaterVersion } from '../../scripts/packaged-windows-updater-version.mjs';
 
-export async function verifyWindowsUpdaterVersionAdmission({ root, resourcesRoot, profile, asarPath }) {
+export async function verifyInstalledUpdaterVersionAdmission({ root, resourcesRoot, profile, asarPath, platform }) {
+  assert.ok(platform === 'linux' || platform === 'win32');
+  assert.equal(platform, process.platform);
+  const appImageEnv = platform === 'linux' ? { APPIMAGE:'/inert/Rel.AI-MCP.AppImage' } : {};
   const extract = entry => extractFile(asarPath, path.normalize(entry), false);
   const fixture = path.join(profile, 'packaged-updater-version');
   const [adapter, , wasm] = WINDOWS_UPDATER_VERSION_ASAR_FILES;
@@ -79,7 +82,7 @@ export async function verifyWindowsUpdaterVersionAdmission({ root, resourcesRoot
     }
 
     let channel = 'stable';
-    async function controller(name, env = {}, create = createAppUpdater) {
+    async function controller(name, env = appImageEnv, create = createAppUpdater) {
       const userData = path.join(fixture, 'profile-' + name);
       fs.mkdirSync(userData);
       const app = { isPackaged:true, getVersion:() => '1.0.0', getPath:() => userData };
@@ -87,7 +90,7 @@ export async function verifyWindowsUpdaterVersionAdmission({ root, resourcesRoot
         checkForUpdates:forbidden, downloadUpdate:forbidden, quitAndInstall:forbidden
       });
       const logs = [];
-      const updater = await create({ app, platform:'win32', env, autoUpdater:fake,
+      const updater = await create({ app, platform, env, autoUpdater:fake,
         getUpdateChannel:() => channel, fetchImpl:forbidden, now:() => 1_800_000_000_000,
         currentCompatibility:{}, onLog:message => logs.push(message), setTimer:() => ({}), clearTimer:() => {} });
       return { app, updater, fake, logs };
@@ -126,17 +129,40 @@ export async function verifyWindowsUpdaterVersionAdmission({ root, resourcesRoot
       await updateCheckTime(app);
     }
 
-    const portable = await controller('portable', { PORTABLE_EXECUTABLE_FILE:'inert.exe' });
-    assert.match(portable.updater.start().supportReason, /Portable builds must be updated manually/);
-    portable.updater.stop();
-    await updateCheckTime(portable.app);
+    if (platform === 'win32') {
+      const portable = await controller('portable', { PORTABLE_EXECUTABLE_FILE:'inert.exe' });
+      assert.match(portable.updater.start().supportReason, /Portable builds must be updated manually/);
+      portable.updater.stop();
+      await updateCheckTime(portable.app);
+    } else {
+      // The optional stock Electron DEB uses the very same ASAR. No AppImage
+      // env signal is needed for that already-eligible package.
+      const ordinary = await controller('linux-without-appimage', {});
+      const marker = path.join(resourcesRoot, 'package-type');
+      const deb = fs.existsSync(marker);
+      if (deb) assert.equal(fs.readFileSync(marker, 'utf8'), 'deb');
+      try {
+        assert.equal(ordinary.updater.start().supported, deb);
+        if (deb) {
+          assert.equal(ordinary.fake.emit('update-available', { version:'2.0.0' }), true);
+          assert.equal(ordinary.updater.getStatus().state, 'available');
+        } else {
+          assert.match(ordinary.updater.getStatus().supportReason, /installed Linux AppImage and DEB builds/);
+          assert.equal(ordinary.fake.emit('update-available', { version:'2.0.0' }), false);
+        }
+      } finally {
+        ordinary.updater.stop();
+        await Promise.resolve();
+        await updateCheckTime(ordinary.app);
+      }
+    }
     // Do not rename or edit the real archive. These extracted copies keep
     // the byte-identical sealed ASAR adapter and change only its WASM asset.
     for (const mode of ['missing','tampered']) {
       const loadControl = extractController(mode);
       const { createAppUpdater: createUnverified } = await loadControl('app-updater.js');
       const { updateCheckTime: settle } = await loadControl('update-install-marker.js');
-      const unavailable = await controller(mode, {}, createUnverified);
+      const unavailable = await controller(mode, appImageEnv, createUnverified);
       assert.equal(unavailable.updater.start().state, 'unsupported');
       assert.match(unavailable.updater.getStatus().supportReason, /version verifier is unavailable/);
       assert.equal(unavailable.fake.emit('update-available', { version:'2.0.0' }), false);
@@ -145,7 +171,8 @@ export async function verifyWindowsUpdaterVersionAdmission({ root, resourcesRoot
       await settle(unavailable.app);
     }
     assert.equal(externalCalls, 0);
-    console.log('RELAI_WINDOWS_UPDATE_VERSION_ADMISSION=rust ordinary-asar semver-channel offers download-match cancelled missing-and-tampered-no-fallback');
+    const receipt = platform === 'win32' ? 'RELAI_WINDOWS_UPDATE_VERSION_ADMISSION' : 'RELAI_LINUX_UPDATE_VERSION_ADMISSION';
+    console.log(`${receipt}=rust ordinary-asar semver-channel offers download-match cancelled missing-and-tampered-no-fallback`);
   } finally {
     restore(process, 'resourcesPath', resourcesDescriptor);
     restore(process.versions, 'electron', electronDescriptor);

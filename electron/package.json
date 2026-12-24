@@ -470,7 +470,9 @@
       "icon": "build/icon.png",
       "category": "Development",
       "files": [
-        "legacy-update-version-admission.js",
+        "build/relai-windows-updater-version/src/bridge/windowsUpdaterVersion.js",
+        "build/relai-windows-updater-version/src/bridge/packagedProjection.js",
+        "build/relai-windows-updater-version/bin/relai-native/windows-updater-version/project.wasm",
         "legacy-notification-preferences.js",
         "legacy-diagnostic-export.js",
         "legacy-desktop-lifecycle-state.js",

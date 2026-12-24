@@ -207,8 +207,8 @@ if (platform === process.platform && targetArch === process.arch) {
       const { verifyUpdateHandoff } = await import('../test/update-install-marker-race-unit.mjs');
       const unchanged = fs.readFileSync(config);
       await verifyUpdateHandoff(resourcesRoot, profile, loadUpdateState);
-      const { verifyWindowsUpdaterVersionAdmission } = await import('../test/helpers/installed-windows-updater-version.mjs');
-      await verifyWindowsUpdaterVersionAdmission({ root, resourcesRoot, profile, asarPath });
+      const { verifyInstalledUpdaterVersionAdmission } = await import('../test/helpers/installed-updater-version.mjs');
+      await verifyInstalledUpdaterVersionAdmission({ root, resourcesRoot, profile, asarPath, platform });
       await verifyWindowsBuildStatus(profile, packagedBuildProvenance);
       await verifyWindowsDiagnosticExport(profile);
       await verifyWindowsNotificationPreferences(profile);
@@ -223,6 +223,8 @@ if (platform === process.platform && targetArch === process.arch) {
         const { verifyLinuxUpdateCheck } = await import('../test/update-install-marker-race-unit.mjs');
         const unchanged = fs.readFileSync(config);
         await verifyLinuxUpdateCheck(resourcesRoot, profile, loadUpdateState);
+        const { verifyInstalledUpdaterVersionAdmission } = await import('../test/helpers/installed-updater-version.mjs');
+        await verifyInstalledUpdaterVersionAdmission({ root, resourcesRoot, profile, asarPath, platform });
         assert.deepEqual(fs.readFileSync(config), unchanged);
       }
       for (const verb of ['--desktop-update-handoff', '--desktop-build-status', '--desktop-export-diagnostics']) {

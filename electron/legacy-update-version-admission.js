@@ -1,4 +1,4 @@
-// Development and stock Linux only. Ordinary Windows never packages this owner.
+// Source/test fallback only; packaged Windows and Linux omit this owner.
 import { compareUpdateVersions, isUpdateVersion } from './update-version.js';
 
 export const legacyUpdateVersionAdmission = {

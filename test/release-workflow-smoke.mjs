@@ -389,8 +389,12 @@ function verifyPackageContracts() {
   const staging = wrapper.slice(wrapper.indexOf('function stageWindowsApplication('), wrapper.indexOf('async function packageWindowsRelease('));
   assert.match(staging, /'build', '--release', '--locked', '--offline'[\s\S]*'relai-appimage-feed\.exe'[\s\S]*runExecutable\('Rust Windows unpacked staging', archiveOwner,[\s\S]*mode, stage, process\.execPath, electronBuilder, \.\.\.builderArgs/,
     'the normal Windows packaging owner must be built offline and directly supervise the builder');
-  assert.match(wrapper, /if \(platform === 'win32'\) \{\s*stageWindowsApplication\('--windows-unpacked-stage', targetDirectory,[^}]+\} else \{\s*runNode\(/,
+  assert.match(wrapper, /if \(platform === 'win32'\) \{\s*stageWindowsApplication\('--windows-unpacked-stage', targetDirectory,[^}]+\} else \{\s*const build = \(\) => runNode\(/,
     'only non-Windows unpacked staging may start the builder from Node');
+  assert.match(wrapper, /if \(platform === 'linux'\) \{\s*stageUpdaterVersionOwner\(path\.join\(target, platformSpec\.unpackedDirectory\), platformSpec, build\);/,
+    'the Linux build check must stage the same Rust updater version owner as the release');
+  assert.match(linuxPackaging, /stageUpdaterVersionOwner\(prepackaged, spec,[\s\S]*runNode\('Electron Linux release staging',[\s\S]*runNode\('Linux artifact packaging',[\s\S]*verifyConfig\(\);\s*\/\/[^\n]+\n\s*assertUpdaterVersionOwner\(prepackaged, spec, updaterOwner\);/,
+    'both stock Linux archive outputs must consume and retain the verified Rust updater owner in the shared ASAR');
   assert.match(windowsPackaging, /stageWindowsApplication\('--windows-release-stage', stagingRoot,[\s\S]*assertPrepackagedApp\(prepackaged, spec\);/,
     'the Windows release must stage through the Rust owner before checking the shared application');
   assert.doesNotMatch(windowsPackaging + staging, /runNode\([^;]*,\s*electronBuilder\s*,|runExecutable\([^;]*,\s*process\.execPath\s*,\s*\[/,

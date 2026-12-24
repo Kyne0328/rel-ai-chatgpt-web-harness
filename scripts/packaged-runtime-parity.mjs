@@ -236,12 +236,14 @@ function assertElectronRuntimeCoverage({ electronRoot, electronPackage, asarEntr
     .filter(file => !file.endsWith('.map'))
     .map(file => `renderer/${file}`);
   const updateCheckStore = 'legacy-update-check-store.js';
+  const updateVersionAdmission = 'legacy-update-version-admission.js';
+  const nativeLinuxOwners = new Set([updateCheckStore, updateVersionAdmission]);
   const nonWindowsOwners = new Map([
     ['legacy-notification-preferences.js', ['notification preference', 'notification']],
     ['legacy-diagnostic-export.js', ['diagnostic export', 'diagnostic export']],
     ['legacy-desktop-lifecycle-state.js', ['lifecycle state', 'lifecycle state']],
     ['legacy-build-provenance-reader.js', ['build status reader', 'build status reader']],
-    ['legacy-update-version-admission.js', ['update version admission', 'update version admission']],
+    [updateVersionAdmission, ['update version admission', 'update version admission']],
     [updateCheckStore, ['update-check state store', 'update-check state store']]
   ]);
   // Electron Builder normalizes the shared allowlist into a separate
@@ -255,15 +257,15 @@ function assertElectronRuntimeCoverage({ electronRoot, electronPackage, asarEntr
       `The shared Electron files allowlist must not select the retired Windows ${allowlistOwner} owner.`);
     assert.ok(!winFiles.includes(file) && !winFiles.includes('!' + file),
       `Do not select or apply a separate Windows exclusion matcher for the retired ${allowlistOwner} owner.`);
-    if (file === updateCheckStore) {
+    if (nativeLinuxOwners.has(file)) {
       assert.ok(!linuxFiles.includes(file) && !linuxFiles.includes('!' + file),
-        'Do not select a retired Linux update-check state store or apply a separate exclusion matcher.');
+        `Do not select a retired Linux ${allowlistOwner} or apply a separate exclusion matcher.`);
     }
-    for (const target of file === updateCheckStore ? ['mac'] : ['linux', 'mac']) {
+    for (const target of nativeLinuxOwners.has(file) ? ['mac'] : ['linux', 'mac']) {
       assert.ok(electronPackage.build?.[target]?.files?.includes(file),
         `Keep the legacy ${owner} owner in the ${target} package.`);
     }
-    if (platform === 'win32' || (platform === 'linux' && file === updateCheckStore)) {
+    if (platform === 'win32' || (platform === 'linux' && nativeLinuxOwners.has(file))) {
       retired.add(file);
       const name = platform === 'win32' ? 'Windows' : 'Linux';
       assert.ok(!asarEntries?.has(file),
@@ -281,15 +283,16 @@ function assertElectronRuntimeCoverage({ electronRoot, electronPackage, asarEntr
     assert.ok(included, `Electron files allowlist omits runtime source: ${file}`);
     if (asarEntries) assert.ok(asarEntries.has(file), `Packaged ASAR is missing Electron runtime source: ${file}`);
   }
+  const hasUpdaterVersionOwner = platform === 'win32' || platform === 'linux';
   for (const file of WINDOWS_UPDATER_VERSION_ASAR_FILES) {
-    assert.ok(winFiles.includes(file) && !fileEntries.includes(file) && !linuxFiles.includes(file)
+    assert.ok(winFiles.includes(file) && linuxFiles.includes(file) && !fileEntries.includes(file)
       && !electronPackage.build?.mac?.files?.includes(file),
-    'Only the Windows ASAR may package the Rust updater version owner.');
+    'Only the Windows and Linux ASARs may package the Rust updater version owner.');
     if (asarEntries) {
-      assert.equal(asarEntries.has(file), platform === 'win32', 'Incorrect packaged updater version owner: ' + file);
+      assert.equal(asarEntries.has(file), hasUpdaterVersionOwner, 'Incorrect packaged updater version owner: ' + file);
     }
   }
-  if (platform === 'win32') runtimeFiles.push(...WINDOWS_UPDATER_VERSION_ASAR_FILES);
+  if (hasUpdaterVersionOwner) runtimeFiles.push(...WINDOWS_UPDATER_VERSION_ASAR_FILES);
   return runtimeFiles.sort();
 }
 

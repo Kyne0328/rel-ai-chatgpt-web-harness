@@ -64,14 +64,16 @@ async function createAppUpdater(options = {}) {
   let support = await detectUpdateSupport({ app, platform, env });
   let versionAdmission;
   if (support.supported && platform !== 'darwin') {
-    if (app.isPackaged === true && platform === 'win32' && process.versions.electron) {
+    if (app.isPackaged === true && (platform === 'win32' || platform === 'linux') && process.versions.electron) {
       try {
-        // The owner, loader and WASM are in the same integrity-protected ASAR.
-        // No development resource resolution or policy fallback is permitted.
+        // Keep the owner, loader and WASM in the same sealed package ASAR.
+        // Linux reuses the exact existing module; no sidecar or policy fallback.
         const owner = await import('./build/relai-windows-updater-version/src/bridge/windowsUpdaterVersion.js');
         versionAdmission = owner.createWindowsUpdaterVersionAdmission();
       } catch {
-        support = { supported:false, reason:'The installed Windows update version verifier is unavailable.' };
+        support = { supported:false, reason:platform === 'win32'
+          ? 'The installed Windows update version verifier is unavailable.'
+          : 'The installed Linux update version verifier is unavailable.' };
       }
     } else {
       ({ legacyUpdateVersionAdmission:versionAdmission } = await import('./legacy-update-version-admission.js'));

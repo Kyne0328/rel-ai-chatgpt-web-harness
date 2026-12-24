@@ -72,13 +72,13 @@ for (const target of ['win', 'linux', 'mac']) {
     for (const match of localImports) {
       const dependency = path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1]));
       if (file === 'app-updater.js' && dependency === WINDOWS_UPDATER_VERSION_ASAR_FILES[0]) {
-        assert.match(source.slice(0, match.index), /if \(app\.isPackaged === true && platform === 'win32' && process\.versions\.electron\)/);
-        assert.equal(packagedElectronFiles.has(dependency), target === 'win');
+        assert.match(source.slice(0, match.index), /if \(app\.isPackaged === true && \(platform === 'win32' \|\| platform === 'linux'\) && process\.versions\.electron\)/);
+        assert.equal(packagedElectronFiles.has(dependency), target === 'win' || target === 'linux');
         continue;
       }
-      if (target === 'win' && file === 'app-updater.js' && dependency === 'legacy-update-version-admission.js') {
+      if (['win', 'linux'].includes(target) && file === 'app-updater.js' && dependency === 'legacy-update-version-admission.js') {
         assert.ok(source.slice(0, match.index).endsWith('} else {\n      ({ legacyUpdateVersionAdmission:versionAdmission } = await '));
-        assert.ok(!packagedElectronFiles.has(dependency), 'Windows ASAR must not contain its guarded legacy admission owner');
+        assert.ok(!packagedElectronFiles.has(dependency), 'Installed ASAR must not contain its guarded legacy admission owner');
         continue;
       }
       if (target === 'win' && file === 'desktop-notifications.js'
