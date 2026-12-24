@@ -63,7 +63,7 @@ async function createAppUpdater(options = {}) {
   };
   let support = await detectUpdateSupport({ app, platform, env });
   let versionAdmission;
-  if (support.supported && platform !== 'darwin') {
+  if (support.supported) {
     if (app.isPackaged === true && (platform === 'win32' || platform === 'linux') && process.versions.electron) {
       try {
         // Keep the owner, loader and WASM in the same sealed package ASAR.
@@ -249,21 +249,64 @@ async function createAppUpdater(options = {}) {
     }
   }
 
-  async function installUpdate(options = {}) {
-    if (installAttempt) return failure(codes.busy, updateBusyMessage(), false);
-    if (!support.supported) return failure(codes.unsupported, support.reason, false);
-    if (!started) return { ok: true, skipped: true, status: snapshot() };
-    if (retryingOperation) return failure(codes.busy, updateBusyMessage(), false);
-    if (status.state !== 'downloaded' || status.integrityVerified !== true) {
-      const guidance = platform === 'darwin'
-        ? 'Download and verify the update before opening the macOS installer.'
-        : 'Download and verify the update before installing it.';
-      return failure(codes.busy, guidance, false);
+  function installUpdate(options = {}) {
+    return requestInstall('direct', options);
+  }
+
+  function deferInstallUntilIdle() {
+    return requestInstall('defer');
+  }
+
+  function resumeDeferredInstall() {
+    return requestInstall('resume');
+  }
+
+  async function requestInstall(mode, options = {}) {
+    // Unsupported, portable and unverified packages have no admission owner.
+    // Never try a second implementation. A stopped deferred loop is a no-op.
+    if (!support.supported) return mode === 'resume'
+      ? { ok:true, skipped:true, status:snapshot() }
+      : failure(codes.unsupported, support.reason, false);
+
+    // No await from state capture through the single-flight claim. Only sample
+    // the shared Work blocker when requested; a deferred transition back to
+    // direct admission takes a fresh snapshot before invoking any callbacks.
+    let taskBlock = '';
+    let decision;
+    try {
+      decision = versionAdmission.install(mode, {
+        attempt:Boolean(installAttempt), started, retrying:Boolean(retryingOperation),
+        state:status.state, verified:status.integrityVerified, deferred:installDeferred
+      }, () => {
+        taskBlock = taskActivityBlockReason(getTaskActivity(), 'installing the update');
+        return { blocked:Boolean(taskBlock), deferIfBusy:Boolean(taskBlock) && options.deferIfBusy === true };
+      });
+    } catch {
+      return failure(codes.failed, 'The update install verifier is unavailable.', false);
     }
-    const taskBlock = taskActivityBlockReason(getTaskActivity(), 'installing the update');
-    if (taskBlock) {
-      if (options.deferIfBusy === true) return deferInstallUntilIdle();
-      return failure(codes.blocked, taskBlock, true);
+    switch (decision) {
+      case 'busy': return failure(codes.busy, updateBusyMessage(), false);
+      case 'skip': return { ok:true, skipped:true, status:snapshot() };
+      case 'unverified': {
+        const guidance = mode === 'defer' ? 'Download and verify the update before scheduling installation.'
+          : platform === 'darwin' ? 'Download and verify the update before opening the macOS installer.'
+            : 'Download and verify the update before installing it.';
+        return failure(codes.busy, guidance, false);
+      }
+      case 'blocked': return failure(codes.blocked, taskBlock, true);
+      case 'recheck-deferral': return deferInstallUntilIdle();
+      case 'arm':
+        installDeferred = true;
+        log(`Update ${status.availableVersion || ''} will install automatically when active Rel.AI work finishes.`);
+        onStatusChange(snapshot());
+        return { ok:true, deferred:true, status:snapshot() };
+      case 'waiting': return { ok:true, deferred:true, status:snapshot() };
+      case 'direct': return installUpdate();
+      case 'consume-deferred':
+        installDeferred = false;
+        return installUpdate();
+      case 'begin': break;
+      default: return failure(codes.failed, 'The update install verifier is unavailable.', false);
     }
     installDeferred = false;
     if (platform === 'darwin') return openMacUpdate();
@@ -572,33 +615,6 @@ async function createAppUpdater(options = {}) {
 
   function configureUpdateChannel() {
     if (platform !== 'darwin' && support.supported) autoUpdater.allowPrerelease = allowPrerelease();
-  }
-
-  async function deferInstallUntilIdle() {
-    if (!support.supported) return failure(codes.unsupported, support.reason, false);
-    if (!started) return { ok: true, skipped: true, status: snapshot() };
-    if (retryingOperation) return failure(codes.busy, updateBusyMessage(), false);
-    if (status.state !== 'downloaded' || status.integrityVerified !== true) {
-      return failure(codes.busy, 'Download and verify the update before scheduling installation.', false);
-    }
-    const taskBlock = taskActivityBlockReason(getTaskActivity(), 'installing the update');
-    if (!taskBlock) return installUpdate();
-    installDeferred = true;
-    log(`Update ${status.availableVersion || ''} will install automatically when active Rel.AI work finishes.`);
-    onStatusChange(snapshot());
-    return { ok: true, deferred: true, status: snapshot() };
-  }
-
-  async function resumeDeferredInstall() {
-    if (!started || !installDeferred || status.state !== 'downloaded' || status.integrityVerified !== true) {
-      return { ok: true, skipped: true, status: snapshot() };
-    }
-    if (retryingOperation) return failure(codes.busy, updateBusyMessage(), false);
-    if (taskActivityBlockReason(getTaskActivity(), 'installing the update')) {
-      return { ok: true, deferred: true, status: snapshot() };
-    }
-    installDeferred = false;
-    return installUpdate();
   }
 
   function log(message, options = {}) {

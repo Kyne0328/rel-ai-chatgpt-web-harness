@@ -108,7 +108,7 @@ const WINDOWS_UPDATER_VERSION = {
   label:'Windows Updater Version WASM', crate:'relai-windows-updater-version', assetPath:WINDOWS_UPDATER_VERSION_WASM_PATH,
   maxBytes:MAX_WINDOWS_UPDATER_VERSION_WASM_BYTES, maxMemory:2 * 1024 * 1024, exactMemoryPages:32,
   buffers:{ input_ptr:[512,1] },
-  functions:{ abi_version:0, input_ptr:0, admit:4 }
+  functions:{ abi_version:0, input_ptr:0, admit:4, install_gate:4 }
 };
 export const buildWindowsUpdaterVersionWasm = options => buildWasm(WINDOWS_UPDATER_VERSION, options);
 export const verifyWindowsUpdaterVersionWasm = bytes => verifyWasm(bytes, WINDOWS_UPDATER_VERSION);

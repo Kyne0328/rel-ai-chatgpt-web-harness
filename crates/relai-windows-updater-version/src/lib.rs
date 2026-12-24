@@ -1,5 +1,5 @@
-//! Version-only admission. The desktop host retains the active offer, channel,
-//! event generation, binary verification, and install lifecycle.
+//! Packaged desktop update version and pre-install admission. The host keeps
+//! the live event generation, verified download, Work observation and OS effects.
 #![cfg(any(test, target_arch = "wasm32"))]
 
 use std::cmp::Ordering;
@@ -129,6 +129,68 @@ fn downloaded(left: &str, expected: &str, prerelease: bool) -> Decision {
     }
 }
 
+// One synchronous install decision in the existing sealed module. Never
+// serialize paths, installer metadata, tasks, or a claim of successful launch.
+// Checking an idle queue must re-enter direct admission for a fresh sample.
+#[derive(Debug, PartialEq, Eq)]
+#[repr(u32)]
+enum Install {
+    Invalid = 0,
+    ObserveWork,
+    Busy,
+    Skip,
+    Unverified,
+    Blocked,
+    RecheckDeferral,
+    Arm,
+    Waiting,
+    Direct,
+    ConsumeDeferred,
+    Begin,
+}
+
+const DIRECT: u32 = 1;
+const DEFER: u32 = 2;
+const RESUME: u32 = 3;
+const ATTEMPT: u32 = 1;
+const STARTED: u32 = 2;
+const RETRYING: u32 = 4;
+const DOWNLOADED: u32 = 8;
+const VERIFIED: u32 = 16;
+const DEFERRED: u32 = 32;
+
+fn install(mode: u32, flags: u32, work: u32, defer_if_busy: u32) -> Install {
+    if !matches!(mode, DIRECT | DEFER | RESUME) || flags >= 64 || work > 2 || defer_if_busy > 1 {
+        return Install::Invalid;
+    }
+    // Direct attempts are single-flight even after shutdown stopped the
+    // updater. A stopped or disarmed resume is a no-op, even during a retry.
+    if mode == DIRECT && flags & ATTEMPT != 0 {
+        return Install::Busy;
+    }
+    let verified = flags & DOWNLOADED != 0 && flags & VERIFIED != 0;
+    if flags & STARTED == 0 || (mode == RESUME && (flags & DEFERRED == 0 || !verified)) {
+        return Install::Skip;
+    }
+    if flags & RETRYING != 0 {
+        return Install::Busy;
+    }
+    if !verified {
+        return Install::Unverified;
+    }
+    match (mode, work) {
+        (_, 0) => Install::ObserveWork,
+        (DIRECT, 1) => Install::Begin,
+        (DIRECT, 2) if defer_if_busy == 1 => Install::RecheckDeferral,
+        (DIRECT, 2) => Install::Blocked,
+        (DEFER, 1) => Install::Direct,
+        (DEFER, 2) => Install::Arm,
+        (RESUME, 1) => Install::ConsumeDeferred,
+        (RESUME, 2) => Install::Waiting,
+        _ => Install::Invalid,
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use super::*;
@@ -143,6 +205,11 @@ mod wasm {
     #[unsafe(no_mangle)]
     pub extern "C" fn input_ptr() -> *mut u8 {
         (&raw mut INPUT).cast()
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn install_gate(mode: u32, flags: u32, work: u32, defer: u32) -> u32 {
+        install(mode, flags, work, defer) as u32
     }
 
     #[unsafe(no_mangle)]
@@ -169,6 +236,30 @@ mod wasm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_verified_idle_direct_requests_can_claim_an_attempt() {
+        for flags in 0..64 {
+            for mode in [DIRECT, DEFER, RESUME] {
+                for work in 0..=2 {
+                    for defer in 0..=1 {
+                        let expected = mode == DIRECT
+                            && (flags & !DEFERRED) == (STARTED | DOWNLOADED | VERIFIED)
+                            && work == 1;
+                        assert_eq!(
+                            install(mode, flags, work, defer) == Install::Begin,
+                            expected
+                        );
+                    }
+                }
+            }
+        }
+        let ready = STARTED | DOWNLOADED | VERIFIED;
+        assert_eq!(install(4, ready, 1, 0), Install::Invalid);
+        assert_eq!(install(DIRECT, ready | 64, 1, 0), Install::Invalid);
+        assert_eq!(install(DIRECT, ready, 3, 0), Install::Invalid);
+        assert_eq!(install(DIRECT, ready, 1, 2), Install::Invalid);
+    }
 
     #[test]
     fn canonical_offer_and_installed_versions_are_not_interchangeable() {
