@@ -666,35 +666,48 @@ function withStateDatabase<TResult, TMissing = undefined>(
   return useStateConnection(db, operation, options);
 }
 
-/** Wait only for the journal-mode read before a single terminal Goal transaction. */
+/** Admit the terminal Goal transaction once, after any local worker and WAL-open waits. */
 async function withStateDatabaseAfterJournalReady<TResult>(
   config: StateDatabaseConfig,
   operation: (db: DatabaseSync) => TResult,
-  options: { signal?: AbortSignal; deadlineAtMs?: number; beforeTransaction?: () => void } = {}
+  options: {
+    signal?: AbortSignal; deadlineAtMs?: number; beforeTransaction?: () => void;
+    withWriteAdmission?: <T>(attempt: () => T, deadlineAtMs: number) => Promise<T>;
+  } = {}
 ): Promise<TResult> {
-  const { beforeTransaction, ...retryOptions } = options;
-  const db = await retryStateDatabaseBusy(() => openStateConnection(config, {}, true), {
-    ...retryOptions,
-    shouldRetry: error => error instanceof StateJournalModeBusyError
-  });
-  if (!db) throw new Error('Writable durable state is unavailable.');
+  const { beforeTransaction, withWriteAdmission, ...retryOptions } = options;
+  const requested = options.deadlineAtMs;
+  const deadline = typeof requested === 'number' && Number.isFinite(requested) && requested > 0 ? requested : Infinity;
+  const limit = Math.min(Date.now() + 1000, deadline);
   const assertReady = () => {
     options.signal?.throwIfAborted();
-    const deadline = options.deadlineAtMs;
-    if (typeof deadline === 'number' && Number.isFinite(deadline) && deadline > 0 && Date.now() >= deadline) {
+    if (Date.now() >= deadline) {
       throw new DOMException('Durable state access deadline expired.', 'TimeoutError');
     }
   };
-  try {
-    assertReady();
-    beforeTransaction?.();
-    assertReady();
-  } catch (error) {
-    try { db.close(); } catch {}
-    throw error;
-  }
-  // Do not reopen or retry an acquired connection's transaction or outcome.
-  return useStateConnection(db, operation, { transaction: true });
+  const attempt = () => {
+    // Keep this open and the BEGIN below in the same synchronous worker-free
+    // turn. Only the WAL journal read can throw a retryable open error.
+    const db = openStateConnection(config, {}, true);
+    if (!db) throw new Error('Writable durable state is unavailable.');
+    try {
+      assertReady();
+      beforeTransaction?.();
+      assertReady();
+      return { value: useStateConnection(db, operation, { transaction: true }) } as const;
+    } catch (error) {
+      try { if (db.isOpen) db.close(); } catch {}
+      // Even a journal error from inside an acquired connection's transaction
+      // is terminal here; never expose it to the open-only retry.
+      return { error } as const;
+    }
+  };
+  const outcome = await retryStateDatabaseBusy(
+    () => withWriteAdmission ? withWriteAdmission(attempt, limit) : attempt(),
+    { ...retryOptions, shouldRetry: error => error instanceof StateJournalModeBusyError }
+  );
+  if ('error' in outcome) throw outcome.error;
+  return outcome.value;
 }
 
 function useStateConnection<TResult>(

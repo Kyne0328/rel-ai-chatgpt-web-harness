@@ -31,7 +31,8 @@ const reportedRejectedHistory = new Set<string>();
 let writeWorker: Worker | null = null;
 let writeRequestSequence = 0;
 const pendingWriteRequests = new Map<number, {
-  resolve: (receipt: TaskHistoryWriteReceipt | undefined) => void; reject: (error: Error) => void
+  directory: string; finished: Promise<void>; finish: () => void;
+  resolve: (receipt: TaskHistoryWriteReceipt | undefined) => void; reject: (error: Error) => void;
 }>();
 let storageMetrics = { writes: 0, bytes: 0, durationMs: 0 };
 
@@ -962,20 +963,60 @@ function enqueueWorkerRequest(
 ): Promise<TaskHistoryWriteReceipt | undefined> {
   const worker = ensureWriteWorker();
   const id = ++writeRequestSequence;
+  const stateDir = getStateDir(config);
+  let finish!: () => void;
+  const finished = new Promise<void>(resolve => { finish = resolve; });
   worker.ref();
   return new Promise((resolve, reject) => {
-    pendingWriteRequests.set(id, { resolve, reject });
+    pendingWriteRequests.set(id, { directory: path.resolve(stateDir), finished, finish, resolve, reject });
     try {
-      const stateDir = getStateDir(config), ticket = workWriterWorkerTicket(stateDir);
+      const ticket = workWriterWorkerTicket(stateDir);
       worker.postMessage({ ...payload, id, stateDir, ...(ticket ? { writerTicket:ticket } : {}) });
     } catch (error) {
       // A synchronous dispatch failure has no acknowledgement to await.
       // Keep the worker referenced for unrelated requests still in flight.
       pendingWriteRequests.delete(id);
+      finish();
       if (pendingWriteRequests.size === 0 && writeWorker === worker) worker.unref();
       reject(error);
     }
   });
+}
+
+// A deferred snapshot or prune may hold the profile's WAL write lock even
+// when the journal mode can be read. Wait for actual worker acknowledgments,
+// not queued session timers. Check again after each await: the parent alone
+// posts these worker requests, so the empty check and the synchronous terminal
+// transaction exclude new local worker writes without touching other profiles.
+export async function withIdleTaskHistoryWorker<T>(
+  config: TaskHistoryConfig,
+  operation: () => T,
+  deadlineAtMs: number,
+  callerSignal?: AbortSignal
+): Promise<T> {
+  const directory = path.resolve(getStateDir(config));
+  const remaining = Math.min(1000, Math.ceil(deadlineAtMs - Date.now()));
+  callerSignal?.throwIfAborted();
+  if (remaining <= 0) throw new DOMException('Durable state access deadline expired.', 'TimeoutError');
+  const timeout = AbortSignal.timeout(remaining);
+  const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
+  for (;;) {
+    signal.throwIfAborted();
+    if (Date.now() >= deadlineAtMs) throw new DOMException('Durable state access deadline expired.', 'TimeoutError');
+    const writes = [...pendingWriteRequests.values()].filter(write => write.directory === directory);
+    if (!writes.length) return operation();
+    let cancel!: () => void;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      cancel = () => reject(signal.reason);
+      signal.addEventListener('abort', cancel, { once: true });
+      if (signal.aborted) cancel();
+    });
+    try {
+      await Promise.race([Promise.all(writes.map(write => write.finished)), aborted]);
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  }
 }
 
 export function hasWorkHistoryWorkerRequests():boolean { return pendingWriteRequests.size !== 0; }
@@ -999,6 +1040,7 @@ function settleWorkerWrite(worker: Worker, message: Record<string, any>): void {
   const pending = pendingWriteRequests.get(id);
   if (!pending) return;
   pendingWriteRequests.delete(id);
+  pending.finish();
   if (message.ok === true) {
     if (message.action !== 'prune') recordStorageWrite(Number(message.bytes || 0), Number(message.durationMs || 0));
     pending.resolve(message.action === 'write' ? {
@@ -1015,7 +1057,10 @@ function settleWorkerWrite(worker: Worker, message: Record<string, any>): void {
 function failWriteWorker(worker: Worker, error: unknown): void {
   if (writeWorker === worker) writeWorker = null;
   const failure = error instanceof Error ? error : new Error(String(error || 'Task history storage worker failed.'));
-  for (const pending of pendingWriteRequests.values()) pending.reject(failure);
+  for (const pending of pendingWriteRequests.values()) {
+    pending.finish();
+    pending.reject(failure);
+  }
   pendingWriteRequests.clear();
   try { worker.unref(); } catch {}
 }

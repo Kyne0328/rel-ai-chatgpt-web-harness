@@ -19,6 +19,7 @@ import { observeTaskHistoryClearRevision, readCommittedTaskHistoryAuthority } fr
 import { DatabaseSync } from 'node:sqlite';
 import { registerHooks } from 'node:module';
 import { HANDLERS } from '../src/tools/handlers.js';
+import { checkTerminalGoalWorkerAdmission } from './helpers/terminal-goal-worker-admission.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -143,6 +144,7 @@ async function checkTerminalGoalConnectionAdmission() {
 
 try {
   await checkTerminalGoalConnectionAdmission();
+  checkTerminalGoalWorkerAdmission(path.join(temp,'terminal-goal-worker'));
 
 
 

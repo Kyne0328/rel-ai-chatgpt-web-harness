@@ -6,6 +6,7 @@ import { principalFingerprint } from './mcp/principal.ts';
 import { principalTunnelId } from './mcp/tunnelIdentity.js';
 import { goalContinuationPrompt } from './chatgptGoalProtocol.js';
 import { getStateDir } from './statePaths.js';
+import { withIdleTaskHistoryWorker } from './taskHistoryStorage.ts';
 
 const PREFIX = 'chatgpt_goal:';
 const LINK_PREFIX = 'chatgpt_goal_link:';
@@ -234,7 +235,10 @@ function updateGoal(config, workId, updater, options = {}) {
 function updateGoalAfterJournalReady(config, workId, updater, options = {}) {
   const { signal, deadlineAtMs, beforeTransaction } = options;
   return withStateDatabaseAfterJournalReady(config, db =>
-    updateGoalInTransaction(db, workId, updater, options), { signal, deadlineAtMs, beforeTransaction });
+    updateGoalInTransaction(db, workId, updater, options), {
+    signal, deadlineAtMs, beforeTransaction,
+    withWriteAdmission: (attempt, limit) => withIdleTaskHistoryWorker(config, attempt, limit, signal)
+  });
 }
 
 function updateGoalInTransaction(db, workId, updater, options) {
