@@ -852,6 +852,54 @@ try {
     if ($null -ne $request.consoleMode -and ($request.consoleMode -isnot [string] -or $request.consoleMode -cnotin @('hidden', 'inherit'))) {
         throw 'consoleMode must be hidden or inherit'
     }
+    # Only the explicitly selected private read turn waits here. Its actual
+    # kill-on-close Job already exists, but no target process can be created
+    # (and therefore no native thread can resume) before matched continuation.
+    # This controller gate is distinct from the installed worker's Ready/Go.
+    if ($request.ContainsKey('installedReadTurn')) {
+        if ($request.installedReadTurn -isnot [string] -or $request.installedReadTurn.Length -ne 36 -or
+            $request.installedReadTurn -cnotmatch '^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$' -or
+            $null -eq $receipt.jobName -or -not $receipt.killOnClose -or
+            $request.consoleMode -cne 'hidden' -or $request.durableOutput -eq $true -or
+            $null -ne $rawCommandLine -or $null -ne $argv0 -or $request.windowsVerbatimArguments -eq $true) {
+            throw 'Invalid installed read Job turn'
+        }
+        $continuePath = [IO.Path]::Combine([IO.Path]::GetDirectoryName($ControlPath), 'read-continue.json')
+        if ([IO.File]::Exists($continuePath)) { throw 'Premature installed read Job continuation' }
+        $challenge = [Guid]::NewGuid().ToString('N')
+        $receipt.installedReadTurn = $request.installedReadTurn
+        $receipt.readChallenge = $challenge
+        Update-Facts
+        if ($receipt.activeProcesses -ne 0 -or $receipt.rootPid -ne 0 -or $receipt.commandStarted) {
+            throw 'Expected the empty retained installed read Job'
+        }
+        Write-Receipt
+        $gateClock = [Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            if ([IO.File]::Exists($ControlPath)) { throw 'Installed read Job cancelled before launch' }
+            if ($gateClock.ElapsedMilliseconds -ge 5000) { throw 'Installed read Job continuation timed out' }
+            if ([IO.File]::Exists($continuePath)) {
+                $file = [IO.File]::Open($continuePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                try {
+                    $reader = [IO.BinaryReader]::new($file)
+                    $bytes = $reader.ReadBytes(1025)
+                } finally { $file.Dispose() }
+                if ($bytes.Length -lt 1 -or $bytes.Length -gt 1024) { throw 'Invalid installed read Job continuation' }
+                $checked = [Text.UTF8Encoding]::new($false, $true)
+                $next = $jsonParse.Invoke($null, @($checked.GetString($bytes)))
+                if ($next.Count -ne 5 -or $next.protocol -isnot [int] -or $next.protocol -ne 1 -or
+                    $next.nonce -isnot [string] -or $next.nonce -cne $request.nonce -or
+                    $next.requestId -isnot [string] -or $next.requestId -cne $request.installedReadTurn -or
+                    $next.challenge -isnot [string] -or $next.challenge -cne $challenge -or
+                    $next.action -isnot [string] -or $next.action -cne 'continue') { throw 'Invalid installed read Job continuation' }
+                if ([IO.File]::Exists($ControlPath) -or $gateClock.ElapsedMilliseconds -ge 5000) {
+                    throw 'Installed read Job continuation is no longer current'
+                }
+                break
+            }
+            Start-Sleep -Milliseconds 20
+        }
+    }
     # Missing mode retains protocol-1 compatibility with existing PTY requests.
     $owner.Start($request.executable, [string[]]$request.args, $request.cwd, $rawCommandLine, [string]$argv0, [bool]$request.windowsVerbatimArguments, $environmentEntries.ToArray(), ($request.consoleMode -ceq 'hidden'))
     Update-Facts

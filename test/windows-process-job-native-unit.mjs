@@ -264,6 +264,178 @@ try {
     assert.equal(code, 0, Buffer.concat(stderr).toString());
     return { targets: JSON.parse(Buffer.concat(stdout).toString()) };
   });
+
+  if (!process.argv.includes('--companion')) {
+    for (const kind of ['matched', 'foreign-request', 'foreign-challenge', 'oversized']) await record('installed-read-job-prelaunch-' + kind, async () => {
+      const valid = kind === 'matched';
+      const requestId = crypto.randomUUID();
+      const f = await launch(await prepare('read-job-gate-' + kind, process.execPath,
+        ['-e', 'require("node:fs").writeFileSync("owned-effect", "synthetic")'],
+        {consoleMode:'hidden', installedReadTurn:requestId}));
+      const ready = await poll(async () => {
+        const receipt = await readJson(f.files.receipt);
+        return receipt?.installedReadTurn === requestId && receipt;
+      }, 'owned read controller ready without a root');
+      assert.equal(ready.activeProcesses, 0);
+      assert.equal(ready.rootPid, 0);
+      assert.equal(ready.commandStarted, false);
+      await assert.rejects(fs.access(path.join(f.directory, 'owned-effect')), {code:'ENOENT'});
+      const signal = path.join(f.directory, 'read-continue.json');
+      const continuation = JSON.stringify({
+        protocol:1, nonce:f.request.nonce, requestId:kind === 'foreign-request' ? crypto.randomUUID() : requestId,
+        challenge:kind === 'foreign-challenge' ? crypto.randomBytes(16).toString('hex') : ready.readChallenge,
+        action:'continue'
+      });
+      await fs.writeFile(signal + '.tmp', continuation + (kind === 'oversized' ? ' '.repeat(1025) : ''));
+      await fs.rename(signal + '.tmp', signal);
+      const end = await finish(f);
+      assert.equal(end.receipt.activeProcesses, 0);
+      assert.equal(end.receipt.commandStarted, valid);
+      assert.equal(end.receipt.cleanupConfirmed, true);
+      if (valid) {
+        assert.equal(end.receipt.rootExited, true);
+        assert.equal(await fs.readFile(path.join(f.directory, 'owned-effect'), 'utf8'), 'synthetic');
+      } else {
+        assert.equal(end.receipt.rootPid, 0);
+        await assert.rejects(fs.access(path.join(f.directory, 'owned-effect')), {code:'ENOENT'});
+      }
+      return {targetStartsOnlyAfterMatchedGate:valid, drained:true};
+    });
+
+    for (const scenario of ['matched', 'denied', 'foreign-ready', 'cancel-after-go',
+      'nested-ready', 'repeat-go', 'stall-abort', 'stall-timeout',
+      'revoked-before-spawn', 'invalid-spawn-arguments', 'ambiguous-spawn-error']) {
+      await record('installed-read-job-v2-' + scenario, async () => {
+        const {runWindowsInstalledReadTurn} = await import('../src/windowsProcessJob.ts');
+        const directory = path.join(root, 'read-v2-' + scenario);
+        await fs.mkdir(directory);
+        const effect = path.join(directory, 'effect.txt');
+        const fixture = path.join(directory, 'inert-worker.cjs');
+        // The pinned test runtime runs this bounded synthetic worker; no
+        // clipboard, MCP listener, desktop input or Work database is opened.
+        await fs.writeFile(fixture, [
+          'const fs = require("node:fs"), readline = require("node:readline");',
+          'const [scenario, effect] = process.argv.slice(2);',
+          'let first;',
+          'const channel = readline.createInterface({input:process.stdin});',
+          'const emit = value => process.stdout.write(JSON.stringify({version:2,requestId:first.requestId,...value})+"\\n");',
+          'channel.on("line", line => {',
+          '  const input = JSON.parse(line);',
+          '  if (!first) {',
+          '    first = input;',
+          '    if (scenario === "foreign-ready") first.requestId = "foreign";',
+          '    emit({ready:{workspaceAlias:"synthetic",workId:scenario === "nested-ready" ? {mutable:true} : null,workPhase:"independent",clearRevision:null}});',
+          '  } else if (input.version === 2 && input.requestId === first.requestId && input.runAdmitted === true) {',
+          '    emit({running:true});',
+          '    fs.appendFileSync(effect, "go");',
+          '    if (scenario === "cancel-after-go") setInterval(() => {}, 50);',
+          '    else {emit({ok:true,value:{inert:true}}); channel.close();}',
+          '  } else process.exitCode = 125;',
+          '});',
+          'setTimeout(() => process.exit(125), scenario === "stall-timeout" ? 44000 : 10000).unref();',
+        ].join('\n'));
+        const requestId = crypto.randomUUID();
+        const control = new AbortController();
+        let count = 0, checks = 0;
+        let lateGo, lateReject;
+        const stalled = scenario === 'stall-abort' || scenario === 'stall-timeout';
+        const stateDir = path.join(directory, 'job-state');
+        const dispatch = () => runWindowsInstalledReadTurn(
+          {stateDir},
+          {executable:process.execPath,args:[fixture,scenario,effect],cwd:directory,env:process.env},
+          {requestId,frame:Buffer.from(JSON.stringify({version:2,requestId,
+            request:{method:'tools/call',tool:'relai_desktop',arguments:{action:'clipboard_read'}}}) + '\n'),
+            signal:control.signal,current:() => !control.signal.aborted
+              && (scenario !== 'revoked-before-spawn' || ++checks === 1)},
+          async (ready, go) => {
+            count++;
+            assert.equal(ready.workspaceAlias, 'synthetic');
+            assert(Object.isFrozen(ready));
+            assert.deepEqual(ready, {workspaceAlias:'synthetic',workId:null,workPhase:'independent',clearRevision:null});
+            assert.throws(() => { ready.workId = 'foreign'; }, TypeError);
+            // No target effect while the existing queue's Go is withheld.
+            await assert.rejects(fs.access(effect), {code:'ENOENT'});
+            if (scenario === 'denied') return;
+            if (stalled) {
+              lateGo = go;
+              if (scenario === 'stall-abort') control.abort();
+              return await new Promise((_, reject) => { lateReject = reject; });
+            }
+            const result = go();
+            if (scenario === 'repeat-go') {
+              assert.deepEqual(await go(), {kind:'unconfirmed',drained:false});
+            }
+            if (scenario === 'cancel-after-go') {
+              try {
+                await poll(async () => (await fs.readFile(effect, 'utf8').catch(() => '')) === 'go',
+                  'the inert matched Go started', 8000);
+              } finally { control.abort(); }
+            }
+            await result;
+          }
+        );
+        if (['revoked-before-spawn', 'invalid-spawn-arguments', 'ambiguous-spawn-error'].includes(scenario)) {
+          if (scenario === 'revoked-before-spawn') {
+            await assert.rejects(dispatch, /WINDOWS_INSTALLED_READ_TURN_UNAVAILABLE/);
+          } else {
+            // Inject only the sync spawn disposition. No Windows target is
+            // created; unlike known argument rejection, the caller cannot
+            // use an unknown failure as evidence that no controller exists.
+            const {default:childProcess} = await import('node:child_process');
+            const {syncBuiltinESMExports} = await import('node:module');
+            const original = childProcess.spawn;
+            const failure = scenario === 'invalid-spawn-arguments'
+              ? Object.assign(new TypeError('fixture spawn validation'), {code:'ERR_INVALID_ARG_VALUE'})
+              : new Error('fixture ambiguous spawn failure');
+            childProcess.spawn = () => { throw failure; };
+            syncBuiltinESMExports();
+            try { await assert.rejects(dispatch, error => error === failure); }
+            finally {
+              childProcess.spawn = original;
+              syncBuiltinESMExports();
+            }
+          }
+          assert.equal(count, 0);
+          const scratch = await fs.readdir(path.join(stateDir, 'process-jobs'));
+          assert.equal(scratch.length, scenario === 'ambiguous-spawn-error' ? 1 : 0);
+          await assert.rejects(fs.access(effect), {code:'ENOENT'});
+          return {scratchRetained:scenario === 'ambiguous-spawn-error', published:false};
+        }
+        const started = performance.now();
+        const result = await dispatch();
+        assert.equal(count, ['foreign-ready', 'nested-ready'].includes(scenario) ? 0 : 1);
+        if (stalled) {
+          assert.deepEqual(result, {kind:'unconfirmed',drained:false});
+          assert.equal(typeof lateGo, 'function');
+          assert.deepEqual(await lateGo(), {kind:'unconfirmed',drained:false});
+          assert.deepEqual(await lateGo(), {kind:'unconfirmed',drained:false});
+          // The timed-out scheduler may reject late. Its rejection must be
+          // observed without reopening Go or crashing the process.
+          const failure = new Error('fixture late scheduler rejection');
+          let unhandled = false;
+          const observeRejection = error => { if (error === failure) unhandled = true; };
+          process.on('unhandledRejection', observeRejection);
+          try {
+            lateReject(failure);
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(unhandled, false);
+          } finally { process.removeListener('unhandledRejection', observeRejection); }
+          if (scenario === 'stall-timeout') assert(performance.now() - started >= 19_000);
+          assert(performance.now() - started < 44_000);
+        } else {
+          assert.equal(result.drained, true);
+          assert.equal(result.kind, scenario === 'matched' ? 'reply' : 'refused');
+        }
+        if (scenario === 'matched' || scenario === 'cancel-after-go')
+          assert.equal(await fs.readFile(effect, 'utf8'), 'go');
+        else if (scenario === 'repeat-go')
+          assert(['', 'go'].includes(await fs.readFile(effect, 'utf8').catch(() => '')));
+        else await assert.rejects(fs.access(effect), {code:'ENOENT'});
+        return {drained:result.drained, published:result.kind === 'reply'};
+      });
+    }
+  }
+
   for (const consoleMode of ['visible', 1]) {
     await record('console-invalid-mode-' + String(consoleMode), async () => {
       const fixture = await prepare('invalid-console-' + String(consoleMode), process.execPath,
