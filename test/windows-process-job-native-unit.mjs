@@ -377,6 +377,7 @@ try {
         const requestId = crypto.randomUUID();
         const control = new AbortController();
         let count = 0, checks = 0;
+        let launchRequest;
         let lateGo, lateReject;
         const stalled = scenario === 'stall-abort' || scenario === 'stall-timeout';
         const stateDir = path.join(directory, 'job-state');
@@ -391,6 +392,13 @@ try {
             count++;
             assert.equal(ready.workspaceAlias, 'synthetic');
             assert(Object.isFrozen(ready));
+            if (scenario === 'matched') {
+              // Observe the actual request only while its owned Job is waiting
+              // for Go; successful drain cleans the fixture directory.
+              const requests = path.join(stateDir, 'process-jobs');
+              const [only] = await fs.readdir(requests);
+              launchRequest = await readJson(path.join(requests, only, 'request.json'));
+            }
             assert.deepEqual(ready, {workspaceAlias:'synthetic',workId:null,workPhase:'independent',clearRevision:null});
             assert.throws(() => { ready.workId = 'foreign'; }, TypeError);
             // No target effect while the existing queue's Go is withheld.
@@ -444,6 +452,16 @@ try {
         const started = performance.now();
         const result = await dispatch();
         assert.equal(count, ['foreign-ready', 'nested-ready'].includes(scenario) ? 0 : 1);
+        if (scenario === 'matched') {
+          assert.equal(launchRequest?.executable === process.execPath, true, 'private launch kept the exact worker');
+          assert.equal(launchRequest?.cwd === directory, true, 'private launch kept the fixture directory');
+          assert.equal(JSON.stringify(launchRequest?.args) === JSON.stringify([fixture,scenario,effect]), true,
+            'private launch kept literal arguments');
+          assert.equal(launchRequest?.installedReadTurn === requestId, true, 'private launch kept the original turn');
+          for (const field of ['argv0', 'rawCommandLine', 'windowsVerbatimArguments']) {
+            assert.equal(Object.hasOwn(launchRequest, field), false, 'private launch refused the generic ' + field);
+          }
+        }
         if (stalled) {
           assert.deepEqual(result, {kind:'unconfirmed',drained:false});
           assert.equal(typeof lateGo, 'function');

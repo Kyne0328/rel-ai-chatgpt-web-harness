@@ -306,7 +306,10 @@ export function prepareWindowsProcessJob(config: Record<string, unknown>, input:
 /** Internal only. The caller must already own the fixed packaged target and
  * admission; an action's path, PID or nonce cannot supply those facts. */
 function prepareWindowsInstalledReadJob(config: Record<string, unknown>, input: JobInput, requestId: string): Promise<WindowsProcessJob> {
-  if (process.platform !== 'win32' || requestId.length !== 36 || !READ_TURN.test(requestId) || !path.isAbsolute(input.executable)
+  if (process.platform !== 'win32' || requestId.length !== 36 || !READ_TURN.test(requestId)
+    || typeof input.executable !== 'string' || !path.isAbsolute(input.executable)
+    || path.extname(input.executable).toLowerCase() !== '.exe' || input.executable.includes('\0')
+    || !Array.isArray(input.args) || input.args.some(value => typeof value !== 'string' || value.includes('\0'))
     || input.shellCommand !== undefined || input.durableOutput || input.consoleMode === 'inherit') {
     return Promise.reject(new Error('Installed Windows read Job is unavailable.'));
   }
@@ -321,9 +324,15 @@ async function prepareProcessJob(config: Record<string, unknown>, input: JobInpu
     { code: 'WINDOWS_JOB_PERMISSION_MODEL_UNSUPPORTED', executed: false }
   );
   const cwd = path.resolve(input.cwd || process.cwd());
-  const normalize = await execaNormalizer();
-  const normalized = input.shellCommand === undefined
-    ? normalize(input.executable, input.args, { cwd, env: input.env, extendEnv: false, shell: false })
+  // The private turn already holds the exact native worker. Execa's generic
+  // Windows resolver adds argv0 even for a .exe and can follow a shebang or
+  // admit a shell transform. Neither belongs on this fixed Job request:
+  // let the existing native controller quote its literal argv.
+  const normalize = installedReadTurn === undefined ? await execaNormalizer() : null;
+  const normalized: NormalizedCommand | null = input.shellCommand === undefined
+    ? normalize
+      ? normalize(input.executable, input.args, { cwd, env: input.env, extendEnv: false, shell: false })
+      : {file:input.executable, commandArguments:[...input.args], options:{}}
     : null;
   if (normalized && (typeof normalized.file !== 'string' || !Array.isArray(normalized.commandArguments)
     || normalized.commandArguments.some(value => typeof value !== 'string') || !normalized.options || typeof normalized.options !== 'object')) {
