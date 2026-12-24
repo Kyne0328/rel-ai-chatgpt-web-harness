@@ -5730,6 +5730,57 @@ class DebReadDispatch(unittest.TestCase):
                     os.close(guestfd)
                     os.close(pidfd)
 
+    def test_missing_status_child_drain_can_diagnose_but_never_replace_the_witness(self):
+        self.assertGreater(len(SMOKE["STATUS_OBSERVATIONS"]), 1)
+        for probe in (SMOKE["STATUS_OBSERVATIONS"][0], 261):
+            reply = json.dumps({"id": probe, "result": {
+                "isError": False, "structuredContent": {"ok": True},
+            }}).encode()
+            require_witness = SMOKE["require_action_child_witnesses"]
+            with self.assertRaises(SMOKE["MissingWorkStatusChild"]) as missing:
+                require_witness({}, 1, probe, status=200, response=reply, prior_status_pids=(1234567,))
+            primary = missing.exception
+            self.assertRegex(str(primary), r"observed=0, shape=zero, response=tool-success")
+            with self.assertRaises(RuntimeError) as wrong:
+                require_witness({(1234567, 1): False}, 1, probe, status=200, response=reply,
+                                prior_status_pids=primary.prior_pids)
+            self.assertNotIsInstance(wrong.exception, SMOKE["MissingWorkStatusChild"])
+
+            def frame(pid, binding="relai_work:status"):
+                return [pid, "tools/call", f"00000000-0000-4000-8000-{pid:012d}", binding]
+
+            previous, extra = frame(1234567), frame(1234568)
+            for frames, expected, drained, valid in (
+                ([previous, extra], "unjoined-one", True, True),
+                ([previous, frame(1234569, "relai_inspect:hover")], "none", True, True),
+                ([extra], "ambiguous", True, True),
+                ([previous, extra, frame(1234569)], "ambiguous", True, True),
+                ([previous, extra], "unavailable", False, True),
+                ([previous, extra], "unavailable", True, False),
+            ):
+                with self.subTest(probe=probe, expected=expected, drained=drained, valid=valid):
+                    supervisor = mock.Mock()
+                    wire = SMOKE["encode_supervisor_receipt"](self.envelope(frames)).encode()
+                    supervisor.stdout = io.BytesIO(wire if valid else wire[:-1])
+                    cleanup = UPGRADE["cleanup_step"]
+                    verifier = {"drain_failed_upgrade": mock.Mock(side_effect=None if drained else
+                                  OSError(errno.ENOTEMPTY, "private-cleanup-path"))}
+                    report = SMOKE["drain_failed_fresh_proof"]
+                    with mock.patch.dict(report.__globals__, require_service_port_closed=lambda: None), (
+                            mock.patch.object(sys, "stderr", io.StringIO())) as stderr:
+                        with self.assertRaises(RuntimeError) as repeated:
+                            try:
+                                raise primary
+                            finally:
+                                cleanup("desktop drain", report, verifier, supervisor, 1, 2, {}, False, primary)
+                        self.assertIs(repeated.exception, primary)
+                        output = stderr.getvalue()
+                        self.assertIn(f"probe={probe} dispatch={expected} cleanup="
+                                      f"{'drained' if drained else 'unconfirmed'}", output)
+                        for private in ("1234567", "1234568", "00000000-0000", "private-cleanup-path"):
+                            self.assertNotIn(private, output)
+                    verifier["drain_failed_upgrade"].assert_called_once()
+
     def test_final_supervisor_receipt_requires_one_bounded_line_and_eof(self):
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
         limit = SMOKE["SUPERVISOR_RECEIPT_LIMIT"]
@@ -8700,6 +8751,112 @@ class DebReadDispatch(unittest.TestCase):
                                 process.kill()
                                 process.wait(timeout=2)
                             os.close(read_fd)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "pidfd_open")
+                         and Path("/usr/bin/echo").is_file(), "requires Linux pidfds and an inert ELF")
+    def test_short_work_owner_retains_live_executable_across_trailing_exit(self):
+        from time import monotonic
+
+        observe = SMOKE["observe_owned_read_child"]
+        require_witness = SMOKE["require_action_child_witnesses"]
+        node = os.getpid()
+        with Path("/usr/bin/echo").open("rb") as elf:
+            pin, pin_hash = os.fstat(elf.fileno()), hashlib.file_digest(elf, "sha256").hexdigest()
+            argv = [f"/proc/{node}/fd/{elf.fileno()}", "--installed-mcp-action", "authenticated-http"]
+            for mode in ("exit-before-open", "exit-after-open", "unbound-exit-after-open",
+                         "live-missing-stat", "live-denied-stat", "live-malformed-stat", "live-changed-stat"):
+                with self.subTest(mode=mode):
+                    process, reader = self.blocked_child(argv)
+                    key = (process.pid, SMOKE["process_identity"](process.pid)[1])
+                    files = None if mode.startswith("unbound-") else SMOKE["ActionWitnessFiles"](2)
+                    sample = {}
+                    original_open = Path.open
+                    original_read = Path.read_bytes
+                    attempted = False
+
+                    def exit_fixture():
+                        os.read(reader, 8192)
+                        self.assertEqual(process.wait(timeout=2), 0)
+
+                    def open_then_exit(path, *args, **kwargs):
+                        nonlocal attempted
+                        if path.name != "exe":
+                            return original_open(path, *args, **kwargs)
+                        attempted = True
+                        if mode == "exit-before-open":
+                            exit_fixture()
+                            return original_open(path, *args, **kwargs)
+                        held = original_open(path, *args, **kwargs)
+                        try:
+                            if not mode.startswith("live-"):
+                                exit_fixture()
+                        except BaseException:
+                            held.close()
+                            raise
+                        return held
+
+                    def read_identity(path):
+                        if attempted and path.name == "stat":
+                            if mode == "live-missing-stat":
+                                raise FileNotFoundError
+                            if mode == "live-denied-stat":
+                                raise PermissionError
+                            if mode == "live-malformed-stat":
+                                return b"malformed"
+                            if mode == "live-changed-stat":
+                                prefix, sep, suffix = original_read(path).rpartition(b") ")
+                                fields = suffix.split()
+                                fields[1] = str(node + 1).encode()
+                                return prefix + sep + b" ".join(fields)
+                        return original_read(path)
+
+                    try:
+                        # Popen may return before proc publishes argv. Wait
+                        # for the exact fixture to be observable while its
+                        # output pipe still holds the actual child alive.
+                        argv_bytes = b"\0".join(os.fsencode(arg) for arg in argv) + b"\0"
+                        cmdline = Path(f"/proc/{process.pid}/cmdline")
+                        deadline = monotonic() + 2
+                        while cmdline.read_bytes() != argv_bytes:
+                            self.assertIsNone(process.poll())
+                            self.assertLess(monotonic(), deadline)
+                            os.sched_yield()
+                        with mock.patch.object(Path, "open", open_then_exit), mock.patch.object(
+                            Path, "read_bytes", read_identity,
+                        ), mock.patch.dict(observe.__globals__, iter_direct_children=lambda _: iter([str(process.pid)]),
+                                           direct_children=lambda _: {str(process.pid)}):
+                            if mode == "live-missing-stat":
+                                # A live process losing access to stat is not
+                                # the specific late-exit boundary.
+                                with self.assertRaisesRegex(RuntimeError, "before verified exit"):
+                                    observe(node, pin, pin_hash, sample, witness_files=files)
+                            elif mode == "live-denied-stat":
+                                with self.assertRaisesRegex(RuntimeError, "stat could not be read"):
+                                    observe(node, pin, pin_hash, sample, witness_files=files)
+                            elif mode == "live-malformed-stat":
+                                with self.assertRaisesRegex(RuntimeError, "stat was malformed"):
+                                    observe(node, pin, pin_hash, sample, witness_files=files)
+                            else:
+                                observe(node, pin, pin_hash, sample, witness_files=files)
+                        self.assertTrue(attempted)
+                        self.assertEqual(process.returncode, None if mode.startswith("live-") else 0)
+                        if mode == "exit-after-open":
+                            self.assertEqual(sample, {key: None})
+                            with self.assertRaisesRegex(RuntimeError, "shape=wrong"):
+                                require_witness(sample, 1, 261)
+                            files.verify(pin_hash)
+                            require_witness(sample, 1, 261)
+                        else:
+                            self.assertEqual(sample, {})
+                            with self.assertRaisesRegex(RuntimeError, "shape=zero"):
+                                require_witness(sample, 1, 261)
+                    finally:
+                        if files is not None:
+                            files.close()
+                        if process.poll() is None:
+                            process.kill()
+                            process.wait(timeout=2)
+                        os.close(reader)
 
     def test_armed_sampler_requires_new_exact_live_children_for_status_and_result(self):
         from threading import Event

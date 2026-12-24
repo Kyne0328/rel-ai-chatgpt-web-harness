@@ -3,7 +3,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import ctypes
 from datetime import datetime, timedelta, timezone
 import errno
@@ -786,10 +786,14 @@ def drain_adopted_children(timeout):
             time.sleep(0.025)
 
 
-def process_identity(pid):
+def proc_identity(directory):
     # Linux /proc/pid/stat fields 4 and 22, after the parenthesized command.
-    stat = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b") ")[2].split()
+    stat = (directory / "stat").read_bytes().rpartition(b") ")[2].split()
     return int(stat[1]), int(stat[19])
+
+
+def process_identity(pid):
+    return proc_identity(Path(f"/proc/{pid}"))
 
 
 READ_LOG_LIMIT = 1024 * 1024
@@ -2327,12 +2331,19 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
     # sightings are deduplicated by (PID, start tick), never by PID alone.
     stream_work = witness_files is not None and diagnostic_units is None
     children = iter_direct_children(node_pid) if stream_work else direct_children(node_pid)
+    hold_work_identity = stream_work and forbidden_direct_git is None
     for child in children:
         require(child.isdecimal(), "Invalid service child identity.")
         child_pid = int(child)
         proc = Path("/proc") / child
+        proc_fd, pidfd = None, None
         try:
-            parent, started = process_identity(child_pid)
+            if hold_work_identity:
+                # This kernel directory cannot rebind to a recycled PID.
+                # Use it for all three live facts: parent/start, argv and exe.
+                proc_fd = os.open(proc, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                proc = Path(f"/proc/self/fd/{proc_fd}")
+            parent, started = proc_identity(proc) if proc_fd is not None else process_identity(child_pid)
             if (parent != node_pid or (child_pid, started) in observed or (child_pid, started) == pending_exec
                     or (child_pid, started) in prior_children
                     or (diagnostic_units is not None and (child_pid, started) in diagnostic_units)):
@@ -2401,10 +2412,32 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                 args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
             if not re.fullmatch(rb"/proc/" + str(node_pid).encode() + rb"/fd/[0-9]+", args[0]):
                 continue  # Normal background direct namespace is not a Read-owner receipt.
+            if proc_fd is not None:
+                # Open pidfd before opening the image from the anchored proc
+                # directory. A reused numeric PID cannot supply that image.
+                pidfd = os.pidfd_open(child_pid)
             with (proc / "exe").open("rb") as executable:
                 info = os.fstat(executable.fileno())
-                if process_identity(child_pid) != (node_pid, started):
-                    continue
+                try:
+                    current = proc_identity(proc) if proc_fd is not None else process_identity(child_pid)
+                except (FileNotFoundError, ProcessLookupError):
+                    if pidfd is None:
+                        raise
+                    require(not app_is_alive(pidfd), "Short Work process stat disappeared before verified exit.")
+                    # An exiting child can lose its proc entries after we
+                    # opened the live executable. The held directory already
+                    # binds the parent/start and argv to this exact open.
+                except OSError:
+                    if pidfd is None:
+                        raise
+                    raise RuntimeError("Short Work process stat could not be read.") from None
+                except (IndexError, ValueError):
+                    if pidfd is None:
+                        raise
+                    raise RuntimeError("Short Work process stat was malformed.") from None
+                else:
+                    if current != (node_pid, started):
+                        continue
                 # A validation request has two distinct, exact roles. A unit
                 # may never satisfy the public interpreter's PID/UUID join.
                 target = observed
@@ -2431,7 +2464,12 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                 if owner_fds is not None and target is observed and exact:
                     owner_fds[key] = args[0]
         except (FileNotFoundError, ProcessLookupError):
-            continue  # Never infer a completed spawn from a vanished PID.
+            continue  # No live executable opened; never infer a spawn.
+        finally:
+            if pidfd is not None:
+                os.close(pidfd)
+            if proc_fd is not None:
+                os.close(proc_fd)
 
 
 def action_child_reply_shape(status, response, probe_id, *, expected_work_id=None):
@@ -2474,7 +2512,14 @@ def action_child_reply_shape(status, response, probe_id, *, expected_work_id=Non
     return "unclassified"
 
 
-def require_action_child_witnesses(observed, expected, probe_id, *, status=None, response=b""):
+class MissingWorkStatusChild(RuntimeError):
+    def __init__(self, message, probe, prior_pids):
+        super().__init__(message)
+        self.probe = probe
+        self.prior_pids = prior_pids
+
+
+def require_action_child_witnesses(observed, expected, probe_id, *, status=None, response=b"", prior_status_pids=None):
     witnesses = list(observed.values())
     if witnesses == [True] * expected:
         return
@@ -2490,9 +2535,14 @@ def require_action_child_witnesses(observed, expected, probe_id, *, status=None,
         shape = "missing"
     probe = probe_id if type(probe_id) is int and 1 <= probe_id <= 9999 else "unknown"
     count = str(len(witnesses)) if len(witnesses) <= 2 else "3+"
-    reply = f", response={action_child_reply_shape(status, response, probe_id)}" if status is not None else ""
-    raise RuntimeError("Did not observe exactly the expected pinned native Read child for the actual request."
-                       f" (probe={probe}, expected={expected}, observed={count}, shape={shape}{reply})")
+    reply_shape = action_child_reply_shape(status, response, probe_id) if status is not None else None
+    reply = f", response={reply_shape}" if reply_shape is not None else ""
+    message = ("Did not observe exactly the expected pinned native Read child for the actual request."
+               f" (probe={probe}, expected={expected}, observed={count}, shape={shape}{reply})")
+    if (prior_status_pids is not None and probe in STATUS_OBSERVATIONS and expected == 1
+            and shape == "zero" and reply_shape == "tool-success"):
+        raise MissingWorkStatusChild(message, probe, prior_status_pids)
+    raise RuntimeError(message)
 
 
 def wait_action_release(node_pid, identity, pin, key, owner_fd, deadline):
@@ -6692,8 +6742,11 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     witness_files.close()
             require(not needs_ceiling or budget_seen,
                     f"Missing the installed Search child address-space ceiling for request {request_id}.")
+            prior_status_pids = (tuple(pid for probe, _, pid in observations if probe in STATUS_OBSERVATIONS)
+                                 if work_probe and request_id in STATUS_OBSERVATIONS
+                                 and params["arguments"]["action"] == "status" else None)
             require_action_child_witnesses(observed, expected_owners, request_id,
-                                           status=status, response=response)
+                                           status=status, response=response, prior_status_pids=prior_status_pids)
             if diagnostic_units is not None:
                 require_action_unit_witness(
                     observed, diagnostic_units, canonical or worktree_denial,
@@ -8125,6 +8178,40 @@ def prove_pristine_setup(home, env, *, archive_extract=None, archive=None):
             terminate(supervisor)
 
 
+def unjoined_work_status_dispatch(receipt, prior_status_pids):
+    # These are the existing decoded private frames; use only the Status
+    # subsequence. One extra frame diagnoses an unjoined dispatch, not its
+    # HTTP correlation, pinned executable hash, or a verified request.
+    frames = receipt.get("read_frames")
+    if frames is None:
+        return "unavailable"
+    pids = tuple(pid for pid, method, _, binding in frames
+                 if method == "tools/call" and binding == "relai_work:status")
+    matched = len(prior_status_pids)
+    if len(set(pids)) != len(pids) or pids[:matched] != prior_status_pids:
+        return "ambiguous"
+    remaining = len(pids) - matched
+    return {0: "none", 1: "unjoined-one"}.get(remaining, "ambiguous")
+
+
+def drain_failed_fresh_proof(verifier, supervisor, pid, pidfd, env, closing, error):
+    cleanup, dispatch = "unconfirmed", "unavailable"
+    try:
+        # Reuse upgrade's pinned-PID, bounded failure-only cleanup. The
+        # original app, window manager and private log remain under their
+        # original owner until the supervisor confirms descendant drain.
+        verifier["drain_failed_upgrade"](globals(), supervisor, pid, pidfd, env, closing)
+        require_service_port_closed()
+        cleanup = "drained"
+        if isinstance(error, MissingWorkStatusChild):
+            receipt = read_supervisor_receipt(supervisor.stdout)
+            dispatch = unjoined_work_status_dispatch(receipt, error.prior_pids)
+    finally:
+        if isinstance(error, MissingWorkStatusChild):
+            print(f"RELAI_INSTALLED_DEB_WORK_STATUS_WITNESS_MISS=probe={error.probe} "
+                  f"dispatch={dispatch} cleanup={cleanup}", file=sys.stderr, flush=True)
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("expected_sha256", help="sha256 of the pure production Rust executable")
@@ -8158,8 +8245,12 @@ def main():
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
 
-    with tempfile.TemporaryDirectory(prefix="relai-ci-installed-") as tmp:
-        home = Path(tmp).resolve()
+    verifier = runpy.run_path(str(Path(__file__).with_name("verify-linux-native-deb-upgrade.py")))
+    cleanup_step = verifier["cleanup_step"]
+    with ExitStack() as cleanup:
+        temporary = tempfile.TemporaryDirectory(prefix="relai-ci-installed-")
+        cleanup.callback(cleanup_step, "profile", temporary.cleanup)
+        home = Path(temporary.name).resolve()
         config_dir = home / ".rel-ai-mcp"
         config_dir.mkdir(mode=0o700)
         project = home / "isolated-project"
@@ -8205,7 +8296,7 @@ def main():
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=None,
                     cwd=home,
                 ) as supervisor:
-                    pidfd = None
+                    pidfd, verified_pid, closing = None, None, False
                     try:
                         require(select.select([supervisor.stdout], [], [], 5)[0],
                                 "The test supervisor did not start the installed executable.")
@@ -8216,6 +8307,9 @@ def main():
                         pidfd = os.pidfd_open(pid)
                         require(process_identity(pid) == (supervisor.pid, start_ticks) and app_is_alive(pidfd),
                                 "The installed process identity changed before observation.")
+                        require(Path(f"/proc/{pid}/exe").resolve(strict=True) == BINARY.resolve(strict=True),
+                                "The installed desktop executable changed before observation.")
+                        verified_pid = pid
                         wait_for_ui(pid, pidfd)
                         service_pid = prove_owned_http_service(pid, token)
                         read_owner = selected_deb_read_owner(home, args.archive_extract)
@@ -8229,6 +8323,7 @@ def main():
                         if args.release_input:
                             prove_native_git_status(pid, pidfd)
                         requested_at = request_normal_close(pid, pidfd, env, restored)
+                        closing = True
                         result = supervisor.wait(timeout=CLOSE_TIMEOUT_S + DRAIN_TIMEOUT_S + 1)
                         require(result == 0, "Owned process drain failed; see its bounded diagnostic.")
                         receipt = read_supervisor_receipt(supervisor.stdout)
@@ -8245,10 +8340,15 @@ def main():
                         print("RELAI_INSTALLED_DEB_NATIVE_SERVICE_DRAIN=port-released", flush=True)
                         print("RELAI_INSTALLED_DEB_OWNED_DRAIN="
                               f"{receipt['drain_ms']}ms reaped={receipt['reaped']}")
+                    except Exception as error:
+                        if verified_pid is not None and supervisor.poll() is None:
+                            cleanup_step("desktop drain", drain_failed_fresh_proof, verifier, supervisor,
+                                         verified_pid, pidfd, env, closing, error)
+                        raise
                     finally:
                         if pidfd is not None:
-                            os.close(pidfd)
-                        terminate(supervisor)
+                            cleanup_step("pidfd", os.close, pidfd)
+                        cleanup_step("supervisor", terminate, supervisor)
                 if args.release_input:
                     prove_installed_desktop_open_uri(home, env, token, read_owner, args.archive, "fresh", uri_work)
                     prove_installed_desktop_reveal(home, env, project, config_dir, token, read_owner, args.archive, "fresh", uri_work)
@@ -8257,7 +8357,7 @@ def main():
                     prove_installed_workspace_queue(home, env, project, token, read_owner, args.archive_extract, args.archive, "fresh")
                 prove_pristine_setup(home / 'pristine', env, archive_extract=args.archive_extract, archive=args.archive)
             finally:
-                terminate(wm)
+                cleanup_step("window manager", terminate, wm)
         require(config.read_text() == fixture and digest(launch_env) == launch_env_sha
                 and not os.path.lexists(config_dir / "connection.json"),
                 "The installed app changed the separately seeded profile during the pristine setup proof.")
