@@ -207,6 +207,23 @@ def measure_service_file(service_root, receipt, relative, limit):
     return data
 
 
+def verify_runtime_build_identity(service_root, receipt, *, release_input):
+    identity = "src/runtimeBuildIdentity.js"
+    legacy = "src/buildProvenance.js"
+    data = measure_service_file(service_root, receipt, identity, 32 * 1024)
+    if not release_input:
+        require(data == (REPO / identity).read_bytes()
+                and measure_service_file(service_root, receipt, legacy, 32 * 1024) == (REPO / legacy).read_bytes(),
+                "The unselected Mac candidate changed its runtime build identity.")
+        return
+    require(hashlib.sha256(data).hexdigest() == "282c42548cab42e536762f2e467f2a71a3758c4eace4ea2a1541893450fb5b33",
+            "The signed Mac service changed its unavailable build identity.")
+    for relative in (legacy, "build-provenance.json"):
+        require(not os.path.lexists(service_root / relative)
+                and all(row.get("path") != relative for row in receipt["files"] if isinstance(row, dict)),
+                "The signed Mac service contains a legacy build reader or provenance receipt.")
+
+
 def verify_workspace_queue(service_root, receipt, *, release_input):
     """Recheck the one registration in the Rust inventory, including mounted and installed copies."""
     def measured(relative, limit):
@@ -483,6 +500,7 @@ def service_expected_files(app, *, verify=True, release_input=False):
     verify_public_catalog(service_root, receipt, release_input=release_input)
     verify_dashboard_catalog(service_root, receipt, release_input=release_input)
     verify_desktop_bridges(service_root, receipt, release_input=release_input)
+    verify_runtime_build_identity(service_root, receipt, release_input=release_input)
     expected = {SERVICE_RECEIPT}
     for item in receipt.get("files", []):
         require(isinstance(item, dict) and isinstance(item.get("path"), str),
@@ -1746,7 +1764,15 @@ async function verifyQueueFixture() {
   await unsupportedWrite.body?.cancel();
   // Warm the same authenticated routes before starting the bounded Exec.
   stage = 'warm-health';
-  await Promise.all(routes.map(route => readHealth(route,true)));
+  const [overview] = await Promise.all(routes.map(route => readHealth(route,true)));
+  const identity = overview.runtime?.buildIdentity;
+  assert(identity?.state === 'unavailable'
+    && ['buildId','sourceRevision','sourceFingerprint','dirty','builtAt','provenanceSchemaVersion']
+      .every(key => identity[key] === null)
+    && Number.isFinite(Date.parse(identity.startedAt))
+    && typeof identity.schemaDigest === 'string' && identity.schemaDigest.length > 0
+    && overview.runtimeCompatibility?.sourceParity?.status === 'unknown',
+    'signed Mac Dashboard must preserve unavailable build identity without inferring source parity');
   stage = 'independent-ready';
   return withIndependentProbe(observe => verifyHeldQueue(session, routes, readHealth, observe));
 }

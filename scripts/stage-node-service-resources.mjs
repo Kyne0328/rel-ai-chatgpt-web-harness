@@ -6,7 +6,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   linuxTypeScriptLibraries, omittedPackageResource, retiredGitAdmissionPath, retireDebianNodePtyWindowsJs,
-  retireMacElectronDashboardBootstrap, retireMacElectronDesktopOperations,
+  retireMacElectronDashboardBootstrap, retireMacElectronDesktopOperations, retireMacNodeBuildProvenance,
   retireMacWindowsComputerAssets, retireMacWindowsJobArtifacts, sevenZipRuntimeDirectory, stagePinnedNode,
   targetKey, trimMacElectronHttpEntry, withoutLegacyGitAdmission
 } from './node-runtime-utils.mjs';
@@ -436,6 +436,7 @@ async function main() {
     // Only the Electron main process registers channels from this registry.
     await unlink(join(destination, 'src/contracts/desktop.ts'));
     await retireMacElectronDesktopOperations(destination, root);
+    await retireMacNodeBuildProvenance(destination, root);
     await retireMacWindowsComputerAssets(destination, root);
   }
   const files = await listFiles(destination);

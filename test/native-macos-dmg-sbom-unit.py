@@ -1259,6 +1259,67 @@ def exercise_service_assembly(arch):
         invoke(prepare("cpu"), deny=True)
 
 
+def exercise_runtime_build_identity():
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    identity, legacy = "src/runtimeBuildIdentity.js", "src/buildProvenance.js"
+    with tempfile.TemporaryDirectory(prefix="relai-mac-build-identity-") as name:
+        service = Path(name).resolve()
+        for relative in (identity, legacy):
+            write(service / relative, (ROOT / relative).read_bytes())
+
+        def receipt(*paths):
+            return {"files": [{"path": relative, "bytes": (service / relative).stat().st_size,
+                               "sha256": digest(service / relative), "executable": False}
+                              for relative in paths]}
+
+        def denied(reason):
+            try:
+                driver.verify_runtime_build_identity(service, selected, release_input=True)
+            except SystemExit as error:
+                assert reason in str(error)
+            else:
+                raise AssertionError("Signed Mac build identity accepted legacy data.")
+
+        driver.verify_runtime_build_identity(service, receipt(identity, legacy), release_input=False)
+        command = [driver.build_node(), "--input-type=module", "--eval",
+                   "import {retireMacNodeBuildProvenance} from './scripts/node-runtime-utils.mjs';"
+                   "await retireMacNodeBuildProvenance(process.argv[1],process.argv[2]);", service, ROOT]
+        occupied = service / "build-provenance.json"
+        write(occupied, b"{}")
+        denial = driver.subprocess.run(command, cwd=ROOT, capture_output=True, check=False, timeout=10)
+        assert denial.returncode == 1 and b"unexpected recorded build provenance" in denial.stderr
+        assert (service / identity).read_bytes() == (ROOT / identity).read_bytes() and (service / legacy).is_file()
+        occupied.unlink()
+        driver.run(*command, cwd=ROOT, timeout=10)
+        selected = receipt(identity)
+        driver.verify_runtime_build_identity(service, selected, release_input=True)
+        assert not (service / legacy).exists()
+        write(service / "package.json", b'{"type":"module"}\n')
+        # Even a later, well-formed stock receipt cannot supply the removed reader.
+        write(occupied, json.dumps({"schemaVersion": 1, "version": "1.3.0",
+            "sourceFingerprint": "a" * 64, "sourceRevision": "b" * 40, "dirty": False,
+            "builtAt": "2026-01-02T03:04:05.000Z"}).encode())
+        denied("provenance receipt")
+        driver.run(driver.build_node(), "--input-type=module", "--eval",
+            "import assert from 'node:assert/strict';"
+            "import {runtimeBuildIdentity,assessSourceParity} from './src/runtimeBuildIdentity.js';"
+            "const one=runtimeBuildIdentity('schema');"
+            "assert.equal(one.state,'unavailable');"
+            "for(const key of ['buildId','sourceFingerprint','sourceRevision','builtAt','dirty','provenanceSchemaVersion'])"
+            "assert.equal(one[key],null);"
+            "assert(Number.isFinite(Date.parse(one.startedAt)));"
+            "assert.equal(one.schemaDigest,'schema');"
+            "assert.equal(runtimeBuildIdentity('different'),one);"
+            "assert.equal(assessSourceParity(one,{sourceFingerprint:'a'.repeat(64)}).status,'unknown');",
+            cwd=service, timeout=10)
+        occupied.unlink()
+        write(service / legacy, (ROOT / legacy).read_bytes())
+        denied("legacy build reader")
+
+
 def exercise_windows_job_artifact_retirement():
     spec = importlib.util.spec_from_file_location(
         "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
@@ -1407,6 +1468,7 @@ if __name__ == "__main__":
     exercise_dashboard_tool_catalog()
     exercise_mutation_health()
     exercise_desktop_bridges()
+    exercise_runtime_build_identity()
     exercise_windows_job_artifact_retirement()
     for platform_arch in ("arm64", "x64"):
         exercise_native_inputs(platform_arch)

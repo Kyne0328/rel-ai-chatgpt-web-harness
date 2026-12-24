@@ -312,6 +312,43 @@ async function retireMacElectronDesktopOperations(destination, rootDir) {
   await unlink(adapter.path);
 }
 
+// The standalone Node runtime has no Electron resourcesPath. This signed
+// role never stages a build-provenance.json receipt.
+async function retireMacNodeBuildProvenance(destination, rootDir) {
+  const identity = 'src/runtimeBuildIdentity.js';
+  const legacy = 'src/buildProvenance.js';
+  const owner = join(destination, identity);
+  if (lstatSync(join(destination, 'build-provenance.json'), { throwIfNoEntry:false })) {
+    fail('unexpected recorded build provenance in the native Mac package');
+  }
+  for (const relative of [identity, legacy]) {
+    const staged = join(destination, relative);
+    const info = lstatSync(staged);
+    if (!info.isFile() || info.nlink !== 1 || (info.mode & 0o111) || info.size < 1 || info.size > 32 * 1024
+        || realpathSync(staged) !== staged
+        || !readFileSync(staged).equals(readFileSync(join(rootDir, relative)))) {
+      fail('expected the exact stock Mac build identity inputs');
+    }
+  }
+  let removed = 0;
+  const selected = readFileSync(owner, 'utf8')
+    .replace("import fs from 'node:fs';\n", '')
+    .replace("import { normalizeBuildProvenance, readRepositoryBuildState } from './buildProvenance.js';\n", '')
+    .replace("import { packageMetadata, packageRoot } from './packageMetadata.js';\n", '')
+    .replace(/^\/\/ relai-package: legacy-build-(identity|comparison-setup|comparison) begin\n[\s\S]*?^\/\/ relai-package: legacy-build-\1 end\n/gmu, (_, role) => {
+      removed += 1;
+      return role === 'identity' ? 'const runtimeBuildIdentity = snapshotBuildIdentity(null, PROCESS_STARTED_AT);\n' : '';
+    })
+    .replace('cachedRepositoryBuildState, compareRuntimeBuildToRepository, createRuntimeBuildIdentityReader, runtimeBuildIdentity',
+      'cachedRepositoryBuildState, runtimeBuildIdentity');
+  if (removed !== 3 || !selected.includes('const runtimeBuildIdentity = snapshotBuildIdentity(null, PROCESS_STARTED_AT);')
+      || /legacy-build-|buildProvenance\.js|build-provenance\.json|compareRuntimeBuildToRepository|createRuntimeBuildIdentityReader|node:fs/u.test(selected)) {
+    fail('the native Mac build identity still contains a legacy reader');
+  }
+  await writeFile(owner, selected);
+  await unlink(join(destination, legacy));
+}
+
 // Native macOS keeps the shared TypeScript facade, but none of its Windows
 // PowerShell implementations are reachable on Darwin.
 const MAC_WINDOWS_COMPUTER_ONLY = Object.freeze([
@@ -447,6 +484,7 @@ export {
   retireDebianNodePtyWindowsJs,
   retireMacElectronDashboardBootstrap,
   retireMacElectronDesktopOperations,
+  retireMacNodeBuildProvenance,
   retireMacWindowsComputerAssets,
   retireMacWindowsJobArtifacts,
   trimMacElectronHttpEntry,
