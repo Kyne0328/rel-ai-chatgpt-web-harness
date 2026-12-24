@@ -1,4 +1,4 @@
-//! Private Windows dashboard status. No stdin, profile, path argument, or
+//! Private Windows and Linux dashboard status. No stdin, profile, path argument, or
 //! environment variable selects the package. The normal package verifier
 //! independently checks this receipt against the measured build inputs.
 use serde::Deserialize;
@@ -26,7 +26,7 @@ fn status(bytes: &[u8]) -> Option<Value> {
     let doc: Provenance = serde_json::from_slice(bytes).ok()?;
     let revision = doc.source_revision.trim().to_ascii_lowercase();
     let fingerprint = doc.source_fingerprint.trim().to_ascii_lowercase();
-    // The Windows writer and the updater both use canonical UTC milliseconds.
+    // The package writers and the updater use canonical UTC milliseconds.
     if doc.schema_version != 1
         || doc.version.trim() != VERSION
         || super::millis(doc.built_at.trim()).is_none()
@@ -46,6 +46,7 @@ fn status(bytes: &[u8]) -> Option<Value> {
     }))
 }
 
+#[cfg(any(windows, test))]
 pub(super) fn resources_root(exe: &Path) -> Option<&Path> {
     if !exe.is_absolute()
         || !exe.ends_with("resources/bin/relai-native/desktop-backend/relai-mcp.exe")
@@ -53,6 +54,45 @@ pub(super) fn resources_root(exe: &Path) -> Option<&Path> {
         return None;
     }
     exe.ancestors().nth(4)
+}
+
+#[cfg(all(target_os = "linux", feature = "desktop-window-session"))]
+pub(crate) fn serve() -> std::io::Result<()> {
+    use std::io::{self, Read, Write};
+    use std::os::unix::fs::MetadataExt;
+
+    // The shell starts the private backend in its own resources directory.
+    // Read only its fixed sibling through the inherited directory, even if
+    // the installed package is renamed concurrently. Never select a profile.
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+    let resources = std::env::current_dir()?;
+    let binary = resources.join("bin/relai-native/desktop-backend/relai-mcp");
+    if !resources.ends_with("resources") || std::env::current_exe()? != binary {
+        return Err(invalid());
+    }
+    let path = Path::new("/proc/self/cwd/build-provenance.json");
+    let open = || super::existing(path)?.ok_or_else(invalid);
+    let file = open()?;
+    let before = file.metadata()?;
+    if before.len() > LIMIT as u64 {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::new();
+    (&file).take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    let record = status(&bytes).ok_or_else(invalid)?;
+    let after = open()?.metadata()?;
+    if bytes.len() as u64 != before.len()
+        || before.dev() != after.dev()
+        || before.ino() != after.ino()
+        || before.len() != after.len()
+        || before.ctime() != after.ctime()
+        || before.ctime_nsec() != after.ctime_nsec()
+        || std::env::current_exe()? != binary
+        || std::env::current_dir()? != resources
+    {
+        return Err(invalid());
+    }
+    writeln!(io::stdout().lock(), "{record}")
 }
 
 #[cfg(windows)]

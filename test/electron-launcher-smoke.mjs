@@ -105,11 +105,11 @@ for (const target of ['win', 'linux', 'mac']) {
         assert.ok(!packagedElectronFiles.has(dependency), 'Windows ASAR must not contain the guarded lifecycle store');
         continue;
       }
-      if (target === 'win' && file === 'build-provenance.js' && dependency === 'legacy-build-provenance-reader.js') {
-        assert.match(source, /const windowsDesktop = process\.platform === 'win32'\s+&& \(process\.versions\.electron !== undefined \|\| Object\.hasOwn\(process, 'resourcesPath'\)\);/);
-        assert.ok(source.slice(0, match.index).endsWith('windowsDesktop ? null : await '),
-          'Only the Windows Electron runtime may omit the guarded legacy Build Status reader');
-        assert.ok(!packagedElectronFiles.has(dependency), 'Windows ASAR must not contain the guarded Build Status reader');
+      if (['win', 'linux'].includes(target) && file === 'build-provenance.js' && dependency === 'legacy-build-provenance-reader.js') {
+        assert.match(source, /const nativeDesktop = \(process\.platform === 'win32' \|\| process\.platform === 'linux'\)\s+&& \(process\.versions\.electron !== undefined \|\| Object\.hasOwn\(process, 'resourcesPath'\)\);/);
+        assert.ok(source.slice(0, match.index).endsWith('nativeDesktop ? null : await '),
+          'Only the Windows and Linux Electron runtimes may omit the guarded legacy Build Status reader');
+        assert.ok(!packagedElectronFiles.has(dependency), 'Native Build Status packages must not contain the guarded legacy reader');
         continue;
       }
       if (['win', 'linux'].includes(target) && file === 'app-updater-state.js' && dependency === 'legacy-update-check-store.js') {

@@ -237,12 +237,13 @@ function assertElectronRuntimeCoverage({ electronRoot, electronPackage, asarEntr
     .map(file => `renderer/${file}`);
   const updateCheckStore = 'legacy-update-check-store.js';
   const updateVersionAdmission = 'legacy-update-version-admission.js';
-  const nativeLinuxOwners = new Set([updateCheckStore, updateVersionAdmission]);
+  const buildStatusReader = 'legacy-build-provenance-reader.js';
+  const nativeLinuxOwners = new Set([updateCheckStore, updateVersionAdmission, buildStatusReader]);
   const nonWindowsOwners = new Map([
     ['legacy-notification-preferences.js', ['notification preference', 'notification']],
     ['legacy-diagnostic-export.js', ['diagnostic export', 'diagnostic export']],
     ['legacy-desktop-lifecycle-state.js', ['lifecycle state', 'lifecycle state']],
-    ['legacy-build-provenance-reader.js', ['build status reader', 'build status reader']],
+    [buildStatusReader, ['build status reader', 'build status reader']],
     [updateVersionAdmission, ['update version admission', 'update version admission']],
     [updateCheckStore, ['update-check state store', 'update-check state store']]
   ]);

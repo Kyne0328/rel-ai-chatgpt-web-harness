@@ -209,7 +209,7 @@ if (platform === process.platform && targetArch === process.arch) {
       await verifyUpdateHandoff(resourcesRoot, profile, loadUpdateState);
       const { verifyInstalledUpdaterVersionAdmission } = await import('../test/helpers/installed-updater-version.mjs');
       await verifyInstalledUpdaterVersionAdmission({ root, resourcesRoot, profile, asarPath, platform });
-      await verifyWindowsBuildStatus(profile, packagedBuildProvenance);
+      await verifyDesktopBuildStatus(profile, packagedBuildProvenance);
       await verifyWindowsDiagnosticExport(profile);
       await verifyWindowsNotificationPreferences(profile);
       await verifyWindowsLifecycleState(profile);
@@ -217,11 +217,12 @@ if (platform === process.platform && targetArch === process.arch) {
       console.log('RELAI_WINDOWS_UPDATE_HANDOFF=rust preparing stopping closing installing updated-launch terminal stale disposable-profile fresh-preflight');
     } else {
       if (platform === 'linux') {
-        for (const entry of ['desktop-host.js', 'app-updater.js', 'app-updater-events.js']) {
+        for (const entry of ['desktop-host.js', 'build-provenance.js', 'app-updater.js', 'app-updater-events.js']) {
           assert.deepEqual(extractFile(asarPath, entry), fs.readFileSync(path.join(root, 'electron', entry)));
         }
         const { verifyLinuxUpdateCheck } = await import('../test/update-install-marker-race-unit.mjs');
         const unchanged = fs.readFileSync(config);
+        await verifyDesktopBuildStatus(profile, packagedBuildProvenance);
         await verifyLinuxUpdateCheck(resourcesRoot, profile, loadUpdateState);
         const { verifyInstalledUpdaterVersionAdmission } = await import('../test/helpers/installed-updater-version.mjs');
         await verifyInstalledUpdaterVersionAdmission({ root, resourcesRoot, profile, asarPath, platform });
@@ -329,7 +330,7 @@ for (const sensitiveName of ['privateJwk', 'recoverySecret']) {
 }
 assert.equal(fs.existsSync(path.join(resourcesRoot, '.env')), false, 'Runtime credentials must not be materialized in the packaged application.');
 
-async function verifyWindowsBuildStatus(profile, provenance) {
+async function verifyDesktopBuildStatus(profile, provenance) {
   assert.equal(process.versions.electron, undefined);
   const previous = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
   const use = value => Object.defineProperty(process, 'resourcesPath', { value, configurable:true });
@@ -340,7 +341,8 @@ async function verifyWindowsBuildStatus(profile, provenance) {
     sourceFingerprint:provenance.sourceFingerprint, sourceDirty:provenance.dirty
   };
   const unavailable = { state:'unavailable' };
-  const backend = desktopBackendAssetPath('win32');
+  const windows = platform === 'win32';
+  const backend = desktopBackendAssetPath(platform);
   const executable = path.join(resourcesRoot, backend);
   const receipt = path.join(resourcesRoot, 'build-provenance.json');
   const original = fs.readFileSync(receipt);
@@ -355,25 +357,35 @@ async function verifyWindowsBuildStatus(profile, provenance) {
     assert.ok(Object.isFrozen(recorded));
     assert.deepEqual(readBuildStatus({ app:{ ...app, getVersion:() => 'other' } }), unavailable);
     assert.deepEqual(readBuildStatus({ app:{ isPackaged:false } }), { state:'development' });
-    const direct = (...args) => spawnSync(executable, ['--desktop-build-status', ...args], {
-      cwd:profile, env:{ SystemRoot:process.env.SystemRoot }, encoding:'utf8', timeout:15000, maxBuffer:2048, windowsHide:true
+    const command = windows ? ['--desktop-build-status'] : ['--desktop-window-session', 'build-status'];
+    const direct = (cwd, ...args) => spawnSync(executable, [...command, ...args], {
+      cwd, env:windows ? { SystemRoot:process.env.SystemRoot } : {}, encoding:'utf8',
+      timeout:15000, maxBuffer:2048, windowsHide:true
     });
-    const native = direct();
+    const cwd = windows ? profile : resourcesRoot;
+    const native = direct(cwd);
     assert.equal(native.status, 0);
     assert.equal(native.stderr, '');
-    assert.deepEqual(JSON.parse(native.stdout), expected, 'The executable location, not cwd, must select provenance.');
+    assert.deepEqual(JSON.parse(native.stdout), expected, 'The installed executable must select its own provenance.');
     const runtimeOwner = path.join(resourcesRoot, 'src', 'runtimeBuildIdentity.js');
-    const { runtimeBuildIdentity } = await import(pathToFileURL(runtimeOwner).href);
-    const identity = runtimeBuildIdentity('windows-packaged-build-identity');
-    assert.ok(Number.isFinite(Date.parse(identity.startedAt)));
-    assert.deepEqual(identity, { state:recorded.state, buildId:recorded.buildId,
-      sourceRevision:recorded.sourceRevision, dirty:recorded.sourceDirty,
-      sourceFingerprint:recorded.sourceFingerprint, builtAt:recorded.builtAt, startedAt:identity.startedAt,
-      schemaDigest:'windows-packaged-build-identity', provenanceSchemaVersion:1 });
-    assert.equal(runtimeBuildIdentity('different'), identity, 'The launched runtime must retain its first identity.');
-    const extra = direct(receipt);
+    if (windows) {
+      const { runtimeBuildIdentity } = await import(pathToFileURL(runtimeOwner).href);
+      const identity = runtimeBuildIdentity('windows-packaged-build-identity');
+      assert.ok(Number.isFinite(Date.parse(identity.startedAt)));
+      assert.deepEqual(identity, { state:recorded.state, buildId:recorded.buildId,
+        sourceRevision:recorded.sourceRevision, dirty:recorded.sourceDirty,
+        sourceFingerprint:recorded.sourceFingerprint, builtAt:recorded.builtAt, startedAt:identity.startedAt,
+        schemaDigest:'windows-packaged-build-identity', provenanceSchemaVersion:1 });
+      assert.equal(runtimeBuildIdentity('different'), identity, 'The launched runtime must retain its first identity.');
+    } else {
+      const wrongRoot = direct(profile);
+      assert.equal(wrongRoot.status, 1);
+      assert.equal(wrongRoot.stdout, '');
+      assert.match(wrongRoot.stderr, /Desktop build status unavailable/);
+    }
+    const extra = direct(cwd, receipt);
     assert.equal(extra.status, 1);
-    assert.match(extra.stderr, /Usage: relai-mcp --stdio/);
+    if (windows) assert.match(extra.stderr, /Usage: relai-mcp --stdio/);
     assert.equal(extra.stdout, '');
 
     // Withhold only in a disposable copy: a valid document must not
@@ -385,23 +397,37 @@ async function verifyWindowsBuildStatus(profile, provenance) {
     fs.writeFileSync(file, original, { flag:'wx' });
     use(detached);
     assert.deepEqual(readBuildStatus({ app, resourcesPath:resourcesRoot }), unavailable);
-    const detachedSrc = path.join(detached, 'src');
-    fs.mkdirSync(detachedSrc);
-    fs.copyFileSync(runtimeOwner, path.join(detachedSrc, 'runtimeBuildIdentity.js'));
-    fs.copyFileSync(path.join(resourcesRoot, 'src', 'packageMetadata.js'), path.join(detachedSrc, 'packageMetadata.js'));
-    fs.copyFileSync(path.join(resourcesRoot, 'package.json'), path.join(detached, 'package.json'));
-    const detachedOwner = await import(pathToFileURL(path.join(detachedSrc, 'runtimeBuildIdentity.js')).href);
-    const unavailableRuntime = detachedOwner.runtimeBuildIdentity('windows-packaged-build-identity');
-    assert.equal(unavailableRuntime.state, 'unavailable', 'A valid legacy document cannot replace unavailable Rust.');
-    assert.equal(unavailableRuntime.sourceFingerprint, null);
-    assert.equal(unavailableRuntime.provenanceSchemaVersion, null);
+    if (windows) {
+      const detachedSrc = path.join(detached, 'src');
+      fs.mkdirSync(detachedSrc);
+      fs.copyFileSync(runtimeOwner, path.join(detachedSrc, 'runtimeBuildIdentity.js'));
+      fs.copyFileSync(path.join(resourcesRoot, 'src', 'packageMetadata.js'), path.join(detachedSrc, 'packageMetadata.js'));
+      fs.copyFileSync(path.join(resourcesRoot, 'package.json'), path.join(detached, 'package.json'));
+      const detachedOwner = await import(pathToFileURL(path.join(detachedSrc, 'runtimeBuildIdentity.js')).href);
+      const unavailableRuntime = detachedOwner.runtimeBuildIdentity('windows-packaged-build-identity');
+      assert.equal(unavailableRuntime.state, 'unavailable', 'A valid legacy document cannot replace unavailable Rust.');
+      assert.equal(unavailableRuntime.sourceFingerprint, null);
+      assert.equal(unavailableRuntime.provenanceSchemaVersion, null);
+    } else {
+      // Even a second real resources directory with valid proof cannot
+      // select the installed backend's receipt.
+      assert.equal(direct(detached).status, 1);
+    }
     fs.copyFileSync(executable, binary, fs.constants.COPYFILE_EXCL);
-    assert.ok(fs.readFileSync(binary).equals(fs.readFileSync(executable)), 'Detached Windows backend differs.');
+    assert.ok(fs.readFileSync(binary).equals(fs.readFileSync(executable)), 'Detached desktop backend differs.');
     assert.deepEqual(readBuildStatus({ app }), expected);
     const link = path.join(profile, 'duplicate.json');
     fs.linkSync(file, link);
     assert.deepEqual(readBuildStatus({ app }), unavailable);
     fs.unlinkSync(link);
+    if (!windows) {
+      fs.renameSync(file, link);
+      fs.symlinkSync(link, file);
+      assert.deepEqual(readBuildStatus({ app }), unavailable);
+      fs.unlinkSync(file);
+      fs.renameSync(link, file);
+      assert.deepEqual(readBuildStatus({ app }), expected);
+    }
     for (const bad of ['{', JSON.stringify({ ...provenance, version:'other' }), Buffer.concat([original, Buffer.alloc(4096, 32)])]) {
       fs.writeFileSync(file, bad);
       assert.deepEqual(readBuildStatus({ app }), unavailable);
@@ -411,8 +437,12 @@ async function verifyWindowsBuildStatus(profile, provenance) {
     use(resourcesRoot);
     assert.deepEqual(readBuildStatus({ app }), expected);
     assert.deepEqual(fs.readFileSync(receipt), original);
-    console.log('RELAI_WINDOWS_BUILD_STATUS=rust verified-package version-bound fixed-input owner-withheld no-fallback restored');
-    console.log('RELAI_WINDOWS_RUNTIME_BUILD_IDENTITY=rust cached owner-withheld no-fallback node-provenance-absent');
+    if (windows) {
+      console.log('RELAI_WINDOWS_BUILD_STATUS=rust verified-package version-bound fixed-input owner-withheld no-fallback restored');
+      console.log('RELAI_WINDOWS_RUNTIME_BUILD_IDENTITY=rust cached owner-withheld no-fallback node-provenance-absent');
+    } else {
+      console.log('RELAI_LINUX_BUILD_STATUS=rust verified-package version-bound fixed-input owner-withheld no-fallback restored');
+    }
   } finally {
     if (previous) Object.defineProperty(process, 'resourcesPath', previous);
     else delete process.resourcesPath;

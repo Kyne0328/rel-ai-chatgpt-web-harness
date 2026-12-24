@@ -2,27 +2,29 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 
 const unavailable = Object.freeze({ state: 'unavailable' });
-// Only the non-Windows shells and plain Node source tests read the old
-// resource format. An Electron Windows build never loads that reader.
-const windowsDesktop = process.platform === 'win32'
+// Only macOS and plain Node source tests retain the JS receipt reader.
+// Installed Windows and Linux packages omit that module entirely.
+const nativeDesktop = (process.platform === 'win32' || process.platform === 'linux')
   && (process.versions.electron !== undefined || Object.hasOwn(process, 'resourcesPath'));
-const legacy = windowsDesktop ? null : await import('./legacy-build-provenance-reader.js');
+const legacy = nativeDesktop ? null : await import('./legacy-build-provenance-reader.js');
 
 function readBuildStatus({ app, resourcesPath = process.resourcesPath } = {}) {
   if (app?.isPackaged !== true) return Object.freeze({ state: 'development' });
-  if (windowsDesktop) return windowsBuildStatus(app);
+  if (nativeDesktop) return nativeBuildStatus(app);
   return legacy.readLegacyBuildStatus({ app, resourcesPath });
 }
 
-function windowsBuildStatus(app) {
+function nativeBuildStatus(app) {
   try {
     // This is the single startup read, not a polling path. Pass no path,
     // profile or payload; only the installed executable selects its receipt.
     const cwd = process.resourcesPath;
     if (!path.isAbsolute(cwd)) return unavailable;
-    const backend = path.join(cwd, 'bin/relai-native/desktop-backend/relai-mcp.exe');
-    const env = process.env.SystemRoot ? { SystemRoot:process.env.SystemRoot } : {};
-    const result = spawnSync(backend, ['--desktop-build-status'], {
+    const windows = process.platform === 'win32';
+    const backend = path.join(cwd, 'bin/relai-native/desktop-backend', windows ? 'relai-mcp.exe' : 'relai-mcp');
+    const env = windows && process.env.SystemRoot ? { SystemRoot:process.env.SystemRoot } : {};
+    const command = windows ? ['--desktop-build-status'] : ['--desktop-window-session', 'build-status'];
+    const result = spawnSync(backend, command, {
       cwd, env, shell:false, windowsHide:true, timeout:4000, maxBuffer:4096,
       killSignal:'SIGKILL', encoding:'utf8', stdio:['ignore', 'pipe', 'pipe']
     });

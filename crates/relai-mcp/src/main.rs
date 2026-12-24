@@ -69,6 +69,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         && mode == "--desktop-window-session"
     {
         #[cfg(target_os = "linux")]
+        if matches!(rest, [verb] if verb == "build-status") {
+            return desktop_update_handoff::build_status::serve()
+                .map_err(|_| "Desktop build status unavailable.".into());
+        }
+        #[cfg(target_os = "linux")]
         if matches!(rest, [verb] if verb == "update-check") {
             return desktop_update_handoff::serve_check_time()
                 .map_err(|_| "Desktop update-check time unavailable.".into());

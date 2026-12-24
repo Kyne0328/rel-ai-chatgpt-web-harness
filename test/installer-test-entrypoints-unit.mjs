@@ -257,6 +257,7 @@ for (const expectedSha of [installerSha, backendSha]) {
 
 const runtimeOptions = { electronRoot: path.join(root, 'electron'), electronPackage };
 const linuxRuntime = assertElectronRuntimeCoverage({ ...runtimeOptions, platform: 'linux' });
+const macRuntime = assertElectronRuntimeCoverage({ ...runtimeOptions, platform: 'darwin' });
 assert.ok(!linuxRuntime.includes('build/icon.png'), 'Linux icon is an external runtime resource, not an ASAR entry');
 assert.ok(!linuxRuntime.includes('build/update-status-helper.ps1'), 'Linux must not require the Windows updater helper');
 assert.doesNotThrow(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform: 'linux', asarEntries: new Set(linuxRuntime) }));
@@ -301,7 +302,7 @@ assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere(null, legac
 assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere('win', '!' + legacyNotifications)),
   /separate Windows exclusion matcher for the retired notification owner/);
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'darwin',
-  asarEntries:new Set(linuxRuntime.filter(file => file !== legacyNotifications)) }),
+  asarEntries:new Set(macRuntime.filter(file => file !== legacyNotifications)) }),
 /Packaged ASAR is missing Electron runtime source: legacy-notification-preferences\.js/);
 assert.doesNotThrow(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32', asarEntries:new Set(windowsRuntime) }));
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32',
@@ -315,7 +316,7 @@ assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere(null, legac
 assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere('win', '!' + legacyDiagnostics)),
   /separate Windows exclusion matcher for the retired diagnostic export owner/);
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'darwin',
-  asarEntries:new Set(linuxRuntime.filter(file => file !== legacyDiagnostics)) }),
+  asarEntries:new Set(macRuntime.filter(file => file !== legacyDiagnostics)) }),
 /Packaged ASAR is missing Electron runtime source: legacy-diagnostic-export\.js/);
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32',
   asarEntries:new Set([...windowsRuntime, legacyDiagnostics]) }), /Windows ASAR contains its retired Node diagnostic export owner/);
@@ -328,12 +329,18 @@ assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere(null, legac
 assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere('win', '!' + legacyLifecycle)),
   /separate Windows exclusion matcher for the retired lifecycle state owner/);
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'darwin',
-  asarEntries:new Set(linuxRuntime.filter(file => file !== legacyLifecycle)) }),
+  asarEntries:new Set(macRuntime.filter(file => file !== legacyLifecycle)) }),
 /Packaged ASAR is missing Electron runtime source: legacy-desktop-lifecycle-state\.js/);
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32',
   asarEntries: new Set([...windowsRuntime, legacyLifecycle]) }), /Windows ASAR contains its retired Node lifecycle state owner/);
 const legacyBuildStatus = 'legacy-build-provenance-reader.js';
-assert.ok(linuxRuntime.includes(legacyBuildStatus));
+assert.ok(!linuxRuntime.includes(legacyBuildStatus));
+assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere('linux', legacyBuildStatus)),
+  /retired Linux build status reader/);
+assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere('linux', '!' + legacyBuildStatus)),
+  /retired Linux build status reader/);
+assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'linux',
+  asarEntries:new Set([...linuxRuntime, legacyBuildStatus]) }), /Linux ASAR contains its retired Node build status reader owner/);
 assert.ok(assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'darwin' }).includes(legacyBuildStatus));
 assert.ok(!windowsRuntime.includes(legacyBuildStatus));
 assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere(null, legacyBuildStatus)),
@@ -341,7 +348,7 @@ assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere(null, legac
 assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere('win', '!' + legacyBuildStatus)),
   /separate Windows exclusion matcher for the retired build status reader owner/);
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'darwin',
-  asarEntries:new Set(linuxRuntime.filter(file => file !== legacyBuildStatus)) }),
+  asarEntries:new Set(macRuntime.filter(file => file !== legacyBuildStatus)) }),
   /Packaged ASAR is missing Electron runtime source: legacy-build-provenance-reader\.js/);
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32',
   asarEntries:new Set([...windowsRuntime, legacyBuildStatus]) }), /Windows ASAR contains its retired Node build status reader owner/);
@@ -360,7 +367,7 @@ assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere(null, legac
 assert.throws(() => assertElectronRuntimeCoverage(withLegacyAnywhere('win', '!' + legacyUpdateCheck)),
   /separate Windows exclusion matcher for the retired update-check state store owner/);
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'darwin',
-  asarEntries:new Set(linuxRuntime.filter(file => file !== legacyUpdateCheck)) }),
+  asarEntries:new Set(macRuntime.filter(file => file !== legacyUpdateCheck)) }),
   /Packaged ASAR is missing Electron runtime source: legacy-update-check-store\.js/);
 assert.throws(() => assertElectronRuntimeCoverage({ ...runtimeOptions, platform:'win32',
   asarEntries:new Set([...windowsRuntime, legacyUpdateCheck]) }), /Windows ASAR contains its retired Node update-check state store owner/);

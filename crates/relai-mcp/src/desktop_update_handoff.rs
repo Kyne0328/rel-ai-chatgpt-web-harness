@@ -12,7 +12,11 @@ use std::path::Path;
 #[path = "desktop_window_session/windows_links.rs"]
 mod windows_links;
 
-#[cfg(any(windows, test))]
+#[cfg(any(
+    windows,
+    all(target_os = "linux", feature = "desktop-window-session"),
+    test
+))]
 #[path = "desktop_build_status.rs"]
 pub(super) mod build_status;
 #[cfg(any(windows, test))]
