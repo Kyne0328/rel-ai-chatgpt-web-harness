@@ -269,7 +269,7 @@ assert.match('owned-window-check-failed phase=screenshot category=geometry nativ
 for (const invalid of [refusedDiagnostic + ' private-text', '\\n' + refusedDiagnostic, refusedDiagnostic + '\\n' + failedEntry,
   refusedDiagnostic.replace('guard','arbitrary-diagnostic')]) assert.doesNotMatch(invalid,failureShape);
 const ownedBounds = {displayId:'fixture',originX:40,originY:80,childBounds:{x:20,y:116,width:125,height:40}};
-const child = {targetId:'e1',source:'uia',role:'Button',name:'TARGETCHILD',displayId:'fixture',
+const child = {targetId:'e1',source:'uia',role:'Pane',name:'TARGETCHILD',displayId:'fixture',
   x:60,y:196,width:125,height:40,centerX:122,centerY:216};
 const fakeRoot = {targetId:'root',source:'uia',role:'Window',name:'RelAI synthetic target only',displayId:'fixture',
   x:40,y:80,width:320,height:180,centerX:200,centerY:170};
@@ -285,14 +285,20 @@ osFailure({...child,targetId:''},'descendant-identity');
 osFailure({...child,displayId:'other'},'descendant-display');
 osFailure({...child,x:359},'descendant-bounds');
 osFailure({...child,centerY:110},'descendant-bounds');
-osFailure({...fakeRoot,role:'Button',name:'TARGETCHILD',centerX:122,centerY:216},'descendant-bounds');
+osFailure({...fakeRoot,role:'Pane',name:'TARGETCHILD',targetId:'e1',centerX:122,centerY:216},'descendant-bounds');
+osFailure({...child,x:61},'descendant-bounds');
+osFailure({...child,width:124},'descendant-bounds');
+osFailure({...child,role:'Button'},'descendant-role-button');
+osFailure({...child,targetId:'   '},'descendant-identity');
+assert.equal(installedDescendantFailure([child,{...child,targetId:'e2'}],ownedBounds),'descendant-duplicate');
+assert.equal(installedDescendantFailure([child,{...fakeRoot,targetId:'e1'}],ownedBounds),'descendant-identity');
 for (const [role,kind] of [[undefined,'absent'],[null,'absent'],['','empty'],[42,'non-string'],
   [['Button'],'non-string'],['ControlType.Button','prefixed-button'],['BUTTON','case-variant'],
-  [' Button ','padded'],['Custom','custom'],['Pane','pane'],['Text','text'],['Edit','known-other'],
+  [' Button ','padded'],['Custom','custom'],['Text','text'],['Edit','known-other'],
   ['Private provider text must not leak','unknown']]) {
   osFailure({...child,role},'descendant-role-' + kind);
 }
-assert.equal(installedDescendantFailure([{...child,role:'Text'},{...child,role:'Pane'}],ownedBounds),'descendant-role-multiple');
+assert.equal(installedDescendantFailure([{...child,role:'Text'},{...child,role:'Pane'}],ownedBounds),'descendant-duplicate');
 for (const phase of ['child-identity','child-bounds']) {
   assert.match('owned-window-check-failed phase=ready category=child-exit native=' + phase + ' revoke=not-run cleanup=windows',failureShape);
 }

@@ -13,13 +13,15 @@ import { mcpBody, mcpHeaders, readMcpResponse } from '../helpers/http-mcp.mjs';
 // PowerShell. No exception text, native output, requests or response data leave it.
 const phases = new Set(['entry','admission','spawn','ready','identity','unapproved','approve',
   'screenshot','observe','wrong-window','wrong-title','revoke','revoked','cleanup']);
-// Report role shape, not a provider-controlled string. Only exact Button
-// satisfies the existing installed observation assertion.
+// The exact synthetic Win32 BUTTON is exposed as Pane by this hosted stock
+// PowerShell provider (job 159614103634: raw/adapter/manager/public/installed).
+// This is an Observe-only fixture expectation, never an activation contract.
+const HOSTED_OWNED_CHILD_ROLE = 'Pane';
 const roleFailures = ['absent','empty','non-string','prefixed-button','case-variant','padded',
-  'custom','pane','window','text','known-other','unknown','multiple'];
+  'button','custom','window','text','known-other','unknown'];
 const categories = new Set(['unexpected','guard','start','deadline','child-exit','ready-record','identity','request',
   'http-auth','http-status','rpc','tool-error','disabled','authorization','approval','stale','capture-unavailable',
-  'denial-payload','reply-shape','geometry','pixels','observation','descendant-missing','descendant-source',
+  'denial-payload','reply-shape','geometry','pixels','observation','descendant-missing','descendant-source','descendant-duplicate',
   ...roleFailures.map(role => 'descendant-role-' + role),
   'descendant-identity','descendant-display','descendant-bounds','ocr','cleanup']);
 const nativeStages = new Set(['none','target','baseline','occluder','child-identity','child-bounds','publish','window-loop']);
@@ -49,10 +51,15 @@ function rememberFailure(probe, signal) {
   if (probe) probe.first ||= {phase:probe.phase,category:signal?.aborted ? 'deadline' : probe.category};
 }
 
+function hostedRustPortFixture() {
+  const env = process.env;
+  return process.platform === 'win32' && env.GITHUB_ACTIONS === 'true'
+    && env.RUNNER_ENVIRONMENT === 'github-hosted' && env.GITHUB_REF === 'refs/heads/rust-port';
+}
+
 function requireInstalledFixture(scratch, {port, token}) {
   const env = process.env;
-  assert(process.platform === 'win32' && env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted'
-    && env.GITHUB_REF === 'refs/heads/rust-port' && env.REL_AI_RELEASE_INSTALL_TEST === '1'
+  assert(hostedRustPortFixture() && env.REL_AI_RELEASE_INSTALL_TEST === '1'
     && env.REL_AI_INSTALLER_TEST_ISOLATED === '1' && env.REL_AI_ALLOW_PRODUCTION_INSTALLER_TEST === '1');
   const owner = JSON.parse(fs.readFileSync(path.join(scratch, '.relai-installer-test-owner.json'), 'utf8'));
   assert(/^[a-z0-9]{6,20}$/.test(owner.runId) && owner.testRoot === scratch
@@ -87,18 +94,24 @@ function matchingRoleKind(elements) {
 export function installedDescendantFailure(elements, owned) {
   const named = elements.filter(item => item.name === 'TARGETCHILD');
   if (!named.length) return 'descendant-missing';
-  const uia = named.filter(item => item.source === 'uia');
-  if (!uia.length) return 'descendant-source';
-  const button = uia.find(item => item.role === 'Button');
-  if (!button) return 'descendant-role-' + matchingRoleKind(uia);
-  if (!button.targetId) return 'descendant-identity';
-  if (button.displayId !== owned.displayId) return 'descendant-display';
-  const {originX,originY,childBounds: child} = owned;
-  if (!insideOwnedWindow(button,originX,originY)
-    || (button.width === 320 && button.height === 180)
-    || !Number.isSafeInteger(button.centerX) || !Number.isSafeInteger(button.centerY)
-    || button.centerX < originX + child.x || button.centerX >= originX + child.x + child.width
-    || button.centerY < originY + child.y || button.centerY >= originY + child.y + child.height) return 'descendant-bounds';
+  if (named.length !== 1) return 'descendant-duplicate';
+  const child = named[0];
+  if (child.source !== 'uia') return 'descendant-source';
+  if (child.role !== HOSTED_OWNED_CHILD_ROLE) return 'descendant-role-' + boundedRoleKind(child);
+  if (typeof child.targetId !== 'string' || !/^e[1-9][0-9]*$/.test(child.targetId)
+    || elements.some(other => other !== child && other.targetId === child.targetId)) return 'descendant-identity';
+  if (child.displayId !== owned.displayId) return 'descendant-display';
+  const {originX,originY,childBounds: expected} = owned;
+  // Win32 readiness publishes child HWND coordinates relative to the
+  // independently held root. Compare the entire UIA rectangle, not merely
+  // membership of one point in the host-sized rectangle.
+  if (!expected || !insideOwnedWindow(expected,0,0) || !insideOwnedWindow(child,originX,originY)
+    || (expected.width === 320 && expected.height === 180)
+    || child.x !== originX + expected.x || child.y !== originY + expected.y
+    || child.width !== expected.width || child.height !== expected.height
+    || !Number.isSafeInteger(child.centerX) || !Number.isSafeInteger(child.centerY)
+    || child.centerX < child.x || child.centerX >= child.x + child.width
+    || child.centerY < child.y || child.centerY >= child.y + child.height) return 'descendant-bounds';
   return '';
 }
 
@@ -408,6 +421,13 @@ async function checkSourceWindows(owned, fixture, controller, receipt, source) {
     const wire = JSON.parse(JSON.stringify(toolResult(value,false)));
     roleTrace.publicShape = matchingRoleKind(wire.structuredContent.elements || []);
     receipt.roleTrace = roleTrace;
+    if (hostedRustPortFixture()) {
+      // This independently owned preflight exercises the same fixed role and
+      // held-child rectangle through the actual OS helper before the ordinary
+      // installed HTTP pass. It cannot satisfy or replace the installed call.
+      assert.deepEqual(roleTrace,{powerShellWire:'pane',adapter:'pane',manager:'pane',publicShape:'pane'});
+      assert.equal(installedDescendantFailure(wire.structuredContent.elements,owned),'');
+    }
     assert.equal(observation.ocrAvailable, true, 'Native OCR must actually be available for this acceptance');
     const text = (observation.elements || []).filter(element => element.source === 'ocr').map(element => element.name).join(' ');
     assert.match(text, /APPONLY/);
