@@ -501,7 +501,17 @@ mod tests {
             for name in SLOTS.into_iter().filter(|name| *name != replaced) {
                 fs::write(state.join(name), b"sentinel").unwrap();
             }
-            symlink_file(&outside, state.join(replaced)).unwrap();
+            let slot = state.join(replaced);
+            symlink_file(&outside, &slot).unwrap();
+            // NTFS read_link may report a drive path without the verbatim
+            // prefix used by canonicalize. Compare resolved paths once and
+            // keep the actual link target returned by Windows for rechecking.
+            let target = fs::read_link(&slot).unwrap();
+            assert!(target.is_absolute());
+            assert_eq!(
+                target.canonicalize().unwrap(),
+                outside.canonicalize().unwrap()
+            );
             let before = contents(&state);
             assert_eq!(
                 with_windows_live_work_history(&state, &|| true, |_| -> Result<()> {
@@ -509,7 +519,7 @@ mod tests {
                 }),
                 Err(UNAVAILABLE)
             );
-            assert_eq!(fs::read_link(state.join(replaced)).unwrap(), outside);
+            assert_eq!(fs::read_link(&slot).unwrap(), target);
             assert_eq!(contents(&state), before);
             assert_eq!(fs::read(&outside).unwrap(), b"untouched");
         }
