@@ -7,7 +7,11 @@ publish = false
 
 [features]
 # The private Windows Observe effect. No ordinary route or release enables it.
-desktop-computer-observe = ["dep:windows"]
+desktop-computer-observe = [
+    "dep:windows", "dep:windows-sys", "dep:sha2", "dep:zeroize",
+    "windows-sys/Win32_System_DataExchange", "windows-sys/Win32_System_Memory",
+    "windows-sys/Win32_UI_WindowsAndMessaging",
+]
 # No-argument saved project file-access read in the private Electron payload.
 desktop-project-status = []
 # Desktop-only OS file manager and alias-only CLI. The public stdio binary
@@ -69,7 +73,9 @@ windows = { version = "=0.62.2", optional = true, features = [
     "Win32_Graphics_Gdi", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Com",
     "Win32_System_Performance", "Win32_System_Threading", "Win32_System_WinRT",
     "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
-    "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
 ] }
 windows-sys = { version = "=0.61.2", optional = true, features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console"] }
 zeroize = { version = "1.9", optional = true }
+sha2 = { version = "0.10", optional = true }

@@ -23,6 +23,13 @@ pub mod http_auth;
 pub mod installed_action_protocol;
 #[cfg(all(windows, feature = "desktop-computer-observe"))]
 pub(crate) mod computer_observe_windows;
+#[cfg(all(
+    feature = "desktop-computer-observe",
+    any(windows, all(test, target_os = "linux"))
+))]
+pub(crate) mod desktop_clipboard;
+#[cfg(any(test, all(windows, feature = "desktop-computer-observe")))]
+mod desktop_action_turn;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod owner;
 pub mod protocol;

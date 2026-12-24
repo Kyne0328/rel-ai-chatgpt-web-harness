@@ -1,42 +1,147 @@
-// Actual manager + public action resolver + Windows helper transport.
-// Only the fresh fixture's explicit HWND is discovered or captured.
+// Shared window lifetime; the installed case talks only to the already
+// authenticated foreground NSIS service. No application input is generated.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import sharp from 'sharp';
-import { runComputerAction } from '../../src/computerManager.js';
-import { createWindowsUiaAdapter } from '../../src/computer/windowsUiaAdapter.ts';
-import { resolveToolOperation } from '../../src/tools/actionCatalog.js';
+import { mcpBody, mcpHeaders, readMcpResponse } from '../helpers/http-mcp.mjs';
 
-export async function runOwnedDispatchAcceptance(root, scratch) {
+function requireInstalledFixture(scratch, {port, token}) {
+  const env = process.env;
+  assert(process.platform === 'win32' && env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted'
+    && env.GITHUB_REF === 'refs/heads/rust-port' && env.REL_AI_RELEASE_INSTALL_TEST === '1'
+    && env.REL_AI_INSTALLER_TEST_ISOLATED === '1' && env.REL_AI_ALLOW_PRODUCTION_INSTALLER_TEST === '1');
+  const owner = JSON.parse(fs.readFileSync(path.join(scratch, '.relai-installer-test-owner.json'), 'utf8'));
+  assert(/^[a-z0-9]{6,20}$/.test(owner.runId) && owner.testRoot === scratch
+    && path.join(env.RUNNER_TEMP, 'relai-release-install-' + owner.runId) === scratch);
+  assert(Number.isSafeInteger(port) && port > 0 && port <= 65535 && /^[a-f0-9]{32}$/.test(token));
+}
+
+async function checkInstalledWindows({port, token}, fixture, owned, signal) {
+  const app = fixture.spawnfile, workspace = 'installed-bootstrap-fixture';
+  assert.equal(owned.executablePath.toLowerCase(), app.toLowerCase());
+  assert.equal(owned.title, 'RelAI synthetic target only');
+  assert(owned.displayId && Number.isSafeInteger(owned.originX) && Number.isSafeInteger(owned.originY));
+  for (const value of [owned.windowId, owned.occluderWindowId, owned.processStartedAt]) assert.match(value, /^[1-9]\d*$/);
+  assert.notEqual(owned.windowId, owned.occluderWindowId);
+  const target = {windowId: owned.windowId, windowTitle: owned.title};
+  const assertLive = () => {
+    signal.throwIfAborted();
+    assert(fixture.exitCode === null && fixture.signalCode === null && !fixture.killed);
+  };
+  let id = 3200;
+  async function call(action, options = {}, expectedError = '') {
+    assertLive();
+    const name = 'relai_computer';
+    const response = await fetch('http://127.0.0.1:' + port + '/mcp', {
+      method:'POST', redirect:'error', signal,
+      headers:mcpHeaders('tools/call', {token, name}),
+      body:mcpBody(++id, 'tools/call', {name, arguments:{workspace, action, app, ...options}})
+    });
+    assert.equal(response.status, 200);
+    const reply = await readMcpResponse(response);
+    assertLive();
+    assert(reply?.jsonrpc === '2.0' && reply.id === id && !Object.hasOwn(reply, 'error'));
+    const {isError, structuredContent: body, content} = reply.result;
+    assert.equal(isError, Boolean(expectedError));
+    assert.equal(body.ok, !expectedError);
+    assert(!JSON.stringify(reply).includes('OTHERONLY'));
+    if (expectedError) {
+      assert.equal(body.errorCode, expectedError);
+      assert(content.every(item => item.type === 'text'));
+      for (const key of ['image','capture','elements','window','observationId','semanticObservationId']) {
+        assert(!Object.hasOwn(body,key));
+      }
+      assert(!/APPONLY|TARGETCHILD|iVBORw0KGgo/.test(JSON.stringify(reply)));
+      return;
+    }
+    assert.deepEqual([body.workspace,body.action,body.platform,body.app], [workspace,action,'win32',app.toLowerCase()]);
+    const images = content.filter(item => item.type === 'image');
+    assert.equal(images.length, action === 'screenshot' ? 1 : 0);
+    if (action === 'observe' || action === 'screenshot') {
+      const {scope,coordinateSpace,displayId,originX,originY,windowWidth,windowHeight} = body.capture;
+      assert.deepEqual([scope,coordinateSpace,displayId,originX,originY,windowWidth,windowHeight],
+        ['app-window','window-local-pixels',owned.displayId,owned.originX,owned.originY,320,180]);
+      for (const identity of [body.capture,body.capture.targetIdentity]) {
+        assert.deepEqual([identity.windowId, identity.processId, identity.processStartedAt],
+          [owned.windowId,fixture.pid,owned.processStartedAt]);
+      }
+      assert.equal(body.capture.targetIdentity.executablePath.toLowerCase(), app.toLowerCase());
+      assert.equal(body.capture.targetIdentity.title, owned.title);
+    }
+    if (action === 'screenshot') {
+      assert(body.observationId && body.engine === body.capture.method);
+      assert.deepEqual([images[0].mimeType,body.image.width,body.image.height], ['image/png',320,180]);
+      assert(!Object.hasOwn(body.image,'data'));
+      const png = Buffer.from(images[0].data,'base64');
+      assert.equal(png.length,body.image.bytes);
+      await assertOwnedPixels(png);
+    }
+    return body;
+  }
+
+  await call('screenshot',target,'COMPUTER_APP_APPROVAL_REQUIRED');
+  try {
+    assert.equal((await call('approve_app')).approved,true);
+    await call('screenshot',{...target,profile:'detail',forceImage:true});
+    const observed = await call('observe',{...target,perception:'hybrid',maxElements:120});
+    assert(observed.semanticObservationId && observed.semanticAvailable && observed.ocrAvailable);
+    assert.deepEqual([observed.window.processId,observed.window.title],[fixture.pid,owned.title]);
+    const button = observed.elements.find(item => item.source === 'uia' && item.role === 'Button' && item.name === 'TARGETCHILD');
+    const marker = observed.elements.find(item => item.source === 'ocr' && /APPONLY/.test(item.name));
+    for (const target of [button,marker]) {
+      assert(target?.targetId && target.displayId === owned.displayId);
+      assert(target.width > 0 && target.height > 0 && target.x >= owned.originX && target.y >= owned.originY
+        && target.x + target.width <= owned.originX + 320 && target.y + target.height <= owned.originY + 180);
+    }
+    // Same process, different real HWND. Neither a matching executable nor
+    // a matching title alone authorizes the occluding window's pixels.
+    await call('observe',{...target,windowId:owned.occluderWindowId},'COMPUTER_APP_TARGET_STALE');
+    await call('screenshot',{...target,windowTitle:'not-the-owned-fixture-title'},'COMPUTER_APP_TARGET_STALE');
+  } finally {
+    assert.equal((await call('revoke_app')).approved,false);
+  }
+  await call('observe',target,'COMPUTER_APP_APPROVAL_REQUIRED');
+}
+
+async function assertOwnedPixels(bytes) {
+  const pixels = await sharp(bytes,{limitInputPixels:320*180}).removeAlpha().raw().toBuffer({resolveWithObject:true});
+  assert.deepEqual([pixels.info.width,pixels.info.height,pixels.info.channels], [320,180,3]);
+  const rgb = (x,y) => [...pixels.data.subarray((y*320+x)*3, (y*320+x)*3+3)];
+  assert.deepEqual(rgb(160,90), [210,20,30]);
+  assert.deepEqual(rgb(310,170), [25,40,220]);
+  return {width:pixels.info.width,height:pixels.info.height,centerRgb:rgb(160,90),markerRgb:rgb(310,170)};
+}
+
+export async function runOwnedDispatchAcceptance(root, scratch, installed) {
+  if (installed) requireInstalledFixture(scratch,installed);
+  // Keep source imports outside the original fixture deadline. None of
+  // these implementations may satisfy the installed public HTTP calls.
+  const source = installed ? null : {
+    runComputerAction: (await import('../../src/computerManager.js')).runComputerAction,
+    createWindowsUiaAdapter: (await import('../../src/computer/windowsUiaAdapter.ts')).createWindowsUiaAdapter,
+    resolveToolOperation: (await import('../../src/tools/actionCatalog.js')).resolveToolOperation
+  };
   const started = Date.now();
   const readyPath = path.join(scratch, 'dispatch-ready.json');
   const stopPath = path.join(scratch, 'dispatch-stop');
   const output = path.join(scratch, 'dispatch-owned-windows.json');
-  const fixture = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Sta', '-File',
+  const shell = installed ? path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe') : 'powershell.exe';
+  const env = installed ? Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    /^(SystemRoot|Windir|Path|TEMP|TMP|APPDATA|LOCALAPPDATA|USERPROFILE|ProgramFiles|ProgramFiles\(x86\)|PSModulePath)$/i.test(key))) : process.env;
+  const fixture = spawn(shell, ['-NoProfile', '-NonInteractive', '-Sta', '-File',
     path.join(root, 'test/fixtures/app-capture-probe.ps1'), '-OutputPath', output,
-    '-DispatchReadyPath', readyPath, '-DispatchStopPath', stopPath], { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    '-DispatchReadyPath', readyPath, '-DispatchStopPath', stopPath], { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = '';
   fixture.stdout.on('data', value => { stdout = (stdout + value).slice(-8000); });
   fixture.stderr.on('data', value => { stderr = (stderr + value).slice(-8000); });
   const fixtureExit = new Promise(resolve => { fixture.once('exit', (code, signal) => resolve({ code, signal })); fixture.once('error', error => resolve({ error: error.message })); });
-  const helpers = [];
-  const semantic = createWindowsUiaAdapter({ platform: 'win32', spawnProcess(...args) { const child = spawn(...args); helpers.push(child); return child; } });
-  const computer = { engine: 'actual-native-window-bridge',
-    screenshotApp: (app, display, options) => semantic.screenshotApp(app, display, options) };
   const controller = new AbortController();
   const deadline = setTimeout(() => controller.abort(new Error('Owned dispatch acceptance deadline exceeded.')), 15_000);
-  const workspace = { alias: 'owned-native-fixture' };
-  const config = { computerControl: { enabled: true } };
-  const context = { computerAdapter: computer, semanticAdapter: semantic, signal: controller.signal,
-    conversationId: 'owned-native-dispatch-' + fixture.pid, principal: 'owned-native-dispatch-' + fixture.pid };
-  const receipt = { publicActionResolver: true, manager: true, realHelperTransport: true, osInput: false };
-  const dispatch = args => {
-    const resolved = resolveToolOperation('relai_computer', { workspace: workspace.alias, ...args });
-    return runComputerAction(workspace, config, resolved.operationArgs, context);
-  };
+  const receipt = installed ? { appOwnedHttp: true, osInput: false }
+    : { publicActionResolver: true, manager: true, realHelperTransport: true, osInput: false, helpers: [] };
   let failure;
   try {
     while (!fs.existsSync(readyPath)) {
@@ -46,7 +151,51 @@ export async function runOwnedDispatchAcceptance(root, scratch) {
     }
     const owned = JSON.parse(fs.readFileSync(readyPath, 'utf8').replace(/^\uFEFF/, ''));
     assert.equal(owned.processId, fixture.pid);
-    receipt.owned = owned;
+    const {windowId,processId,app,title,occluderWindowId} = owned;
+    receipt.owned = {windowId,processId,app,title,occluderWindowId};
+    if (installed) await checkInstalledWindows(installed, fixture, owned, controller.signal);
+    else await checkSourceWindows(owned, fixture, controller, receipt, source);
+  } catch (error) {
+    failure = error;
+    if (!installed) receipt.error = error.stack || error.message;
+  } finally {
+    clearTimeout(deadline);
+    fs.writeFileSync(stopPath, 'stop owned fixture');
+    const exited = await Promise.race([fixtureExit, delay(2500).then(() => null)]);
+    if (!exited) { fixture.kill('SIGKILL'); await fixtureExit; failure ||= new Error('Owned fixture did not close gracefully.'); }
+    receipt.fixtureExit = exited;
+    receipt.cleanup = fs.existsSync(output) ? JSON.parse(fs.readFileSync(output, 'utf8').replace(/^\uFEFF/, '')).cleanup : [];
+    receipt.durationMs = Date.now() - started;
+    if (!installed) {
+      receipt.stderr = stderr; receipt.stdout = stdout;
+      fs.writeFileSync(path.join(scratch, 'dispatch-result.json'), JSON.stringify(receipt, null, 2));
+    }
+  }
+  if (!installed) assert.ok(receipt.helpers.every(child => child.exitConfirmed), 'Every actual helper must confirm exit');
+  assert.equal(receipt.cleanup.length, 2);
+  assert.ok(receipt.cleanup.every(item => item.destroyed), 'Both fixture HWNDs must be destroyed');
+  if (failure) throw failure;
+  assert.deepEqual(receipt.fixtureExit, {code:0,signal:null});
+  assert.deepEqual(receipt.cleanup.map(item => item.windowId).sort(), [receipt.owned.windowId,receipt.owned.occluderWindowId].sort());
+  if (!installed) assert.ok(receipt.helpers.length > 0, 'Owned dispatch must start an actual helper');
+  return receipt;
+}
+
+async function checkSourceWindows(owned, fixture, controller, receipt, source) {
+  const { runComputerAction, createWindowsUiaAdapter, resolveToolOperation } = source;
+  const helpers = [];
+  const semantic = createWindowsUiaAdapter({ platform: 'win32', spawnProcess(...args) { const child = spawn(...args); helpers.push(child); return child; } });
+  const computer = { engine: 'actual-native-window-bridge',
+    screenshotApp: (app, display, options) => semantic.screenshotApp(app, display, options) };
+  const workspace = { alias: 'owned-native-fixture' };
+  const config = { computerControl: { enabled: true } };
+  const context = { computerAdapter: computer, semanticAdapter: semantic, signal: controller.signal,
+    conversationId: 'owned-native-dispatch-' + fixture.pid, principal: 'owned-native-dispatch-' + fixture.pid };
+  const dispatch = args => {
+    const resolved = resolveToolOperation('relai_computer', { workspace: workspace.alias, ...args });
+    return runComputerAction(workspace, config, resolved.operationArgs, context);
+  };
+  try {
     await dispatch({ action: 'approve_app', app: owned.app });
     const captureStarted = Date.now();
     const image = await dispatch({ action: 'screenshot', app: owned.app, windowId: owned.windowId, windowTitle: owned.title, profile: 'detail', forceImage: true });
@@ -54,11 +203,8 @@ export async function runOwnedDispatchAcceptance(root, scratch) {
     assert.equal(image.capture.processId, owned.processId);
     assert.equal(image.capture.targetIdentity.windowId, owned.windowId);
     assert.equal(image.engine, image.capture.method);
-    const pixels = await sharp(Buffer.from(image.image.data, 'base64')).removeAlpha().raw().toBuffer({ resolveWithObject: true });
-    const rgb = (x, y) => [...pixels.data.subarray((y * pixels.info.width + x) * pixels.info.channels, (y * pixels.info.width + x) * pixels.info.channels + 3)];
-    assert.deepEqual(rgb(160, 90), [210, 20, 30]);
-    assert.deepEqual(rgb(310, 170), [25, 40, 220]);
-    receipt.capture = { method: image.engine, durationMs: Date.now() - captureStarted, width: pixels.info.width, height: pixels.info.height, centerRgb: rgb(160, 90), markerRgb: rgb(310, 170) };
+    const pixels = await assertOwnedPixels(Buffer.from(image.image.data, 'base64'));
+    receipt.capture = {method:image.engine,durationMs:Date.now()-captureStarted,...pixels};
     await assert.rejects(() => dispatch({ action: 'screenshot', app: owned.app, windowId: owned.windowId, windowTitle: 'not-the-owned-fixture-title' }), error => error.code === 'COMPUTER_APP_TARGET_STALE');
     receipt.wrongTitleRejected = true;
     const aliasImage = await dispatch({ action: 'screenshot', app: 'Windows PowerShell', windowId: owned.windowId, profile: 'detail', forceImage: true });
@@ -71,24 +217,9 @@ export async function runOwnedDispatchAcceptance(root, scratch) {
     assert.doesNotMatch(text, /OTHERONLY/);
     assert.equal(observation.capture.windowId, owned.windowId);
     receipt.ocr = { text, method: observation.capture.method, processId: observation.capture.processId };
-  } catch (error) { failure = error; receipt.error = error.stack || error.message; }
-  finally {
-    clearTimeout(deadline);
-    try { await semantic.shutdown(); } catch (error) { failure ||= error; receipt.shutdownError = error.message; }
-    receipt.helpers = helpers.map(child => ({ pid: child.pid, exitCode: child.exitCode, signal: child.signalCode, exitConfirmed: child.exitCode !== null || child.signalCode !== null }));
-    fs.writeFileSync(stopPath, 'stop owned fixture');
-    const exited = await Promise.race([fixtureExit, delay(2500).then(() => null)]);
-    if (!exited) { fixture.kill('SIGKILL'); await fixtureExit; failure ||= new Error('Owned fixture did not close gracefully.'); }
-    receipt.fixtureExit = exited;
-    receipt.cleanup = fs.existsSync(output) ? JSON.parse(fs.readFileSync(output, 'utf8').replace(/^\uFEFF/, '')).cleanup : [];
-    receipt.durationMs = Date.now() - started;
-    receipt.stderr = stderr; receipt.stdout = stdout;
-    fs.writeFileSync(path.join(scratch, 'dispatch-result.json'), JSON.stringify(receipt, null, 2));
+  } finally {
+    try { await semantic.shutdown(); } finally {
+      receipt.helpers = helpers.map(child => ({ pid: child.pid, exitCode: child.exitCode, signal: child.signalCode, exitConfirmed: child.exitCode !== null || child.signalCode !== null }));
+    }
   }
-  assert.ok(receipt.helpers.every(child => child.exitConfirmed), 'Every actual helper must confirm exit');
-  assert.equal(receipt.cleanup.length, 2);
-  assert.ok(receipt.cleanup.every(item => item.destroyed), 'Both fixture HWNDs must be destroyed');
-  if (failure) throw failure;
-  assert.ok(receipt.helpers.length > 0, 'Owned dispatch must start an actual helper');
-  return receipt;
 }

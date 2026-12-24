@@ -1,6 +1,7 @@
 //! Captures only the held HWND. Protected or stale windows never retry via
 //! another provider. Pixels and OCR intermediates stay in process memory.
-use super::{Element, OwnedTarget, STALE, TIMEOUT, UNAVAILABLE, before_deadline, clean, dimensions, geometry};
+use super::{Element, Geometry, OwnedTarget, STALE, TIMEOUT, UNAVAILABLE, before_deadline, clean,
+    descendants, dimensions, geometry, geometry_on, window_pid};
 use std::{ffi::c_void, ptr, thread, mem::size_of, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use windows::{
     Foundation::{IClosable, Metadata::ApiInformation},
@@ -12,23 +13,24 @@ use windows::{
     Media::Ocr::OcrEngine,
     Storage::Streams::{Buffer, DataReader, InMemoryRandomAccessStream},
     Win32::{
-        Foundation::{HMODULE, RECT},
+        Foundation::{HMODULE, LPARAM, RECT},
         Graphics::{
             Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP},
             Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device},
             Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
             Dxgi::IDXGIDevice,
             Gdi::{BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-                DeleteDC, DeleteObject, GdiFlush, HDC, HGDIOBJ, SelectObject},
+                DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, HDC, HGDIOBJ, HMONITOR,
+                MONITOR_DEFAULTTONULL, MonitorFromRect, SelectObject},
         },
         Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
         System::{Performance::{QueryPerformanceCounter, QueryPerformanceFrequency}, WinRT::{
             Direct3D11::CreateDirect3D11DeviceFromDXGIDevice, Graphics::Capture::IGraphicsCaptureItemInterop,
             IBufferByteAccess,
         }},
-        UI::WindowsAndMessaging::GetWindowDisplayAffinity,
+        UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetWindowDisplayAffinity, IsWindowVisible},
     },
-    core::{Error, HSTRING, Interface, factory},
+    core::{BOOL, Error, HSTRING, Interface, factory},
 };
 
 const DENIED: &str = "COMPUTER_APP_CAPTURE_UNAVAILABLE";
@@ -92,6 +94,18 @@ fn bytes(width: i32, height: i32) -> Result<usize, &'static str> {
 
 fn capture_bounds(target: &OwnedTarget<'_>, require_affinity: bool) -> Result<(RECT, bool), &'static str> {
     let bounds = target.visible_capture_bounds()?;
+    // Even an exact HWND may host visible windows owned by another process.
+    // A sibling process does not inherit approval by sharing a package name.
+    for child in descendants(target.hwnd)? {
+        // SAFETY: these are window handles from the bounded enumeration above.
+        if !unsafe { IsWindowVisible(child) }.as_bool() { continue; }
+        let pid = window_pid(child)?;
+        if unsafe { GetAncestor(child, GA_ROOT) } != target.hwnd
+            || (pid != target.expected.process.process_id
+                && !target.expected.content.as_deref().is_some_and(|entry| entry.process.process_id == pid))
+        { return Err(STALE); }
+    }
+    target.verify()?;
     let mut affinity = 0;
     // SAFETY: Win32 validates the already re-admitted HWND and writes one u32.
     // A non-layered classic window may not report affinity. Only WGC can
@@ -114,10 +128,23 @@ fn dwm_bounds(target: &OwnedTarget<'_>) -> Result<RECT, &'static str> {
     let mut rect = RECT::default();
     // SAFETY: exact held owner HWND and writable rectangle for this DWM attribute.
     unsafe { DwmGetWindowAttribute(target.hwnd, DWMWA_EXTENDED_FRAME_BOUNDS,
-        (&mut rect as *mut RECT).cast(), size_of::<RECT>() as u32) }.map_err(|_| NO_PROVIDER)?;
+        (&mut rect as *mut RECT).cast(), size_of::<RECT>() as u32) }.map_err(classify)?;
     let (width, height) = dimensions(rect).ok_or(STALE)?;
     bytes(width, height)?;
     Ok(rect)
+}
+
+/// Re-admit the exact window and the original coordinate space. Never
+/// substitute a different source when mapping an observation back to input.
+pub(super) fn verified_rect(target: &OwnedTarget<'_>, method: &str) -> Result<RECT, &'static str> {
+    match method {
+        "windows-graphics-capture" => {
+            capture_bounds(target, false)?;
+            dwm_bounds(target)
+        }
+        "win32-print-window" => Ok(capture_bounds(target, true)?.0),
+        _ => Err(DENIED),
+    }
 }
 
 fn qpc_100ns() -> Result<i64, &'static str> {
@@ -143,16 +170,63 @@ impl Drop for Captured {
     fn drop(&mut self) { let _ = self.bitmap.Close(); }
 }
 
+// For split-screen windows, the explicitly selected display must intersect
+// the window. Mapping is reliable for input only if the whole rect fits.
+fn capture_geometry(rect: RECT, display: Option<&str>) -> Result<Geometry, &'static str> {
+    let Some(display) = display else {
+        // SAFETY: this asks for monitor geometry only, not a device context or pixels.
+        let monitor = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) };
+        return geometry_on(rect, monitor).ok_or(DENIED);
+    };
+    unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+        // SAFETY: the synchronous call below retains the vector for this callback.
+        let monitors = unsafe { &mut *(data.0 as *mut Vec<HMONITOR>) };
+        monitors.push(monitor);
+        BOOL(i32::from(monitors.len() < 128))
+    }
+    let mut monitors = Vec::<HMONITOR>::with_capacity(128);
+    // SAFETY: the rectangle restricts enumeration to intersecting monitors.
+    if !unsafe { EnumDisplayMonitors(None, Some(&rect), Some(collect),
+        LPARAM(&mut monitors as *mut Vec<HMONITOR> as isize)) }.as_bool() || monitors.len() >= 128
+    { return Err(DENIED); }
+    let mut matches = monitors.into_iter().filter_map(|m| geometry_on(rect, m)).filter(|g| g.display_id == display);
+    let selected = matches.next().ok_or(DENIED)?;
+    if matches.next().is_some() { return Err(DENIED); }
+    Ok(selected)
+}
+
+pub(super) fn verify_provenance(
+    target: &OwnedTarget<'_>, display: Option<&str>, provenance: &serde_json::Value,
+) -> Result<(), &'static str> {
+    let method = provenance["method"].as_str().ok_or(DENIED)?;
+    let bounds = capture_geometry(verified_rect(target, method)?, display)?;
+    if provenance["displayId"] != bounds.display_id || provenance["originX"] != bounds.x
+        || provenance["originY"] != bounds.y || provenance["windowWidth"] != bounds.width
+        || provenance["windowHeight"] != bounds.height
+        || provenance["inputMappingReliable"] != bounds.fully_on_display
+    { return Err(STALE); }
+    Ok(())
+}
+
 impl Captured {
+    pub(super) fn verify(&self, target: &OwnedTarget<'_>, display: Option<&str>) -> Result<Geometry, &'static str> {
+        if !same(self.rect, verified_rect(target, self.method)?) { return Err(STALE); }
+        capture_geometry(self.rect, display)
+    }
+
     pub(super) fn provenance(&self, app: &str, target: &OwnedTarget<'_>) -> Result<serde_json::Value, &'static str> {
-        let bounds = geometry(self.rect).ok_or(UNAVAILABLE)?;
+        self.provenance_on(app, target, None)
+    }
+
+    pub(super) fn provenance_on(&self, app: &str, target: &OwnedTarget<'_>, display: Option<&str>) -> Result<serde_json::Value, &'static str> {
+        let bounds = self.verify(target, display)?;
         Ok(serde_json::json!({
             "scope":"app-window", "method": self.method, "app":app,
             "windowId": target.expected.window_id, "processId":target.expected.process.process_id,
             "processStartedAt":target.expected.process.process_started_at,
             "displayId": bounds.display_id, "capturedAt":self.captured_at_ms,
             "windowWidth":bounds.width, "windowHeight":bounds.height, "coordinateSpace":"window-local-pixels",
-            "boundsSource": if self.frame_qpc.is_some() { "dwm-extended-frame" } else { "window-rect" },
+            "boundsSource": if self.frame_qpc.is_some() { "dwm-extended-frame" } else { "get-window-rect" },
             "originX":bounds.x, "originY":bounds.y,
             // The host may apply its current window/occlusion predicate to
             // this exact observation. Neither pixels nor a rectangle authorizes input.
@@ -160,13 +234,6 @@ impl Captured {
             "freshness": if self.frame_qpc.is_some() { "fresh-compositor-frame" } else { "owner-rendered-request" },
             "fallbackReason":self.fallback_reason, "frameQpc100ns":self.frame_qpc, "requestQpc100ns":self.request_qpc
         }))
-    }
-
-    pub(super) fn cap_display(&self, expected_display: Option<&str>) -> Result<(), &'static str> {
-        if let Some(display) = expected_display {
-            if !geometry(self.rect).is_some_and(|value| value.display_id == display) { return Err(DENIED); }
-        }
-        Ok(())
     }
 
     pub(super) fn png(&self, deadline: Instant, canceled: &impl Fn() -> bool) -> Result<Vec<u8>, &'static str> {
@@ -210,7 +277,9 @@ fn now_ms() -> Result<u64, &'static str> {
     u64::try_from(epoch.as_millis()).map_err(|_| UNAVAILABLE)
 }
 
-fn wgc(target: &OwnedTarget<'_>, deadline: Instant, canceled: &impl Fn() -> bool) -> Result<Captured, &'static str> {
+fn wgc(target: &OwnedTarget<'_>, deadline: Instant, canceled: &impl Fn() -> bool,
+    recheck: &mut dyn FnMut() -> Result<(), &'static str>) -> Result<Captured, &'static str>
+{
     let (before, affinity) = capture_bounds(target, false)?;
     let rect = dwm_bounds(target)?;
     if !GraphicsCaptureSession::IsSupported().map_err(classify)? { return Err(NO_PROVIDER); }
@@ -230,6 +299,12 @@ fn wgc(target: &OwnedTarget<'_>, deadline: Instant, canceled: &impl Fn() -> bool
     }
     if ApiInformation::IsPropertyPresent(&class, &HSTRING::from("IncludeSecondaryWindows")).map_err(classify)? {
         session.0.SetIncludeSecondaryWindows(false).map_err(classify)?;
+    }
+    recheck()?;
+    before_deadline(deadline, canceled)?;
+    let (present, current_affinity) = capture_bounds(target, false)?;
+    if !same(before, present) || affinity != current_affinity || !same(rect, dwm_bounds(target)?) {
+        return Err(STALE);
     }
     let request = qpc_100ns()?;
     let frame_deadline = (Instant::now() + Duration::from_millis(1500)).min(deadline);
@@ -276,8 +351,8 @@ struct Selection<'a>(&'a Dc, HGDIOBJ);
 impl Drop for Selection<'_> {
     fn drop(&mut self) { let _ = unsafe { SelectObject(self.0.0, self.1) }; }
 }
-fn print_window(target: &OwnedTarget<'_>, reason: &'static str, deadline: Instant, canceled: &impl Fn() -> bool)
-    -> Result<Captured, &'static str>
+fn print_window(target: &OwnedTarget<'_>, reason: &'static str, deadline: Instant, canceled: &impl Fn() -> bool,
+    recheck: &mut dyn FnMut() -> Result<(), &'static str>) -> Result<Captured, &'static str>
 {
     let (rect, _) = capture_bounds(target, true)?;
     let (width, height) = dimensions(rect).ok_or(UNAVAILABLE)?;
@@ -295,10 +370,14 @@ fn print_window(target: &OwnedTarget<'_>, reason: &'static str, deadline: Instan
         .map_err(classify)?;
     let dib = Dib(HGDIOBJ(handle.0));
     if bits.is_null() { return Err(UNAVAILABLE); }
+    // SAFETY: initialize every byte, including pixels the owner may not paint.
+    unsafe { ptr::write_bytes(bits.cast::<u8>(), 0, length) };
     let previous = unsafe { SelectObject(dc.0, dib.0) };
     if previous.0.is_null() || previous.0 as isize == -1 { return Err(UNAVAILABLE); }
     let _selected = Selection(&dc, previous);
+    recheck()?;
     before_deadline(deadline, canceled)?;
+    if !same(rect, capture_bounds(target, true)?.0) { return Err(STALE); }
     // SAFETY: only the re-admitted window is asked to render; no BitBlt,
     // Desktop Duplication or neighboring window ever enters this fallback.
     if !unsafe { PrintWindow(target.hwnd, dc.0, PRINT_WINDOW_FLAGS(0)).as_bool() && GdiFlush().as_bool() } {
@@ -317,11 +396,38 @@ fn print_window(target: &OwnedTarget<'_>, reason: &'static str, deadline: Instan
     Ok(Captured { bitmap, rect, method:"win32-print-window", request_qpc:None, frame_qpc:None, fallback_reason:Some(reason), captured_at_ms:now_ms()? })
 }
 
-pub(super) fn capture(target: &OwnedTarget<'_>, deadline: Instant, canceled: &impl Fn() -> bool) -> Result<Captured, &'static str> {
-    match wgc(target, deadline, canceled) {
-        Err(NO_PROVIDER) => print_window(target, "compositor-unavailable", deadline, canceled),
-        Err(FRAME_TIMEOUT) => print_window(target, "compositor-frame-timeout", deadline, canceled),
-        result => result,
+/// A wait cannot mistake a change in renderer for a changed application.
+/// Only the initial, uncommitted compositor probe may select the existing
+/// owner-rendered compatibility path. No policy or stale error can do that.
+#[derive(Default)]
+pub(super) enum Series {
+    #[default]
+    Unselected,
+    Compositor,
+    Owner(&'static str),
+}
+
+impl Series {
+    pub(super) fn sample(&mut self, target: &OwnedTarget<'_>, deadline: Instant, canceled: &impl Fn() -> bool,
+        recheck: &mut dyn FnMut() -> Result<(), &'static str>) -> Result<Captured, &'static str>
+    {
+        before_deadline(deadline, canceled)?;
+        match *self {
+            Self::Owner(reason) => return print_window(target, reason, deadline, canceled, recheck),
+            Self::Compositor => return wgc(target, deadline, canceled, recheck),
+            Self::Unselected => {}
+        }
+        let reason = match wgc(target, deadline, canceled, recheck) {
+            Ok(frame) => { *self = Self::Compositor; return Ok(frame); }
+            Err(NO_PROVIDER) => "compositor-unavailable",
+            Err(FRAME_TIMEOUT) => "compositor-frame-timeout",
+            Err(error) => return Err(error),
+        };
+        before_deadline(deadline, canceled)?;
+        recheck()?;
+        let frame = print_window(target, reason, deadline, canceled, recheck)?;
+        *self = Self::Owner(reason);
+        Ok(frame)
     }
 }
 

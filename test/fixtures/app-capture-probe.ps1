@@ -132,6 +132,12 @@ try {
     # must read it through OCR, still confined to this explicit owned HWND.
     $target.Controls.Remove($textLabel)
     $textLabel.Dispose()
+    # Independent UIA descendant. It has no handler and is never invoked.
+    $child = [System.Windows.Forms.Button]::new()
+    $child.Text = 'TARGETCHILD'
+    $child.Location = [System.Drawing.Point]::new(20, 116)
+    $child.Size = [System.Drawing.Size]::new(125, 40)
+    $target.Controls.Add($child)
     $script:dispatchFont = [System.Drawing.Font]::new('Arial', 28, [System.Drawing.FontStyle]::Bold)
     $target.Add_Paint({
       param($sender, $eventArgs)
@@ -142,7 +148,13 @@ try {
     [System.Windows.Forms.Application]::DoEvents()
     # The reader treats existence as readiness. Publish only the closed JSON file.
     $pendingReadyPath = $DispatchReadyPath + '.tmp'
-    [pscustomobject]@{ windowId = $targetHandle.ToInt64().ToString(); processId = $PID; app = $ownProcess.ProcessName; title = $target.Text; occluderWindowId = $occluderHandle.ToInt64().ToString() } |
+    $display = [System.Windows.Forms.Screen]::FromHandle($targetHandle)
+    [pscustomobject]@{
+      windowId = $targetHandle.ToInt64().ToString(); processId = $PID; processStartedAt = $ownedIdentity.processStartedAt
+      executablePath = $ownedIdentity.executablePath; app = $ownProcess.ProcessName; title = $target.Text
+      occluderWindowId = $occluderHandle.ToInt64().ToString(); displayId = $display.DeviceName
+      originX = $target.Left - $display.Bounds.Left; originY = $target.Top - $display.Bounds.Top
+    } |
       ConvertTo-Json -Compress | Set-Content -LiteralPath $pendingReadyPath -Encoding UTF8
     [System.IO.File]::Move($pendingReadyPath, $DispatchReadyPath)
     $until = [DateTime]::UtcNow.AddSeconds(18)

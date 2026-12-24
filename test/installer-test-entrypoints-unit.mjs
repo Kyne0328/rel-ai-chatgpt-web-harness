@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPackage } from '@electron/asar';
 
-import { isSecureLinuxSandboxConfiguration, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
+import { isSecureLinuxSandboxConfiguration, requireInstalledComputerWindowProof, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
 import { assertElectronRuntimeCoverage } from '../scripts/packaged-runtime-parity.mjs';
 import { verifyPackagedWindowsUpdaterVersion } from '../scripts/packaged-windows-updater-version.mjs';
 import { omittedPackageResource, sevenZipRuntimeDirectory } from '../scripts/node-runtime-utils.mjs';
@@ -242,6 +242,14 @@ const installerSha = '1'.repeat(64);
 const backendSha = '2'.repeat(64);
 const timingReceipt = `RELAI_WINDOWS_INSTALLED_UPDATE_TIMING=rust installer=${installerSha} backend=${backendSha} updated-launch ordered-phases normal-close`;
 const unrelatedChildLine = 'Private diagnostic fixture sentinel';
+const windows = 'RELAI_WINDOWS_INSTALLED_COMPUTER_WINDOWS=app-owned-http installer=' + installerSha
+  + ' tools-call screenshot observe exact-target child-bounds stale-refused revoked both-destroyed';
+const windowProof = output => requireInstalledComputerWindowProof(output, installerSha);
+assert.equal(windowProof(unrelatedChildLine + '\r\n' + windows + '\r\n'), windows);
+for (const invalid of [unrelatedChildLine, windows + '\n' + windows, windows + '\n ' + windows,
+  windows.replace(installerSha,backendSha), windows.replace(' stale-refused',''), windows + unrelatedChildLine]) {
+  assert.throws(() => windowProof(invalid), /installed Computer window proof/);
+}
 const timing = stdout => requireWindowsUpdateTimingProof(stdout, installerSha, backendSha);
 assert.equal(timing(`${unrelatedChildLine}\r\n${timingReceipt}\r\n`), timingReceipt);
 assert.throws(() => timing(unrelatedChildLine), /Expected one installed Windows update timing proof/);

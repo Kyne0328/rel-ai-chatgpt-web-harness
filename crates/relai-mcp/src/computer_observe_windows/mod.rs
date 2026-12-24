@@ -3,12 +3,12 @@
 //! lease. A target receipt is checked against live OS identity at every effect
 //! boundary. This module does not publish or open a transport.
 use serde::{Deserialize, Serialize};
-use std::{collections::{BTreeSet, VecDeque}, ffi::c_void, mem::size_of, path::Path, time::{Duration, Instant}};
+use std::{collections::{BTreeSet, VecDeque}, ffi::c_void, mem::size_of, path::Path, time::Instant};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT},
         Graphics::{Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute}, Gdi::{
-            GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, MonitorFromRect,
+            GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, MonitorFromRect,
         }},
         Storage::Packaging::Appx::{GetApplicationUserModelId, GetPackageFamilyName},
         System::{Com::{CLSCTX_INPROC_SERVER, CoCreateInstance}, Threading::{
@@ -301,6 +301,12 @@ fn geometry(rect: RECT) -> Option<Geometry> {
     // SAFETY: Win32 filters using validated rect dimensions; no device data is read.
     let mut monitor = unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONULL) };
     if monitor.0.is_null() { monitor = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) }; }
+    geometry_on(rect, monitor)
+}
+
+fn geometry_on(rect: RECT, monitor: HMONITOR) -> Option<Geometry> {
+    let (width, height) = dimensions(rect)?;
+    let center = POINT { x: rect.left.checked_add(width / 2)?, y: rect.top.checked_add(height / 2)? };
     if monitor.0.is_null() { return None; }
     let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
     info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
@@ -442,10 +448,15 @@ fn uia(target: &OwnedTarget<'_>, max: usize, deadline: Instant, canceled: &impl 
 }
 
 mod capture;
+pub(crate) mod input;
+pub(crate) mod pointer;
+mod visual;
+mod visual_wait;
+pub(crate) use visual::{VisualAction, visual};
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Perception { Auto, Hybrid, Uia }
+pub(crate) enum Perception { Auto, Hybrid, #[serde(rename = "semantic")] Uia }
 
 /// Only the existing authenticated turn can accept/publicize this result.
 /// Session-scoped IDs and dedup stay with the coordinator; the PNG is separate
@@ -464,29 +475,24 @@ fn overlap(a: &Geometry, b: &Geometry) -> bool {
     intersection > 0.1 * (aw * ah + bw * bh - intersection)
 }
 
-pub(crate) fn observe(
+fn observe_held(
     app: &str,
-    expected: &WindowIdentity,
+    target: &OwnedTarget<'_>,
     display: Option<&str>,
     perception: Perception,
     max: usize,
     deadline: Instant,
-    canceled: impl Fn() -> bool,
+    canceled: &impl Fn() -> bool,
+    recheck: &mut dyn FnMut() -> Result<(), &'static str>,
 ) -> Result<Observation, &'static str> {
-    if app.is_empty() || app.encode_utf16().count() > 240 || !app.chars().all(|c| !c.is_control())
-        || !(1..=ELEMENT_LIMIT).contains(&max)
-    { return Err("INVALID_TOOL_ARGUMENTS"); }
-    let deadline = deadline.min(Instant::now() + Duration::from_secs(8));
-    before_deadline(deadline, &canceled)?;
-    let _apartment = Apartment::open()?;
-    let _dpi = PhysicalDpi::open()?;
-    let target = OwnedTarget::open(expected)?;
+    let mut provider = capture::Series::default();
     let uia_limit = if matches!(perception, Perception::Hybrid) { (max * 4 / 5).max(1) } else { max };
-    let (summary, mut elements, truncated) = match uia(&target, uia_limit, deadline, &canceled) {
+    let (summary, mut elements, truncated) = match uia(target, uia_limit, deadline, canceled) {
         Ok((summary, rows, truncated)) => (Some(summary), rows, truncated),
         Err(UNAVAILABLE) => (None, Vec::new(), false),
         Err(error) => return Err(error),
     };
+    recheck()?;
     let mut pixels = None;
     let mut ocr_available = capture::ocr_available();
     let mut ocr_reason = None;
@@ -495,9 +501,9 @@ pub(crate) fn observe(
     if ocr_available && (matches!(perception, Perception::Hybrid)
         || (matches!(perception, Perception::Auto) && elements.is_empty()))
     {
-        let captured = capture::capture(&target, deadline, &canceled)?;
-        captured.cap_display(display)?;
-        match capture::ocr(&captured, max, deadline, &canceled) {
+        let captured = provider.sample(target, deadline, canceled, recheck)?;
+        captured.verify(target, display)?;
+        match capture::ocr(&captured, max, deadline, canceled) {
             Ok(rows) => {
                 for row in rows {
                     if elements.len() >= max { break; }
@@ -514,16 +520,16 @@ pub(crate) fn observe(
     if elements.is_empty() {
         let captured = match pixels.take() {
             Some(captured) => captured,
-            None => capture::capture(&target, deadline, &canceled)?,
+            None => provider.sample(target, deadline, canceled, recheck)?,
         };
-        captured.cap_display(display)?;
-        pixel_provenance = Some(captured.provenance(app, &target)?);
-        png = Some(captured.png(deadline, &canceled)?);
+        captured.verify(target, display)?;
+        pixel_provenance = Some(captured.provenance_on(app, target, display)?);
+        png = Some(captured.png(deadline, canceled)?);
     } else if elements.iter().any(|element| element.source == "ocr") {
-        pixel_provenance = Some(pixels.as_ref().ok_or(UNAVAILABLE)?.provenance(app, &target)?);
+        pixel_provenance = Some(pixels.as_ref().ok_or(UNAVAILABLE)?.provenance_on(app, target, display)?);
     }
     for (ordinal, element) in elements.iter_mut().enumerate() { element.target_id = format!("e{}", ordinal + 1); }
-    before_deadline(deadline, &canceled)?;
+    before_deadline(deadline, canceled)?;
     target.verify()?;
     let semantic = serde_json::json!({
         "perception":perception, "semanticAvailable":!elements.is_empty(), "count":elements.len(),
@@ -536,6 +542,16 @@ pub(crate) fn observe(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    // Exercise the same entry point and admission order as the private owner.
+    fn observe(
+        app: &str, expected: &WindowIdentity, display: Option<&str>, perception: Perception,
+        max: usize, deadline: Instant, canceled: impl Fn() -> bool,
+    ) -> Result<Observation, &'static str> {
+        visual(app, expected, display, VisualAction::Observe { perception, max },
+            deadline, canceled, &mut || Ok(()), &mut || Ok(()))
+    }
 
     #[test]
     fn rejects_forged_identity_and_expired_effect_before_pixels() {
@@ -677,12 +693,70 @@ mod tests {
         assert!(observed.png.is_none(), "semantic OCR must not publish a raw bitmap");
     }
 
+    fn assert_owned_visuals(pin: &WindowIdentity, stale: &WindowIdentity) {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use std::cell::Cell;
+
+        let starts = Cell::new(0);
+        let run = |target: &WindowIdentity, action: VisualAction<'_>, display: Option<&str>,
+                   check: &mut dyn FnMut() -> Result<(), &'static str>| {
+            visual("relai-test", target, display, action, Instant::now() + Duration::from_secs(7),
+                || false, &mut || { starts.set(starts.get() + 1); Ok(()) }, check)
+                .and_then(Observation::into_host_value)
+        };
+        assert!(matches!(run(stale, VisualAction::Screenshot, None, &mut || Ok(())), Err(STALE)));
+        assert_eq!(starts.get(), 0, "a stale process cannot admit an effect");
+        assert!(matches!(run(pin, VisualAction::Screenshot, None, &mut || Err("REVOKED")), Err("REVOKED")));
+        assert_eq!(starts.get(), 1, "a revoked request must not retry");
+
+        let screenshot = run(pin, VisualAction::Screenshot, None, &mut || Ok(())).expect("owner screenshot");
+        let provenance = &screenshot["capture"];
+        assert_eq!(provenance["scope"], "app-window");
+        assert_eq!(provenance["windowId"], pin.window_id);
+        assert_eq!(provenance["processId"], pin.process.process_id);
+        assert_eq!(provenance["processStartedAt"], pin.process.process_started_at);
+        assert_eq!(provenance["method"], "windows-graphics-capture");
+        let image = &screenshot["image"];
+        assert_eq!(&image["provenance"], provenance);
+        assert_eq!(image["mimeType"], "image/png");
+        let png = STANDARD.decode(image["data"].as_str().unwrap()).expect("canonical image");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(image["bytes"], png.len());
+        assert_eq!(image["width"], u32::from_be_bytes(png[16..20].try_into().unwrap()));
+        assert_eq!(image["height"], u32::from_be_bytes(png[20..24].try_into().unwrap()));
+        let display = Some(provenance["displayId"].as_str().expect("capture display"));
+        // An inert synthetic previous frame. Only a session-held key is
+        // accepted here, never a public observation ID or client digest.
+        let past = visual_wait::image_key(b"older fixture frame", &pin.window_id, pin.process.process_id,
+            &pin.process.process_started_at, display.unwrap(), (0, 0, 1, 1)).unwrap();
+        let changed = run(pin, VisualAction::WaitForChange {
+            timeout_ms: 1500, poll_ms: 50, previous: Some(&past),
+        }, display, &mut || Ok(())).expect("fresh change from the pinned target");
+        let stable = run(pin, VisualAction::WaitForStable {
+            timeout_ms: 2000, poll_ms: 50, stable_ms: 100,
+        }, display, &mut || Ok(())).expect("stable pinned target");
+        assert_eq!(stable["stable"], true);
+        assert_eq!(stable["stableMs"], 100);
+        assert!(stable["durationMs"].as_u64().unwrap() >= 100);
+        for result in [&changed, &stable] {
+            assert_eq!(result["capture"]["windowId"], pin.window_id);
+            assert_eq!(result["capture"]["method"], provenance["method"]);
+            assert_eq!(result["capture"]["displayId"], provenance["displayId"]);
+            assert_eq!(result["capture"], result["image"]["provenance"]);
+            assert!(result["capture"]["frameQpc100ns"].as_i64().unwrap()
+                > provenance["frameQpc100ns"].as_i64().unwrap());
+        }
+        assert_eq!(starts.get(), 4, "one effect admission per request, not per poll");
+    }
+
     /// Exercises both native perception paths against the original owned,
     /// overlapping two-window fixture; never observes a desktop or other app.
     #[test]
     #[ignore = "requires an interactive Windows desktop"]
     fn owned_control_view_preserves_root_and_rejects_stale_identity() {
         use std::{sync::mpsc, thread};
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, GetWindowTextW, HMENU};
+        const EDIT_ID: i32 = 42;
         let (show, ready) = mpsc::sync_channel(1);
         let (close, closing) = mpsc::channel();
         let worker = thread::spawn(move || -> windows::core::Result<()> {
@@ -691,7 +765,8 @@ mod tests {
             let app_bitmap = painted_marker("TARGET ALPHA")?;
             let other_bitmap = painted_marker("FOREIGN BRAVO")?;
             // SAFETY: both windows and their children are owned by this thread;
-            // no input is sent to them, and no other window is inspected.
+            // only the synthetic EDIT in the pinned target may be written.
+            // No desktop-wide keyboard or pointer input is synthesized.
             unsafe {
                 let app = FixtureWindow(CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("RelAI owned Observe fixture"),
                     WS_OVERLAPPEDWINDOW | WS_VISIBLE | FIXTURE_SS_NOTIFY, 50, 70, 640, 320, None, None, None, None)?);
@@ -701,6 +776,13 @@ mod tests {
                     WS_CHILD | WS_VISIBLE, 20, 20, 190, 65, Some(app.0), None, None, None)?;
                 CreateWindowExW(WINDOW_EX_STYLE(0), w!("BUTTON"), w!("OTHERONLY"),
                     WS_CHILD | WS_VISIBLE, 20, 20, 190, 65, Some(other.0), None, None, None)?;
+                // Same process, class, control ID and text, but different HWND roots.
+                // Neither can overlap either of the OCR markers below.
+                for root in [app.0, other.0] {
+                    CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), w!("0"),
+                        WS_CHILD | WS_VISIBLE, 235, 22, 110, 28, Some(root),
+                        Some(HMENU(EDIT_ID as usize as *mut c_void)), None, None)?;
+                }
                 let app_marker = show_marker(app.0, &app_bitmap)?;
                 let other_marker = show_marker(other.0, &other_bitmap)?;
                 let _ = UpdateWindow(app.0);
@@ -779,8 +861,48 @@ mod tests {
             &second, "FOREIGNBRAVO", "TARGETALPHA");
         assert_fresh_ocr(&hybrid(&pin).expect("native OCR on the occluded target"),
             &pin, "TARGETALPHA", "FOREIGNBRAVO");
+        assert_owned_visuals(&pin, &stale);
 
         let hwnd = parse_handle(&pin.window_id).expect("held fixture HWND");
+        let edit = elements.iter().find(|row| row["role"] == "Edit" && row["enabled"] == true)
+            .expect("the target exposes its enabled EDIT through native ControlView");
+        let read_fixture = |window| {
+            // SAFETY: read back only each still-owned fixture EDIT, independent
+            // of the UIA implementation under test. Do not read any real app.
+            unsafe {
+                let child = GetDlgItem(Some(window), EDIT_ID).expect("owned fixture EDIT");
+                assert_eq!(window_pid(child), Ok(pid));
+                assert_eq!(GetAncestor(child, GA_ROOT), window);
+                let mut text = [0u16; 16];
+                let count = GetWindowTextW(child, &mut text);
+                assert!(count > 0 && count < 15);
+                String::from_utf16(&text[..count as usize]).expect("synthetic EDIT text")
+            }
+        };
+        let neighbor = parse_handle(&second.window_id).expect("neighbor HWND");
+        assert_eq!(read_fixture(hwnd), "0");
+        assert_eq!(read_fixture(neighbor), "0");
+        let writes = std::cell::Cell::new(0);
+        let set = |target: &WindowIdentity, permitted: bool| {
+            input::set_value(target, edit, 30, "17", Instant::now() + Duration::from_secs(5),
+                &|| false, &mut || {
+                    if !permitted { return Err("REVOKED"); }
+                    writes.set(writes.get() + 1);
+                    Ok(())
+                }, &mut || Ok(()))
+        };
+        assert!(matches!(set(&stale, true), Err(STALE)));
+        assert!(matches!(set(&pin, false), Err("REVOKED")));
+        assert_eq!(writes.get(), 0);
+        assert_eq!(read_fixture(hwnd), "0");
+        let result = set(&pin, true).expect("owned, writable UIA ValuePattern");
+        assert_eq!(writes.get(), 1);
+        assert_eq!(result["targetId"], edit["targetId"]);
+        assert_eq!(result["textLength"], 2);
+        assert_eq!(result["method"], "uia-set-value");
+        assert_eq!(read_fixture(hwnd), "17");
+        assert_eq!(read_fixture(neighbor), "0", "same-PID decoy was not changed");
+
         // SAFETY: this is the exact same top-level HWND owned by our process;
         // the independent OS readback prevents accepting an unprotected test.
         unsafe {

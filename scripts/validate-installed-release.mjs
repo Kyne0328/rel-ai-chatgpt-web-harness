@@ -114,16 +114,27 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
       assert.ok(desktopResources[0].startsWith(`RELAI_WINDOWS_INSTALLED_DESKTOP_RESOURCE_PARITY installer=${bootstrapInstallerSha} `),
         'Installed Windows desktop resource proof names a different installer.');
       const backendSha = / backend=([0-9a-f]{64}) /.exec(desktopResources[0])[1];
+      const computer = requireInstalledComputerWindowProof(result.stdout, bootstrapInstallerSha);
       const updateTiming = requireWindowsUpdateTimingProof(result.stdout, bootstrapInstallerSha, backendSha);
       console.log(catalogs[0]);
       console.log(bearers[0]);
       console.log(desktopResources[0]);
+      console.log(computer);
       console.log(updateTiming);
       console.log(matches[0]);
     }
   } finally {
     if (fs.existsSync(context.testRoot)) removeOwnedTestRoot(context.testRoot, context.runId);
   }
+}
+
+function requireInstalledComputerWindowProof(stdout, installerSha) {
+  const receipts = stdout.split(/\r?\n/).filter(line => /^\s*RELAI_WINDOWS_INSTALLED_COMPUTER_WINDOWS\b/i.test(line));
+  assert.equal(receipts.length, 1, 'Expected one installed Computer window proof.');
+  assert.ok(receipts[0] === 'RELAI_WINDOWS_INSTALLED_COMPUTER_WINDOWS=app-owned-http installer=' + installerSha
+    + ' tools-call screenshot observe exact-target child-bounds stale-refused revoked both-destroyed',
+    'Invalid installed Computer window proof or different installer.');
+  return receipts[0];
 }
 
 function requireWindowsUpdateTimingProof(stdout, installerSha, backendSha) {
@@ -433,6 +444,7 @@ export {
   findPreviousReleaseAsset,
   isSecureLinuxSandboxConfiguration,
   parseStableVersion,
+  requireInstalledComputerWindowProof,
   requireWindowsUpdateTimingProof,
   verifyDownloadedAssetBytes
 };

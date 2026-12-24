@@ -8,7 +8,8 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REF -cne 'refs/heads/rust-port' -or
+if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+    $env:GITHUB_REF -cne 'refs/heads/rust-port' -or
     $env:REL_AI_RELEASE_INSTALL_TEST -cne '1' -or $env:REL_AI_INSTALLER_TEST_ISOLATED -cne '1' -or
     $env:REL_AI_ALLOW_PRODUCTION_INSTALLER_TEST -cne '1' -or $RunId -cnotmatch '^[a-z0-9]{6,20}$') {
     throw 'The installed Windows bootstrap proof requires the disposable rust-port installer job.'
@@ -351,6 +352,26 @@ try {
     return $catalogReceipt
 }
 
+# Exercise the foreground shortcut's real utility, not the source manager.
+# Keep the local token on stdin. The probe never emits pixels, OCR or RPC data.
+function Assert-OwnedComputerWindows {
+    $OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $probe = @'
+import fs from 'node:fs';
+import {runOwnedDispatchAcceptance} from './test/fixtures/app-capture-dispatch-probe.mjs';
+try {
+  const token = fs.readFileSync(0,'utf8').replace(/\r?\n$/,'');
+  await runOwnedDispatchAcceptance(process.cwd(),process.argv[1],{port:Number(process.argv[2]),token});
+  console.log('owned-window-check-complete');
+} catch { process.exitCode = 1; }
+'@
+    $result = @($token | & node --input-type=module --eval $probe $TestRoot $port)
+    if ($LASTEXITCODE -ne 0 -or $result.Count -ne 1 -or $result[0] -cne 'owned-window-check-complete') {
+        throw 'The authenticated installed Computer window proof failed.'
+    }
+    return "RELAI_WINDOWS_INSTALLED_COMPUTER_WINDOWS=app-owned-http installer=$ArtifactSha tools-call screenshot observe exact-target child-bounds stale-refused revoked both-destroyed"
+}
+
 function New-UpdateTimingFixture {
     # The existing disposable userData is owned and the prior app has drained.
     # Seed only a journal, not an installer, download, or updater connection.
@@ -483,6 +504,7 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
                 $catalogReceipt = Assert-OwnedPublicToolCatalog
                 Write-Host $catalogReceipt
                 Write-Host (Assert-OwnedRuntimeBuildIdentity)
+                Write-Host (Assert-OwnedComputerWindows)
             }
             $verifiedListener = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction Stop)
             if ($runtime.HasExited -or $serviceProcess.HasExited -or $verifiedListener.Count -ne 1 -or
@@ -610,7 +632,16 @@ function Assert-WithheldBearerOwner {
 }
 
 Set-FixtureTunnelPeers @($tunnelA, $tunnelB)
-Invoke-InstalledTurn $menu
+# Only this foreground turn has computer control enabled. No saved approvals.
+$baseConfig = [IO.File]::ReadAllBytes($env:REL_AI_MCP_CONFIG)
+try {
+    $fixtureConfig = [Text.Encoding]::UTF8.GetString($baseConfig) | ConvertFrom-Json -AsHashtable
+    $fixtureConfig['computerControl'] = @{ enabled = $true }
+    $fixtureConfig | ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath $env:REL_AI_MCP_CONFIG -Encoding utf8NoBOM
+    Invoke-InstalledTurn $menu
+} finally {
+    [IO.File]::WriteAllBytes($env:REL_AI_MCP_CONFIG, $baseConfig)
+}
 # The installed hot-update claim is deliberately not made: normal launcher
 # turns re-open the disposable profile with the changed server-side policy.
 Set-FixtureTunnelPeers @($tunnelA)

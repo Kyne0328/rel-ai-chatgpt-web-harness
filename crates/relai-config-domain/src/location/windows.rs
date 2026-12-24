@@ -568,6 +568,34 @@ impl Observation {
 }
 
 impl ConfigLocation {
+    /// Borrow the same owner-checked primary through a desktop action. This
+    /// checks local policy, *not* principal, Work, app or session approval.
+    /// The owner must supply its existing location and authenticated alias.
+    /// Never return the raw configuration or fall back to a backup. The final
+    /// check can fail after a mutation; callers must distinguish that case.
+    pub fn with_verified_computer_control<T>(
+        &self,
+        workspace: &str,
+        visit: impl FnOnce(&dyn Fn() -> io::Result<()>) -> T,
+    ) -> io::Result<T> {
+        let held = Observation::read(self)?;
+        let raw = held.raw()?.ok_or_else(refused)?;
+        if workspace.trim().is_empty() || !raw["workspaces"][workspace].is_object() {
+            return Err(refused());
+        }
+        let normalized = self.normalize(raw)?;
+        if normalized["computerControl"]["enabled"].as_bool() != Some(true)
+            || !normalized["workspaces"][workspace].is_object()
+        {
+            return Err(refused());
+        }
+        let verify = || held.verify(self);
+        verify()?;
+        let result = visit(&verify);
+        verify()?;
+        Ok(result)
+    }
+
     /// Read the explicitly configured Windows primary only after the same
     /// owner, ACL, reparse, and stable-identity checks used by Doctor.
     pub fn read_owned_windows_primary(&self, limit: u64) -> io::Result<Value> {
@@ -603,6 +631,54 @@ mod tests {
         ] {
             assert!(component(OsStr::new(leaf)).is_err(), "{leaf}");
         }
+    }
+
+    #[test]
+    fn desktop_turn_requires_enabled_primary_and_rejects_same_byte_replacement() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let loc = ConfigLocation::from_parts(root.clone(), root.clone(), None, None).unwrap();
+        let dir = root.join(".rel-ai-mcp");
+        fs::create_dir(&dir).unwrap();
+        let mut config = serde_json::json!({
+            "version":7, "workspaces":{"repo":{"path":root}},
+            "computerControl":{"enabled":"true"}
+        });
+        let bytes = serde_json::to_vec(&config).unwrap();
+        fs::write(dir.join("config.json.bak"), &bytes).unwrap();
+        let rejected = |alias| {
+            assert!(
+                loc.with_verified_computer_control(alias, |_| panic!("visited"))
+                    .is_err()
+            );
+        };
+        rejected("repo");
+        for disabled in [
+            serde_json::json!(false),
+            serde_json::json!("false"),
+            Value::Null,
+        ] {
+            config["computerControl"]["enabled"] = disabled;
+            fs::write(loc.absolute_path(), serde_json::to_vec(&config).unwrap()).unwrap();
+            rejected("repo");
+        }
+        fs::write(loc.absolute_path(), &bytes).unwrap();
+        rejected("other");
+        rejected("");
+        let visit = loc.with_verified_computer_control("repo", |verify| {
+            verify().unwrap();
+            let replacement = dir.join("new-config");
+            fs::write(&replacement, &bytes).unwrap();
+            fs::rename(replacement, loc.absolute_path()).unwrap();
+            assert!(verify().is_err());
+            "must not disclose"
+        });
+        assert!(visit.is_err());
+        assert_eq!(fs::read(loc.absolute_path()).unwrap(), bytes);
+        assert!(
+            loc.with_verified_computer_control("repo", |verify| verify().unwrap())
+                .is_ok()
+        );
     }
 
     // Run this in a user-owned local NTFS temp directory. For hosted Windows
