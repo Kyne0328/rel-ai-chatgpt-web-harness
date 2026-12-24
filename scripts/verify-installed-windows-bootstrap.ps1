@@ -355,19 +355,32 @@ try {
 # Exercise the foreground shortcut's real utility, not the source manager.
 # Keep the local token on stdin. The probe never emits pixels, OCR or RPC data.
 function Assert-OwnedComputerWindows {
+    $PSNativeCommandUseErrorActionPreference = $false
     $OutputEncoding = [Text.UTF8Encoding]::new($false)
     $probe = @'
 import fs from 'node:fs';
-import {runOwnedDispatchAcceptance} from './test/fixtures/app-capture-dispatch-probe.mjs';
+let describeFailure;
 try {
+  const fixture = await import('./test/fixtures/app-capture-dispatch-probe.mjs');
+  describeFailure = fixture.installedWindowFailureLine;
   const token = fs.readFileSync(0,'utf8').replace(/\r?\n$/,'');
-  await runOwnedDispatchAcceptance(process.cwd(),process.argv[1],{port:Number(process.argv[2]),token});
+  await fixture.runOwnedDispatchAcceptance(process.cwd(),process.argv[1],{port:Number(process.argv[2]),token});
   console.log('owned-window-check-complete');
-} catch { process.exitCode = 1; }
+} catch (error) {
+  console.log(describeFailure?.(error) ?? 'owned-window-check-failed phase=entry category=unexpected native=none revoke=not-run cleanup=not-run');
+  process.exitCode = 1;
+}
 '@
-    $result = @($token | & node --input-type=module --eval $probe $TestRoot $port)
-    if ($LASTEXITCODE -ne 0 -or $result.Count -ne 1 -or $result[0] -cne 'owned-window-check-complete') {
-        throw 'The authenticated installed Computer window proof failed.'
+    $result = @($token | & node --input-type=module --eval $probe $TestRoot $port 2>$null)
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -ne 0 -or $result.Count -ne 1 -or $result[0] -cne 'owned-window-check-complete') {
+        $shape = '\Aowned-window-check-failed phase=(entry|admission|spawn|ready|identity|unapproved|approve|screenshot|observe|wrong-window|wrong-title|revoke|revoked|cleanup)' +
+            ' category=(unexpected|guard|start|deadline|child-exit|ready-record|identity|request|http-auth|http-status|rpc|tool-error|disabled|authorization|approval|stale|capture-unavailable|denial-payload|reply-shape|geometry|pixels|observation|descendant|ocr|cleanup)' +
+            ' native=(none|target|baseline|occluder|publish|window-loop) revoke=(not-run|verified|failed) cleanup=(not-run|verified|timeout|receipt|windows|exit|failed)\z'
+        if ($exitCode -ne 0 -and $result.Count -eq 1 -and $result[0] -cmatch $shape) {
+            throw "The authenticated installed Computer window proof failed ($($result[0]))."
+        }
+        throw 'The authenticated installed Computer window proof failed without an allowlisted probe diagnostic.'
     }
     return "RELAI_WINDOWS_INSTALLED_COMPUTER_WINDOWS=app-owned-http installer=$ArtifactSha tools-call screenshot observe exact-target child-bounds stale-refused revoked both-destroyed"
 }

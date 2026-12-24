@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPackage } from '@electron/asar';
+import { installedWindowFailureLine, runOwnedDispatchAcceptance } from './fixtures/app-capture-dispatch-probe.mjs';
 
 import { isSecureLinuxSandboxConfiguration, requireInstalledComputerWindowProof, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
 import { assertElectronRuntimeCoverage } from '../scripts/packaged-runtime-parity.mjs';
@@ -250,6 +251,23 @@ for (const invalid of [unrelatedChildLine, windows + '\n' + windows, windows + '
   windows.replace(installerSha,backendSha), windows.replace(' stale-refused',''), windows + unrelatedChildLine]) {
   assert.throws(() => windowProof(invalid), /installed Computer window proof/);
 }
+// A native process, IPC error or adapter assertion cannot send arbitrary
+// text through the installed verifier's bounded failure record.
+const failedEntry = 'owned-window-check-failed phase=entry category=unexpected native=none revoke=not-run cleanup=not-run';
+assert.equal(installedWindowFailureLine(Error('synthetic private fixture output')), failedEntry);
+assert.equal(installedWindowFailureLine({ first:{phase:'observe',category:'pixels'}, cleanup:'verified' }), failedEntry);
+let refusedDiagnostic;
+await assert.rejects(runOwnedDispatchAcceptance(root,root,{port:24681,token:'inert-not-a-bearer'}), error => {
+  refusedDiagnostic = installedWindowFailureLine(error);
+  return refusedDiagnostic === 'owned-window-check-failed phase=admission category=guard native=none revoke=not-run cleanup=not-run';
+});
+const failureShape = new RegExp(read('scripts/verify-installed-windows-bootstrap.ps1').split('\n')
+  .filter(line => line.includes("'\\Aowned-window-check-failed") || /^\s*' (?:category|native)=/.test(line))
+  .map(line => line.trim().match(/'([^']+)'/)?.[1] || '').join('').replace(/^\\A/, '^').replace(/\\z$/, '$'));
+assert.match(refusedDiagnostic,failureShape);
+assert.match('owned-window-check-failed phase=screenshot category=geometry native=none revoke=failed cleanup=windows',failureShape);
+for (const invalid of [refusedDiagnostic + ' private-text', '\\n' + refusedDiagnostic, refusedDiagnostic + '\\n' + failedEntry,
+  refusedDiagnostic.replace('guard','arbitrary-diagnostic')]) assert.doesNotMatch(invalid,failureShape);
 const timing = stdout => requireWindowsUpdateTimingProof(stdout, installerSha, backendSha);
 assert.equal(timing(`${unrelatedChildLine}\r\n${timingReceipt}\r\n`), timingReceipt);
 assert.throws(() => timing(unrelatedChildLine), /Expected one installed Windows update timing proof/);

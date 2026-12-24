@@ -55,6 +55,7 @@ function Assert-TargetPixels([object]$Capture, [string]$Case) {
     }
   } finally { $Capture.Bitmap.Dispose() }
 }
+$stage = 'target'
 try {
   $target = [System.Windows.Forms.Form]::new()
   $target.Text = 'RelAI synthetic target only'
@@ -97,6 +98,7 @@ try {
   $reused = Get-AppWindowCandidates $ownedIdentity ''
   if (-not $reused.reused -or $reused.candidates[0].windowId -ne $ownedIdentity.windowId) { throw 'Pinned target reuse failed.' }
   $receipt.cases += [pscustomobject]@{ name = 'explicit-owned-identity-and-binding'; passed = $true; processName = $ownedIdentity.processName }
+  $stage = 'baseline'
   Assert-TargetPixels (Get-FixtureCapture 'Synthetic friendly product alias' $match) 'verified-identity-alias-capture'
   # No root-window enumeration: capture only this process's explicit fixture HWND.
   $visibleCapture = Get-FixtureCapture $ownProcess.ProcessName $match
@@ -108,6 +110,7 @@ try {
   Assert-TargetPixels $visibleCapture 'visible-control'
   $visibleInput = Assert-AppInputTarget $ownProcess.ProcessName $inputTarget
   $receipt.inputGuards = [ordered]@{ visiblePointer = ($visibleInput.verified -eq $true) }
+  $stage = 'occluder'
   $occluder = [System.Windows.Forms.Form]::new()
   $occluder.Text = 'RelAI synthetic occluder only'
   $occluder.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
@@ -128,6 +131,7 @@ try {
   [System.Windows.Forms.Application]::DoEvents()
   $occluderHandle = $occluder.Handle
   if ($DispatchReadyPath) {
+    $stage = 'publish'
     # Paint text without an accessibility label so the real hybrid observation
     # must read it through OCR, still confined to this explicit owned HWND.
     $target.Controls.Remove($textLabel)
@@ -157,6 +161,7 @@ try {
     } |
       ConvertTo-Json -Compress | Set-Content -LiteralPath $pendingReadyPath -Encoding UTF8
     [System.IO.File]::Move($pendingReadyPath, $DispatchReadyPath)
+    $stage = 'window-loop'
     $until = [DateTime]::UtcNow.AddSeconds(18)
     while (-not (Test-Path -LiteralPath $DispatchStopPath)) {
       if ([DateTime]::UtcNow -gt $until) { throw 'Owned dispatch fixture exceeded its 18-second lifetime.' }
@@ -234,6 +239,7 @@ try {
   $receipt.nativePixels = $true
 } catch {
   $failed = $true
+  if ($DispatchReadyPath) { $receipt.failureStage = $stage }
   $receipt.error = [string]$_.Exception.Message
 } finally {
   if ($null -ne $script:dispatchFont) { $script:dispatchFont.Dispose() }
