@@ -8178,6 +8178,47 @@ def prove_pristine_setup(home, env, *, archive_extract=None, archive=None):
             terminate(supervisor)
 
 
+# The clean-runtime container stages this script alone. Share the failure
+# cleanup here; the in-repo upgrade harness already loads this observer.
+def cleanup_step(label, callback, *args):
+    # Cleanup failure is fatal on success. On failure, report it separately
+    # without replacing the actual failed assertion (or logging profile data).
+    failing = sys.exc_info()[1] is not None
+    try:
+        callback(*args)
+    except Exception as secondary:
+        if not failing:
+            raise
+        detail = type(secondary).__name__
+        if isinstance(secondary, OSError):
+            detail += f" errno={secondary.errno}"
+        print(f"Additional DEB proof cleanup failure ({label}): {detail}", file=sys.stderr)
+
+
+def drain_failed_desktop(supervisor, pid, pidfd, env, closing):
+    """Failure only: keep the original subreaper and Openbox until app exit."""
+    # The caller verified the installed executable, parent and start ticks
+    # after opening this pidfd. Never target a window or PID by name alone.
+    if not closing and app_is_alive(pidfd):
+        try:
+            windows = managed_windows(env)
+            require(len(windows) == 1 and windows[0][1] == pid, "No owned installed desktop window available.")
+            request_normal_close(pid, pidfd, env, windows[0][0])
+            closing = True
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            # There may not yet be a window. Only the already failed proof
+            # can reach this path; no termination can satisfy a close gate.
+            closing = False
+    if app_is_alive(pidfd) and (
+            not closing or not select.select([pidfd], [], [], CLOSE_TIMEOUT_S)[0]):
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    require(supervisor.wait(timeout=DRAIN_TIMEOUT_S + 1) == 0
+            and not app_is_alive(pidfd), "Failed installed proof did not drain its owned desktop.")
+
+
 def unjoined_work_status_dispatch(receipt, prior_status_pids):
     # These are the existing decoded private frames; use only the Status
     # subsequence. One extra frame diagnoses an unjoined dispatch, not its
@@ -8194,13 +8235,12 @@ def unjoined_work_status_dispatch(receipt, prior_status_pids):
     return {0: "none", 1: "unjoined-one"}.get(remaining, "ambiguous")
 
 
-def drain_failed_fresh_proof(verifier, supervisor, pid, pidfd, env, closing, error):
+def drain_failed_fresh_proof(supervisor, pid, pidfd, env, closing, error):
     cleanup, dispatch = "unconfirmed", "unavailable"
     try:
-        # Reuse upgrade's pinned-PID, bounded failure-only cleanup. The
-        # original app, window manager and private log remain under their
-        # original owner until the supervisor confirms descendant drain.
-        verifier["drain_failed_upgrade"](globals(), supervisor, pid, pidfd, env, closing)
+        # Keep the app, window manager and private log under the original
+        # supervisor until the same bounded owned-process drain completes.
+        drain_failed_desktop(supervisor, pid, pidfd, env, closing)
         require_service_port_closed()
         cleanup = "drained"
         if isinstance(error, MissingWorkStatusChild):
@@ -8245,8 +8285,6 @@ def main():
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
 
-    verifier = runpy.run_path(str(Path(__file__).with_name("verify-linux-native-deb-upgrade.py")))
-    cleanup_step = verifier["cleanup_step"]
     with ExitStack() as cleanup:
         temporary = tempfile.TemporaryDirectory(prefix="relai-ci-installed-")
         cleanup.callback(cleanup_step, "profile", temporary.cleanup)
@@ -8342,7 +8380,7 @@ def main():
                               f"{receipt['drain_ms']}ms reaped={receipt['reaped']}")
                     except Exception as error:
                         if verified_pid is not None and supervisor.poll() is None:
-                            cleanup_step("desktop drain", drain_failed_fresh_proof, verifier, supervisor,
+                            cleanup_step("desktop drain", drain_failed_fresh_proof, supervisor,
                                          verified_pid, pidfd, env, closing, error)
                         raise
                     finally:

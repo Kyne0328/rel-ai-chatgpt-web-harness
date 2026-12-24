@@ -14,7 +14,6 @@ from pathlib import Path
 import re
 import runpy
 import select
-import signal
 import stat
 import subprocess
 import sys
@@ -440,48 +439,10 @@ def run_installed_smoke(home, state, expected_version):
     print(f"RELAI_INSTALLED_DEB_STDIO=rust-canonical sha256={service_sha} legacy-relai-node-stdio=absent", flush=True)
 
 
-def cleanup_step(label, callback, *args):
-    # Cleanup failure is fatal on success. On failure, report it separately
-    # without replacing the actual failed assertion (or logging profile data).
-    failing = sys.exc_info()[1] is not None
-    try:
-        callback(*args)
-    except Exception as secondary:
-        if not failing:
-            raise
-        detail = type(secondary).__name__
-        if isinstance(secondary, OSError):
-            detail += f" errno={secondary.errno}"
-        print(f"Additional DEB proof cleanup failure ({label}): {detail}", file=sys.stderr)
-
-
-def drain_failed_upgrade(smoke, supervisor, pid, pidfd, env, closing):
-    """Failure only: keep the original subreaper and Openbox until app exit."""
-    # The caller verified the installed executable, parent and start ticks
-    # after opening this pidfd. Never target a window or PID by name alone.
-    if not closing and smoke["app_is_alive"](pidfd):
-        try:
-            windows = smoke["managed_windows"](env)
-            require(len(windows) == 1 and windows[0][1] == pid, "No owned upgrade window available.")
-            smoke["request_normal_close"](pid, pidfd, env, windows[0][0])
-            closing = True
-        except (RuntimeError, OSError, subprocess.SubprocessError):
-            # There may not yet be a window. Only the already failed proof
-            # can reach this path; no termination can satisfy a close gate.
-            closing = False
-    if smoke["app_is_alive"](pidfd) and (
-            not closing or not select.select([pidfd], [], [], smoke["CLOSE_TIMEOUT_S"])[0]):
-        try:
-            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-    require(supervisor.wait(timeout=smoke["DRAIN_TIMEOUT_S"] + 1) == 0
-            and not smoke["app_is_alive"](pidfd), "Failed upgrade did not drain its owned desktop.")
-
-
 def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, project, native_extract, native_deb,
                                     withheld_origin=None):
     """Open the installed release executable with the profile saved before apt."""
+    cleanup_step = smoke["cleanup_step"]
     smoke["use_release_input_layout"]()
     smoke["require_disposable_ci"]()
     if withheld_origin is not None:
@@ -634,7 +595,7 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
     finally:
         if supervisor is not None and supervisor.poll() is None:
             if verified_pid is not None and sys.exc_info()[1] is not None:
-                cleanup_step("desktop drain", drain_failed_upgrade, smoke, supervisor, verified_pid, pidfd, env, closing)
+                cleanup_step("desktop drain", smoke["drain_failed_desktop"], supervisor, verified_pid, pidfd, env, closing)
             cleanup_step("supervisor", smoke["terminate"], supervisor)
         if pidfd is not None:
             cleanup_step("pidfd", os.close, pidfd)
@@ -733,8 +694,8 @@ def main():
         parser.error("--sbom-out requires --inspect")
     try:
         runner_temp = None if args.inspect else verify_ci_guard()
+        smoke = runpy.run_path(str(INSTALLED_DESKTOP_SMOKE))
         if args.withheld_read_proof:
-            smoke = runpy.run_path(str(INSTALLED_DESKTOP_SMOKE))
             if args.withheld_observer_origin is None:
                 return smoke["isolate_deb_observer"](__file__, sys.argv[1:])
             smoke["verify_withheld_observer"](args.withheld_observer_origin)
@@ -767,7 +728,7 @@ def main():
             else:
                 prove_deb_upgrade(native_deb, manifest, version, work, withheld_origin=args.withheld_observer_origin)
         finally:
-            cleanup_step("proof directory", temporary.cleanup)
+            smoke["cleanup_step"]("proof directory", temporary.cleanup)
     except (RuntimeError, OSError, subprocess.SubprocessError, TimeoutError, ValueError) as error:
         print(f"Linux native DEB proof failed: {error}", file=sys.stderr)
         return 1

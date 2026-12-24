@@ -5619,8 +5619,64 @@ class DebReadDispatch(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             encode({**receipt, "padding": "x" * 600})
 
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "memfd_create"),
+                         "requires a standalone in-memory Linux proof script")
+    def test_standalone_clean_runtime_entry_reaches_bounded_profile_cleanup(self):
+        # Execute the exact unmodified smoke bytes with the same positional
+        # (non-release) CLI as Docker. The isolated file has no siblings, no
+        # live profile, and no GUI package or installed subprocess.
+        source = Path(SMOKE["__file__"]).read_bytes()
+        fd = os.memfd_create("desktop-smoke.py", os.MFD_CLOEXEC)
+        try:
+            with os.fdopen(os.dup(fd), "wb") as body:
+                body.write(source)
+            standalone = f"/proc/self/fd/{fd}"
+            self.assertFalse(Path(standalone).with_name("verify-linux-native-deb-upgrade.py").exists())
+            binary = b"synthetic desktop bytes"
+            primary = RuntimeError("original synthetic profile assertion")
+            profile = mock.Mock(name="synthetic temporary profile")
+            profile.name = "/relai-only-in-memory-profile"
+            profile.cleanup.side_effect = OSError(errno.ENOTEMPTY, "private-profile-path")
+            gi = mock.Mock()
+            repository = mock.Mock()
+            original_open = Path.open
+            original_text = Path.read_text
+
+            def read_binary(path, *args, **kwargs):
+                return io.BytesIO(binary) if path == SMOKE["BINARY"] else original_open(path, *args, **kwargs)
+
+            def read_text(path, *args, **kwargs):
+                return f"Exec={SMOKE['BINARY']}\n" if path == SMOKE["LAUNCHER"] else original_text(path, *args, **kwargs)
+
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+                                             "DISPLAY": ":fixture", "DBUS_SESSION_BUS_ADDRESS": "fixture",
+                                             "GSETTINGS_BACKEND": "memory"}, clear=True),
+                mock.patch.dict(sys.modules, {"gi": gi, "gi.repository": repository}),
+                mock.patch.object(sys, "argv", [standalone, hashlib.sha256(binary).hexdigest()]),
+                mock.patch.object(sys, "stderr", io.StringIO()) as stderr,
+                mock.patch.object(os, "geteuid", return_value=1000),
+                mock.patch.object(subprocess, "check_output", return_value="installed") as package,
+                mock.patch.object(subprocess, "Popen") as desktop,
+                mock.patch.object(Path, "open", read_binary),
+                mock.patch.object(Path, "read_text", read_text),
+                mock.patch.object(Path, "mkdir", side_effect=primary),
+                mock.patch.object(tempfile, "TemporaryDirectory", return_value=profile) as temporary,
+            ):
+                with self.assertRaises(RuntimeError) as observed:
+                    runpy.run_path(standalone, run_name="__main__")
+                self.assertIs(observed.exception, primary)
+                self.assertIn(f"proof cleanup failure (profile): OSError errno={errno.ENOTEMPTY}", stderr.getvalue())
+                self.assertNotIn("private-profile-path", stderr.getvalue())
+                temporary.assert_called_once_with(prefix="relai-ci-installed-")
+                profile.cleanup.assert_called_once_with()
+                package.assert_called_once_with(["dpkg-query", "-W", "-f=${db:Status-Status}", SMOKE["PACKAGE"]], text=True)
+                desktop.assert_not_called()
+        finally:
+            os.close(fd)
+
     def test_failed_upgrade_keeps_primary_error_and_cleanup_is_not_a_pass(self):
-        cleanup = UPGRADE["cleanup_step"]
+        cleanup = SMOKE["cleanup_step"]
         late = mock.Mock(side_effect=OSError(errno.ENOTEMPTY, "private-profile-path"))
         first = RuntimeError("original installed call assertion")
         with mock.patch.object(sys, "stderr", io.StringIO()) as stderr:
@@ -5719,9 +5775,10 @@ class DebReadDispatch(unittest.TestCase):
                 pidfd, guestfd = os.pidfd_open(pid), os.pidfd_open(guest)
                 try:
                     close = mock.Mock(side_effect=lambda *_: process.stdin.close())
-                    smoke = {**SMOKE, "managed_windows": lambda env: [(10, pid if owned else process.pid)],
-                             "request_normal_close": close, "CLOSE_TIMEOUT_S": 2, "DRAIN_TIMEOUT_S": 3}
-                    UPGRADE["drain_failed_upgrade"](smoke, process, pid, pidfd, {}, False)
+                    drain = SMOKE["drain_failed_desktop"]
+                    with mock.patch.dict(drain.__globals__, managed_windows=lambda _: [(10, pid if owned else process.pid)],
+                                         request_normal_close=close, CLOSE_TIMEOUT_S=2, DRAIN_TIMEOUT_S=3):
+                        drain(process, pid, pidfd, {}, False)
                     self.assertEqual(close.call_count, int(owned))
                     self.assertFalse(SMOKE["app_is_alive"](pidfd))
                     self.assertFalse(SMOKE["app_is_alive"](guestfd))
@@ -5762,24 +5819,23 @@ class DebReadDispatch(unittest.TestCase):
                     supervisor = mock.Mock()
                     wire = SMOKE["encode_supervisor_receipt"](self.envelope(frames)).encode()
                     supervisor.stdout = io.BytesIO(wire if valid else wire[:-1])
-                    cleanup = UPGRADE["cleanup_step"]
-                    verifier = {"drain_failed_upgrade": mock.Mock(side_effect=None if drained else
-                                  OSError(errno.ENOTEMPTY, "private-cleanup-path"))}
+                    cleanup = SMOKE["cleanup_step"]
+                    drain = mock.Mock(side_effect=None if drained else OSError(errno.ENOTEMPTY, "private-cleanup-path"))
                     report = SMOKE["drain_failed_fresh_proof"]
-                    with mock.patch.dict(report.__globals__, require_service_port_closed=lambda: None), (
-                            mock.patch.object(sys, "stderr", io.StringIO())) as stderr:
+                    with mock.patch.dict(report.__globals__, require_service_port_closed=lambda: None,
+                                         drain_failed_desktop=drain), mock.patch.object(sys, "stderr", io.StringIO()) as stderr:
                         with self.assertRaises(RuntimeError) as repeated:
                             try:
                                 raise primary
                             finally:
-                                cleanup("desktop drain", report, verifier, supervisor, 1, 2, {}, False, primary)
+                                cleanup("desktop drain", report, supervisor, 1, 2, {}, False, primary)
                         self.assertIs(repeated.exception, primary)
                         output = stderr.getvalue()
                         self.assertIn(f"probe={probe} dispatch={expected} cleanup="
                                       f"{'drained' if drained else 'unconfirmed'}", output)
                         for private in ("1234567", "1234568", "00000000-0000", "private-cleanup-path"):
                             self.assertNotIn(private, output)
-                    verifier["drain_failed_upgrade"].assert_called_once()
+                    drain.assert_called_once_with(supervisor, 1, 2, {}, False)
 
     def test_final_supervisor_receipt_requires_one_bounded_line_and_eof(self):
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
