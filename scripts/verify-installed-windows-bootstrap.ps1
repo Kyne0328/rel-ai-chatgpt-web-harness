@@ -202,6 +202,55 @@ $clone = Join-Path $TestRoot 'unregistered-bootstrap'
 Copy-Item -LiteralPath $launcher, $electron -Destination $clone
 Assert-Refused (Join-Path $clone 'Rel.AI MCP.exe')
 
+function Assert-StockClipboardProfile([string] $Directory) {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $sid = [Security.Principal.SecurityIdentifier]
+        foreach ($entry in @($Directory, (Join-Path $Directory 'config.json'))) {
+            $item = Get-Item -LiteralPath $entry -Force
+            if ($item.PSIsContainer -ne ($entry -ceq $Directory) -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'The disposable Clipboard profile is not an ordinary directory and primary file.'
+            }
+            $acl = Get-Acl -LiteralPath $entry
+            $rules = @($acl.GetAccessRules($true, $true, $sid))
+            if (-not $acl.AreAccessRulesProtected -or -not $acl.GetOwner($sid).Equals($identity.User) -or
+                $rules.Count -ne 1 -or -not $rules[0].IdentityReference.Equals($identity.User) -or
+                $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -ne 'FullControl') {
+                throw 'The disposable Clipboard profile is not private to the current user.'
+            }
+        }
+    } finally { $identity.Dispose() }
+}
+
+function New-StockClipboardProfile(
+    [ValidateSet('bootstrap-state', 'portable-positive-state', 'portable-withheld-state')][string] $Name
+) {
+    # The installed worker checks the token user on both objects. Elevated
+    # hosted runners can create Administrators-owned files in shared TEMP.
+    # Supply protection at creation, never change an existing ACL or token.
+    $directory = Join-Path $TestRoot $Name
+    if (Test-Path -LiteralPath $directory) { throw 'The Clipboard fixture root is not fresh.' }
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $owner = $identity.User
+        $folder = [Security.AccessControl.DirectorySecurity]::new()
+        $file = [Security.AccessControl.FileSecurity]::new()
+        foreach ($acl in @($folder, $file)) {
+            $acl.SetAccessRuleProtection($true, $false)
+            $acl.SetOwner($owner)
+        }
+        $folder.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $owner, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+        $file.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($owner, 'FullControl', 'Allow'))
+        [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($directory), $folder)
+        $config = [IO.FileInfo]::new((Join-Path $directory 'config.json'))
+        $stream = [IO.FileSystemAclExtensions]::Create($config, 'CreateNew', 'Write', 'None', 4096, 'None', $file)
+        $stream.Dispose()
+    } finally { $identity.Dispose() }
+    Assert-StockClipboardProfile $directory
+    return $directory
+}
+
 # Keep the ordinary app identity and the real launcher/utility process. Only
 # fixture state and local credentials are supplied, without a launcher flag.
 $profile = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Rel.AI MCP'
@@ -211,9 +260,8 @@ if ($profileInfo -and ((-not $profileInfo.PSIsContainer) -or ($profileInfo.Attri
     throw 'Unexpected saved production profile on the disposable runner.'
 }
 [void][IO.Directory]::CreateDirectory($profile)
-$state = Join-Path $TestRoot 'bootstrap-state'
+$state = New-StockClipboardProfile 'bootstrap-state'
 $project = Join-Path $TestRoot 'bootstrap-project'
-[void][IO.Directory]::CreateDirectory($state)
 [void][IO.Directory]::CreateDirectory($project)
 @{ version = $version; launchCount = 0; running = $false; pendingConnectorRefreshRevision = ''; keepRunningOnClose = $false; pulseEnabled = $false; autoDownloadUpdates = $false } |
     ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $profile 'desktop-lifecycle.json') -Encoding utf8NoBOM
@@ -1464,6 +1512,7 @@ try {
     $fixtureConfig = [Text.Encoding]::UTF8.GetString($baseConfig) | ConvertFrom-Json -AsHashtable
     $fixtureConfig['computerControl'] = @{ enabled = $true }
     $fixtureConfig | ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath $env:REL_AI_MCP_CONFIG -Encoding utf8NoBOM
+    Assert-StockClipboardProfile $state
     Invoke-InstalledTurn $launcher -ClipboardProof
     Invoke-InstalledTurn $menu
 } finally {

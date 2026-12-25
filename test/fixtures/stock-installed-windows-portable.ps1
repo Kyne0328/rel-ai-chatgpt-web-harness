@@ -174,7 +174,7 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
     $phase = 'guard'
     $failed = $false
     $ownedTemp = Join-Path $TestRoot $(if ($Withhold) { 'portable-withheld-temp' } else { 'portable-positive-temp' })
-    $state = Join-Path $TestRoot $(if ($Withhold) { 'portable-withheld-state' } else { 'portable-positive-state' })
+    $state = New-StockClipboardProfile $(if ($Withhold) { 'portable-withheld-state' } else { 'portable-positive-state' })
     $config = Join-Path $state 'config.json'
     $lifecycle = Join-Path $profile 'desktop-lifecycle.json'
     $outerProcess = $null
@@ -184,10 +184,8 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
     $observer = $null
     $extracted = $null
     try {
-        foreach ($directory in @($ownedTemp, $state)) {
-            if (Test-Path -LiteralPath $directory) { throw 'The Portable fixture root is not fresh.' }
-            [void][IO.Directory]::CreateDirectory($directory)
-        }
+        if (Test-Path -LiteralPath $ownedTemp) { throw 'The Portable fixture root is not fresh.' }
+        [void][IO.Directory]::CreateDirectory($ownedTemp)
         $portProbe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
         $portProbe.Start()
         try { $port = $portProbe.LocalEndpoint.Port } finally { $portProbe.Stop() }
@@ -198,6 +196,7 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
         $portableConfig['stateDir'] = $state
         $portableConfig['computerControl'] = @{ enabled = $true }
         $portableConfig | ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath $config -Encoding utf8NoBOM
+        Assert-StockClipboardProfile $state
         [IO.File]::WriteAllLines((Join-Path $state '.env'), [string[]]@("REL_AI_MCP_PORT=$port", "REL_AI_MCP_TOKEN=$token", 'REL_AI_MCP_LOCAL_ONLY=1'))
         $beforeProfile = Get-Content -LiteralPath $lifecycle -Raw | ConvertFrom-Json -AsHashtable
         $beforeProfile['keepRunningOnClose'] = $false

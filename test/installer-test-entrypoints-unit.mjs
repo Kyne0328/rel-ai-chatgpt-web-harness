@@ -259,6 +259,13 @@ for (const invalid of ['', clipboard + '\n' + clipboard, clipboard + ' private-t
   assert.throws(() => clipboardProof(invalid), /installed Windows Clipboard ownership proof/);
 }
 const stockClipboard = read('scripts/verify-installed-windows-bootstrap.ps1');
+const privateClipboardProfile = stockClipboard.slice(stockClipboard.indexOf('function Assert-StockClipboardProfile'),
+  stockClipboard.indexOf('# Keep the ordinary app identity'));
+assert.match(stockClipboard, /\$state = New-StockClipboardProfile 'bootstrap-state'/);
+assert.match(stockClipboard, /Assert-StockClipboardProfile \$state\s+Invoke-InstalledTurn \$launcher -ClipboardProof/);
+assert.match(privateClipboardProfile, /SetOwner\(\$owner\)/);
+assert.match(privateClipboardProfile, /SetAccessRuleProtection\(\$true, \$false\)/);
+assert.doesNotMatch(privateClipboardProfile, /Set-Acl|SetTokenInformation|icacls/i);
 assert.match(stockClipboard, /Invoke-InstalledTurn \$launcher -ClipboardProof\s+Invoke-InstalledTurn \$menu/);
 assert.match(stockClipboard, /\[IO\.File\]::Move\(\$backendPath, \$backup\)[\s\S]+?Assert-StockClipboardUnavailable \(Get-StockClipboardReply 4703 'clipboard_read'\)/);
 assert.match(stockClipboard, /\[IO\.File\]::Move\(\$backup, \$backendPath\)\s+Assert-StockClipboardBackendIdentity \$held \$backendPath/);
@@ -285,6 +292,8 @@ for (const invalid of ['', portableLine + '\n' + portableLine, portableLine + ' 
   assert.throws(() => portableProof(invalid), /shipped Windows Portable Clipboard proof/);
 }
 const portableWindowsFixture = read('test/fixtures/stock-installed-windows-portable.ps1');
+assert.match(portableWindowsFixture, /\$state = New-StockClipboardProfile \$\(if \(\$Withhold\) \{ 'portable-withheld-state' \} else \{ 'portable-positive-state' \}\)/);
+assert.match(portableWindowsFixture, /Set-Content -LiteralPath \$config -Encoding utf8NoBOM\s+Assert-StockClipboardProfile \$state/);
 assert.match(portableWindowsFixture, /Invoke-ExactPortableWrapper \$relocated \$outerInput \$pins \$false\s+[\s\S]*Invoke-ExactPortableWrapper \$relocated \$outerInput \$pins \$true/);
 assert.match(portableWindowsFixture, /Exec|Start\(\$start\)/);
 assert.match(portableWindowsFixture, /Invoke-InstalledLogoutUi \$Runtime \$Service/);
@@ -713,6 +722,36 @@ ${replacementVerdict}
     assert.equal(result.stdout.trim(), expected);
   };
   runStrictControl(control, 'RELAI_WINDOWS_SETUP_MARKER_STRICT_MODE=verified');
+
+  // Admit only fresh, current-user-owned directories and primary files.
+  // Exercise the same Set-Content rewrite as the isolated installer does.
+  runStrictControl(`
+${privateClipboardProfile}
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$TestRoot = [IO.Directory]::CreateTempSubdirectory('relai-clipboard-profile-unit-').FullName
+try {
+    foreach ($name in @('bootstrap-state', 'portable-positive-state', 'portable-withheld-state')) {
+        $dir = New-StockClipboardProfile $name
+        if ($dir -cne (Join-Path $TestRoot $name)) { throw 'Unexpected profile path.' }
+        $file = Join-Path $dir 'config.json'
+        '{}' | Set-Content -LiteralPath $file -Encoding utf8NoBOM
+        '{"version":7}' | Set-Content -LiteralPath $file -Encoding utf8NoBOM
+        Assert-StockClipboardProfile $dir
+        $rejected = $false
+        try { New-StockClipboardProfile $name } catch { $rejected = $true }
+        if (-not $rejected -or (Get-Content -LiteralPath $file -Raw).Trim() -cne '{"version":7}') {
+            throw 'Existing profile was not preserved.'
+        }
+        [IO.File]::Delete($file)
+        [IO.File]::WriteAllText($file, '{}')
+        $rejected = $false
+        try { Assert-StockClipboardProfile $dir } catch { $rejected = $true }
+        if (-not $rejected) { throw 'Inherited file ACL was accepted without explicit fixture ownership.' }
+    }
+    Write-Output 'RELAI_WINDOWS_CLIPBOARD_FIXTURE_OWNER=verified'
+} finally { [IO.Directory]::Delete($TestRoot, $true) }
+`, 'RELAI_WINDOWS_CLIPBOARD_FIXTURE_OWNER=verified');
 
   runStrictControl(`
 ${writeStepSource}
