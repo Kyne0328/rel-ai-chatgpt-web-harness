@@ -20,7 +20,34 @@ const phases = new Set(['entry','admission','spawn','ready','identity','unapprov
 const HOSTED_OWNED_CHILD_ROLE = 'Pane';
 const roleFailures = ['absent','empty','non-string','prefixed-button','case-variant','padded',
   'button','custom','window','text','known-other','unknown'];
-const categories = new Set(['unexpected','guard','start','build','deadline','child-exit','ready-record','identity','request',
+// Native installed diagnostics only. Never copy error text or caller-controlled
+// codes into a CI marker; the shared stock proof keeps its original vocabulary.
+const nativeToolFailures = new Map([
+  ['COMPUTER_HELPER_TIMEOUT','helper-timeout'],
+  ['COMPUTER_HELPER_TERMINATION_UNCONFIRMED','helper-drain'],
+  ['COMPUTER_APP_TARGET_AMBIGUOUS','target-ambiguous'],
+  ['COMPUTER_INPUT_TARGET_UNVERIFIED','target-unverified'],
+  ['NATIVE_DESKTOP_TURN_UNAVAILABLE','native-turn'],
+  ['INVALID_TOOL_ARGUMENTS','invalid-arguments'],
+  ['WORKSPACE_NOT_CONFIGURED','workspace-missing'],
+  ['TASK_ID_REQUIRED','work-required'],
+  ['ENOENT','file-missing'], ['EACCES','access-denied'], ['EPERM','access-denied']
+]);
+export function installedWindowToolCategory(body, nativeTargetsOnly = false) {
+  const common = Object.entries({
+    COMPUTER_CONTROL_DISABLED:'disabled', AUTHORIZATION_DENIED:'authorization',
+    COMPUTER_APP_APPROVAL_REQUIRED:'approval', COMPUTER_APP_TARGET_STALE:'stale',
+    COMPUTER_APP_CAPTURE_UNAVAILABLE:'capture-unavailable'
+  }).find(([code]) => body?.errorCode === code)?.[1];
+  if (common || !nativeTargetsOnly) return common || 'tool-error';
+  if (body?.ok === true) return 'unexpected-success';
+  if (body?.ok !== false) return 'reply-shape';
+  if (body.errorCode) return nativeToolFailures.get(body.errorCode) || 'tool-error';
+  return typeof body.error === 'string' && body.error.startsWith('Windows UI Automation helper exited (')
+    ? 'helper-exit' : 'uncoded-error';
+}
+const categories = new Set([
+  ...nativeToolFailures.values(), 'unexpected-success','uncoded-error','helper-exit','unexpected','guard','start','build','deadline','child-exit','ready-record','identity','request',
   'http-auth','http-status','rpc','tool-error','disabled','authorization','approval','stale','capture-unavailable',
   'denial-payload','reply-shape','geometry','pixels','observation','descendant-missing','descendant-source','descendant-duplicate',
   ...roleFailures.map(role => 'descendant-role-' + role),
@@ -158,7 +185,7 @@ export function assertNativeButtonDestroyed(windowId, cleanup) {
   assert.deepEqual(cleanup,{windowId,destroyed:true},'The exact native child must be independently destroyed.');
 }
 
-async function checkInstalledWindows({port, token, workspace = 'installed-bootstrap-fixture'}, fixture, owned, signal, probe) {
+async function checkInstalledWindows({port, token, nativeTargetsOnly, workspace = 'installed-bootstrap-fixture'}, fixture, owned, signal, probe) {
   probe.phase = 'identity'; probe.category = 'identity';
   const app = fixture.spawnfile;
   assert.equal(owned.executablePath.toLowerCase(), app.toLowerCase());
@@ -193,11 +220,7 @@ async function checkInstalledWindows({port, token, workspace = 'installed-bootst
     probe.category = 'rpc';
     assert(reply?.jsonrpc === '2.0' && reply.id === id && !Object.hasOwn(reply, 'error'));
     const {isError, structuredContent: body, content} = reply.result;
-    probe.category = Object.entries({
-      COMPUTER_CONTROL_DISABLED:'disabled', AUTHORIZATION_DENIED:'authorization',
-      COMPUTER_APP_APPROVAL_REQUIRED:'approval', COMPUTER_APP_TARGET_STALE:'stale',
-      COMPUTER_APP_CAPTURE_UNAVAILABLE:'capture-unavailable'
-    }).find(([code]) => body?.errorCode === code)?.[1] || 'tool-error';
+    probe.category = installedWindowToolCategory(body, nativeTargetsOnly === true);
     assert.equal(isError, Boolean(expectedError));
     assert.equal(body.ok, !expectedError);
     assert(!JSON.stringify(reply).includes('OTHERONLY'));

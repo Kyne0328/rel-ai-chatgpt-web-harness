@@ -6,7 +6,7 @@ import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { createPackage } from '@electron/asar';
-import { assertNativeButtonDestroyed, createOwnedWindowStartupTrace, installedDescendantFailure, installedWindowFailureLine, runOwnedDispatchAcceptance } from './fixtures/app-capture-dispatch-probe.mjs';
+import { assertNativeButtonDestroyed, createOwnedWindowStartupTrace, installedDescendantFailure, installedWindowFailureLine, installedWindowToolCategory, runOwnedDispatchAcceptance } from './fixtures/app-capture-dispatch-probe.mjs';
 
 import { isSecureLinuxSandboxConfiguration, requireInstalledComputerWindowProof, requireInstalledWindowsClipboardProof, requireWindowsPortableClipboardProof, requireInstalledWindowsLogoutProof, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
 import { assertElectronRuntimeCoverage } from '../scripts/packaged-runtime-parity.mjs';
@@ -293,6 +293,21 @@ for (const invalid of [unrelatedChildLine, windows + '\n' + windows, windows + '
 const failedEntry = 'owned-window-check-failed phase=entry category=unexpected native=none revoke=not-run cleanup=not-run';
 assert.equal(installedWindowFailureLine(Error('synthetic private fixture output')), failedEntry);
 assert.equal(installedWindowFailureLine({ first:{phase:'observe',category:'pixels'}, cleanup:'verified' }), failedEntry);
+for (const [errorCode, expected] of [
+  ['COMPUTER_HELPER_TIMEOUT','helper-timeout'], ['COMPUTER_HELPER_TERMINATION_UNCONFIRMED','helper-drain'],
+  ['COMPUTER_APP_TARGET_AMBIGUOUS','target-ambiguous'], ['NATIVE_DESKTOP_TURN_UNAVAILABLE','native-turn'],
+  ['INVALID_TOOL_ARGUMENTS','invalid-arguments'], ['ENOENT','file-missing'], ['EPERM','access-denied'],
+  ['__proto__','tool-error'], ['COMPUTER_HELPER_TIMEOUT private','tool-error']
+]) {
+  const body = {ok:false,errorCode,error:'private fixture diagnostic'};
+  assert.equal(installedWindowToolCategory(body,true),expected);
+  assert.equal(installedWindowToolCategory(body,false),'tool-error');
+}
+assert.equal(installedWindowToolCategory({ok:false,errorCode:'COMPUTER_APP_APPROVAL_REQUIRED'},true),'approval');
+assert.equal(installedWindowToolCategory({ok:false,error:'Windows UI Automation helper exited (1). private'},true),'helper-exit');
+assert.equal(installedWindowToolCategory({ok:false,error:'private'},true),'uncoded-error');
+assert.equal(installedWindowToolCategory({ok:true},true),'unexpected-success');
+assert.equal(installedWindowToolCategory(undefined,true),'reply-shape');
 const ownedTargetPreparation = read('test/fixtures/app-capture-probe.ps1');
 const ownedDispatchHarness = read('test/fixtures/app-capture-dispatch-probe.mjs');
 const nativeInstalledComputer = read('test/verify-native-installed-computer.mjs');
