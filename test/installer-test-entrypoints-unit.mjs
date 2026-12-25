@@ -259,6 +259,15 @@ assert.match(stockClipboard, /Invoke-InstalledTurn \$launcher -ClipboardProof\s+
 assert.match(stockClipboard, /\[IO\.File\]::Move\(\$backendPath, \$backup\)[\s\S]+?Assert-StockClipboardUnavailable \(Get-StockClipboardReply 4703 'clipboard_read'\)/);
 assert.match(stockClipboard, /\[IO\.File\]::Move\(\$backup, \$backendPath\)\s+Assert-StockClipboardBackendIdentity \$held \$backendPath/);
 assert.match(stockClipboard, /\[RelaiStockInstalledClipboard\]::ReadLauncherLine\(\$primary\.StandardError\.BaseStream, 2500\)/);
+const writeStepSource = stockClipboard.slice(stockClipboard.indexOf('function Get-StockClipboardWriteFailureStep'),
+  stockClipboard.indexOf('function Assert-StockClipboardValue'));
+assert.match(writeStepSource, /\[string\]::Equals\(\$code, \$known, \[StringComparison\]::Ordinal\)/);
+assert.doesNotMatch(writeStepSource, /Write-|Exception|return\s+["']?[^'"\r\n]*\$(?:code|body|Reply)/i);
+assert.equal(stockClipboard.match(/Get-StockClipboardReply 4701 'clipboard_write'/g)?.length, 1);
+assert.match(stockClipboard, /\$writeReply = Get-StockClipboardReply 4701 'clipboard_write' \$expected \(\[ref\]\$writeStep\)\s+\$writeStep = 'reply'\s+Assert-StockClipboardValue \$writeReply/);
+assert.match(stockClipboard, /\$writeStep = 'receipt-read'\s+\$writeLine = \[RelaiStockInstalledClipboard\]::ReadLauncherLine\(\$pipe, 5000\)\s+\$writeStep = 'receipt-verify'\s+Assert-StockClipboardDispatch \$writeLine 'clipboard_write' \$correlations \$excluded\s+\$writeStep = 'os-value'/);
+assert.match(stockClipboard, /if \(\$stage -ceq 'write'\) \{\s+if \(\$writeStep -ceq 'reply'\) \{ \$writeStep = Get-StockClipboardWriteFailureStep \$writeReply \}/);
+assert.match(stockClipboard, /throw "Installed stock Clipboard proof failed \(phase=\$stage\$detail cleanup=\$cleanup\)\."/);
 assert.match(read('test/fixtures/stock-installed-windows-clipboard.cs'), /NextFormat\(0\) != 0/);
 const portableSha = '3'.repeat(64);
 const portableLine = 'RELAI_WINDOWS_PORTABLE_CLIPBOARD=rust portable=' + portableSha + ' backend=' + backendSha
@@ -449,6 +458,11 @@ osFailure({...fakeRoot,role:'Pane',name:'TARGETCHILD',targetId:'e1',centerX:122,
 osFailure({...child,x:61},'descendant-bounds');
 osFailure({...child,width:124},'descendant-bounds');
 osFailure({...child,role:'Button'},'descendant-role-button');
+const nativeChild = {...child,role:'Button'};
+assert.equal(installedDescendantFailure([fakeRoot,nativeChild],ownedBounds,true),'');
+assert.equal(installedDescendantFailure([child],ownedBounds,true),'descendant-role-pane');
+assert.equal(installedDescendantFailure([{...nativeChild,x:61}],ownedBounds,true),'descendant-bounds');
+assert.equal(installedDescendantFailure([nativeChild,{...fakeRoot,targetId:'e1'}],ownedBounds,true),'descendant-identity');
 osFailure({...child,targetId:'   '},'descendant-identity');
 assert.equal(installedDescendantFailure([child,{...child,targetId:'e2'}],ownedBounds),'descendant-duplicate');
 assert.equal(installedDescendantFailure([child,{...fakeRoot,targetId:'e1'}],ownedBounds),'descendant-identity');
@@ -457,6 +471,7 @@ for (const [role,kind] of [[undefined,'absent'],[null,'absent'],['','empty'],[42
   [' Button ','padded'],['Custom','custom'],['Text','text'],['Edit','known-other'],
   ['Private provider text must not leak','unknown']]) {
   osFailure({...child,role},'descendant-role-' + kind);
+  assert.equal(installedDescendantFailure([{...nativeChild,role}],ownedBounds,true),'descendant-role-' + kind);
 }
 assert.equal(installedDescendantFailure([{...child,role:'Text'},{...child,role:'Pane'}],ownedBounds),'descendant-duplicate');
 for (const phase of ['child-identity','child-bounds']) {
@@ -594,6 +609,31 @@ ${replacementVerdict}
     assert.equal(result.stdout.trim(), expected);
   };
   runStrictControl(control, 'RELAI_WINDOWS_SETUP_MARKER_STRICT_MODE=verified');
+
+  runStrictControl(`
+${writeStepSource}
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+function Assert-WriteStep($Code, $Expected) {
+    $reply = @{ isError = $true; structuredContent = @{ ok = $false; errorCode = $Code; error = 'private fixture' } }
+    $step = @(Get-StockClipboardWriteFailureStep $reply)
+    if ($step.Count -ne 1 -or $step[0] -cne $Expected) { throw 'Unexpected Clipboard diagnostic.' }
+}
+foreach ($code in @('AUTHORIZATION_DENIED','COMPUTER_CONTROL_DISABLED','INVALID_TOOL_ARGUMENTS',
+    'NATIVE_DESKTOP_TURN_UNAVAILABLE','NATIVE_DESKTOP_TURN_EXPIRED','CLIPBOARD_UNAVAILABLE',
+    'CLIPBOARD_WRITE_OUTCOME_UNKNOWN')) {
+    Assert-WriteStep $code "tool code=$code"
+}
+Assert-WriteStep 'private fixture' 'tool code=UNKNOWN'
+Assert-WriteStep 'clipboard_unavailable' 'tool code=UNKNOWN'
+Assert-WriteStep ('CLIPBOARD_UNAVAILABLE' + [char]0) 'tool code=UNKNOWN'
+Assert-WriteStep @('CLIPBOARD_UNAVAILABLE') 'tool code=UNKNOWN'
+Assert-WriteStep $null 'tool code=UNKNOWN'
+if ((Get-StockClipboardWriteFailureStep @{ structuredContent = @{ ok = $true } }) -cne 'reply-shape') {
+    throw 'A response-shape mismatch is not a public tool refusal.'
+}
+Write-Output 'RELAI_WINDOWS_CLIPBOARD_WRITE_CONTROL=verified'
+`, 'RELAI_WINDOWS_CLIPBOARD_WRITE_CONTROL=verified');
 
   const startupControl = `
 ${startupEvidenceSource}

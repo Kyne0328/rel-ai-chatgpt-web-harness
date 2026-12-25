@@ -986,7 +986,7 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
     Write-Host "RELAI_WINDOWS_INSTALLED_LOGOUT=keep-data installer=$ArtifactSha old-owner-drained foreground-setup data-preserved"
 }
 
-function Get-StockClipboardReply([int] $Id, [string] $Action, [string] $Value = '') {
+function Get-StockClipboardReply([int] $Id, [string] $Action, [string] $Value = '', [ref] $WriteStep) {
     $arguments = @{ workspace = 'installed-bootstrap-fixture'; action = $Action }
     if ($Action -ceq 'clipboard_write') { $arguments.text = $Value }
     $protocol = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\release-manifest.json') -Raw |
@@ -1002,10 +1002,13 @@ function Get-StockClipboardReply([int] $Id, [string] $Action, [string] $Value = 
     } } | ConvertTo-Json -Compress -Depth 8
     $http = @{ Uri = $mcp; Method = 'Post'; NoProxy = $true; SkipHttpErrorCheck = $true; TimeoutSec = 12
         ContentType = 'application/json; charset=utf-8'; Headers = $headers; Body = [Text.Encoding]::UTF8.GetBytes($payload) }
+    if ($null -ne $WriteStep) { $WriteStep.Value = 'http' }
     $response = Invoke-WebRequest @http
+    if ($null -ne $WriteStep) { $WriteStep.Value = 'http-response' }
     if ($response.StatusCode -ne 200 -or [Text.Encoding]::UTF8.GetByteCount($response.Content) -gt 16384) {
         throw 'Installed Clipboard HTTP response refused.'
     }
+    if ($null -ne $WriteStep) { $WriteStep.Value = 'rpc' }
     $lines = @($response.Content -split '\r?\n' | Where-Object { $_.StartsWith('data:', [StringComparison]::Ordinal) })
     if ($lines.Count -gt 1) { throw 'Installed Clipboard RPC returned extra frames.' }
     $body = if ($lines.Count -eq 1) { $lines[0].Substring(5) } else { $response.Content }
@@ -1017,6 +1020,24 @@ function Get-StockClipboardReply([int] $Id, [string] $Action, [string] $Value = 
         throw 'Installed Clipboard RPC shape mismatch.'
     }
     return $reply['result']
+}
+
+function Get-StockClipboardWriteFailureStep($Reply) {
+    # A failed public result can select a constant, never supply diagnostic text.
+    $body = $Reply['structuredContent']
+    if (($Reply['isError'] -isnot [bool] -or -not $Reply['isError']) -and
+        ($body['ok'] -isnot [bool] -or $body['ok'])) { return 'reply-shape' }
+    $code = $body['errorCode']
+    if ($code -is [string]) {
+        foreach ($known in @(
+            'AUTHORIZATION_DENIED', 'COMPUTER_CONTROL_DISABLED', 'INVALID_TOOL_ARGUMENTS',
+            'NATIVE_DESKTOP_TURN_UNAVAILABLE', 'NATIVE_DESKTOP_TURN_EXPIRED',
+            'CLIPBOARD_UNAVAILABLE', 'CLIPBOARD_WRITE_OUTCOME_UNKNOWN'
+        )) {
+            if ([string]::Equals($code, $known, [StringComparison]::Ordinal)) { return "tool code=$known" }
+        }
+    }
+    return 'tool code=UNKNOWN'
 }
 
 function Assert-StockClipboardValue($Reply, [string] $Action, [string] $Expected) {
@@ -1174,8 +1195,15 @@ function Assert-StockInstalledClipboard([Diagnostics.Process] $Launcher, [Diagno
         }
         # One write only. An ambiguous effect never authorizes a retry.
         $stage = 'write'
-        Assert-StockClipboardValue (Get-StockClipboardReply 4701 'clipboard_write' $expected) 'clipboard_write' $expected
-        Assert-StockClipboardDispatch ([RelaiStockInstalledClipboard]::ReadLauncherLine($pipe, 5000)) 'clipboard_write' $correlations $excluded
+        $writeStep = 'request'
+        $writeReply = Get-StockClipboardReply 4701 'clipboard_write' $expected ([ref]$writeStep)
+        $writeStep = 'reply'
+        Assert-StockClipboardValue $writeReply 'clipboard_write' $expected
+        $writeStep = 'receipt-read'
+        $writeLine = [RelaiStockInstalledClipboard]::ReadLauncherLine($pipe, 5000)
+        $writeStep = 'receipt-verify'
+        Assert-StockClipboardDispatch $writeLine 'clipboard_write' $correlations $excluded
+        $writeStep = 'os-value'
         if (-not [RelaiStockInstalledClipboard]::ContainsOwnedValue($expected)) {
             throw 'The installed write did not commit the owned Unicode value.'
         }
@@ -1197,7 +1225,12 @@ function Assert-StockInstalledClipboard([Diagnostics.Process] $Launcher, [Diagno
         }
     }
     if ($failed -or $cleanup -cne 'verified') {
-        throw "Installed stock Clipboard proof failed (phase=$stage cleanup=$cleanup)."
+        $detail = ''
+        if ($stage -ceq 'write') {
+            if ($writeStep -ceq 'reply') { $writeStep = Get-StockClipboardWriteFailureStep $writeReply }
+            $detail = " step=$writeStep"
+        }
+        throw "Installed stock Clipboard proof failed (phase=$stage$detail cleanup=$cleanup)."
     }
 }
 

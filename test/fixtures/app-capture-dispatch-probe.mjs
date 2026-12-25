@@ -18,8 +18,11 @@ const phases = new Set(['entry','admission','spawn','ready','identity','unapprov
 // PowerShell provider (job 159614103634: raw/adapter/manager/public/installed).
 // This is an Observe-only fixture expectation, never an activation contract.
 const HOSTED_OWNED_CHILD_ROLE = 'Pane';
+// The compiled native fixture independently verifies the Win32 BUTTON class.
+// Rust reports UIA Button (job 160274378405). Select by harness, not reply.
+const NATIVE_OWNED_CHILD_ROLE = 'Button';
 const roleFailures = ['absent','empty','non-string','prefixed-button','case-variant','padded',
-  'button','custom','window','text','known-other','unknown'];
+  'button','pane','custom','window','text','known-other','unknown'];
 // Native installed diagnostics only. Never copy error text or caller-controlled
 // codes into a CI marker; the shared stock proof keeps its original vocabulary.
 const nativeToolFailures = new Map([
@@ -156,13 +159,14 @@ function matchingRoleKind(elements) {
   return kinds.size === 0 ? 'no-row' : kinds.size === 1 ? [...kinds][0] : 'multiple';
 }
 
-export function installedDescendantFailure(elements, owned) {
+export function installedDescendantFailure(elements, owned, nativeTargetsOnly = false) {
   const named = elements.filter(item => item.name === 'TARGETCHILD');
   if (!named.length) return 'descendant-missing';
   if (named.length !== 1) return 'descendant-duplicate';
   const child = named[0];
   if (child.source !== 'uia') return 'descendant-source';
-  if (child.role !== HOSTED_OWNED_CHILD_ROLE) return 'descendant-role-' + boundedRoleKind(child);
+  const expectedRole = nativeTargetsOnly === true ? NATIVE_OWNED_CHILD_ROLE : HOSTED_OWNED_CHILD_ROLE;
+  if (child.role !== expectedRole) return 'descendant-role-' + boundedRoleKind(child);
   if (typeof child.targetId !== 'string' || !/^e[1-9][0-9]*$/.test(child.targetId)
     || elements.some(other => other !== child && other.targetId === child.targetId)) return 'descendant-identity';
   if (child.displayId !== owned.displayId) return 'descendant-display';
@@ -272,7 +276,7 @@ async function checkInstalledWindows({port, token, nativeTargetsOnly, workspace 
     probe.category = 'observation';
     assert(observed.semanticObservationId && observed.semanticAvailable && observed.ocrAvailable);
     assert.deepEqual([observed.window.processId,observed.window.title],[fixture.pid,owned.title]);
-    probe.category = installedDescendantFailure(observed.elements,owned);
+    probe.category = installedDescendantFailure(observed.elements,owned,nativeTargetsOnly);
     assert.equal(probe.category,'');
     probe.category = 'ocr';
     const marker = observed.elements.find(item => item.source === 'ocr' && /APPONLY/.test(item.name));
