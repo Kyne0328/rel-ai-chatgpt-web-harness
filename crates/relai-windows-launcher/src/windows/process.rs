@@ -258,7 +258,7 @@ impl Child {
         let (write, child_in) = pipe(&format!(r"\\.\pipe\RelAiDesktop-{nonce}-in"), false)?;
         let (read, child_out) = pipe(&format!(r"\\.\pipe\RelAiDesktop-{nonce}-out"), true)?;
         let nul = wide(OsStr::new(r"\\.\NUL"))?;
-        let app = wide(image.path.as_os_str())?;
+        let app = wide(image.launch_path()?.as_os_str())?;
         let cwd = wide(root.as_os_str())?;
         let mut command = Vec::new();
         // The quoted executable contains no literal quote (Windows rejects it
@@ -421,13 +421,22 @@ impl Drop for Child {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::registry::same_ordinal, *};
     use crate::ExpectedImage;
     use relai_config_domain::PinnedWindowsDirectory;
-    use std::{fs::OpenOptions, io::Read, os::windows::fs::OpenOptionsExt, path::PathBuf};
+    use std::{
+        ffi::OsString,
+        fs::{self, OpenOptions},
+        io::Read,
+        os::windows::{
+            ffi::OsStringExt,
+            fs::{OpenOptionsExt, symlink_file},
+        },
+        path::PathBuf,
+    };
     use windows_sys::Win32::{
-        Foundation::{ERROR_BROKEN_PIPE, ERROR_SHARING_VIOLATION},
-        Storage::FileSystem::{DELETE, FILE_SHARE_DELETE, FILE_WRITE_DATA},
+        Foundation::{ERROR_BROKEN_PIPE, ERROR_PRIVILEGE_NOT_HELD, ERROR_SHARING_VIOLATION},
+        Storage::FileSystem::{DELETE, FILE_SHARE_DELETE, FILE_WRITE_DATA, GetShortPathNameW},
         System::Pipes::PeekNamedPipe,
     };
 
@@ -445,6 +454,8 @@ mod tests {
         ImageNativeEncoding,
         ImageNativeName,
         ImageOpenedSpelling,
+        OtherImage,
+        ShortArchiveImage,
         WritePin,
         DeletePin,
         Resume,
@@ -474,6 +485,8 @@ mod tests {
                 Self::ImageNativeEncoding => "image-native-encoding",
                 Self::ImageNativeName => "image-native-name",
                 Self::ImageOpenedSpelling => "image-opened-spelling",
+                Self::OtherImage => "other-image",
+                Self::ShortArchiveImage => "short-archive-image",
                 Self::WritePin => "write-pin",
                 Self::DeletePin => "delete-pin",
                 Self::Resume => "resume",
@@ -529,6 +542,43 @@ mod tests {
         }
     }
 
+    fn current_process() -> io::Result<OwnedHandle> {
+        let mut handle = null_mut();
+        // SAFETY: duplicate our own current process pseudo handle. The
+        // returned handle is real, private, and owns no other process.
+        unsafe {
+            let current = GetCurrentProcess();
+            if DuplicateHandle(
+                current,
+                current,
+                current,
+                &mut handle,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            ) == 0
+            {
+                return Err(refused());
+            }
+        }
+        owned(handle)
+    }
+
+    fn short_archive_path(path: &Path) -> Result<PathBuf, InertStage> {
+        let name = wide(path.as_os_str()).map_err(|_| InertStage::ShortArchiveImage)?;
+        let mut short = vec![0; PATH_LIMIT];
+        // SAFETY: the input is NUL-terminated and output is writable.
+        let count =
+            unsafe { GetShortPathNameW(name.as_ptr(), short.as_mut_ptr(), short.len() as u32) }
+                as usize;
+        if count == 0 || count >= short.len() {
+            return Err(InertStage::ShortArchiveImage);
+        }
+        // NTFS need not store an 8.3 alias for each component; Windows can
+        // return the original spelling. The exact archive launch still runs.
+        Ok(PathBuf::from(OsString::from_wide(&short[..count])))
+    }
+
     fn prove_archived_inert_backend() -> Result<(), InertStage> {
         let root = PathBuf::from(
             std::env::var_os("RELAI_WINDOWS_BOOTSTRAP_TEST_ROOT").ok_or(InertStage::FixtureRoot)?,
@@ -546,6 +596,27 @@ mod tests {
                 return Err(InertStage::WrongPinAccepted);
             }
             let image = PinnedImage::open(&backend, &expected).map_err(|_| InertStage::ImagePin)?;
+            let launch = image.launch_path().map_err(|_| InertStage::ImagePin)?;
+            let short = short_archive_path(launch)?;
+            if !same_ordinal(short.as_os_str(), launch.as_os_str()) {
+                let alias = PinnedImage::open(&short, &expected)
+                    .map_err(|_| InertStage::ShortArchiveImage)?;
+                let resolved = alias
+                    .launch_path()
+                    .map_err(|_| InertStage::ShortArchiveImage)?;
+                // A distinct short spelling must collapse to this exact
+                // image's normalized launch spelling, not be admitted as-is.
+                if !alias.same_pinned_image(&image)
+                    || !same_ordinal(resolved.as_os_str(), launch.as_os_str())
+                {
+                    return Err(InertStage::ShortArchiveImage);
+                }
+            }
+            // A genuinely different kernel process image must still fail.
+            let other = current_process().map_err(|_| InertStage::OtherImage)?;
+            if !matches!(image.reconcile(&other), Err(ReconcileFailure::NativeName)) {
+                return Err(InertStage::OtherImage);
+            }
             let mut child = Child::suspended(&image, &root, StartMode::InertBackendHelp)
                 .map_err(|_| InertStage::SuspendedLaunch)?;
             child
@@ -612,30 +683,60 @@ mod tests {
     }
 
     #[test]
+    fn refuses_linked_leaf_even_when_bytes_match_pin() {
+        let root =
+            std::env::temp_dir().join(format!("relai-image-pin-{}", private_nonce().unwrap()));
+        fs::create_dir(&root).unwrap();
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(self.0.join("alias.exe"));
+                let _ = fs::remove_file(self.0.join("hard.exe"));
+                let _ = fs::remove_file(self.0.join("target.exe"));
+                let _ = fs::remove_dir(&self.0);
+            }
+        }
+        let root = Scratch(root);
+        let target = root.0.join("target.exe");
+        let alias = root.0.join("alias.exe");
+        let hard = root.0.join("hard.exe");
+        fs::write(&target, b"abc").unwrap();
+        let expected = ExpectedImage {
+            version: "0.1.0",
+            bytes: 3,
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        };
+        PinnedWindowsDirectory::with_named_directory(&root.0, || {
+            assert!(
+                PinnedImage::open(&target, &expected)
+                    .unwrap()
+                    .launch_path()
+                    .is_ok()
+            );
+            fs::hard_link(&target, &hard).unwrap();
+            assert!(PinnedImage::open(&hard, &expected).is_err());
+            assert!(PinnedImage::open(&target, &expected).is_err());
+            fs::remove_file(&hard).unwrap();
+
+            // Exercise the stronger reparse negative when the host grants
+            // symlink creation. Ordinary and hardlink checks are mandatory.
+            match symlink_file(&target, &alias) {
+                Ok(()) => assert!(PinnedImage::open(&alias, &expected).is_err()),
+                Err(error) => {
+                    assert_eq!(error.raw_os_error(), Some(ERROR_PRIVILEGE_NOT_HELD as i32))
+                }
+            }
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn peer_proof_compares_kernel_pipe_endpoints_not_handle_numbers() {
         let nonce = private_nonce().unwrap();
         let (_read, first) = pipe(&format!(r"\\.\pipe\RelAiPeerTest-{nonce}-first"), true).unwrap();
         let (_write, second) =
             pipe(&format!(r"\\.\pipe\RelAiPeerTest-{nonce}-second"), false).unwrap();
-        let mut self_handle = null_mut();
-        // SAFETY: turn our actual pseudo handle into one real owned handle,
-        // solely within this test. Never touch another process.
-        unsafe {
-            let current = GetCurrentProcess();
-            assert_ne!(
-                DuplicateHandle(
-                    current,
-                    current,
-                    current,
-                    &mut self_handle,
-                    0,
-                    0,
-                    DUPLICATE_SAME_ACCESS,
-                ),
-                0
-            );
-        }
-        let me = owned(self_handle).unwrap();
+        let me = current_process().unwrap();
         let duplicate = duplicate_peer_handle(&me, first.as_raw_handle()).unwrap();
         assert_ne!(duplicate.as_raw_handle(), first.as_raw_handle());
         assert!(verify_pipe_endpoint(&me, duplicate.as_raw_handle(), &first).is_ok());

@@ -291,7 +291,7 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
         const stages = [
           'fixture-root', 'compiled-pin', 'archive-directory', 'wrong-pin-accepted', 'image-pin',
           'suspended-launch', 'image-not-pending', 'image-named-identity', 'image-kernel-query',
-          'image-native-encoding', 'image-native-name', 'image-opened-spelling',
+          'image-native-encoding', 'image-native-name', 'image-opened-spelling', 'other-image', 'short-archive-image',
           'write-pin', 'delete-pin', 'resume',
           'exit-wait', 'exit-query', 'exit-status', 'pipe-peek', 'pipe-still-open', 'pipe-limit',
           'pipe-read', 'help-output', 'final-image'

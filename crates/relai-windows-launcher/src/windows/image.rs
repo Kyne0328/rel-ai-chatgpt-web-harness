@@ -13,13 +13,14 @@ use std::{
         fs::{MetadataExt, OpenOptionsExt},
         io::{AsRawHandle, OwnedHandle},
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
 };
 use windows_sys::Win32::{
+    Foundation::MAX_PATH,
     Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_SHARE_READ,
-        FILE_STANDARD_INFO, FileIdInfo, FileStandardInfo, GetFileInformationByHandleEx,
-        GetFinalPathNameByHandleW, VOLUME_NAME_NT,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
+        FILE_NAME_NORMALIZED, FILE_SHARE_READ, FILE_STANDARD_INFO, FileIdInfo, FileStandardInfo,
+        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, VOLUME_NAME_DOS, VOLUME_NAME_NT,
     },
     System::Threading::{PROCESS_NAME_NATIVE, QueryFullProcessImageNameW},
 };
@@ -66,25 +67,64 @@ fn file_key(file: &File) -> io::Result<FileKey> {
     }
 }
 
-fn native_file_path(file: &File, name_flags: u32) -> io::Result<String> {
-    let mut native = vec![0; PATH_LIMIT];
+fn final_file_path(file: &File, flags: u32) -> io::Result<String> {
+    let mut name = vec![0; PATH_LIMIT];
     // SAFETY: a held file and a writable output buffer of the specified size.
     let length = unsafe {
         GetFinalPathNameByHandleW(
             file.as_raw_handle(),
-            native.as_mut_ptr(),
-            native.len() as u32,
-            VOLUME_NAME_NT | name_flags,
+            name.as_mut_ptr(),
+            name.len() as u32,
+            flags,
         )
     } as usize;
-    if length == 0 || length >= native.len() {
+    if length == 0 || length >= name.len() {
         return Err(refused());
     }
-    let native = String::from_utf16(&native[..length]).map_err(|_| refused())?;
+    String::from_utf16(&name[..length]).map_err(|_| refused())
+}
+
+fn native_file_path(file: &File, name_flags: u32) -> io::Result<String> {
+    let native = final_file_path(file, VOLUME_NAME_NT | name_flags)?;
     if !native.starts_with(r"\Device\HarddiskVolume") {
         return Err(refused());
     }
     Ok(native)
+}
+
+fn launch_file_path(file: &File, original: &Path) -> io::Result<PathBuf> {
+    let dos = final_file_path(file, VOLUME_NAME_DOS | FILE_NAME_NORMALIZED)?;
+    let ordinary = dos.strip_prefix(r"\\?\").ok_or_else(refused)?;
+    let Some(Component::Prefix(prefix)) = original.components().next() else {
+        return Err(refused());
+    };
+    let (drive, verbatim_input) = match prefix.kind() {
+        Prefix::Disk(drive) => (drive, false),
+        Prefix::VerbatimDisk(drive) => (drive, true),
+        _ => return Err(refused()),
+    };
+    let [
+        normalized_drive @ (b'A'..=b'Z' | b'a'..=b'z'),
+        b':',
+        b'\\',
+        _,
+        ..,
+    ] = ordinary.as_bytes()
+    else {
+        return Err(refused());
+    };
+    if !drive.eq_ignore_ascii_case(normalized_drive) {
+        return Err(refused());
+    }
+    // Preserve the conventional Win32 spelling for ordinary callers that
+    // fit MAX_PATH. Never turn a namespace/UNC/device spelling into one.
+    Ok(PathBuf::from(
+        if verbatim_input || ordinary.encode_utf16().count() >= MAX_PATH as usize {
+            &dos
+        } else {
+            ordinary
+        },
+    ))
 }
 
 pub(super) enum ReconcileFailure {
@@ -106,7 +146,8 @@ impl ReconcileFailure {
 }
 
 pub(super) struct PinnedImage {
-    pub(super) path: PathBuf,
+    path: PathBuf,
+    launch: PathBuf,
     file: File,
     key: FileKey,
     native: String,
@@ -124,20 +165,38 @@ impl PinnedImage {
         if count != length || format!("{:x}", digest.finalize()) != expected.sha256 {
             return Err(refused());
         }
-        let native = native_file_path(&file, 0)?;
+        let native = native_file_path(&file, FILE_NAME_NORMALIZED)?;
+        let launch = launch_file_path(&file, path)?;
         Ok(Self {
             path: path.to_owned(),
+            launch,
             file,
             key,
             native,
         })
     }
 
+    pub(super) fn launch_path(&self) -> io::Result<&Path> {
+        // CreateProcessW may report the spelling supplied at launch, even
+        // when an 8.3 alias opened the exact same archived file. Use the
+        // normalized name from our held handle, not the child's image name.
+        self.verify_named()?;
+        Ok(&self.launch)
+    }
+
     pub(super) fn verify_named(&self) -> io::Result<()> {
-        if file_key(&self.file)? != self.key || file_key(&file(&self.path)?)? != self.key {
+        if file_key(&self.file)? != self.key
+            || file_key(&file(&self.path)?)? != self.key
+            || (self.launch != self.path && file_key(&file(&self.launch)?)? != self.key)
+        {
             return Err(refused());
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn same_pinned_image(&self, other: &Self) -> bool {
+        self.key == other.key && same_ordinal(OsStr::new(&self.native), OsStr::new(&other.native))
     }
 
     // Hold the package ancestry and this no-write/no-delete image through
