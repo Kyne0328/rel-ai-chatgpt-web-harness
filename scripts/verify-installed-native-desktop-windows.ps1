@@ -624,6 +624,21 @@ function Assert-InstalledNativeClipboard([string] $Token, [string] $Workspace) {
         }
     } catch {
         $primaryFailure = $_
+        if ([string]$_.Exception.Message -match 'code=CLIPBOARD_WRITE_OUTCOME_UNKNOWN') {
+            # Never retry an ambiguous write. Compare only the disposable
+            # runner's own synthetic value, without printing clipboard data.
+            try {
+                $after = Invoke-Clipboard 904 'clipboard_read'
+                if ($after.text -ceq $expected) {
+                    $writeConfirmed = $true
+                    Write-Warning 'Installed native Clipboard ambiguous write: synthetic effect observed.'
+                } else {
+                    Write-Warning 'Installed native Clipboard ambiguous write: synthetic effect not observed.'
+                }
+            } catch {
+                Write-Warning 'Installed native Clipboard ambiguous write: independent readback unavailable.'
+            }
+        }
     } finally {
         if ($writeConfirmed) {
             # This is the disposable runner's own synthetic fixture. An empty
