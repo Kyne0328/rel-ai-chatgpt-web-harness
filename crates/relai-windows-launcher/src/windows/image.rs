@@ -66,6 +66,45 @@ fn file_key(file: &File) -> io::Result<FileKey> {
     }
 }
 
+fn native_file_path(file: &File, name_flags: u32) -> io::Result<String> {
+    let mut native = vec![0; PATH_LIMIT];
+    // SAFETY: a held file and a writable output buffer of the specified size.
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            native.as_mut_ptr(),
+            native.len() as u32,
+            VOLUME_NAME_NT | name_flags,
+        )
+    } as usize;
+    if length == 0 || length >= native.len() {
+        return Err(refused());
+    }
+    let native = String::from_utf16(&native[..length]).map_err(|_| refused())?;
+    if !native.starts_with(r"\Device\HarddiskVolume") {
+        return Err(refused());
+    }
+    Ok(native)
+}
+
+pub(super) enum ReconcileFailure {
+    NamedIdentity(io::Error),
+    KernelQuery,
+    NativeEncoding,
+    NativeName,
+    #[cfg(test)]
+    OpenedSpelling,
+}
+
+impl ReconcileFailure {
+    pub(super) fn into_io(self) -> io::Error {
+        match self {
+            Self::NamedIdentity(error) => error,
+            _ => refused(),
+        }
+    }
+}
+
 pub(super) struct PinnedImage {
     pub(super) path: PathBuf,
     file: File,
@@ -85,23 +124,7 @@ impl PinnedImage {
         if count != length || format!("{:x}", digest.finalize()) != expected.sha256 {
             return Err(refused());
         }
-        let mut native = vec![0; PATH_LIMIT];
-        // SAFETY: a held file and a writable output buffer of the specified size.
-        let length = unsafe {
-            GetFinalPathNameByHandleW(
-                file.as_raw_handle(),
-                native.as_mut_ptr(),
-                native.len() as u32,
-                VOLUME_NAME_NT,
-            )
-        } as usize;
-        if length == 0 || length >= native.len() {
-            return Err(refused());
-        }
-        let native = String::from_utf16(&native[..length]).map_err(|_| refused())?;
-        if !native.starts_with(r"\Device\HarddiskVolume") {
-            return Err(refused());
-        }
+        let native = native_file_path(&file, 0)?;
         Ok(Self {
             path: path.to_owned(),
             file,
@@ -119,8 +142,9 @@ impl PinnedImage {
 
     // Hold the package ancestry and this no-write/no-delete image through
     // process creation, and reconcile the still-held kernel process object.
-    pub(super) fn reconcile(&self, process: &OwnedHandle) -> io::Result<()> {
-        self.verify_named()?;
+    pub(super) fn reconcile(&self, process: &OwnedHandle) -> Result<(), ReconcileFailure> {
+        self.verify_named()
+            .map_err(ReconcileFailure::NamedIdentity)?;
         let mut name = vec![0; PATH_LIMIT];
         let mut length = name.len() as u32;
         // SAFETY: live kernel process handle and bounded output storage.
@@ -135,11 +159,24 @@ impl PinnedImage {
             || length == 0
             || length as usize >= name.len()
         {
-            return Err(refused());
+            return Err(ReconcileFailure::KernelQuery);
         }
-        let actual = String::from_utf16(&name[..length as usize]).map_err(|_| refused())?;
+        let actual = String::from_utf16(&name[..length as usize])
+            .map_err(|_| ReconcileFailure::NativeEncoding)?;
         if !same_ordinal(OsStr::new(&actual), OsStr::new(&self.native)) {
-            return Err(refused());
+            // Observe the opened spelling of the exact same held file only
+            // after a refusal. Never reopen a process-reported path and never
+            // use this spelling to admit a process.
+            #[cfg(test)]
+            if native_file_path(
+                &self.file,
+                windows_sys::Win32::Storage::FileSystem::FILE_NAME_OPENED,
+            )
+            .is_ok_and(|opened| same_ordinal(OsStr::new(&actual), OsStr::new(&opened)))
+            {
+                return Err(ReconcileFailure::OpenedSpelling);
+            }
+            return Err(ReconcileFailure::NativeName);
         }
         Ok(())
     }

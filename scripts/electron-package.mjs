@@ -290,7 +290,9 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
         const failure = /(?:^|\n)RELAI_WINDOWS_INERT_BACKEND_FAILURE=([a-z-]{1,32})\r?\n/.exec(output);
         const stages = [
           'fixture-root', 'compiled-pin', 'archive-directory', 'wrong-pin-accepted', 'image-pin',
-          'suspended-launch', 'suspended-image', 'write-pin', 'delete-pin', 'resume',
+          'suspended-launch', 'image-not-pending', 'image-named-identity', 'image-kernel-query',
+          'image-native-encoding', 'image-native-name', 'image-opened-spelling',
+          'write-pin', 'delete-pin', 'resume',
           'exit-wait', 'exit-query', 'exit-status', 'pipe-peek', 'pipe-still-open', 'pipe-limit',
           'pipe-read', 'help-output', 'final-image'
         ];

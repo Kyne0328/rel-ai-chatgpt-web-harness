@@ -1,6 +1,9 @@
 //! Exact Electron process and directional pipes. No generic command, after
 //! effect approval, or Observe RPC is implemented by this bootstrap module.
-use super::{image::PinnedImage, refused};
+use super::{
+    image::{PinnedImage, ReconcileFailure},
+    refused,
+};
 use crate::StartMode;
 use std::{
     ffi::OsStr,
@@ -225,6 +228,20 @@ impl Drop for Attributes {
     }
 }
 
+enum SuspendedImageFailure {
+    NotPending,
+    Reconcile(ReconcileFailure),
+}
+
+impl SuspendedImageFailure {
+    fn into_io(self) -> io::Error {
+        match self {
+            Self::NotPending => refused(),
+            Self::Reconcile(failure) => failure.into_io(),
+        }
+    }
+}
+
 pub(super) struct Child {
     process: OwnedHandle,
     thread: Option<OwnedHandle>,
@@ -328,13 +345,20 @@ impl Child {
     }
 
     pub(super) fn verify_image(&self, image: &PinnedImage) -> io::Result<()> {
+        self.check_suspended_image(image)
+            .map_err(SuspendedImageFailure::into_io)
+    }
+
+    fn check_suspended_image(&self, image: &PinnedImage) -> Result<(), SuspendedImageFailure> {
         // SAFETY: the PID and process come from our still-held kernel launch.
         if self.child_id == 0
             || unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } != WAIT_TIMEOUT
         {
-            return Err(refused());
+            return Err(SuspendedImageFailure::NotPending);
         }
-        image.reconcile(&self.process)
+        image
+            .reconcile(&self.process)
+            .map_err(SuspendedImageFailure::Reconcile)
     }
 
     pub(super) fn resume(mut self) -> io::Result<Self> {
@@ -415,7 +439,12 @@ mod tests {
         WrongPinAccepted,
         ImagePin,
         SuspendedLaunch,
-        SuspendedImage,
+        ImageNotPending,
+        ImageNamedIdentity,
+        ImageKernelQuery,
+        ImageNativeEncoding,
+        ImageNativeName,
+        ImageOpenedSpelling,
         WritePin,
         DeletePin,
         Resume,
@@ -439,7 +468,12 @@ mod tests {
                 Self::WrongPinAccepted => "wrong-pin-accepted",
                 Self::ImagePin => "image-pin",
                 Self::SuspendedLaunch => "suspended-launch",
-                Self::SuspendedImage => "suspended-image",
+                Self::ImageNotPending => "image-not-pending",
+                Self::ImageNamedIdentity => "image-named-identity",
+                Self::ImageKernelQuery => "image-kernel-query",
+                Self::ImageNativeEncoding => "image-native-encoding",
+                Self::ImageNativeName => "image-native-name",
+                Self::ImageOpenedSpelling => "image-opened-spelling",
                 Self::WritePin => "write-pin",
                 Self::DeletePin => "delete-pin",
                 Self::Resume => "resume",
@@ -515,8 +549,17 @@ mod tests {
             let mut child = Child::suspended(&image, &root, StartMode::InertBackendHelp)
                 .map_err(|_| InertStage::SuspendedLaunch)?;
             child
-                .verify_image(&image)
-                .map_err(|_| InertStage::SuspendedImage)?;
+                .check_suspended_image(&image)
+                .map_err(|failure| match failure {
+                    SuspendedImageFailure::NotPending => InertStage::ImageNotPending,
+                    SuspendedImageFailure::Reconcile(failure) => match failure {
+                        ReconcileFailure::NamedIdentity(_) => InertStage::ImageNamedIdentity,
+                        ReconcileFailure::KernelQuery => InertStage::ImageKernelQuery,
+                        ReconcileFailure::NativeEncoding => InertStage::ImageNativeEncoding,
+                        ReconcileFailure::NativeName => InertStage::ImageNativeName,
+                        ReconcileFailure::OpenedSpelling => InertStage::ImageOpenedSpelling,
+                    },
+                })?;
             for (denied, failed) in [
                 (FILE_WRITE_DATA, InertStage::WritePin),
                 (DELETE, InertStage::DeletePin),
