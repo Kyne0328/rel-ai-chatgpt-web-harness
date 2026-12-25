@@ -744,7 +744,7 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
             $priorSetupStartedAt = $setupStartedAt
             $setupHwnd = [IntPtr]::Zero
             $setupStartedAt = $null
-            $setupStep = 'setup-route-not-recorded'
+            $setupStep = $null
             $replacementStep = 'launcher-query'
             $rows = @(Get-CimInstance Win32_Process -Filter $launcherFilter | Where-Object ExecutablePath -ieq $launcher)
             $replacementStep = 'launcher-count'
@@ -810,7 +810,7 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
         $replacementStep = 'setup-window-read'
         $replacementFailure = if (-not $nextRuntime) { $replacementMissing }
         elseif ($nextRuntime.HasExited) { 'setup-process-exited' }
-        elseif (-not $setupReady) { $setupStep }
+        elseif (-not $setupReady) { if ($setupStep) { $setupStep } else { $replacementMissing } }
         if ($replacementFailure) {
             $replacementStep = $replacementFailure
             throw 'The installed Logout replacement did not open the foreground setup window.'

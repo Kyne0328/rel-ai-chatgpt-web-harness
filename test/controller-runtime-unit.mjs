@@ -101,7 +101,7 @@ try {
   const installedApp = { ...app, isPackaged: true };
   const ordinary = await writeControllerRuntimeMarker(installedApp);
   assert.equal(await recordControllerInitialView(ordinary, 'configured'), false, 'non-split launch does not record view telemetry');
-  const installed = await writeControllerRuntimeMarker(installedApp, { initialViewDiagnostics: true });
+  let installed = await writeControllerRuntimeMarker(installedApp, { initialViewDiagnostics: true });
   assert.equal(await recordControllerInitialView(first, 'normal-ready', '257'), false);
   await assert.rejects(recordControllerInitialView(installed, 'normal-ready', '0'), /Invalid initial desktop view/);
   await assert.rejects(recordControllerInitialView(installed, 'normal-ready', '1\n'), /Invalid initial desktop view/);
@@ -111,6 +111,78 @@ try {
     const { initialView, ...identity } = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
     assert.deepEqual(identity, installed, 'diagnostics must retain the original startup identity');
     assert.deepEqual(initialView, { phase });
+  }
+
+
+  if (process.platform === 'win32') {
+    // Node and the installed verifier both open this read handle with
+    // read/write/delete sharing. Keep it open until the first real rename.
+    const held = await fs.promises.open(markerPath, 'r');
+    const rename = fs.renameSync;
+    let release;
+    try {
+      fs.renameSync = (from, to) => {
+        try {
+          return rename(from, to);
+        } catch (error) {
+          if (to === markerPath && from.endsWith('.view.tmp') && !release) {
+            assert.ok(['EPERM', 'EBUSY'].includes(error.code), 'the first rename must fail on target sharing');
+            release = held.close();
+          }
+          throw error;
+        }
+      };
+      assert.equal(await recordControllerInitialView(installed, 'normal-ready', '257'), true);
+      assert.ok(release, 'a live shared-delete destination handle must exercise the real rename collision');
+      assert.deepEqual(JSON.parse(fs.readFileSync(markerPath, 'utf8')).initialView, { phase: 'normal-ready', hwnd: '257' });
+    } finally {
+      fs.renameSync = rename;
+      await (release ?? held.close());
+    }
+    assert.equal(await recordControllerInitialView(installed, 'normal-loading'), true);
+
+    // Exercise exhaustion and retirement with controlled rename errors; only
+    // the real Windows held-handle test above supplies the contention claim.
+    let attempts = 0;
+    try {
+      fs.renameSync = () => {
+        attempts++;
+        throw Object.assign(new Error('Inert denied replacement'), { code: 'EPERM' });
+      };
+      await assert.rejects(recordControllerInitialView(installed, 'normal-ready', '257'), { code: 'EPERM' });
+      assert.equal(attempts, 5, 'the initial attempt plus four bounded retries');
+      assert.deepEqual(JSON.parse(fs.readFileSync(markerPath, 'utf8')).initialView, { phase: 'normal-loading' });
+
+      const ownerBeforeRetry = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+      const foreign = { ...ownerBeforeRetry, pid: process.pid + 1 };
+      fs.renameSync = () => {
+        attempts++;
+        fs.writeFileSync(markerPath, JSON.stringify(foreign));
+        throw Object.assign(new Error('Inert sharing conflict before disk identity change'), { code: 'EBUSY' });
+      };
+      const beforeDiskChange = attempts;
+      assert.equal(await recordControllerInitialView(installed, 'normal-ready', '257'), false);
+      assert.equal(attempts, beforeDiskChange + 1, 'the first retry must reject a different disk marker');
+      assert.deepEqual(JSON.parse(fs.readFileSync(markerPath, 'utf8')), foreign);
+      fs.writeFileSync(markerPath, JSON.stringify(ownerBeforeRetry));
+
+      let changedOwner;
+      fs.renameSync = () => {
+        attempts++;
+        changedOwner = writeControllerRuntimeMarker(installedApp);
+        throw Object.assign(new Error('Inert sharing conflict before owner change'), { code: 'EBUSY' });
+      };
+      const before = attempts;
+      assert.equal(await recordControllerInitialView(installed, 'normal-ready', '257'), false);
+      const successor = await changedOwner;
+      assert.equal(attempts, before + 1, 'a retired publication must not attempt a second rename');
+      assert.deepEqual(JSON.parse(fs.readFileSync(markerPath, 'utf8')), successor);
+    } finally {
+      fs.renameSync = rename;
+    }
+    // Continue the existing renderer and shutdown controls on a fresh owner.
+    installed = await writeControllerRuntimeMarker(installedApp, { initialViewDiagnostics: true });
+    assert.equal(await recordControllerInitialView(installed, 'normal-loading'), true);
   }
 
   const pending = [];

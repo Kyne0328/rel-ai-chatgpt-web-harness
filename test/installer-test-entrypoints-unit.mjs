@@ -355,6 +355,13 @@ assert.match(logoutVerifier, /Assert-PortClosed 'new installed Logout setup has 
 assert.match(logoutVerifier, /Assert-SameFile \$sentinel \$sentinelInput/);
 assert.doesNotMatch(logoutVerifier, /SendKeys|SendInput|RootElement|remote-debugging|desktop:logout/);
 
+const replacementVerdictStart = logoutVerifier.indexOf('        $replacementFailure = if');
+const replacementVerdictEnd = logoutVerifier.indexOf('        if ($replacementFailure)', replacementVerdictStart);
+assert.ok(replacementVerdictStart >= 0 && replacementVerdictEnd > replacementVerdictStart);
+const replacementVerdict = logoutVerifier.slice(replacementVerdictStart, replacementVerdictEnd);
+assert.match(logoutVerifier, /\$setupStep = \$null\s*\$replacementStep = 'launcher-query'/);
+assert.match(replacementVerdict, /if \(\$setupStep\) \{ \$setupStep \} else \{ \$replacementMissing \}/);
+
 // Windows Stock exercises the actual parser under the verifier's StrictMode,
 // with no installation, GUI, or live profile involved.
 if (process.platform === 'win32') {
@@ -394,6 +401,16 @@ try {
     Assert-SetupMarkerStep 'setup-route-invalid'
     $marker['pid'] = $fixtureRuntime.Id + 1
     Assert-SetupMarkerStep 'setup-controller-marker-other-generation'
+
+    $nextRuntime = [pscustomobject]@{ HasExited = $false }
+    $setupReady = $false
+    $setupStep = $null
+    $replacementMissing = 'electron-missing'
+${replacementVerdict}
+    if ($replacementFailure -cne 'electron-missing') { throw 'An incomplete census cannot claim a marker read.' }
+    $setupStep = 'setup-route-not-recorded'
+${replacementVerdict}
+    if ($replacementFailure -cne 'setup-route-not-recorded') { throw 'An observed marker status must be preserved.' }
     Write-Output 'RELAI_WINDOWS_SETUP_MARKER_STRICT_MODE=verified'
 } finally {
     $fixtureRuntime.Dispose()
@@ -404,6 +421,8 @@ try {
     Buffer.from(control, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 15_000, windowsHide: true });
   assert.equal(result.status, 0, 'the isolated PowerShell Setup marker control must complete');
   assert.equal(result.stdout.trim(), 'RELAI_WINDOWS_SETUP_MARKER_STRICT_MODE=verified');
+  // Exercise real NTFS view-marker replacement in the same Windows job.
+  await import('./controller-runtime-unit.mjs');
 }
 
 

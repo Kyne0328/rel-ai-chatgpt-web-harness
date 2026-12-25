@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 const MARKER_FILE = 'controller-runtime.json';
+const WINDOWS_VIEW_RENAME_DELAYS_MS = [20, 40, 80, 160];
 const INITIAL_VIEWS = new Set([
   'configured', 'update', 'normal-loading', 'normal-load-failed', 'normal-response-invalid',
   'normal-dom-unverified', 'normal-window-unavailable', 'normal-ready'
@@ -68,11 +70,24 @@ async function recordControllerInitialView(launch, phase, hwnd = '') {
     } finally {
       await file.close();
     }
-    if (!isCurrent() || !await currentMarkerMatches(owner.markerPath, launch) || !isCurrent()) return false;
-    // No await between the owner recheck and the atomic rename: the normal
-    // removal can retire the owner immediately without waiting for telemetry.
-    fs.renameSync(temporary, owner.markerPath);
-    return true;
+    for (let attempt = 0; ; attempt++) {
+      if (!isCurrent() || !await currentMarkerMatches(owner.markerPath, launch) || !isCurrent()) return false;
+      try {
+        // No await between the owner recheck and the atomic rename: normal
+        // removal can retire the owner immediately without waiting for telemetry.
+        fs.renameSync(temporary, owner.markerPath);
+        return true;
+      } catch (error) {
+        const delay = WINDOWS_VIEW_RENAME_DELAYS_MS[attempt];
+        if (process.platform !== 'win32' || delay === undefined || !['EPERM', 'EBUSY'].includes(error?.code)) {
+          throw error;
+        }
+        // MoveFileExW cannot replace a destination while another process has
+        // it open, even if the reader allowed shared delete. Retry only this
+        // receipt's replace; both owner and on-disk identity are checked again.
+        await sleep(delay);
+      }
+    }
   } finally {
     await fs.promises.rm(temporary, { force: true }).catch(() => {});
   }
