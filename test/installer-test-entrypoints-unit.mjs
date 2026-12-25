@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPackage } from '@electron/asar';
-import { assertNativeButtonDestroyed, installedDescendantFailure, installedWindowFailureLine, runOwnedDispatchAcceptance } from './fixtures/app-capture-dispatch-probe.mjs';
+import { assertNativeButtonDestroyed, createOwnedWindowStartupTrace, installedDescendantFailure, installedWindowFailureLine, runOwnedDispatchAcceptance } from './fixtures/app-capture-dispatch-probe.mjs';
 
 import { isSecureLinuxSandboxConfiguration, requireInstalledComputerWindowProof, requireInstalledWindowsLogoutProof, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
 import { assertElectronRuntimeCoverage } from '../scripts/packaged-runtime-parity.mjs';
@@ -260,6 +260,44 @@ assert.equal(installedWindowFailureLine({ first:{phase:'observe',category:'pixel
 const ownedTargetPreparation = read('test/fixtures/app-capture-probe.ps1');
 const ownedDispatchHarness = read('test/fixtures/app-capture-dispatch-probe.mjs');
 const nativeInstalledComputer = read('test/verify-native-installed-computer.mjs');
+const startupPrefix = 'RELAI_OWNED_WINDOW_STARTUP_STAGE=';
+const startupFrame = (stage, newline = '\r\n') => startupPrefix + stage + newline;
+const fixtureStartupStages = [...ownedTargetPreparation.matchAll(/^\s*Write-NativeFixtureStartupStage '([a-z-]+)'$/gm)]
+  .map(match => match[1]);
+assert.equal(fixtureStartupStages.length, 15);
+assert.equal(fixtureStartupStages.at(-2), 'ready-rename');
+assert.equal(fixtureStartupStages.at(-1), 'ready-published');
+assert.match(ownedTargetPreparation, /Write-NativeFixtureStartupStage 'winforms-load'\s+Add-Type/);
+assert.match(ownedTargetPreparation, /Write-NativeFixtureStartupStage 'self-uia'\s+\$ownProcess/);
+assert.match(ownedTargetPreparation, /Write-NativeFixtureStartupStage 'ready-rename'\s+\[System\.IO\.File\]::Move/);
+const startup = text => {
+  const trace = createOwnedWindowStartupTrace();
+  trace.push(Buffer.from(text));
+  return trace.latest();
+};
+let startupTranscript = '';
+let previousStartup = 'none';
+for (const stage of fixtureStartupStages) {
+  // Exercise every byte split using the same live collector as the fixture.
+  const frame = startupFrame(stage);
+  for (let cut = 0; cut < frame.length; cut++) {
+    const trace = createOwnedWindowStartupTrace();
+    trace.push(Buffer.from(startupTranscript + frame.slice(0, cut)));
+    assert.equal(trace.latest(), previousStartup);
+    trace.push(Buffer.from(frame.slice(cut)));
+    assert.equal(trace.latest(), stage);
+  }
+  startupTranscript += frame;
+  previousStartup = stage;
+}
+assert.equal(startup('private exception from a child with no marker\n'), 'none');
+assert.equal(startup('quoted "' + startupFrame('winforms-load') + '"'), 'none');
+assert.equal(startup(startupFrame('winforms-load', '\n')), 'winforms-load');
+assert.equal(startup(startupFrame('winforms-load') + startupFrame('winforms-load')), 'invalid');
+assert.equal(startup(startupFrame('target-form')), 'invalid');
+assert.equal(startup(startupFrame('winforms-load with private text')), 'invalid');
+assert.equal(startup(startupFrame('winforms-load\rbroken')), 'invalid');
+assert.equal(startup(startupFrame('winforms-load') + 'x'.repeat(2048)), 'invalid');
 assert.match(nativeInstalledComputer, /runOwnedDispatchAcceptance\(root, scratch, \{\s*port: 3333, token, workspace, nativeTargetsOnly: true/);
 assert.match(ownedDispatchHarness, /if \(nativeTargetsOnly\) fixtureArgs\.push\('-NativeInstalledTargetsOnly'\);/);
 assert.match(ownedDispatchHarness, /assert\.equal\(owned\.legacyBaseline, !nativeTargetsOnly/);

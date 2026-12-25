@@ -28,11 +28,45 @@ const nativeStages = new Set(['none','target','baseline','occluder','child-ident
 const revocations = new Set(['not-run','verified','failed']);
 const cleanupStates = new Set(['not-run','verified','timeout','receipt','windows','exit','failed']);
 
+const STARTUP_STAGE_PREFIX = 'RELAI_OWNED_WINDOW_STARTUP_STAGE=';
+const STARTUP_STAGE_LIMIT = 2048;
+const startupStages = ['winforms-load','uia-load','capture-load','targets-load','target-form',
+  'target-show','child-hwnd','self-uia','target-binding','occluder','target-paint',
+  'child-bounds','ready-write','ready-rename','ready-published'];
+const startupResults = new Set(['none','invalid',...startupStages]);
+
+// A hung owned child may not reach its JSON cleanup receipt. Accept only a
+// contiguous prefix of complete fixed-order stage lines from its own stderr.
+function installedWindowStartupStage(bytes) {
+  if (bytes.length > STARTUP_STAGE_LIMIT) return 'invalid';
+  const lines = bytes.toString('utf8').split('\n');
+  lines.pop(); // A partial line is not evidence.
+  let count = 0;
+  for (const line of lines) {
+    if (!line.startsWith(STARTUP_STAGE_PREFIX)) continue;
+    if (line.slice(STARTUP_STAGE_PREFIX.length).replace(/\r$/, '') !== startupStages[count]) return 'invalid';
+    count++;
+  }
+  return startupStages[count - 1] ?? 'none';
+}
+
+export function createOwnedWindowStartupTrace() {
+  const log = Buffer.alloc(STARTUP_STAGE_LIMIT + 1);
+  let length = 0;
+  return {
+    push(bytes) {
+      if (length < log.length) length += bytes.copy(log,length);
+    },
+    latest() { return installedWindowStartupStage(log.subarray(0,length)); }
+  };
+}
+
 class InstalledWindowProbeFailure extends Error {
   constructor(probe) {
     super('Installed Computer window fixture failed.');
     this.first = probe.first || {phase:probe.phase,category:probe.category};
     this.native = probe.native;
+    this.startup = probe.startup;
     this.revoke = probe.revoke;
     this.cleanup = probe.cleanup;
   }
@@ -44,7 +78,8 @@ export function installedWindowFailureLine(error) {
     + ' category=' + (categories.has(installed?.first.category) ? installed.first.category : 'unexpected')
     + ' native=' + (nativeStages.has(installed?.native) ? installed.native : 'none')
     + ' revoke=' + (revocations.has(installed?.revoke) ? installed.revoke : 'not-run')
-    + ' cleanup=' + (cleanupStates.has(installed?.cleanup) ? installed.cleanup : 'not-run');
+    + ' cleanup=' + (cleanupStates.has(installed?.cleanup) ? installed.cleanup : 'not-run')
+    + (startupResults.has(installed?.startup) ? ' startup=' + installed.startup : '');
 }
 
 function rememberFailure(probe, signal) {
@@ -283,7 +318,11 @@ async function exerciseOwnedDispatch(root, scratch, installed, probe) {
   const fixture = spawn(shell, fixtureArgs, { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = '';
   fixture.stdout.on('data', value => { stdout = (stdout + value).slice(-8000); });
-  fixture.stderr.on('data', value => { stderr = (stderr + value).slice(-8000); });
+  const startupTrace = nativeTargetsOnly ? createOwnedWindowStartupTrace() : null;
+  fixture.stderr.on('data', value => {
+    stderr = (stderr + value).slice(-8000);
+    startupTrace?.push(value);
+  });
   let childExit;
   const fixtureExit = new Promise(resolve => {
     fixture.once('exit', (code, signal) => resolve(childExit = { code, signal }));
@@ -317,6 +356,10 @@ async function exerciseOwnedDispatch(root, scratch, installed, probe) {
   } catch (error) {
     failure = error;
     rememberFailure(probe,controller.signal);
+    if (startupTrace && probe?.first?.phase === 'ready') {
+      // Last entry observed before the failure, not a claim that it caused it.
+      probe.startup = startupTrace.latest();
+    }
     if (!installed) receipt.error = error.stack || error.message;
   } finally {
     clearTimeout(deadline);

@@ -3,11 +3,24 @@ $ErrorActionPreference = 'Stop'
 if ($NativeInstalledTargetsOnly -and ($CompileOnly -or -not $DispatchReadyPath -or -not $DispatchStopPath)) {
   throw 'Native installed target preparation requires owned readiness and stop paths.'
 }
+# Report only fixture-owned boundary names, before entering an operation that
+# could block this STA. The parent can read them even if cleanup never runs.
+function Write-NativeFixtureStartupStage([string] $Stage) {
+  if (-not $NativeInstalledTargetsOnly) { return }
+  try {
+    [Console]::Error.WriteLine('RELAI_OWNED_WINDOW_STARTUP_STAGE=' + $Stage)
+    [Console]::Error.Flush()
+  } catch { }
+}
+Write-NativeFixtureStartupStage 'winforms-load'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+Write-NativeFixtureStartupStage 'uia-load'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Write-NativeFixtureStartupStage 'capture-load'
 . (Join-Path $PSScriptRoot '../../src/computer/windows-app-capture.ps1')
+Write-NativeFixtureStartupStage 'targets-load'
 . (Join-Path $PSScriptRoot '../../src/computer/windows-app-targets.ps1')
 function Normalize-Text([object]$Value) { return ([string]$Value).Trim().ToLowerInvariant() }
 function Compact-Text([object]$Value) { return (Normalize-Text $Value) -replace '[^a-z0-9]', '' }
@@ -77,6 +90,7 @@ function Assert-TargetPixels([object]$Capture, [string]$Case) {
 }
 $stage = 'target'
 try {
+  Write-NativeFixtureStartupStage 'target-form'
   $target = [System.Windows.Forms.Form]::new()
   $target.Text = 'RelAI synthetic target only'
   $target.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
@@ -100,6 +114,7 @@ try {
   $textLabel.ForeColor = [System.Drawing.Color]::Black
   $target.Controls.Add($textLabel)
   $target.TopMost = $true
+  Write-NativeFixtureStartupStage 'target-show'
   $target.Show()
   [System.Windows.Forms.Application]::DoEvents()
   $targetHandle = $target.Handle
@@ -108,6 +123,7 @@ try {
     # Match the native Observe fixture: a stock BUTTON child with the
     # default push-button style, not a WinForms-defined accessibility role.
     # No callback, focus, keyboard, mouse, or invoke operation is installed.
+    Write-NativeFixtureStartupStage 'child-hwnd'
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -143,12 +159,14 @@ public static class RelaiFixturePushButton {
     if (-not (Test-FixtureButton $childHandle $targetHandle)) { throw 'Could not create the owned Win32 push button.' }
     $stage = 'target'
   }
+  Write-NativeFixtureStartupStage 'self-uia'
   $ownProcess = Get-Process -Id $PID
   $match = [pscustomobject]@{
     Element = [System.Windows.Automation.AutomationElement]::FromHandle($targetHandle)
     Process = $ownProcess
   }
   # Explicit HWND metadata path only: never enumerate user windows.
+  Write-NativeFixtureStartupStage 'target-binding'
   $discovery = Get-AppWindowCandidates $null $targetHandle.ToInt64().ToString()
   if (@($discovery.candidates).Count -ne 1 -or $discovery.candidates[0].processId -ne $PID) { throw 'Explicit owned target identity resolution failed.' }
   $ownedIdentity = $discovery.candidates[0]
@@ -175,6 +193,7 @@ public static class RelaiFixturePushButton {
     $receipt.legacyBaseline = $true
   }
   $stage = 'occluder'
+  Write-NativeFixtureStartupStage 'occluder'
   $occluder = [System.Windows.Forms.Form]::new()
   $occluder.Text = 'RelAI synthetic occluder only'
   $occluder.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
@@ -198,6 +217,7 @@ public static class RelaiFixturePushButton {
     $stage = 'publish'
     # Paint text without an accessibility label so the real hybrid observation
     # must read it through OCR, still confined to this explicit owned HWND.
+    Write-NativeFixtureStartupStage 'target-paint'
     $target.Controls.Remove($textLabel)
     $textLabel.Dispose()
     $script:dispatchFont = [System.Drawing.Font]::new('Arial', 28, [System.Drawing.FontStyle]::Bold)
@@ -216,6 +236,7 @@ public static class RelaiFixturePushButton {
       throw 'The Win32 push button did not preserve its exact native identity.'
     }
     $stage = 'child-bounds'
+    Write-NativeFixtureStartupStage 'child-bounds'
     $previousDpi = [RelaiAppCaptureNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
     if ($previousDpi -eq [IntPtr]::Zero) { throw 'Could not establish physical fixture coordinates.' }
     try {
@@ -235,6 +256,7 @@ public static class RelaiFixturePushButton {
     } finally { $null = [RelaiAppCaptureNative]::SetThreadDpiAwarenessContext($previousDpi) }
     $stage = 'publish'
     # The reader treats existence as readiness. Publish only the closed JSON file.
+    Write-NativeFixtureStartupStage 'ready-write'
     $pendingReadyPath = $DispatchReadyPath + '.tmp'
     $display = [System.Windows.Forms.Screen]::FromHandle($targetHandle)
     [pscustomobject]@{
@@ -246,7 +268,9 @@ public static class RelaiFixturePushButton {
       legacyBaseline = $receipt.legacyBaseline
     } |
       ConvertTo-Json -Compress | Set-Content -LiteralPath $pendingReadyPath -Encoding UTF8
+    Write-NativeFixtureStartupStage 'ready-rename'
     [System.IO.File]::Move($pendingReadyPath, $DispatchReadyPath)
+    Write-NativeFixtureStartupStage 'ready-published'
     $stage = 'window-loop'
     $until = [DateTime]::UtcNow.AddSeconds(18)
     while (-not (Test-Path -LiteralPath $DispatchStopPath)) {
