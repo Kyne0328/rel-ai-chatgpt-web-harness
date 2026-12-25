@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -335,7 +336,7 @@ const logoutSetupProof = logoutVerifier.slice(logoutVerifier.indexOf('function G
   logoutVerifier.indexOf('function Pin-InstalledLogoutLauncher'));
 assert.match(logoutSetupProof, /Join-Path \$state 'controller-runtime\.json'/);
 assert.match(logoutSetupProof, /\$length -lt 1 -or \$length -gt 4096/);
-assert.match(logoutSetupProof, /\$marker\.pid -ne \$Runtime\.Id/);
+assert.match(logoutSetupProof, /\$marker\['pid'\] -ne \$Runtime\.Id/);
 assert.match(logoutSetupProof, /\$startedAt -lt \$After -or \$startedAt -lt \$Runtime\.StartTime\.ToUniversalTime\(\)/);
 assert.match(logoutSetupProof, /'normal-ready'\s*\{[\s\S]*?\[RelaiInstalledLogoutWindowProbe\]::Inspect\(\$hwnd, \[uint32\]\$Runtime\.Id\)/);
 assert.doesNotMatch(logoutSetupProof, /MainWindow(?:Handle|Title)|AutomationElement/);
@@ -353,6 +354,58 @@ assert.match(logoutVerifier, /Assert-PortClosed 'old installed Logout owner drai
 assert.match(logoutVerifier, /Assert-PortClosed 'new installed Logout setup has no listener'/);
 assert.match(logoutVerifier, /Assert-SameFile \$sentinel \$sentinelInput/);
 assert.doesNotMatch(logoutVerifier, /SendKeys|SendInput|RootElement|remote-debugging|desktop:logout/);
+
+// Windows Stock exercises the actual parser under the verifier's StrictMode,
+// with no installation, GUI, or live profile involved.
+if (process.platform === 'win32') {
+  const control = `
+${logoutSetupProof}
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$state = [IO.Directory]::CreateTempSubdirectory('relai-logout-marker-unit-').FullName
+$fixtureRuntime = [Diagnostics.Process]::GetCurrentProcess()
+try {
+    $Install = $state
+    $electron = Join-Path $Install 'inert.exe'
+    $desktopAsarRelative = 'resources/app.asar'
+    $version = '1.0.0'
+    $after = $fixtureRuntime.StartTime.ToUniversalTime().AddSeconds(-1)
+    $file = Join-Path $state 'controller-runtime.json'
+    $marker = @{
+        schemaVersion = 1; pid = $fixtureRuntime.Id; packaged = $true; version = $version;
+        execPath = $electron; resourcesPath = (Join-Path $Install 'resources');
+        appPath = (Join-Path $Install $desktopAsarRelative); startedAt = [DateTime]::UtcNow.ToString('o')
+    }
+    function Assert-SetupMarkerStep([string] $Expected) {
+        [IO.File]::WriteAllText($file, ($marker | ConvertTo-Json -Depth 4 -Compress))
+        $result = Get-InstalledLogoutSetupState $fixtureRuntime $after
+        if ($result.Step -cne $Expected) { throw 'Unexpected strict-mode Setup marker result.' }
+    }
+    Assert-SetupMarkerStep 'setup-route-not-recorded'
+    $marker['initialView'] = $null
+    Assert-SetupMarkerStep 'setup-route-not-recorded'
+    $marker['initialView'] = @{}
+    Assert-SetupMarkerStep 'setup-route-invalid'
+    $marker['initialView'] = @{ phase = 'normal-loading' }
+    Assert-SetupMarkerStep 'setup-route-normal-loading'
+    $marker['initialView'] = @{ phase = 'normal-ready' }
+    Assert-SetupMarkerStep 'setup-route-invalid'
+    $marker['initialView']['hwnd'] = '9999999999999999999'
+    Assert-SetupMarkerStep 'setup-route-invalid'
+    $marker['pid'] = $fixtureRuntime.Id + 1
+    Assert-SetupMarkerStep 'setup-controller-marker-other-generation'
+    Write-Output 'RELAI_WINDOWS_SETUP_MARKER_STRICT_MODE=verified'
+} finally {
+    $fixtureRuntime.Dispose()
+    [IO.Directory]::Delete($state, $true)
+}
+`;
+  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+    Buffer.from(control, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 15_000, windowsHide: true });
+  assert.equal(result.status, 0, 'the isolated PowerShell Setup marker control must complete');
+  assert.equal(result.stdout.trim(), 'RELAI_WINDOWS_SETUP_MARKER_STRICT_MODE=verified');
+}
+
 
 const timing = stdout => requireWindowsUpdateTimingProof(stdout, installerSha, backendSha);
 assert.equal(timing(`${unrelatedChildLine}\r\n${timingReceipt}\r\n`), timingReceipt);

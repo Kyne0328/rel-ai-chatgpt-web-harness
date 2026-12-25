@@ -629,28 +629,30 @@ function Get-InstalledLogoutSetupState([Diagnostics.Process] $Runtime, [DateTime
             if ($stream.ReadByte() -ne -1) { return @{ Step = 'setup-controller-marker-invalid' } }
         } finally { $stream.Dispose() }
         $marker = [Text.UTF8Encoding]::new($false, $true).GetString($bytes) | ConvertFrom-Json -AsHashtable
-        if ($marker -isnot [Collections.IDictionary] -or $marker.schemaVersion -ne 1 -or
-            ($marker.pid -isnot [long] -and $marker.pid -isnot [int]) -or
-            $marker.packaged -isnot [bool] -or -not $marker.packaged -or
-            $marker.version -isnot [string] -or $marker.version -cne $version -or
-            $marker.execPath -isnot [string] -or $marker.execPath -ine $electron -or
-            $marker.resourcesPath -isnot [string] -or $marker.appPath -isnot [string] -or
-            $marker.resourcesPath -ine (Join-Path $Install 'resources') -or
-            $marker.appPath -ine (Join-Path $Install $desktopAsarRelative)) {
+        if ($marker -isnot [Collections.IDictionary] -or $marker['schemaVersion'] -ne 1 -or
+            ($marker['pid'] -isnot [long] -and $marker['pid'] -isnot [int]) -or
+            $marker['packaged'] -isnot [bool] -or -not $marker['packaged'] -or
+            $marker['version'] -isnot [string] -or $marker['version'] -cne $version -or
+            $marker['execPath'] -isnot [string] -or $marker['execPath'] -ine $electron -or
+            $marker['resourcesPath'] -isnot [string] -or $marker['appPath'] -isnot [string] -or
+            $marker['resourcesPath'] -ine (Join-Path $Install 'resources') -or
+            $marker['appPath'] -ine (Join-Path $Install $desktopAsarRelative)) {
             return @{ Step = 'setup-controller-marker-identity' }
         }
-        if ($marker.pid -ne $Runtime.Id) { return @{ Step = 'setup-controller-marker-other-generation' } }
-        $startedAt = ([DateTimeOffset]$marker.startedAt).UtcDateTime
+        if ($marker['pid'] -ne $Runtime.Id) { return @{ Step = 'setup-controller-marker-other-generation' } }
+        $startedAt = ([DateTimeOffset]$marker['startedAt']).UtcDateTime
         if ($startedAt -lt $After -or $startedAt -lt $Runtime.StartTime.ToUniversalTime() -or $startedAt -gt [DateTime]::UtcNow) {
             return @{ Step = 'setup-controller-marker-chronology' }
         }
     } catch {
         return @{ Step = 'setup-controller-marker-invalid' }
     }
-    $view = $marker.initialView
+    # The main process atomically writes its base identity before recording a
+    # view. Missing Hashtable keys return null without a strict-mode error.
+    $view = $marker['initialView']
     if ($null -eq $view) { return @{ Step = 'setup-route-not-recorded' } }
-    if ($view -isnot [Collections.IDictionary] -or $view.phase -isnot [string]) { return @{ Step = 'setup-route-invalid' } }
-    switch -CaseSensitive -Exact ($view.phase) {
+    if ($view -isnot [Collections.IDictionary] -or $view['phase'] -isnot [string]) { return @{ Step = 'setup-route-invalid' } }
+    switch -CaseSensitive -Exact ($view['phase']) {
         'configured' { return @{ Step = 'setup-route-configured' } }
         'update' { return @{ Step = 'setup-route-update' } }
         'normal-loading' { return @{ Step = 'setup-route-normal-loading' } }
@@ -660,8 +662,8 @@ function Get-InstalledLogoutSetupState([Diagnostics.Process] $Runtime, [DateTime
         'normal-window-unavailable' { return @{ Step = 'setup-route-normal-window-unavailable' } }
         'normal-ready' {
             $number = [long]0
-            if ($view.hwnd -isnot [string] -or $view.hwnd -cnotmatch '\A[1-9][0-9]{0,18}\z' -or
-                -not [long]::TryParse($view.hwnd, [ref]$number) -or $number -le 0) {
+            if ($view['hwnd'] -isnot [string] -or $view['hwnd'] -cnotmatch '\A[1-9][0-9]{0,18}\z' -or
+                -not [long]::TryParse($view['hwnd'], [ref]$number) -or $number -le 0) {
                 return @{ Step = 'setup-route-invalid' }
             }
             $hwnd = [IntPtr]::new($number)
