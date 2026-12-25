@@ -78,7 +78,8 @@ export async function verifyNativeInstalledComputer({scratch,port,token,workspac
       method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),
       headers:mcpHeaders('tools/call',{token,name:'relai_computer'}),
       body:mcpBody(++id,'tools/call',{name:'relai_computer',
-        arguments:{workspace,action,app:exe,...base,...args}})
+        arguments:{workspace,action,app:exe,
+          ...(['approve_app','revoke_app'].includes(action) ? {} : base),...args}})
     });
     assert.equal(response.status,200,'Installed '+action+' HTTP authentication or routing');
     const rpc=await readMcpResponse(response);
