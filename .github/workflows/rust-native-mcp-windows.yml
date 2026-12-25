@@ -40,6 +40,8 @@ jobs:
           cargo +1.95.0 test --locked --color never --manifest-path crates/relai-mcp/Cargo.toml --features desktop-computer-observe --lib computer_observe_windows::keyboard::tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.95.0 test --locked --color never --manifest-path crates/relai-mcp/Cargo.toml --features desktop-computer-observe --lib desktop_clipboard::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.95.0 test --locked --color never --manifest-path crates/relai-mcp/Cargo.toml --features desktop-computer-observe --lib desktop_native_effect::tests
           exit $LASTEXITCODE
       - name: Verify read-only live Work custody on synthetic NTFS state
         shell: pwsh
