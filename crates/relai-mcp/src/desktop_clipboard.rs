@@ -565,6 +565,36 @@ mod tests {
         }
     }
 
+    // This is intentionally opt-in: it changes only the disposable runner's
+    // process clipboard, never a developer's or customer's desktop.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires the disposable interactive Windows CI desktop"]
+    fn native_windows_clipboard_roundtrip_and_denied_write() {
+        struct ClearClipboard;
+        impl Drop for ClearClipboard {
+            fn drop(&mut self) {
+                let args = write("");
+                let _ = call(args.as_object().unwrap(), &mut || Ok(()), &mut || Ok(()));
+            }
+        }
+        let _clear = ClearClipboard;
+        let write_args = write("Rust\0 clipboard 📎\r\n");
+        assert_eq!(
+            call(write_args.as_object().unwrap(), &mut || Ok(()), &mut || Ok(())),
+            Ok(json!({"ok":true,"platform":"win32"}))
+        );
+        let read_args = read();
+        let observe = || call(read_args.as_object().unwrap(), &mut || Ok(()), &mut || Ok(()));
+        assert_eq!(observe().unwrap()["text"], "Rust clipboard 📎\r\n");
+        let denied = write("must not be published");
+        assert_eq!(
+            call(denied.as_object().unwrap(), &mut || Err("REVOKED"), &mut || Ok(())),
+            Err("REVOKED")
+        );
+        assert_eq!(observe().unwrap()["text"], "Rust clipboard 📎\r\n");
+    }
+
     #[test]
     fn outcome_after_clear_is_never_reported_as_safely_retryable() {
         for fail_at in ["prepare", "open", "empty", "publish", "close"] {

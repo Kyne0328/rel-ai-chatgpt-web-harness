@@ -104,9 +104,9 @@ jobs:
       - name: Run Windows platform regression tests
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF -eq 'refs/heads/rust-port') {
-            # Opt in only for this hosted fixture; the packaged backend and
-            # production selector continue to use their existing features.
+          if ($env:GITHUB_REF -eq 'refs/heads/rust-port' -or $env:GITHUB_BASE_REF -eq 'rust-port') {
+            # Opt in only for hosted fixtures, including PRs targeting rust-port;
+            # the packaged backend still uses its production feature set.
             $observeTest = 'computer_observe_windows::tests::owned_control_view_preserves_root_and_rejects_stale_identity'
             $observeTarget = Join-Path $env:RUNNER_TEMP 'relai-native-observe-target'
             $observeOutput = @(cargo +1.95.0 test --locked --offline --color never `
@@ -118,6 +118,15 @@ jobs:
             if (@($observeOutput | Where-Object { $_ -ceq "test $observeTest ... ok" }).Count -ne 1) {
               throw 'The exact interactive Windows Observe fixture did not pass once.'
             }
+            cargo +1.95.0 test --locked --offline --color never `
+              --manifest-path crates/relai-mcp/Cargo.toml --features desktop-computer-observe `
+              --target x86_64-pc-windows-msvc --target-dir $observeTarget --lib desktop_clipboard::tests
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo +1.95.0 test --locked --offline --color never `
+              --manifest-path crates/relai-mcp/Cargo.toml --features desktop-computer-observe `
+              --target x86_64-pc-windows-msvc --target-dir $observeTarget --lib `
+              desktop_clipboard::tests::native_windows_clipboard_roundtrip_and_denied_write -- --ignored --exact
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           node test/electron-platform-unit.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
