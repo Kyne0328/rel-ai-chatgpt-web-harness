@@ -1,25 +1,33 @@
-//! Inert NTFS preflight only. No rename, configuration, generation, or
-//! writer startup: the product has no proven namespace-durability receipt.
+//! Inert NTFS preflight and synthetic rename only. No configuration,
+//! generation, writer startup, readiness, or crash simulation.
 use super::*;
 use crate::read_authority::live_windows::tests::fixture;
 use sha2::{Digest, Sha256};
 use std::{
     fs::OpenOptions,
     io::{self, Read, Seek, SeekFrom},
+    mem::{offset_of, size_of},
     os::windows::{fs::OpenOptionsExt, io::FromRawHandle},
+    ptr::copy_nonoverlapping,
+};
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_MODE_INFORMATION, FILE_WRITE_THROUGH, FileModeInformation, NtQueryInformationFile,
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_SHARING_VIOLATION, GENERIC_READ, INVALID_HANDLE_VALUE},
+    Foundation::{ERROR_SHARING_VIOLATION, GENERIC_READ, INVALID_HANDLE_VALUE, STATUS_SUCCESS},
     Storage::FileSystem::{
-        DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, ReOpenFile,
+        DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH, FILE_READ_ATTRIBUTES,
+        FILE_READ_DATA, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FileRenameInfo, GetVolumeInformationByHandleW, READ_CONTROL, ReOpenFile,
+        SetFileInformationByHandle,
     },
+    System::IO::IO_STATUS_BLOCK,
 };
 
 const BYTE_LIMIT: u64 = 64 * 1024;
 const COLLISION: &str = "inert-publication-target.sqlite";
 
-fn exact_inert_namespace(state: &Path) -> bool {
+fn exact_namespace_named(state: &Path, sqlite_name: &str) -> bool {
     let Ok(names) = fs::read_dir(state).and_then(|rows| {
         rows.map(|row| row.map(|entry| entry.file_name()))
             .collect::<io::Result<Vec<_>>>()
@@ -28,7 +36,11 @@ fn exact_inert_namespace(state: &Path) -> bool {
     };
     names.len() == 2
         && names.iter().any(|name| name == SLOT)
-        && names.iter().any(|name| name == DATABASE)
+        && names.iter().any(|name| name == sqlite_name)
+}
+
+fn exact_inert_namespace(state: &Path) -> bool {
+    exact_namespace_named(state, DATABASE)
 }
 
 fn digest(mut file: &File) -> io::Result<[u8; 32]> {
@@ -45,7 +57,7 @@ fn digest(mut file: &File) -> io::Result<[u8; 32]> {
     Ok(Sha256::digest(bytes).into())
 }
 
-fn reopen_delete_no_write(witness: &File) -> io::Result<File> {
+fn reopen_delete_no_write(witness: &File, flags: u32) -> io::Result<File> {
     // The retained witness came from CreateFile via OpenOptions, shares
     // DELETE, and never had write access. ReOpenFile binds the exact object,
     // not a pathname; the returned DELETE handle does not share writes.
@@ -54,7 +66,7 @@ fn reopen_delete_no_write(witness: &File) -> io::Result<File> {
             witness.as_raw_handle(),
             GENERIC_READ | DELETE,
             FILE_SHARE_READ,
-            0,
+            flags,
         )
     };
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
@@ -135,12 +147,14 @@ fn same_object_delete_preflight_needs_a_closed_vfs_and_never_publishes() {
         );
         let expected_digest = digest(&witness).unwrap();
         assert_eq!(
-            reopen_delete_no_write(&witness).unwrap_err().raw_os_error(),
+            reopen_delete_no_write(&witness, 0)
+                .unwrap_err()
+                .raw_os_error(),
             Some(ERROR_SHARING_VIOLATION as i32),
         );
         read.close().unwrap();
 
-        let candidate = reopen_delete_no_write(&witness).unwrap();
+        let candidate = reopen_delete_no_write(&witness, 0).unwrap();
         assert!(matching_closed_object(
             held.state,
             &candidate,
@@ -208,6 +222,252 @@ fn same_object_delete_preflight_needs_a_closed_vfs_and_never_publishes() {
         read_again.close().unwrap();
         assert!(exact_inert_namespace(held.state));
         assert!(!held.state.join(COLLISION).exists());
+        held.verify()
+    })
+    .unwrap();
+}
+
+// Verify the file-system and open-mode bits on this exact held handle, not
+// a path, a separate probe handle, or the flags we merely requested.
+fn ntfs_write_through(file: &File) -> bool {
+    let mut name = [0_u16; 16];
+    let mut status = IO_STATUS_BLOCK::default();
+    let mut mode = FILE_MODE_INFORMATION::default();
+    // SAFETY: the handle remains live and the output buffers match the
+    // documented optional Win32 and fixed-size native query arguments.
+    unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        ) != 0
+            && name[..5] == [b'N' as u16, b'T' as u16, b'F' as u16, b'S' as u16, 0]
+            && NtQueryInformationFile(
+                file.as_raw_handle(),
+                &mut status,
+                (&mut mode as *mut FILE_MODE_INFORMATION).cast(),
+                size_of::<FILE_MODE_INFORMATION>() as u32,
+                FileModeInformation,
+            ) == STATUS_SUCCESS
+            && status.Information == size_of::<FILE_MODE_INFORMATION>()
+            && mode.Mode & FILE_WRITE_THROUGH != 0
+    }
+}
+
+// Test-only Win32 twin of the stock FileRenameInfo/no-replace operation.
+// The existing config-domain pin supplies the exact root directory instead
+// of accepting a mutable absolute path, and the destination is a fixed leaf.
+fn rename_inert_same_directory(directory: &File, candidate: &File) -> io::Result<()> {
+    let mut name: Vec<u16> = COLLISION.encode_utf16().collect();
+    let name_bytes = name.len() * size_of::<u16>();
+    name.push(0);
+    let offset = offset_of!(FILE_RENAME_INFO, FileName);
+    let bytes = offset + name_bytes + size_of::<u16>();
+    let mut storage = vec![0_u64; bytes.div_ceil(size_of::<u64>())];
+    let rename = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: the allocation is aligned and includes this exact fixed
+    // length and terminator; both retained handles are live for the call.
+    let ok = unsafe {
+        (*rename).Anonymous.ReplaceIfExists = false;
+        (*rename).RootDirectory = directory.as_raw_handle();
+        (*rename).FileNameLength = name_bytes as u32;
+        copy_nonoverlapping(
+            name.as_ptr(),
+            storage.as_mut_ptr().cast::<u8>().add(offset).cast::<u16>(),
+            name.len(),
+        );
+        SetFileInformationByHandle(
+            candidate.as_raw_handle(),
+            FileRenameInfo,
+            storage.as_ptr().cast(),
+            bytes as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn checked_inert_rename(
+    held: &WorkWriterLifetime<'_>,
+    candidate: &File,
+    expected_id: &Identity,
+    expected_digest: &[u8; 32],
+) -> io::Result<()> {
+    if held.verify().is_err()
+        || expected_id.0 != held.directory_id.0
+        || !ntfs_write_through(candidate)
+        || !matching_closed_object(held.state, candidate, expected_id, expected_digest)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsafe inert stage",
+        ));
+    }
+    rename_inert_same_directory(held.directory, candidate)
+}
+
+#[test]
+fn finalized_fixture_renames_same_object_no_replace_without_readiness() {
+    let (_temp, state) = fixture();
+    fs::write(state.join(SLOT), []).unwrap();
+    with_existing_exclusion(&state, |held| {
+        let source = held.state.join(DATABASE);
+        let dest = held.state.join(COLLISION);
+        let vfs_open = |path: &Path, flags| {
+            Connection::open_with_flags_and_vfs(
+                path,
+                flags | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+                "win32-longpath",
+            )
+        };
+        let writer = vfs_open(
+            &source,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        )
+        .unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA trusted_schema=OFF; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;
+             BEGIN IMMEDIATE; CREATE TABLE inert(value INTEGER NOT NULL);
+             INSERT INTO inert VALUES(7); COMMIT;",
+            )
+            .unwrap();
+        let original_id = sqlite_main_identity(&writer).unwrap();
+        let physical_fields = held.verified_database_identity(&writer)?;
+        writer.close().unwrap();
+
+        let write_probe = |path: &Path| {
+            OpenOptions::new()
+                .write(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .open(path)
+        };
+        drop(write_probe(&source).unwrap()); // ACL positive; writes no bytes.
+        let witness_for = |path: &Path| {
+            OpenOptions::new()
+                .read(true)
+                .access_mode(FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)
+                .unwrap()
+        };
+        let before = witness_for(&source);
+        let vfs = vfs_open(&source, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(held.verified_database_identity(&vfs)?, physical_fields);
+        assert!(identity(before.as_raw_handle(), false).unwrap() == original_id);
+        assert!(PinnedWindowsDirectory::check_owned_file(&before).is_ok());
+        let expected_digest = digest(&before).unwrap();
+        assert_eq!(
+            write_probe(&source).unwrap_err().raw_os_error(),
+            Some(ERROR_SHARING_VIOLATION as i32)
+        );
+        vfs.close().unwrap();
+
+        let candidate = reopen_delete_no_write(&before, FILE_FLAG_WRITE_THROUGH).unwrap();
+        assert!(ntfs_write_through(&candidate));
+        assert!(matching_closed_object(
+            held.state,
+            &candidate,
+            &original_id,
+            &expected_digest
+        ));
+        // Transfer the independent read witness to the exact DELETE+read
+        // handle. It denies external writes and deletes throughout the move.
+        // Close the redundant source open before SetFileInformationByHandle.
+        drop(before);
+        assert_eq!(
+            write_probe(&source).unwrap_err().raw_os_error(),
+            Some(ERROR_SHARING_VIOLATION as i32)
+        );
+
+        let mut wrong_digest = expected_digest;
+        wrong_digest[0] ^= 1;
+        assert_eq!(
+            checked_inert_rename(held, &candidate, &original_id, &wrong_digest)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(!dest.exists());
+        for name in [
+            COLLISION,
+            "durable-state.sqlite-wal",
+            "durable-state.sqlite-shm",
+            "durable-state.sqlite-journal",
+            "inert-publication-target.sqlite-wal",
+            "unrecognized-orphan",
+        ] {
+            let extra = held.state.join(name);
+            let mut extra_file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&extra)
+                .unwrap();
+            std::io::Write::write_all(&mut extra_file, b"inert negative").unwrap();
+            drop(extra_file);
+            assert_eq!(
+                checked_inert_rename(held, &candidate, &original_id, &expected_digest)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+            if name == COLLISION {
+                // Confirm the real same-handle no-replace syscall also
+                // refuses the existing name independent of the guard.
+                assert_eq!(
+                    rename_inert_same_directory(held.directory, &candidate)
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::AlreadyExists
+                );
+            }
+            assert_eq!(fs::read(&extra).unwrap(), b"inert negative");
+            assert!(source.exists());
+            assert_eq!(digest(&candidate).unwrap(), expected_digest);
+            fs::remove_file(extra).unwrap();
+        }
+
+        checked_inert_rename(held, &candidate, &original_id, &expected_digest).unwrap();
+        assert!(exact_namespace_named(held.state, COLLISION));
+        assert!(!source.exists());
+        assert!(identity(candidate.as_raw_handle(), false).unwrap() == original_id);
+        assert_eq!(digest(&candidate).unwrap(), expected_digest);
+        assert!(ntfs_write_through(&candidate));
+
+        // Establish a new named no-write witness while candidate still
+        // holds DELETE and denies writes, then release DELETE before SQLite.
+        let after = witness_for(&dest);
+        assert!(PinnedWindowsDirectory::check_owned_file(&after).is_ok());
+        assert!(identity(after.as_raw_handle(), false).unwrap() == original_id);
+        assert_eq!(digest(&after).unwrap(), expected_digest);
+        drop(candidate);
+        assert_eq!(
+            write_probe(&dest).unwrap_err().raw_os_error(),
+            Some(ERROR_SHARING_VIOLATION as i32)
+        );
+        let renamed_slot = Slot::open(held.state, COLLISION, held.directory_id.0).unwrap();
+        assert!(renamed_slot.identity == original_id);
+        let reopened = vfs_open(&dest, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert!(sqlite_main_identity(&reopened).unwrap() == original_id);
+        assert_eq!(
+            reopened
+                .query_row("SELECT value FROM inert", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            7
+        );
+        reopened.close().unwrap();
+        assert_eq!(digest(&after).unwrap(), expected_digest);
+        assert!(exact_namespace_named(held.state, COLLISION));
+        // Successful live observation on the inert name only: no config,
+        // readiness marker, Work writer, or power-loss claim.
         held.verify()
     })
     .unwrap();

@@ -80,3 +80,18 @@ jobs:
           if ($passed.Count -ne 1 -or $passed[0] -cne $preflightCase) {
             throw 'The exact Windows NTFS handle preflight fixture did not pass.'
           }
+      - name: Verify NTFS write-through mode and rename one inert fixture
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'relai-windows-mcp-target'
+          $renameCase = 'writer_lifetime::publication_preflight::finalized_fixture_renames_same_object_no_replace_without_readiness'
+          $renameOutput = @(pwsh -NoLogo -NoProfile -NonInteractive -File scripts/with-windows-fixture-owner.ps1 cargo +1.95.0 test --locked --color never --manifest-path crates/relai-work/Cargo.toml --lib $renameCase)
+          $renameExit = $LASTEXITCODE
+          $renameOutput | ForEach-Object { Write-Host $_ }
+          if ($renameExit -ne 0) { exit $renameExit }
+          $passed = @($renameOutput | ForEach-Object {
+            if ($_ -cmatch '^test ([a-zA-Z0-9_:]+) \.\.\. ok$') { $Matches[1] }
+          })
+          if ($passed.Count -ne 1 -or $passed[0] -cne $renameCase) {
+            throw 'The exact Windows inert NTFS rename fixture did not pass.'
+          }
