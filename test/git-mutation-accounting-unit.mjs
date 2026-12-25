@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { relaiExec, readFilesystemStatusMap, changedFilesystemFiles } from '../src/bridge/exec.js';
+import { relaiExec, readGitStatusMap } from '../src/bridge/exec.js';
 import { classifyStatusOwnership, workspaceGitStatus } from '../src/repo/gitOps.ts';
 import { recordTaskIntegrityEvent, readTaskIntegrity, taskCommitOwnership } from '../src/taskIntegrity.ts';
 import { readGitStatus } from '../src/repo/gitClient.ts';
@@ -184,58 +184,38 @@ try {
   assert.equal(detached.repositoryHead, initial.repositoryHead);
 
   fs.mkdirSync(path.join(plain, 'nested'));
-  const outsideCwd = await execute(plainWorkspace, "require('node:fs').writeFileSync('../outside.txt','visible')", { cwd: 'nested' });
-  assert.deepEqual(outsideCwd.changedFiles, [], 'arbitrary non-Git commands do not trigger discovery crawls');
-  assert.equal(fs.existsSync(path.join(plain, 'outside.txt')), true, 'incomplete accounting does not stop the command');
-  assert.equal(outsideCwd.mutationTracking, 'unavailable');
-  assert.equal(outsideCwd.mutationUnknown, true);
-  assert.equal(outsideCwd.mutationTrackingDetails.gitBefore, 'not-repository');
   fs.mkdirSync(path.join(plain, 'build'));
   fs.writeFileSync(path.join(plain, 'build', 'input.txt'), 'ignored input');
-  const excluded = await readFilesystemStatusMap(plainWorkspace);
-  assert.equal(excluded.complete, false);
-  assert.ok(excluded.reasons.includes('excluded-path'), 'excluded generated-looking inputs remain unknown');
-
-  const flat = path.join(root, 'flat');
-  const dirs = path.join(root, 'dirs');
-  fs.mkdirSync(flat);
-  fs.mkdirSync(dirs);
-  for (let i = 0; i < 20; i += 1) {
-    fs.writeFileSync(path.join(flat, 'file-' + i), 'x');
-    fs.mkdirSync(path.join(dirs, 'dir-' + i));
-  }
-  const limitedFiles = await readFilesystemStatusMap({ path: flat }, undefined, { maxFiles: 3 });
-  assert.equal(limitedFiles.fileCount, 3);
-  assert.ok(limitedFiles.reasons.includes('file-limit'));
-  const limitedDirs = await readFilesystemStatusMap({ path: dirs }, undefined, { maxEntries: 5 });
-  assert.equal(limitedDirs.entryCount, 5);
-  assert.equal(limitedDirs.fileCount, 0);
-  assert.ok(limitedDirs.reasons.includes('entry-limit'), 'empty directory floods consume the entry budget');
-  const full = await readFilesystemStatusMap({ path: flat });
-  assert.deepEqual(changedFilesystemFiles(limitedFiles, full).files, [], 'unvisited paths are not false additions');
-  assert.deepEqual(changedFilesystemFiles(full, limitedFiles).files, [], 'unvisited paths are not false deletions');
-
+  // The non-Git path must report unknown ownership, never walk the workspace
+  // to guess it. Count attempts even if the caller swallows a scan error.
   const originalOpen = fs.promises.opendir;
+  const originalRead = fs.promises.readdir;
+  let rootScans = 0;
+  const observe = original => async (directory, ...args) => {
+    if (path.resolve(String(directory)) === plain) rootScans += 1;
+    return original(directory, ...args);
+  };
   try {
-    fs.promises.opendir = async (...args) => {
-      await new Promise(resolve => setTimeout(resolve, 15));
-      return originalOpen(...args);
-    };
-    const limitedTime = await readFilesystemStatusMap({ path: flat }, undefined, { maxMs: 1 });
-    assert.ok(limitedTime.reasons.includes('time-limit'));
-    assert.equal(limitedTime.complete, false);
-  } finally { fs.promises.opendir = originalOpen; }
-  try {
-    fs.promises.opendir = async () => { throw Object.assign(new Error('fixture denied'), { code: 'EACCES' }); };
-    const denied = await readFilesystemStatusMap({ path: flat });
-    assert.deepEqual(denied.reasons, ['directory-unreadable']);
-    assert.equal(denied.complete, false);
-  } finally { fs.promises.opendir = originalOpen; }
+    fs.promises.opendir = observe(originalOpen);
+    fs.promises.readdir = observe(originalRead);
+    const outsideCwd = await execute(plainWorkspace, "require('node:fs').writeFileSync('../outside.txt','visible')", { cwd: 'nested' });
+    assert.equal(outsideCwd.commandSucceeded, true);
+    assert.deepEqual(outsideCwd.changedFiles, [], 'arbitrary non-Git commands do not trigger discovery crawls');
+    assert.equal(fs.existsSync(path.join(plain, 'outside.txt')), true, 'incomplete accounting does not stop the command');
+    assert.equal(outsideCwd.mutationTracking, 'unavailable');
+    assert.equal(outsideCwd.mutationUnknown, true);
+    assert.equal(outsideCwd.mutationTrackingDetails.gitBefore, 'not-repository');
+    assert.equal(outsideCwd.mutationTrackingDetails.gitAfter, 'not-repository');
+    assert.equal(rootScans, 0, 'neither Git status miss may fall back to a filesystem crawl');
+  } finally {
+    fs.promises.opendir = originalOpen;
+    fs.promises.readdir = originalRead;
+  }
   const abort = new AbortController();
   abort.abort(new Error('stop accounting'));
-  await assert.rejects(readFilesystemStatusMap({ path: flat }, abort.signal), /stop accounting/);
+  await assert.rejects(readGitStatusMap(plainWorkspace, config, abort.signal), /stop accounting/);
   await assert.rejects(readGitStatus(repo, { signal: abort.signal }), /stop accounting/);
-  console.log('Git snapshots, rename sources, fresh fingerprints and bounded filesystem accounting passed.');
+  console.log('Git snapshots, rename sources, fresh fingerprints and no-crawl non-Git accounting passed.');
 } finally {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
 }

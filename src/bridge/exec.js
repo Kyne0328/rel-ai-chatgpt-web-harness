@@ -12,16 +12,13 @@ import { isPersistentProcessInvocation, resolveOneShotTimeoutMs } from '../execu
 import { outputSpillOwner } from '../outputSpill.js';
 import { runSpan } from '../telemetry.js';
 import { isReusableDependencyPath } from '../reusableDependencies.js';
-import { createCollectionPathFilter, isPathInside, resolveSafePath } from '../safety.js';
+import { isPathInside, resolveSafePath } from '../safety.js';
 import { normalizeCommandEnv, normalizeExecutionInvocation, resolveCommandCwd } from '../executionInvocation.js';
 import { statusMapFromOutput, parseGitStatus } from '../repo/gitStatus.js';
 import { redactCommandForAudit } from '../commandDisplay.js';
 import { withTaskEphemeralEnvironment } from '../taskEphemeral.ts';
 import { clampNumber } from './limits.js';
 const MAX_CHANGED_FILES = 200;
-const MAX_FILESYSTEM_MUTATION_FILES = 50_000;
-const MAX_FILESYSTEM_MUTATION_ENTRIES = 100_000;
-const MAX_FILESYSTEM_MUTATION_MS = 5_000;
 
 function processExecutionError(code, message, retryable = false) {
   const error = /** @type {Error & { code: string, source: string, operation: string, retryable: boolean }} */ (new Error(message));
@@ -91,118 +88,6 @@ function pathMetadataFingerprint(root, relativePath) {
     const code = error && typeof error === 'object' && 'code' in error ? error.code : '';
     return `${code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unreadable'}:${String(code || '')}`;
   }
-}
-
-async function readFilesystemStatusMap(workspace, signal, limits = {}) {
-  throwIfAborted(signal);
-  const root = path.resolve(workspace.path);
-  // cwd and context includeRoots are not mutation boundaries. Enumerate the
-  // workspace, but disclose excluded inputs instead of asserting full coverage.
-  const shouldCollect = createCollectionPathFilter(root);
-  const maxEntries = clampNumber(limits.maxEntries, 1, MAX_FILESYSTEM_MUTATION_ENTRIES, MAX_FILESYSTEM_MUTATION_ENTRIES);
-  const maxFiles = clampNumber(limits.maxFiles, 1, MAX_FILESYSTEM_MUTATION_FILES, MAX_FILESYSTEM_MUTATION_FILES);
-  const maxMs = clampNumber(limits.maxMs, 1, MAX_FILESYSTEM_MUTATION_MS, MAX_FILESYSTEM_MUTATION_MS);
-  const startedAt = performance.now();
-  const snapshot = new Map();
-  const observedPaths = new Set();
-  const scannedDirectories = new Set();
-  const reasons = new Set();
-  const pending = [{ absolutePath: root, relativePath: '' }];
-  let entryCount = 0;
-  let fileCount = 0;
-  const exhausted = () => {
-    if (performance.now() - startedAt >= maxMs) {
-      reasons.add('time-limit');
-      return true;
-    }
-    return false;
-  };
-  const result = () => ({
-    snapshot, observedPaths, scannedDirectories,
-    complete: reasons.size === 0,
-    reasons: [...reasons].sort(),
-    entryCount, fileCount,
-    elapsedMs: Math.round(performance.now() - startedAt)
-  });
-
-  while (pending.length) {
-    throwIfAborted(signal);
-    if (exhausted()) break;
-    const current = pending.pop();
-    if (!current) break;
-    try {
-      // Unlike readdir, opendir does not materialize a huge flat directory
-      // before the entry/time budgets can be checked. Its iterator closes on
-      // early return, failure and cancellation.
-      const directory = await fs.promises.opendir(current.absolutePath, { bufferSize: 32 });
-      for await (const entry of directory) {
-        throwIfAborted(signal);
-        if (exhausted()) return result();
-        if (entryCount >= maxEntries) {
-          reasons.add('entry-limit');
-          return result();
-        }
-        entryCount += 1;
-        const relativePath = current.relativePath
-          ? `${current.relativePath}/${entry.name}` : entry.name;
-        observedPaths.add(relativePath);
-        if (!shouldCollect(relativePath)) {
-          if (!isReusableDependencyPath(relativePath)) reasons.add('excluded-path');
-          continue;
-        }
-        const absolutePath = path.join(current.absolutePath, entry.name);
-        if (entry.isDirectory()) {
-          pending.push({ absolutePath, relativePath });
-          continue;
-        }
-        if (entry.isSymbolicLink()) reasons.add('symbolic-link');
-        else if (!entry.isFile()) {
-          reasons.add('unsupported-entry');
-          continue;
-        }
-        if (fileCount >= maxFiles) {
-          reasons.add('file-limit');
-          return result();
-        }
-        fileCount += 1;
-        try {
-          const stat = await fs.promises.lstat(absolutePath, { bigint: true });
-          snapshot.set(relativePath, [stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs, stat.ino].join(':'));
-        } catch (error) {
-          throwIfAborted(signal);
-          reasons.add(error?.code === 'ENOENT' ? 'entry-disappeared' : 'metadata-unreadable');
-        }
-        if (entryCount % 128 === 0) await new Promise(resolve => setImmediate(resolve));
-      }
-      scannedDirectories.add(current.relativePath);
-    } catch (error) {
-      throwIfAborted(signal);
-      reasons.add(error?.code === 'ENOENT' ? 'directory-disappeared' : 'directory-unreadable');
-    }
-  }
-  return result();
-}
-
-function filesystemPathKnown(snapshot, file) {
-  if (snapshot.snapshot.has(file)) return true;
-  let current = file;
-  while (current) {
-    const parent = path.posix.dirname(current);
-    const directory = parent === '.' ? '' : parent;
-    if (snapshot.scannedDirectories.has(directory) && !snapshot.observedPaths.has(current)) return true;
-    if (snapshot.observedPaths.has(current)) return false;
-    current = directory;
-  }
-  return false;
-}
-
-function changedFilesystemFiles(before, after) {
-  // Unvisited paths are unknown, not additions/deletions. Compare only paths
-  // whose presence or absence was actually established in both snapshots.
-  const files = [...new Set([...before.snapshot.keys(), ...after.snapshot.keys()])]
-    .filter(file => filesystemPathKnown(before, file) && filesystemPathKnown(after, file))
-    .filter(file => before.snapshot.get(file) !== after.snapshot.get(file));
-  return boundedChangedFiles(files);
 }
 
 function changedStatusFiles(before, after) {
@@ -420,4 +305,4 @@ async function relaiExec(workspace, config, args = {}, context = {}) {
   };
 }
 
-export { relaiExec, readGitStatusMap, changedStatusFiles, readFilesystemStatusMap, changedFilesystemFiles };
+export { relaiExec, readGitStatusMap, changedStatusFiles };

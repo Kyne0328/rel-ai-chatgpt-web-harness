@@ -9,7 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { runProcess } from '../src/process.js';
 import { readGitStatus } from '../src/repo/gitClient.ts';
 import { gitStatusArgs } from '../src/repo/gitStatus.ts';
-import { readFilesystemStatusMap, changedFilesystemFiles } from '../src/bridge/exec.js';
+import { readGitStatusMap } from '../src/bridge/exec.js';
 import { createValidationFingerprint } from '../src/bridge/validationPlan.js';
 import { buildGitBenchmarkLatencyBudgets } from '../test/helpers/git-benchmark-latency.mjs';
 import { withGitProcessCounts } from '../test/helpers/git-process-counter.mjs';
@@ -126,24 +126,14 @@ try {
   assert.equal(statusCalls, 1, 'one operation-local status snapshot supplies HEAD');
   assert.equal(headCalls, 0, 'no redundant HEAD subprocess');
 
-  results.push(await samples('nonGit full filesystem snapshot', async () => {
-    const value = await readFilesystemStatusMap({ path: plain });
-    assert.equal(value.fileCount, files);
-    assert.equal(value.complete, true);
+  // Exercise the same Git miss as normal tracked Exec. Neither a large flat
+  // directory nor many empty directories should trigger a fallback crawl.
+  for (let index = 0; index < 300; index += 1) fs.mkdirSync(path.join(plain, 'dir-' + index));
+  results.push(await samples('nonGit status without filesystem snapshot', async () => {
+    const value = await readGitStatusMap({ path: plain }, config);
+    assert.equal(value.state, 'not-repository');
+    assert.equal(value.snapshot, null);
   }));
-  const full = await readFilesystemStatusMap({ path: plain });
-  const bounded = await readFilesystemStatusMap({ path: plain }, undefined, { maxEntries: 128 });
-  assert.equal(bounded.entryCount, 128);
-  assert.ok(bounded.reasons.includes('entry-limit'));
-  assert.equal(bounded.complete, false);
-  assert.deepEqual(changedFilesystemFiles(full, bounded).files, []);
-  const directories = path.join(root, 'empty-directories');
-  fs.mkdirSync(directories);
-  for (let index = 0; index < 300; index += 1) fs.mkdirSync(path.join(directories, 'dir-' + index));
-  const directoryBound = await readFilesystemStatusMap({ path: directories }, undefined, { maxEntries: 128 });
-  assert.equal(directoryBound.entryCount, 128);
-  assert.equal(directoryBound.fileCount, 0);
-  assert.ok(directoryBound.reasons.includes('entry-limit'));
 
   const task = await callTool('relai_work', { mode: 'normal',
     action: 'begin', workspace: 'benchmark', title: 'Measure isolated Git overhead',
@@ -200,8 +190,6 @@ try {
       crossPlatformCalibrated: false
     },
     execCounts, statusCallsPerFingerprint: statusCalls, headCallsPerFingerprint: headCalls,
-    boundedFilesystem: { entryCount: bounded.entryCount, reasons: bounded.reasons },
-    boundedDirectories: { entryCount: directoryBound.entryCount, reasons: directoryBound.reasons },
     rssMiB: Math.round(process.memoryUsage().rss / 1024 / 1024), results
   }, null, 2));
   if (enforce) {
