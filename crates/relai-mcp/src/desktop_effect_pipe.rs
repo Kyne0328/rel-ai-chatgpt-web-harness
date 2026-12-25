@@ -15,7 +15,7 @@ use std::{
     cell::RefCell,
     fs::{File, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
-    os::windows::io::FromRawHandle,
+    os::windows::io::{AsRawHandle, FromRawHandle},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -27,10 +27,10 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE},
     Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom},
-    Storage::FileSystem::{FlushFileBuffers, PIPE_ACCESS_DUPLEX},
+    Storage::FileSystem::PIPE_ACCESS_DUPLEX,
     System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
-        PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+        PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, PeekNamedPipe,
     },
 };
 use zeroize::{Zeroize, Zeroizing};
@@ -39,6 +39,7 @@ const UNAVAILABLE: &str = "NATIVE_DESKTOP_TURN_UNAVAILABLE";
 const INVALID: &str = "INVALID_TOOL_ARGUMENTS";
 const REQUEST_LIMIT: u64 = 384 * 1024;
 const REPLY_LIMIT: u64 = 256;
+const TERMINAL_DELIVERY_LIMIT: Duration = Duration::from_secs(1);
 const MAX_MS: u64 = 30_000;
 const MAX_REPLY_BYTES: usize = 24 * 1024 * 1024;
 
@@ -189,8 +190,51 @@ impl Exchange<'_> {
         erase_json(&mut frame);
         if output.len() > MAX_REPLY_BYTES { return Err(UNAVAILABLE); }
         self.pipe.get_mut().write_all(&output).map_err(|_| UNAVAILABLE)?;
-        self.pipe.get_mut().write_all(b"\n").map_err(|_| UNAVAILABLE)?;
-        self.pipe.get_mut().flush().map_err(|_| UNAVAILABLE)
+        self.pipe.get_mut().write_all(b"\n").map_err(|_| UNAVAILABLE)
+    }
+    fn wait_for_terminal_delivery(&mut self, alive: &AtomicBool) -> bool {
+        // DisconnectNamedPipe discards unread bytes; std File::flush cannot
+        // drain a pipe, and FlushFileBuffers can wait forever for a hung peer.
+        // The terminal-only delivery receipt is neither effect admission nor
+        // another attempt. The existing stop can abandon a missing receipt.
+        let expected = format!("{{\"phase\":\"received\",\"requestId\":\"{}\"}}\n", self.request_id);
+        let mut received = 0;
+        let mut bytes = [0u8; REPLY_LIMIT as usize];
+        if expected.len() > bytes.len() || !self.pipe.buffer().is_empty() {
+            return false;
+        }
+        let deadline = Instant::now() + TERMINAL_DELIVERY_LIMIT;
+        let handle = self.pipe.get_ref().as_raw_handle();
+        while received < expected.len() && alive.load(Ordering::Acquire)
+            && Instant::now() < deadline
+        {
+            let mut available = 0u32;
+            // SAFETY: the live connected handle has a single server reader.
+            // Peek only counts bytes; a disconnect makes the bounded read
+            // fail instead of waiting for an incomplete peer frame.
+            if unsafe {
+                PeekNamedPipe(handle, std::ptr::null_mut(), 0, std::ptr::null_mut(),
+                    &mut available, std::ptr::null_mut())
+            } == 0 {
+                return false;
+            }
+            let count = available as usize;
+            if count == 0 {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            if count > expected.len() - received {
+                return false;
+            }
+            let Ok(read) = self.pipe.get_mut().read(&mut bytes[received..received + count]) else {
+                return false;
+            };
+            if read == 0 || bytes[received..received + read] != expected.as_bytes()[received..received + read] {
+                return false;
+            }
+            received += read;
+        }
+        received == expected.len()
     }
     fn challenge(&mut self, phase: &'static str) -> Result<(), &'static str> {
         self.write_value(json!({"phase":phase,"requestId":self.request_id}))?;
@@ -238,7 +282,10 @@ fn dispatch(
         Ok(value) => json!({"phase":"result","requestId":&frame.request_id,"ok":true,"result":value}),
         Err(error) => json!({"phase":"result","requestId":&frame.request_id,"ok":false,"error":error}),
     };
-    rpc.borrow_mut().write_value(reply)
+    let mut terminal = rpc.borrow_mut();
+    terminal.write_value(reply)?;
+    let _ = terminal.wait_for_terminal_delivery(alive);
+    Ok(())
 }
 
 fn native_pipe_name() -> Result<String,String> {
@@ -257,10 +304,7 @@ fn native_pipe_name() -> Result<String,String> {
     Ok(name)
 }
 
-fn run_pipe(
-    name:&str, profile:&ConfigLocation, pid:&AtomicU32, alive:&AtomicBool,
-    ready:mpsc::Sender<bool>,
-) {
+fn open_effect_listener(name: &str) -> std::io::Result<File> {
     let wide:Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: the name is a fixed valid NUL-terminated UTF-16 local pipe name.
     // No permissive custom security attributes or remote clients are accepted.
@@ -272,11 +316,21 @@ fn run_pipe(
         )
     };
     if handle == INVALID_HANDLE_VALUE {
-        let _ = ready.send(false);
-        return;
+        return Err(std::io::Error::last_os_error());
     }
     // SAFETY: one owned Win32 HANDLE, closed by File on thread exit.
-    let file = unsafe { File::from_raw_handle(handle) };
+    Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+fn run_pipe(
+    name:&str, profile:&ConfigLocation, pid:&AtomicU32, alive:&AtomicBool,
+    ready:mpsc::Sender<bool>,
+) {
+    let file = match open_effect_listener(name) {
+        Ok(file) => file,
+        Err(_) => { let _ = ready.send(false); return; }
+    };
+    let handle = file.as_raw_handle();
     let _ = ready.send(true);
     let mut reader = BufReader::new(file);
     while alive.load(Ordering::Acquire) {
@@ -288,13 +342,8 @@ fn run_pipe(
         let trusted = unsafe { GetNamedPipeClientProcessId(handle,&mut remote_pid) != 0 }
             && remote_pid != 0 && remote_pid == pid.load(Ordering::Acquire)
             && alive.load(Ordering::Acquire);
-        if trusted && dispatch(&mut reader,profile,alive).is_ok() {
-            // A synchronous pipe write/Flush only queues the final result.
-            // DisconnectNamedPipe discards unread reply bytes; wait until the
-            // child has actually read them before closing this instance.
-            // The supervised child is terminated on owner shutdown, which
-            // also releases an unresponsive pending pipe drain.
-            let _ = unsafe { FlushFileBuffers(handle) };
+        if trusted {
+            let _ = dispatch(&mut reader,profile,alive);
         }
         // A previous client must not leave any buffered content for the next.
         reader = BufReader::new(reader.into_inner());
@@ -396,6 +445,110 @@ mod tests {
         assert!(pipe.stop());
     }
 
+    fn available(file: &File) -> Option<u32> {
+        let mut count = 0;
+        // SAFETY: check only queued byte count on our own client endpoint.
+        (unsafe {
+            PeekNamedPipe(file.as_raw_handle(), std::ptr::null_mut(), 0,
+                std::ptr::null_mut(), &mut count, std::ptr::null_mut())
+        } != 0).then_some(count)
+    }
+    fn wait_disconnect(file: &File, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        while available(file).is_some() {
+            assert!(Instant::now() < deadline, "inert terminal never retired");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn exact_terminal_receipt_reports_a_match_not_expiry() {
+        const ID: &str = "3ab46879-3f92-4f13-8d34-0ed851c644ad";
+        let name = native_pipe_name().unwrap();
+        let server = open_effect_listener(&name).unwrap();
+        let mut peer = OpenOptions::new().read(true).write(true).open(name).unwrap();
+        let handle = server.as_raw_handle();
+        // SAFETY: the exact client connected before this server call.
+        assert!(unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) != 0
+            || GetLastError() == ERROR_PIPE_CONNECTED });
+        let worker = thread::spawn(move || {
+            let mut reader = BufReader::new(server);
+            let mut exchange = Exchange { pipe: &mut reader, request_id: ID };
+            exchange.wait_for_terminal_delivery(&AtomicBool::new(true))
+        });
+        writeln!(peer, "{{\"phase\":\"received\",\"requestId\":\"{ID}\"}}").unwrap();
+        assert!(worker.join().unwrap(), "matching receipt cannot be reported as timeout");
+    }
+
+    #[test]
+    fn inert_terminal_survives_slow_reader_and_wait_is_bounded() {
+        const ID: &str = "3ab46879-3f92-4f13-8d34-0ed851c644ad";
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let source = ConfigLocation::from_parts(root.clone(), root.clone(),
+            Some(root.join("missing.json").into_os_string()), None).unwrap();
+        let mut pipe = ChildEffectPipe::start(source).unwrap();
+        pipe.bind_child(std::process::id());
+
+        fn inert_request(pipe: &ChildEffectPipe) -> BufReader<File> {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut peer = loop {
+                if let Ok(file) = OpenOptions::new().read(true).write(true).open(pipe.name()) {
+                    break file;
+                }
+                assert!(Instant::now() < deadline, "inert pipe did not accept the next request");
+                thread::sleep(Duration::from_millis(5));
+            };
+            // Missing primary config and missing clipboard text: neither
+            // path can enter the clipboard body, even in an interactive run.
+            writeln!(peer, "{}", json!({"version":1,"requestId":ID,"workspace":"repo",
+                "action":"clipboard_write","arguments":{"action":"clipboard_write"}})).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                match available(&peer) {
+                    Some(0) => (),
+                    Some(_) => break,
+                    None => panic!("inert terminal disconnected before it could be read"),
+                }
+                assert!(Instant::now() < deadline, "inert terminal produced no bytes");
+                thread::sleep(Duration::from_millis(5));
+            }
+            // Leave the terminal queued; the old immediate disconnect
+            // discards it even though its write returned successfully.
+            thread::sleep(Duration::from_millis(100));
+            let mut peer = BufReader::new(peer);
+            let mut line = String::new();
+            peer.read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"phase":"result","requestId":ID,"ok":false,"error":UNAVAILABLE}));
+            peer
+        }
+        let ack = format!("{{\"phase\":\"received\",\"requestId\":\"{ID}\"}}\n");
+        let mut peer = inert_request(&pipe);
+        peer.get_mut().write_all(&ack.as_bytes()[..1]).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(available(peer.get_ref()), Some(0), "partial receipt consumed the pipe early");
+        peer.get_mut().write_all(&ack.as_bytes()[1..]).unwrap();
+        wait_disconnect(peer.get_ref(), Duration::from_secs(3));
+        drop(peer);
+
+        let mut peer = inert_request(&pipe);
+        peer.get_mut().write_all(b"{").unwrap(); // no terminating newline
+        wait_disconnect(peer.get_ref(), Duration::from_secs(3));
+        drop(peer);
+
+        let mut peer = inert_request(&pipe);
+        peer.get_mut().write_all(&[b'x'; REPLY_LIMIT as usize + 1]).unwrap();
+        wait_disconnect(peer.get_ref(), Duration::from_secs(3));
+        drop(peer);
+
+        let peer = inert_request(&pipe);
+        drop(peer); // client disappears while waiting for a receipt
+        let peer = inert_request(&pipe);
+        assert!(pipe.stop(), "terminal receipt waiting blocked stop");
+        drop(peer);
+    }
+
     // Isolated hosted Windows runner only: exercises actual owner policy,
     // pipe attestation, per-effect acknowledgements and native clipboard.
     // Never run on a developer or customer desktop.
@@ -455,6 +608,8 @@ mod tests {
                         client.get_mut().flush().unwrap();
                     }
                     "result" => {
+                        writeln!(client.get_mut(), "{{\"phase\":\"received\",\"requestId\":\"{id}\"}}").unwrap();
+                        wait_disconnect(client.get_ref(), Duration::from_secs(3));
                         assert_eq!(msg["ok"], true, "the retained native owner must succeed; result code: {:?}", msg["error"]);
                         assert!(saw_started);
                         assert!(rechecks >= 2, "every effect must recheck the live owner");

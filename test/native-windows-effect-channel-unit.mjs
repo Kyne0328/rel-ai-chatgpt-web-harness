@@ -53,10 +53,18 @@ if (process.platform === 'win32') {
       }, { check: () => {} }), { code: 'NATIVE_DESKTOP_TURN_UNAVAILABLE' });
     });
 
-    await t.test('rechecks twice and returns the single native result', async () => {
-      let checks = 0;
+    await t.test('rechecks twice and acknowledges exactly the received terminal', { timeout: 2000 }, async () => {
+      let checks = 0, requestId, settled = false;
+      const received = Promise.withResolvers();
+      const retire = Promise.withResolvers();
       await fixture((socket, frame) => {
+        if (frame.phase === 'received') {
+          received.resolve(frame);
+          void retire.promise.then(() => socket.end());
+          return;
+        }
         if (frame.version === 1 && frame.action === 'clipboard_read') {
+          requestId = frame.requestId;
           socket.write(JSON.stringify({phase:'recheck',requestId:frame.requestId}) + '\n');
           return;
         }
@@ -72,12 +80,27 @@ if (process.platform === 'win32') {
         }
       }, async () => {
         assert.equal(hasNativeWindowsEffectOwner(), true);
-        const result = await invokeNativeWindowsEffect({
+        const result = invokeNativeWindowsEffect({
           workspace:'fixture',action:'clipboard_read',arguments:{action:'clipboard_read'}
-        }, {check: () => { checks++; }});
-        assert.equal(result.text, 'native fixture');
+        }, {check: () => { checks++; }}).then(value => { settled = true; return value; });
+        assert.deepEqual(await received.promise, {phase:'received',requestId});
+        assert.equal(settled,false,'wait for server pipe retirement after receipt');
+        retire.resolve();
+        assert.equal((await result).text, 'native fixture');
       });
       assert.equal(checks,2);
+    });
+
+    await t.test('delivery alone cannot complete an effect without start', { timeout: 2000 }, async () => {
+      await fixture((socket, frame) => {
+        if (frame.version === 1) socket.write(JSON.stringify({
+          phase:'result',requestId:frame.requestId,ok:true,result:{ok:true}
+        }) + '\n');
+      }, async () => {
+        await assert.rejects(invokeNativeWindowsEffect({
+          workspace:'fixture',action:'clipboard_read',arguments:{action:'clipboard_read'}
+        }, {check: () => {}}), {code:'NATIVE_DESKTOP_TURN_UNAVAILABLE'});
+      });
     });
 
     await t.test('lost write acknowledgement is never safely retryable', async () => {
@@ -95,9 +118,36 @@ if (process.platform === 'win32') {
       });
     });
 
-    await t.test('revoked owner refuses before native commit', async () => {
+    await t.test('a malformed terminal after start is still an unknown write', { timeout: 2000 }, async () => {
+      let receipts = 0;
       await fixture((socket, frame) => {
+        if (frame.version === 1 && frame.action === 'clipboard_write') {
+          socket.write(JSON.stringify({phase:'started',requestId:frame.requestId}) + '\n');
+        } else if (frame.phase === 'started' && frame.ok === true) {
+          socket.write(JSON.stringify({phase:'result',requestId:frame.requestId,error:'CLIPBOARD_UNAVAILABLE'}) + '\n');
+        } else if (frame.phase === 'received') {
+          receipts++;
+        }
+      }, async () => {
+        await assert.rejects(invokeNativeWindowsEffect({
+          workspace:'fixture',action:'clipboard_write',
+          arguments:{action:'clipboard_write',text:'fixture'}
+        }, {check: () => {}}), {code:'CLIPBOARD_WRITE_OUTCOME_UNKNOWN'});
+      });
+      assert.equal(receipts,0);
+    });
+
+    await t.test('revoked owner delivers the same refusal without committing', { timeout: 2000 }, async () => {
+      let requestId;
+      const received = Promise.withResolvers();
+      await fixture((socket, frame) => {
+        if (frame.phase === 'received') {
+          received.resolve(frame);
+          socket.end();
+          return;
+        }
         if (frame.version === 1 && frame.action === 'clipboard_read') {
+          requestId = frame.requestId;
           socket.write(JSON.stringify({phase:'recheck',requestId:frame.requestId}) + '\n');
         } else if (frame.phase === 'recheck' && frame.ok === false) {
           socket.write(JSON.stringify({
@@ -109,6 +159,7 @@ if (process.platform === 'win32') {
         await assert.rejects(invokeNativeWindowsEffect({
           workspace:'fixture',action:'clipboard_read',arguments:{action:'clipboard_read'}
         }, {check: () => { throw Error('revoked'); }}), {code:'NATIVE_DESKTOP_TURN_UNAVAILABLE'});
+        assert.deepEqual(await received.promise, {phase:'received',requestId});
       });
     });
   });

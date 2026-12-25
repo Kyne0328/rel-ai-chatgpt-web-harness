@@ -26,6 +26,7 @@ const MAX_REQUEST_BYTES = 384 * 1024;
 const MAX_RESULT_BYTES = 24 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 8_000;
 const MAX_TIMEOUT_MS = 30_000;
+const TERMINAL_RETIREMENT_MS = 1_500;
 const NATIVE_UNAVAILABLE = 'NATIVE_DESKTOP_TURN_UNAVAILABLE';
 
 function nativeError(code: string): Error {
@@ -86,17 +87,41 @@ export function invokeNativeWindowsEffect(
       : NATIVE_UNAVAILABLE);
     let buffer = '';
     let sequence = Promise.resolve();
+    let terminal: { error?: Error; value?: Record<string, unknown> } | undefined;
+    let retirementTimer: ReturnType<typeof setTimeout> | undefined;
     function finish(error?: Error, value?: Record<string, unknown>): void {
       if (finished) return;
       finished = true;
+      clearTimeout(retirementTimer);
       signal?.removeEventListener('abort', onAbort);
       socket.removeAllListeners('timeout');
       socket.removeAllListeners('data');
-      socket.removeAllListeners('error');
+      // Keep our guarded error handler for late close/write errors.
+      socket.removeAllListeners('end');
       socket.removeAllListeners('close');
       socket.end();
       if (error) reject(error);
       else resolve(value || {});
+    }
+    function finishFromPeer(): void {
+      if (terminal) finish(terminal.error, terminal.value);
+      else finish(lostOutcome());
+    }
+    function receiveTerminal(error?: Error, value?: Record<string, unknown>): void {
+      terminal = { error, value };
+      // Keep the write side open until Rust retires the pipe, allowing it
+      // to consume the one receipt before any next turn can use the slot.
+      // An absent receipt never changes an already received result or
+      // substitutes for a missing one; this wait has no effect to replay.
+      retirementTimer = setTimeout(() => {
+        finishFromPeer();
+        socket.destroy();
+      }, TERMINAL_RETIREMENT_MS);
+      socket.write(JSON.stringify({ phase: 'received', requestId }) + '\n', writeError => {
+        if (!writeError) return;
+        finishFromPeer();
+        socket.destroy();
+      });
     }
     function onAbort(): void {
       // Once the OS boundary is acknowledged, a late cancellation cannot
@@ -107,7 +132,7 @@ export function invokeNativeWindowsEffect(
       }
     }
     async function onFrame(line: string): Promise<void> {
-      if (finished) return;
+      if (finished || terminal) return;
       let frame: Record<string, unknown>;
       try {
         frame = JSON.parse(line) as Record<string, unknown>;
@@ -133,16 +158,14 @@ export function invokeNativeWindowsEffect(
         return;
       }
       if (frame.phase === 'result') {
-        if (frame.ok !== true) {
-          const code = typeof frame.error === 'string' && /^[A-Z0-9_]+$/.test(frame.error)
-            ? frame.error : NATIVE_UNAVAILABLE;
-          finish(nativeError(code));
+        if (frame.ok === false && typeof frame.error === 'string' && /^[A-Z0-9_]+$/.test(frame.error)) {
+          receiveTerminal(nativeError(frame.error));
           return;
         }
-        if (!frame.result || typeof frame.result !== 'object' || Array.isArray(frame.result)) {
+        if (frame.ok !== true || !started || !frame.result || typeof frame.result !== 'object' || Array.isArray(frame.result)) {
           throw nativeError(NATIVE_UNAVAILABLE);
         }
-        finish(undefined, frame.result as Record<string, unknown>);
+        receiveTerminal(undefined, frame.result as Record<string, unknown>);
         return;
       }
       throw nativeError(NATIVE_UNAVAILABLE);
@@ -152,6 +175,7 @@ export function invokeNativeWindowsEffect(
       if (!finished) socket.write(wire);
     });
     socket.on('data', (chunk: Buffer) => {
+      if (finished || terminal) return;
       buffer += chunk.toString('utf8');
       if (Buffer.byteLength(buffer) > MAX_RESULT_BYTES + 4096) {
         finish(lostOutcome());
@@ -163,21 +187,18 @@ export function invokeNativeWindowsEffect(
         const line = buffer.slice(0, index).replace(/\r$/, '');
         buffer = buffer.slice(index + 1);
         sequence = sequence.then(() => onFrame(line)).catch(() => {
-          finish(lostOutcome());
+          finishFromPeer();
           socket.destroy();
         });
       }
     });
     socket.on('timeout', () => {
-      finish(lostOutcome());
+      finishFromPeer();
       socket.destroy();
     });
     socket.setTimeout(timeoutMs + 2_000);
-    socket.on('error', () => {
-      finish(lostOutcome());
-    });
-    socket.on('close', () => {
-      if (!finished) finish(lostOutcome());
-    });
+    socket.on('error', finishFromPeer);
+    socket.on('end', finishFromPeer);
+    socket.on('close', finishFromPeer);
   });
 }
