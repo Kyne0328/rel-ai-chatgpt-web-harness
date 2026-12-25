@@ -56,6 +56,8 @@ try {
     '--arch', 'x64'
   ], { cwd: root, encoding: 'utf8' });
   assert.equal(stage.status, 0, `${stage.stdout}\n${stage.stderr}`);
+  const workWriterSchema = 'src/workWriterEpochSchema.json';
+  assert.deepEqual(await readFile(join(destination, workWriterSchema)), await readFile(join(root, workWriterSchema)));
   const verify = spawnSync(process.execPath, [
     join(root, 'scripts/verify-node-service-resources.mjs'),
     '--root', destination,

@@ -1,0 +1,92 @@
+{
+  "epochKey": "work_writer_compatibility_v1",
+  "memberPrefix": "work_writer_member_v2:",
+  "memberFunction": "relai_work_writer_member_v2",
+  "refusalCode": "WORK_WRITER_COHORT_UNAVAILABLE",
+  "triggers": [
+    {
+      "name": "work_writer_epoch_task_history_insert_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_task_history_insert_v2 BEFORE INSERT ON task_history WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_task_history_update_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_task_history_update_v2 BEFORE UPDATE ON task_history WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_task_history_delete_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_task_history_delete_v2 BEFORE DELETE ON task_history WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_task_history_summaries_insert_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_task_history_summaries_insert_v2 BEFORE INSERT ON task_history_summaries WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_task_history_summaries_update_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_task_history_summaries_update_v2 BEFORE UPDATE ON task_history_summaries WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_task_history_summaries_delete_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_task_history_summaries_delete_v2 BEFORE DELETE ON task_history_summaries WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_session_policies_insert_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_session_policies_insert_v2 BEFORE INSERT ON session_policies WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_session_policies_update_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_session_policies_update_v2 BEFORE UPDATE ON session_policies WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_session_policies_delete_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_session_policies_delete_v2 BEFORE DELETE ON session_policies WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_task_integrity_tasks_insert_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_task_integrity_tasks_insert_v2 BEFORE INSERT ON task_integrity_tasks WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_task_integrity_tasks_update_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_task_integrity_tasks_update_v2 BEFORE UPDATE ON task_integrity_tasks WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_task_integrity_tasks_delete_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_task_integrity_tasks_delete_v2 BEFORE DELETE ON task_integrity_tasks WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_task_history_events_insert_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_task_history_events_insert_v2 BEFORE INSERT ON task_history_events WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_task_history_events_update_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_task_history_events_update_v2 BEFORE UPDATE ON task_history_events WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_task_history_events_delete_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_task_history_events_delete_v2 BEFORE DELETE ON task_history_events WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_work_read_handoff_leases_v1_insert_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_work_read_handoff_leases_v1_insert_v2 BEFORE INSERT ON work_read_handoff_leases_v1 WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_work_read_handoff_leases_v1_update_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_work_read_handoff_leases_v1_update_v2 BEFORE UPDATE ON work_read_handoff_leases_v1 WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_work_read_handoff_leases_v1_delete_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_work_read_handoff_leases_v1_delete_v2 BEFORE DELETE ON work_read_handoff_leases_v1 WHEN NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_state_meta_insert_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_state_meta_insert_v2 BEFORE INSERT ON state_meta WHEN (NEW.key='work_writer_compatibility_v1') OR ((NEW.key GLOB 'work_writer_member_v2:*') AND NOT COALESCE((NEW.key='work_writer_member_v2:'||relai_work_writer_member_v2('joining') AND NEW.value=(SELECT value FROM state_meta WHERE key='work_writer_compatibility_v1')),0)) OR (((NEW.key IN ('schema_version','extension_schema_version','task_history_clear_revision_v1','task_history_read_settlement_v1','session_policies_legacy_migrated_v1') OR NEW.key GLOB 'task_history_read_pending_v1:*' OR NEW.key GLOB 'task_history_read_authority_v1:*')) AND NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value)) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_state_meta_update_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_state_meta_update_v2 BEFORE UPDATE ON state_meta WHEN (OLD.key='work_writer_compatibility_v1' OR NEW.key='work_writer_compatibility_v1') OR ((OLD.key GLOB 'work_writer_member_v2:*' OR NEW.key GLOB 'work_writer_member_v2:*') AND NOT COALESCE((0),0)) OR (((OLD.key IN ('schema_version','extension_schema_version','task_history_clear_revision_v1','task_history_read_settlement_v1','session_policies_legacy_migrated_v1') OR OLD.key GLOB 'task_history_read_pending_v1:*' OR OLD.key GLOB 'task_history_read_authority_v1:*') OR (NEW.key IN ('schema_version','extension_schema_version','task_history_clear_revision_v1','task_history_read_settlement_v1','session_policies_legacy_migrated_v1') OR NEW.key GLOB 'task_history_read_pending_v1:*' OR NEW.key GLOB 'task_history_read_authority_v1:*')) AND NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value)) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    },
+    {
+      "name": "work_writer_epoch_state_meta_delete_v2",
+      "ddl": "CREATE TRIGGER work_writer_epoch_state_meta_delete_v2 BEFORE DELETE ON state_meta WHEN (OLD.key='work_writer_compatibility_v1') OR ((OLD.key GLOB 'work_writer_member_v2:*') AND NOT COALESCE((OLD.key='work_writer_member_v2:'||relai_work_writer_member_v2('retiring') AND OLD.value=(SELECT value FROM state_meta WHERE key='work_writer_compatibility_v1')),0)) OR (((OLD.key IN ('schema_version','extension_schema_version','task_history_clear_revision_v1','task_history_read_settlement_v1','session_policies_legacy_migrated_v1') OR OLD.key GLOB 'task_history_read_pending_v1:*' OR OLD.key GLOB 'task_history_read_authority_v1:*')) AND NOT EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key='work_writer_compatibility_v1' WHERE m.key='work_writer_member_v2:'||relai_work_writer_member_v2('active') AND m.value=e.value)) BEGIN SELECT RAISE(ABORT,'WORK_WRITER_COHORT_UNAVAILABLE'); END"
+    }
+  ]
+}

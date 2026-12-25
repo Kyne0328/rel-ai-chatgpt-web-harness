@@ -1,45 +1,39 @@
 // Fresh-generation membership in the existing Work writer epoch. Membership
 // is a durable debt, not a clean receipt. Neither PID death nor acquisition
 // of the separate OS fence is evidence that an enrolled producer flushed.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isMainThread, parentPort } from 'node:worker_threads';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { retainWorkWriterLifetime } from './workWriterLifetime.ts';
 
-const WIRE_EPOCH = 'work_writer_compatibility_v1';
-const PREFIX = 'work_writer_member_v2:';
-const ACTOR = 'relai_work_writer_member_v2';
-const DENIED = 'WORK_WRITER_COHORT_UNAVAILABLE';
+// Load the same immutable schema data that the Rust fixture includes at
+// compile time. Only this declaration is shared; membership and publication
+// still require the existing owner and live database checks below.
+const schemaBytes = fs.readFileSync(new URL('./workWriterEpochSchema.json', import.meta.url));
+if (createHash('sha256').update(schemaBytes).digest('hex')
+  !== '3506c0d51b0f0c445d39f896171295470637746d43f84635a3359cb15d42b444') {
+  throw new Error('The bundled v2 Work writer schema changed.');
+}
+const {
+  epochKey: WIRE_EPOCH,
+  memberPrefix: PREFIX,
+  memberFunction: ACTOR,
+  refusalCode: DENIED,
+  triggers: rules
+} = JSON.parse(schemaBytes.toString('utf8')) as Readonly<{
+  epochKey: string;
+  memberPrefix: string;
+  memberFunction: string;
+  refusalCode: string;
+  triggers: readonly Readonly<{name: string; ddl: string}>[];
+}>;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 type Lifetime = NonNullable<ReturnType<typeof retainWorkWriterLifetime>>;
 type Entry = { phase: 'joining'|'active'|'retiring'|'retired'; readonly id: string; readonly epoch: string; readonly life: Lifetime; retirementUncertain?:boolean };
 const participants = new Map<string,Entry>();
-const sql = (s: string) => "'" + s.replaceAll("'","''") + "'";
 const refuse = (): never => { throw Object.assign(new Error('This Work writer cohort requires explicit recovery.'), {code:DENIED}); };
-const protectedKeys = ['schema_version','extension_schema_version','task_history_clear_revision_v1','task_history_read_settlement_v1','session_policies_legacy_migrated_v1'];
-const memberMatches = "EXISTS(SELECT 1 FROM state_meta m JOIN state_meta e ON e.key=" + sql(WIRE_EPOCH)
-  + " WHERE m.key=" + sql(PREFIX)+"||"+ACTOR+"('active') AND m.value=e.value)";
-const isProtected=(row:string)=>'('+row+'.key IN ('+protectedKeys.map(sql).join(',')+') OR '+row+".key GLOB 'task_history_read_pending_v1:*' OR "+row+".key GLOB 'task_history_read_authority_v1:*')";
-type Rule = {name:string; ddl:string};
-function rule(name:string,event:string,table:string,cond:string):Rule {
-  return {name,ddl:'CREATE TRIGGER '+name+' BEFORE '+event+' ON '+table+' WHEN '+cond+" BEGIN SELECT RAISE(ABORT,'"+DENIED+"'); END"};
-}
-const rules:Rule[] = ['task_history','task_history_summaries','session_policies','task_integrity_tasks','task_history_events','work_read_handoff_leases_v1','state_meta']
-  .flatMap(table=>['INSERT','UPDATE','DELETE'].map(ev=>{
-    const rows=ev==='INSERT'?['NEW']:ev==='DELETE'?['OLD']:['OLD','NEW'];
-    let cond='NOT '+memberMatches;
-    if (table==='state_meta') {
-      const key=rows.map(row=>row+'.key='+sql(WIRE_EPOCH)).join(' OR ');
-      const member=rows.map(row=>row+".key GLOB '"+PREFIX+"*'").join(' OR ');
-      const row=ev==='INSERT'?'NEW':'OLD';
-      const own=ev==='UPDATE'?'0':row+'.key='+sql(PREFIX)+'||'+ACTOR+"('"+(ev==='INSERT'?'joining':'retiring')+"') AND "+row+".value=(SELECT value FROM state_meta WHERE key="+sql(WIRE_EPOCH)+')';
-      cond='('+key+') OR (('+member+') AND NOT COALESCE(('+own+'),0)) OR (('+rows.map(isProtected).join(' OR ')+') AND '+cond+')';
-    }
-    return rule('work_writer_epoch_'+table+'_'+ev.toLowerCase()+'_v2',ev,table,cond);
-  }));
-
 function identity(file:string):string {
   const info=fs.lstatSync(file,{bigint:true});
   if(!info.isFile() || info.nlink!==1n || info.uid!==BigInt(process.geteuid!()) || (info.mode&0o022n)!==0n) refuse();

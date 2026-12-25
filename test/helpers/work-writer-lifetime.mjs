@@ -1,5 +1,6 @@
 // Existing projection/worker suite uses only fresh test-created state folders.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { fork, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -10,6 +11,24 @@ import { initializeStateDatabase, joinExistingWorkWriterCohort, maintainStateDat
 import { prepareInstalledWorkReadState } from '../../src/installedWorkReadStartup.ts';
 import { registerWorkWriterConnection } from '../../src/workReadHandoffStorage.ts';
 import { hasWorkWriterLifetimeSlot } from '../../src/workWriterLifetime.ts';
+
+const writerSchema = JSON.parse(fs.readFileSync(new URL('../../src/workWriterEpochSchema.json', import.meta.url), 'utf8'));
+
+function assertPublishedWriterSchema(dir) {
+  const db = new DatabaseSync(path.join(dir, 'durable-state.sqlite'), {readOnly:true});
+  try {
+    const triggers = db.prepare(`SELECT name, sql AS ddl FROM main.sqlite_schema
+      WHERE type='trigger' AND name GLOB 'work_writer_epoch_*_v2' ORDER BY rowid`)
+      .all().map(({name,ddl})=>({name,ddl}));
+    assert.equal(triggers.length,21);
+    assert.deepEqual(triggers,writerSchema.triggers);
+    const parts = ['epochKey','memberPrefix','memberFunction','refusalCode'].map(key=>writerSchema[key])
+      .concat(triggers.flatMap(({name,ddl})=>[name,ddl]),'');
+    // Pin the original on-disk v2 schema, including its creation order.
+    assert.equal(createHash('sha256').update(parts.join('\0')).digest('hex'),
+      '5b7d3f7a86ee959baba52aa86a78ccf4936b1d412af765b8417e5519fec77b8b');
+  } finally { db.close(); }
+}
 
 const slot = 'work-writer-lifetime-v1.sqlite';
 const file = fileURLToPath(import.meta.url);
@@ -63,6 +82,7 @@ export async function checkWorkWriterLifetime(root) {
     const dir=path.join(root,name);
     const result=spawnSync(process.execPath,[file,'--publish',dir],{stdio:['ignore','pipe','pipe'],env:{...process.env,HOME:root}});
     assert.equal(result.status,0,result.stderr.toString());
+    assertPublishedWriterSchema(dir);
     return dir;
   };
   const readMembers=dir=>{
