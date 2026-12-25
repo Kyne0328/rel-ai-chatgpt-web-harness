@@ -407,9 +407,58 @@ mod tests {
         System::Pipes::PeekNamedPipe,
     };
 
+    #[derive(Clone, Copy)]
+    enum InertStage {
+        FixtureRoot,
+        CompiledPin,
+        ArchiveDirectory,
+        WrongPinAccepted,
+        ImagePin,
+        SuspendedLaunch,
+        SuspendedImage,
+        WritePin,
+        DeletePin,
+        Resume,
+        ExitWait,
+        ExitQuery,
+        ExitStatus,
+        PipePeek,
+        PipeStillOpen,
+        PipeLimit,
+        PipeRead,
+        HelpOutput,
+        FinalImage,
+    }
+
+    impl InertStage {
+        fn code(self) -> &'static str {
+            match self {
+                Self::FixtureRoot => "fixture-root",
+                Self::CompiledPin => "compiled-pin",
+                Self::ArchiveDirectory => "archive-directory",
+                Self::WrongPinAccepted => "wrong-pin-accepted",
+                Self::ImagePin => "image-pin",
+                Self::SuspendedLaunch => "suspended-launch",
+                Self::SuspendedImage => "suspended-image",
+                Self::WritePin => "write-pin",
+                Self::DeletePin => "delete-pin",
+                Self::Resume => "resume",
+                Self::ExitWait => "exit-wait",
+                Self::ExitQuery => "exit-query",
+                Self::ExitStatus => "exit-status",
+                Self::PipePeek => "pipe-peek",
+                Self::PipeStillOpen => "pipe-still-open",
+                Self::PipeLimit => "pipe-limit",
+                Self::PipeRead => "pipe-read",
+                Self::HelpOutput => "help-output",
+                Self::FinalImage => "final-image",
+            }
+        }
+    }
+
     // With the exact inert root already signalled, fail if another writer
     // still owns stdout. Peek bounds every read and does not wait for EOF.
-    fn drained_help_pipe(stdout: &mut File) -> io::Result<Vec<u8>> {
+    fn drained_help_pipe(stdout: &mut File) -> Result<Vec<u8>, InertStage> {
         let mut output = Vec::new();
         loop {
             let mut n = 0;
@@ -427,17 +476,84 @@ mod tests {
             if ok == 0 {
                 return match io::Error::last_os_error().raw_os_error() {
                     Some(code) if code == ERROR_BROKEN_PIPE as i32 => Ok(output),
-                    _ => Err(refused()),
+                    _ => Err(InertStage::PipePeek),
                 };
             }
-            let end = output.len() + n as usize;
-            if n == 0 || end > PIPE_BYTES as usize {
-                return Err(refused());
+            if n == 0 {
+                return Err(InertStage::PipeStillOpen);
             }
+            let end = output
+                .len()
+                .checked_add(n as usize)
+                .filter(|end| *end <= PIPE_BYTES as usize)
+                .ok_or(InertStage::PipeLimit)?;
             let start = output.len();
             output.resize(end, 0);
-            stdout.read_exact(&mut output[start..])?;
+            stdout
+                .read_exact(&mut output[start..])
+                .map_err(|_| InertStage::PipeRead)?;
         }
+    }
+
+    fn prove_archived_inert_backend() -> Result<(), InertStage> {
+        let root = PathBuf::from(
+            std::env::var_os("RELAI_WINDOWS_BOOTSTRAP_TEST_ROOT").ok_or(InertStage::FixtureRoot)?,
+        );
+        let directory = root.join(super::super::BACKEND_DIR);
+        let backend = directory.join(super::super::BACKEND);
+        let expected = ExpectedImage::compiled_backend().ok_or(InertStage::CompiledPin)?;
+        PinnedWindowsDirectory::with_named_directory(&directory, || {
+            let wrong = ExpectedImage {
+                version: expected.version,
+                bytes: expected.bytes,
+                sha256: "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            };
+            if PinnedImage::open(&backend, &wrong).is_ok() {
+                return Err(InertStage::WrongPinAccepted);
+            }
+            let image = PinnedImage::open(&backend, &expected).map_err(|_| InertStage::ImagePin)?;
+            let mut child = Child::suspended(&image, &root, StartMode::InertBackendHelp)
+                .map_err(|_| InertStage::SuspendedLaunch)?;
+            child
+                .verify_image(&image)
+                .map_err(|_| InertStage::SuspendedImage)?;
+            for (denied, failed) in [
+                (FILE_WRITE_DATA, InertStage::WritePin),
+                (DELETE, InertStage::DeletePin),
+            ] {
+                let result = OpenOptions::new()
+                    .access_mode(denied)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                    .open(&backend);
+                if result.err().and_then(|error| error.raw_os_error())
+                    != Some(ERROR_SHARING_VIOLATION as i32)
+                {
+                    return Err(failed);
+                }
+            }
+            child = child.resume().map_err(|_| InertStage::Resume)?;
+            let mut status = u32::MAX;
+            // SAFETY: both calls use the still-owned, independently reconciled child handle.
+            unsafe {
+                if WaitForSingleObject(child.process.as_raw_handle(), 5000) != WAIT_OBJECT_0 {
+                    return Err(InertStage::ExitWait);
+                }
+                if GetExitCodeProcess(child.process.as_raw_handle(), &mut status) == 0 {
+                    return Err(InertStage::ExitQuery);
+                }
+            }
+            if status != 0 {
+                return Err(InertStage::ExitStatus);
+            }
+            let output = drained_help_pipe(child.stdout.as_mut().ok_or(InertStage::PipeRead)?)?;
+            if !output.starts_with(b"relai-mcp --stdio --config <absolute-config>") {
+                return Err(InertStage::HelpOutput);
+            }
+            image.verify_named().map_err(|_| InertStage::FinalImage)?;
+            child.complete = true;
+            Ok(())
+        })
+        .map_err(|_| InertStage::ArchiveDirectory)?
     }
 
     // Driven only by the existing private NSIS package stage. It supplies
@@ -445,52 +561,11 @@ mod tests {
     #[test]
     #[ignore = "requires the measured backend from the private Windows package stage"]
     fn pins_measured_inert_backend_through_process_and_pipe_drain() {
-        let root = PathBuf::from(
-            std::env::var_os("RELAI_WINDOWS_BOOTSTRAP_TEST_ROOT").expect("private package root"),
-        );
-        let directory = root.join(super::super::BACKEND_DIR);
-        let backend = directory.join(super::super::BACKEND);
-        let expected = ExpectedImage::compiled_backend().expect("packager-measured backend");
-        PinnedWindowsDirectory::with_named_directory(&directory, || {
-            let wrong = ExpectedImage {
-                version: expected.version,
-                bytes: expected.bytes,
-                sha256: "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-            };
-            assert!(PinnedImage::open(&backend, &wrong).is_err());
-            let image = PinnedImage::open(&backend, &expected).unwrap();
-            let mut child = Child::suspended(&image, &root, StartMode::InertBackendHelp).unwrap();
-            child.verify_image(&image).unwrap();
-            for denied in [FILE_WRITE_DATA, DELETE] {
-                let result = OpenOptions::new()
-                    .access_mode(denied)
-                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-                    .open(&backend);
-                assert_eq!(
-                    result.unwrap_err().raw_os_error(),
-                    Some(ERROR_SHARING_VIOLATION as i32)
-                );
-            }
-            child = child.resume().unwrap();
-            let mut status = u32::MAX;
-            // SAFETY: both calls use the still-owned, independently reconciled child handle.
-            unsafe {
-                assert_eq!(
-                    WaitForSingleObject(child.process.as_raw_handle(), 5000),
-                    WAIT_OBJECT_0
-                );
-                assert_ne!(
-                    GetExitCodeProcess(child.process.as_raw_handle(), &mut status),
-                    0
-                );
-            }
-            assert_eq!(status, 0);
-            let output = drained_help_pipe(child.stdout.as_mut().unwrap()).unwrap();
-            assert!(output.starts_with(b"relai-mcp --stdio --config <absolute-config>"));
-            image.verify_named().unwrap();
-            child.complete = true;
-        })
-        .unwrap();
+        if let Err(stage) = prove_archived_inert_backend() {
+            // libtest prints this fixed line for the failed test. Never print
+            // child bytes, paths, Windows error details, or package inputs.
+            panic!("RELAI_WINDOWS_INERT_BACKEND_FAILURE={}", stage.code());
+        }
     }
 
     #[test]

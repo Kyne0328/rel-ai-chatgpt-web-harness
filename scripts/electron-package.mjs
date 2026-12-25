@@ -280,9 +280,27 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
         stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true,
         encoding: 'utf8', maxBuffer: 64 * 1024
       });
+      const output = proof.stdout || '';
+      const failurePrefix = 'RELAI_WINDOWS_INERT_BACKEND_FAILURE=';
       if (proof.error || proof.signal || proof.status !== 0
-          || !/^test result: ok\. 1 passed; 0 failed; 0 ignored;/m.test(proof.stdout || '')) {
-        throw new Error('The measured inert Windows backend process proof was not confirmed.');
+          || output.includes(failurePrefix)
+          || !/^test result: ok\. 1 passed; 0 failed; 0 ignored;/m.test(output)) {
+        // Cargo/libtest stdout can contain private context. Only report one
+        // complete, allowlisted failure line from a test process that exited.
+        const failure = /(?:^|\n)RELAI_WINDOWS_INERT_BACKEND_FAILURE=([a-z-]{1,32})\r?\n/.exec(output);
+        const stages = [
+          'fixture-root', 'compiled-pin', 'archive-directory', 'wrong-pin-accepted', 'image-pin',
+          'suspended-launch', 'suspended-image', 'write-pin', 'delete-pin', 'resume',
+          'exit-wait', 'exit-query', 'exit-status', 'pipe-peek', 'pipe-still-open', 'pipe-limit',
+          'pipe-read', 'help-output', 'final-image'
+        ];
+        let stage = 'native-failure';
+        if (proof.error) stage = 'runner-error';
+        else if (proof.signal) stage = 'runner-signal';
+        else if (proof.status === 0) stage = 'missing-success';
+        else if (Number.isInteger(proof.status) && failure && stages.includes(failure[1])
+            && output.indexOf(failurePrefix) === output.lastIndexOf(failurePrefix)) stage = failure[1];
+        throw new Error(`The measured inert Windows backend process proof was not confirmed (stage=${stage}).`);
       }
       console.log('RELAI_WINDOWS_INERT_BACKEND_PIN=archive-image-matched-exit-and-pipe-drained');
       // Installed and standalone-unpacked roles have intentionally different
