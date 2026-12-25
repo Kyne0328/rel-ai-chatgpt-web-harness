@@ -1,5 +1,8 @@
-param([Parameter(Mandatory=$true)][string]$OutputPath, [switch]$CompileOnly, [string]$DispatchReadyPath, [string]$DispatchStopPath)
+param([Parameter(Mandatory=$true)][string]$OutputPath, [switch]$CompileOnly, [string]$DispatchReadyPath, [string]$DispatchStopPath, [switch]$NativeInstalledTargetsOnly)
 $ErrorActionPreference = 'Stop'
+if ($NativeInstalledTargetsOnly -and ($CompileOnly -or -not $DispatchReadyPath -or -not $DispatchStopPath)) {
+  throw 'Native installed target preparation requires owned readiness and stop paths.'
+}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName UIAutomationClient
@@ -8,21 +11,30 @@ Add-Type -AssemblyName UIAutomationTypes
 . (Join-Path $PSScriptRoot '../../src/computer/windows-app-targets.ps1')
 function Normalize-Text([object]$Value) { return ([string]$Value).Trim().ToLowerInvariant() }
 function Compact-Text([object]$Value) { return (Normalize-Text $Value) -replace '[^a-z0-9]', '' }
-$receipt = [ordered]@{ processId = $PID; compiled = $true; nativePixels = $false; cases = @(); cleanup = @() }
+# Metadata-only app target verification also uses this helper.
+function Safe-Text([object]$Value, [int]$MaxLength) {
+  if ($null -eq $Value) { return '' }
+  $text = ([string]$Value).Trim()
+  if ($text.Length -le $MaxLength) { return $text }
+  return $text.Substring(0, $MaxLength)
+}
+$receipt = [ordered]@{ processId = $PID; compiled = $true; nativePixels = $false; legacyBaseline = $false; cases = @(); cleanup = @() }
 if ($CompileOnly) {
   $receipt.mode = 'compile-only'
   $receipt | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $OutputPath -Encoding UTF8
   exit 0
 }
-# Import the actual helper definitions and OCR initialization, but never run its
-# stdin dispatcher. The native helper is already loaded above; omit only that
-# duplicate dot-source line because this fixture has a different PSScriptRoot.
-$helperPath = Join-Path $PSScriptRoot '../../src/computer/windows-uia-helper.ps1'
-$helperSource = [System.IO.File]::ReadAllText($helperPath)
-$dispatchAt = $helperSource.IndexOf('while (($line = [Console]::In.ReadLine()) -ne $null)')
-if ($dispatchAt -lt 0) { throw 'The fixture could not locate the helper dispatch boundary.' }
-$helperLibrary = $helperSource.Substring(0, $dispatchAt).Replace(". (Join-Path `$PSScriptRoot 'windows-app-capture.ps1')", '').Replace(". (Join-Path `$PSScriptRoot 'windows-app-targets.ps1')", '')
-. ([ScriptBlock]::Create($helperLibrary))
+if (-not $NativeInstalledTargetsOnly) {
+  # Import the actual helper definitions and OCR initialization, but never run its
+  # stdin dispatcher. The native helper is already loaded above; omit only that
+  # duplicate dot-source line because this fixture has a different PSScriptRoot.
+  $helperPath = Join-Path $PSScriptRoot '../../src/computer/windows-uia-helper.ps1'
+  $helperSource = [System.IO.File]::ReadAllText($helperPath)
+  $dispatchAt = $helperSource.IndexOf('while (($line = [Console]::In.ReadLine()) -ne $null)')
+  if ($dispatchAt -lt 0) { throw 'The fixture could not locate the helper dispatch boundary.' }
+  $helperLibrary = $helperSource.Substring(0, $dispatchAt).Replace(". (Join-Path `$PSScriptRoot 'windows-app-capture.ps1')", '').Replace(". (Join-Path `$PSScriptRoot 'windows-app-targets.ps1')", '')
+  . ([ScriptBlock]::Create($helperLibrary))
+}
 
 $target = $null
 $occluder = $null
@@ -146,12 +158,9 @@ public static class RelaiFixturePushButton {
   $reused = Get-AppWindowCandidates $ownedIdentity ''
   if (-not $reused.reused -or $reused.candidates[0].windowId -ne $ownedIdentity.windowId) { throw 'Pinned target reuse failed.' }
   $receipt.cases += [pscustomobject]@{ name = 'explicit-owned-identity-and-binding'; passed = $true; processName = $ownedIdentity.processName }
-  $stage = 'baseline'
-  # The installed dispatch fixture tests app pixels through the packaged MCP
-  # route. Its owned HWND can be published without first running the source
-  # helper's unrelated WGC capture and input preflight on this STA thread.
-  # Preserve those source helper assertions for the standalone fixture.
-  if (-not $DispatchReadyPath) {
+  if (-not $NativeInstalledTargetsOnly) {
+    # Stock and standalone still verify their legacy capture/input preflight.
+    $stage = 'baseline'
     Assert-TargetPixels (Get-FixtureCapture 'Synthetic friendly product alias' $match) 'verified-identity-alias-capture'
     # No root-window enumeration: capture only this process's explicit fixture HWND.
     $visibleCapture = Get-FixtureCapture $ownProcess.ProcessName $match
@@ -163,6 +172,7 @@ public static class RelaiFixturePushButton {
     Assert-TargetPixels $visibleCapture 'visible-control'
     $visibleInput = Assert-AppInputTarget $ownProcess.ProcessName $inputTarget
     $receipt.inputGuards = [ordered]@{ visiblePointer = ($visibleInput.verified -eq $true) }
+    $receipt.legacyBaseline = $true
   }
   $stage = 'occluder'
   $occluder = [System.Windows.Forms.Form]::new()
@@ -233,6 +243,7 @@ public static class RelaiFixturePushButton {
       occluderWindowId = $occluderHandle.ToInt64().ToString(); displayId = $display.DeviceName
       originX = $target.Left - $display.Bounds.Left; originY = $target.Top - $display.Bounds.Top
       childWindowId = $childHandle.ToInt64().ToString(); childBounds = $childBounds
+      legacyBaseline = $receipt.legacyBaseline
     } |
       ConvertTo-Json -Compress | Set-Content -LiteralPath $pendingReadyPath -Encoding UTF8
     [System.IO.File]::Move($pendingReadyPath, $DispatchReadyPath)

@@ -257,6 +257,18 @@ for (const invalid of [unrelatedChildLine, windows + '\n' + windows, windows + '
 const failedEntry = 'owned-window-check-failed phase=entry category=unexpected native=none revoke=not-run cleanup=not-run';
 assert.equal(installedWindowFailureLine(Error('synthetic private fixture output')), failedEntry);
 assert.equal(installedWindowFailureLine({ first:{phase:'observe',category:'pixels'}, cleanup:'verified' }), failedEntry);
+const ownedTargetPreparation = read('test/fixtures/app-capture-probe.ps1');
+const ownedDispatchHarness = read('test/fixtures/app-capture-dispatch-probe.mjs');
+const nativeInstalledComputer = read('test/verify-native-installed-computer.mjs');
+assert.match(nativeInstalledComputer, /runOwnedDispatchAcceptance\(root, scratch, \{\s*port: 3333, token, workspace, nativeTargetsOnly: true/);
+assert.match(ownedDispatchHarness, /if \(nativeTargetsOnly\) fixtureArgs\.push\('-NativeInstalledTargetsOnly'\);/);
+assert.match(ownedDispatchHarness, /assert\.equal\(owned\.legacyBaseline, !nativeTargetsOnly/);
+assert.match(ownedTargetPreparation, /if \(-not \$NativeInstalledTargetsOnly\) \{[\s\S]*?\. \(\[ScriptBlock\]::Create\(\$helperLibrary\)\)\r?\n\}/);
+assert.match(ownedTargetPreparation, /if \(-not \$NativeInstalledTargetsOnly\) \{\s*#[^\n]+\s+\$stage = 'baseline'[\s\S]*?\$receipt\.legacyBaseline = \$true\s*\}\s*\$stage = 'occluder'/);
+assert.match(ownedTargetPreparation, /legacyBaseline = \$receipt\.legacyBaseline/);
+const fixtureSafeText = source => source.match(/function Safe-Text\([\s\S]*?\r?\n\}/)?.[0];
+assert.ok(fixtureSafeText(ownedTargetPreparation));
+assert.equal(fixtureSafeText(ownedTargetPreparation), fixtureSafeText(read('src/computer/windows-uia-helper.ps1')));
 let refusedDiagnostic;
 await assert.rejects(runOwnedDispatchAcceptance(root,root,{port:24681,token:'inert-not-a-bearer'}), error => {
   refusedDiagnostic = installedWindowFailureLine(error);

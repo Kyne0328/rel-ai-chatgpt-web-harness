@@ -275,9 +275,12 @@ async function exerciseOwnedDispatch(root, scratch, installed, probe) {
   const shell = installed ? path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe') : 'powershell.exe';
   const env = installed ? Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(SystemRoot|Windir|Path|TEMP|TMP|APPDATA|LOCALAPPDATA|USERPROFILE|ProgramFiles|ProgramFiles\(x86\)|PSModulePath)$/i.test(key))) : process.env;
-  const fixture = spawn(shell, ['-NoProfile', '-NonInteractive', '-Sta', '-File',
+  const nativeTargetsOnly = installed?.nativeTargetsOnly === true;
+  const fixtureArgs = ['-NoProfile', '-NonInteractive', '-Sta', '-File',
     path.join(root, 'test/fixtures/app-capture-probe.ps1'), '-OutputPath', output,
-    '-DispatchReadyPath', readyPath, '-DispatchStopPath', stopPath], { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    '-DispatchReadyPath', readyPath, '-DispatchStopPath', stopPath];
+  if (nativeTargetsOnly) fixtureArgs.push('-NativeInstalledTargetsOnly');
+  const fixture = spawn(shell, fixtureArgs, { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = '';
   fixture.stdout.on('data', value => { stdout = (stdout + value).slice(-8000); });
   fixture.stderr.on('data', value => { stderr = (stderr + value).slice(-8000); });
@@ -304,6 +307,7 @@ async function exerciseOwnedDispatch(root, scratch, installed, probe) {
     if (probe) probe.category = 'ready-record';
     const owned = JSON.parse(fs.readFileSync(readyPath, 'utf8').replace(/^\uFEFF/, ''));
     assert.equal(owned.processId, fixture.pid);
+    assert.equal(owned.legacyBaseline, !nativeTargetsOnly, 'The fixture must use the selected preparation path');
     const {windowId,processId,app,title,occluderWindowId,childWindowId} = owned;
     assert.match(childWindowId,/^[1-9]\d*$/);
     assert(childWindowId !== windowId && childWindowId !== occluderWindowId);

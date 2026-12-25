@@ -19,7 +19,7 @@ if (!scratch || !token || !workspace || !/^[A-Za-z0-9_-]{1,64}$/.test(workspace)
 }
 try {
   const result = await runOwnedDispatchAcceptance(root, scratch, {
-    port: 3333, token, workspace
+    port: 3333, token, workspace, nativeTargetsOnly: true
   });
   if (result?.appOwnedHttp !== true || result?.osInput !== false) {
     throw new Error('Installed computer proof did not use the app-owned HTTP service.');
