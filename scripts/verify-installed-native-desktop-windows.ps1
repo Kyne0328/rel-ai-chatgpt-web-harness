@@ -534,7 +534,24 @@ function Assert-InstalledNativeService([int] $ParentId, [string] $NodePath, [str
     Write-Host "RELAI_WINDOWS_INSTALLED_NATIVE_SERVICE=owned-node child=$($child.ProcessId) bearer-required mcp-discover"
 }
 
+function Clear-InstalledClipboardFixture([string] $Expected) {
+    if ($Expected -cnotmatch '^installed-native-clipboard-[0-9a-f]{32}$' -or
+        [Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
+        throw 'The local clipboard cleanup fixture is unavailable.'
+    }
+    Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+    if ([Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::UnicodeText) -cne $Expected) {
+        throw 'The local clipboard no longer contains the synthetic fixture.'
+    }
+    [Windows.Forms.Clipboard]::Clear()
+}
+
 function Assert-InstalledNativeClipboard([string] $Token, [string] $Workspace) {
+    if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+        $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_REF -cne 'refs/heads/rust-port' -or
+        $env:GITHUB_REPOSITORY -cne 'Kyne0328/rel-ai-chatgpt-web-harness' -or $Mode -cne 'InstalledSmoke') {
+        throw 'Native installed clipboard proof requires the isolated rust-port Windows runner.'
+    }
     $metadata = @{
         'io.modelcontextprotocol/protocolVersion' = '2026-07-28'
         'io.modelcontextprotocol/clientInfo' = @{ name = 'installed-native-effect-proof'; version = '1.0.0' }
@@ -549,32 +566,77 @@ function Assert-InstalledNativeClipboard([string] $Token, [string] $Workspace) {
             method = 'tools/call'
             params = @{ name = 'relai_desktop'; arguments = $arguments; _meta = $metadata }
         } | ConvertTo-Json -Depth 10 -Compress
-        $http = Invoke-LocalServiceRequest 'POST' '/mcp' $Token $request 'tools/call' 'relai_desktop'
-        if ($http.Status -ne 200) { throw "The installed native Clipboard $Action call failed HTTP authentication or routing." }
-        $response = Convert-McpResponse $http.Body
-        if ($response.id -ne $Id -or $null -ne $response.PSObject.Properties['error'] -or $response.result.isError -eq $true) {
-            throw "The installed native Clipboard $Action call was not admitted."
+        $prefix = "Installed native Clipboard $Action id=$Id"
+        try { $http = Invoke-LocalServiceRequest 'POST' '/mcp' $Token $request 'tools/call' 'relai_desktop' }
+        catch { throw "$prefix code=HTTP_UNAVAILABLE" }
+        if ($http.Status -ne 200) { throw "$prefix code=HTTP_NOT_OK" }
+        try { $response = Convert-McpResponse $http.Body }
+        catch { throw "$prefix code=INVALID_RPC_RESPONSE" }
+        $responseId = if ($null -ne $response) { $response.PSObject.Properties['id'] } else { $null }
+        if ($null -eq $responseId -or $responseId.Value -ne $Id) { throw "$prefix code=RPC_ID_MISMATCH" }
+        $rpcError = $response.PSObject.Properties['error']
+        if ($null -ne $rpcError) {
+            $code = if ($null -ne $rpcError.Value) { $rpcError.Value.PSObject.Properties['code'] } else { $null }
+            if ($null -ne $code -and ($code.Value -is [int] -or $code.Value -is [long]) -and
+                $code.Value -in @(-32700, -32600, -32601, -32602, -32603, -32000, -32020, -32022)) {
+                throw "$prefix code=RPC_$($code.Value)"
+            }
+            throw "$prefix code=RPC_ERROR"
         }
-        $result = $response.result.structuredContent
-        if ($null -eq $result -or $result.ok -ne $true -or $result.platform -cne 'win32' -or
-            $result.workspace -cne $Workspace -or $result.action -cne $Action) {
-            throw "The installed native Clipboard $Action result did not prove a Rust-owned Windows effect."
+        $toolResult = $response.PSObject.Properties['result']
+        if ($null -eq $toolResult -or $null -eq $toolResult.Value) { throw "$prefix code=INVALID_TOOL_RESPONSE" }
+        $structured = $toolResult.Value.PSObject.Properties['structuredContent']
+        $result = if ($null -ne $structured) { $structured.Value } else { $null }
+        $failed = $toolResult.Value.PSObject.Properties['isError']
+        if ($null -ne $failed -and $failed.Value -eq $true) {
+            $code = if ($null -ne $result) { $result.PSObject.Properties['errorCode'] } else { $null }
+            if ($null -ne $code -and $code.Value -is [string] -and $code.Value -cin @(
+                'AUTHORIZATION_DENIED', 'COMPUTER_CONTROL_DISABLED', 'INVALID_TOOL_ARGUMENTS',
+                'NATIVE_DESKTOP_TURN_UNAVAILABLE', 'NATIVE_DESKTOP_TURN_EXPIRED',
+                'CLIPBOARD_UNAVAILABLE', 'CLIPBOARD_WRITE_OUTCOME_UNKNOWN'
+            )) { throw "$prefix code=$($code.Value)" }
+            throw "$prefix code=TOOL_ERROR"
+        }
+        if ($null -eq $result) { throw "$prefix code=INVALID_TOOL_RESULT" }
+        foreach ($field in @('ok', 'platform', 'workspace', 'action', 'textLength')) {
+            if ($null -eq $result.PSObject.Properties[$field]) { throw "$prefix code=INVALID_TOOL_RESULT" }
+        }
+        if ($result.ok -ne $true -or $result.platform -cne 'win32' -or
+            $result.workspace -cne $Workspace -or $result.action -cne $Action -or
+            ($Action -eq 'clipboard_read' -and $null -eq $result.PSObject.Properties['text'])) {
+            throw "$prefix code=INVALID_TOOL_RESULT"
         }
         return $result
     }
     $expected = 'installed-native-clipboard-' + [Guid]::NewGuid().ToString('N')
+    $primaryFailure = $null
+    $writeConfirmed = $false
     try {
         $write = Invoke-Clipboard 901 'clipboard_write' $expected
-        if ($write.textLength -ne $expected.Length) { throw 'The installed native Clipboard write length was incorrect.' }
-        $read = Invoke-Clipboard 902 'clipboard_read'
-        if ($read.text -cne $expected -or $read.textLength -ne $expected.Length) {
-            throw 'The installed native Clipboard write/read did not round-trip on the interactive Windows runner.'
+        $writeConfirmed = $true
+        if ($write.textLength -ne $expected.Length) {
+            throw 'Installed native Clipboard clipboard_write id=901 code=INVALID_TEXT_LENGTH'
         }
-        Write-Host 'RELAI_WINDOWS_INSTALLED_NATIVE_EFFECT=clipboard_read+clipboard_write rust-owned child-bound pipe'
+        $read = Invoke-Clipboard 902 'clipboard_read'
+        if ($read.text -cne $expected -or
+            $read.textLength -ne $expected.Length) {
+            throw 'Installed native Clipboard clipboard_read id=902 code=ROUNDTRIP_MISMATCH'
+        }
+    } catch {
+        $primaryFailure = $_
     } finally {
-        # This is a disposable, interactive GitHub runner, never a user desktop.
-        [void](Invoke-Clipboard 903 'clipboard_write' '')
+        if ($writeConfirmed) {
+            # This is the disposable runner's own synthetic fixture. An empty
+            # public clipboard_write is invalid, and is not a cleanup route.
+            try { Clear-InstalledClipboardFixture $expected }
+            catch {
+                if ($null -eq $primaryFailure) { throw 'Installed native Clipboard code=LOCAL_FIXTURE_CLEANUP_FAILED' }
+                Write-Warning 'Installed native Clipboard code=LOCAL_FIXTURE_CLEANUP_FAILED after an earlier failure.'
+            }
+        }
     }
+    if ($null -ne $primaryFailure) { throw $primaryFailure }
+    Write-Host 'RELAI_WINDOWS_INSTALLED_NATIVE_EFFECT=clipboard_read+clipboard_write rust-owned child-bound pipe'
 }
 
 function Assert-InstalledNativeComputer([string] $Token, [string] $Workspace) {
@@ -2204,7 +2266,12 @@ try {
         # The disposable runner handles teardown on failure.
         Invoke-InstallerProcess (Get-VerifiedNativeUninstaller $install $uninstallExecutable $uninstallerHash) 0 '/S'
     } elseif (-not $ReleaseInput -and $installed) {
-        Invoke-InstallerProcess (Join-Path $install $uninstallExecutable)
+        try { Invoke-InstallerProcess (Join-Path $install $uninstallExecutable) }
+        catch {
+            if ($null -eq $verificationFailure) { throw }
+            Write-Warning 'Installed candidate uninstaller failed after an earlier verification failure.'
+            throw $verificationFailure
+        }
     }
 }
 if ($nativePredecessor) {
