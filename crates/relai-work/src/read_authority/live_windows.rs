@@ -818,12 +818,14 @@ pub(crate) mod tests {
         for name in SLOTS {
             let path = state.join(name);
             for arguments in [["/grant", "*S-1-1-0:(W)"], ["/remove:g", "*S-1-1-0"]] {
+                // Keep subprocess chatter from splitting another libtest result line.
                 assert!(
                     std::process::Command::new(system.join("icacls.exe"))
                         .arg(&path)
                         .args(arguments)
-                        .status()
+                        .output()
                         .unwrap()
+                        .status
                         .success()
                 );
                 // Test all three independently; restore each disposable ACL
