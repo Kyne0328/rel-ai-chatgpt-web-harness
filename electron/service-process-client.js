@@ -1,6 +1,7 @@
 import { applyRuntimeLogChange } from './runtime-log-snapshot.js';
 
 const SPAWN_TIMEOUT_MS = 10_000;
+const admissionPaused = () => new Error('Rel.AI service admission is paused until the previous runtime drains.');
 
 function createServiceProcessClient(options = {}) {
   const {
@@ -9,6 +10,7 @@ function createServiceProcessClient(options = {}) {
     cwd,
     env,
     nativeHandlers = {},
+    isAdmissionPaused = () => false,
     onLog = () => {},
     onExit = () => {},
     spawnTimeoutMs = SPAWN_TIMEOUT_MS,
@@ -110,7 +112,7 @@ function createServiceProcessClient(options = {}) {
   }
 
   function sendNativeEvent(event) {
-    if (!child?.pid) return false;
+    if (isAdmissionPaused() || !child?.pid) return false;
     child.postMessage({ type: 'native-event', event });
     return true;
   }
@@ -145,6 +147,7 @@ function createServiceProcessClient(options = {}) {
   }
 
   async function ensureChild() {
+    if (isAdmissionPaused()) throw admissionPaused();
     if (child && spawnPromise) {
       const owned = child;
       await spawnPromise;
@@ -256,6 +259,7 @@ function createServiceProcessClient(options = {}) {
   }
 
   function request(method, payload, timeoutMs) {
+    if (method !== 'stop' && isAdmissionPaused()) return Promise.reject(admissionPaused());
     const utility = child;
     if (!utility) return Promise.reject(new Error('Rel.AI service process is not running.'));
     const id = `request-${++requestSequence}`;
@@ -343,7 +347,7 @@ function createServiceProcessClient(options = {}) {
   }
 
   function sendContext(patch = context) {
-    if (!child?.pid) return;
+    if (isAdmissionPaused() || !child?.pid) return;
     child.postMessage({ type: 'context', context: patch });
   }
 

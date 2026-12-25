@@ -7,6 +7,7 @@ function createDesktopTray(deps) {
     openDashboard, focusPrimaryWindow, openDiagnostics, openSettings,
     startServer, stopServer, getUpdateStatus = () => null,
     checkForUpdates, downloadUpdate, installUpdate,
+    retryLogout, canRetryLogout = () => false,
     quit, onError = () => {}
   } = deps;
   let tray = null;
@@ -42,22 +43,26 @@ function createDesktopTray(deps) {
     if (!tray) return false;
     const status = getStatus();
     const updateInstalling = getUpdateStatus()?.state === 'installing';
+    const logoutPending = typeof retryLogout === 'function' && status.logoutPending === true;
+    const logoutRetryReady = logoutPending && canRetryLogout();
     const menu = Menu.buildFromTemplate([
       { label: status.serverRunning ? 'Rel.AI: running' : 'Rel.AI: stopped', enabled: false },
       { label: `Connection: ${status.tunnelStatus || 'stopped'}`, enabled: false },
       { type: 'separator' },
-      { label: 'Open Dashboard', click: () => void openDashboard().catch(onError) },
+      { label: 'Open Dashboard', enabled: !logoutPending, click: () => void openDashboard().catch(onError) },
       {
         label: 'Copy local MCP address',
         enabled: Boolean(status.localMcpUrl) && !updateInstalling,
         click: () => { if (status.localMcpUrl) clipboard.writeText(status.localMcpUrl); }
       },
       {
-        label: status.serverRunning ? 'Stop Rel.AI' : 'Start Rel.AI',
-        enabled: !updateInstalling,
-        click: () => status.serverRunning
-          ? void Promise.resolve(stopServer()).catch(onError)
-          : void startServer().catch(onError)
+        label: logoutPending ? (logoutRetryReady ? 'Retry logout' : 'Logout paused') : status.serverRunning ? 'Stop Rel.AI' : 'Start Rel.AI',
+        enabled: !updateInstalling && (!logoutPending || logoutRetryReady),
+        click: () => logoutPending
+          ? (logoutRetryReady ? void Promise.resolve().then(retryLogout).catch(onError) : undefined)
+          : status.serverRunning
+            ? void Promise.resolve(stopServer()).catch(onError)
+            : void startServer().catch(onError)
       },
       { type: 'separator' },
       updateMenuItem(),

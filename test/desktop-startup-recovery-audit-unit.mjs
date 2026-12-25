@@ -164,7 +164,7 @@ async function exerciseLaunch(options, listening, errorCode = '') {
       if (options.simulateHandoffTimeout) throw new Error('Rel.AI service request timed out: desktop-onboarding-handoff');
     } },
     appUpdater: { getStatus: () => ({}) },
-    pendingLogout: null,
+    pendingLogout: null, installedActivationDrainPending: false, installedLogoutPending: () => false,
     desktopPower: { getStatus: () => ({}) },
     taskActivityBlockReason: () => '',
     currentStatus: { serverRunning: listening, errorCode },
@@ -238,6 +238,7 @@ for (const surface of ['dashboard', 'splash']) {
   let dashboardOpenCalls = 0;
   let staleWindowShowCalls = 0;
   const focus = runInNewContext(`${focusSource}\nfocusActiveWindow`, {
+    installedLogoutPending: () => false,
     taskbarCompletionBadge: { clear() {} },
     dashboardWindowManager: { getWindow: () => surface === 'dashboard' ? {
       show() { staleWindowShowCalls += 1; }, focus() {}
@@ -257,6 +258,7 @@ for (const surface of ['dashboard', 'splash']) {
 {
   const calls = [];
   const focus = runInNewContext(`${focusSource}\nfocusActiveWindow`, {
+    installedLogoutPending: () => false,
     dashboardWindowManager: { getWindow: () => ({}) },
     serviceRuntime: { isListening: () => true },
     openRunningDashboard: async () => { calls.push('dashboard'); },
@@ -280,6 +282,7 @@ const openSource = desktopHostSource.slice(
 for (const action of ['focusActiveWindow', 'openDashboardWindow']) {
   const recovered = [];
   const open = runInNewContext(focusSource + openSource + '\n' + action, {
+    installedActivationDrainPending: false, installedLogoutPending: () => false,
     hasConfiguredDesktop: () => { assert.equal(action, 'openDashboardWindow'); return true; },
     dashboardWindowManager: { getWindow: () => ({}) }, serviceRuntime: { isListening: () => true },
     showDashboardWindow: async () => { throw new Error('bootstrap failed'); },
@@ -311,6 +314,7 @@ try {
     let launches = 0;
     let focusOpens = 0;
     const context = {
+      installedActivationDrainPending: false, installedLogoutPending: () => false,
       hasExistingConfig: launcherUtils.hasExistingConfig, readGuiConfig: launcherUtils.readGuiConfig,
       tunnelCredentials: { status: () => ({ apiKeyConfigured: fixture.key }) },
       runtimeLogs: { append() {} }, taskbarCompletionBadge: { clear() {} },
@@ -400,7 +404,7 @@ console.log('Desktop startup & recovery audit regression unit tests passed.');
     const source = desktopHostSource.slice(desktopHostSource.indexOf('  function syncServiceContext()'), desktopHostSource.indexOf('  function assertInstallerSettled()'));
     const settings = desktopHostSource.slice(desktopHostSource.indexOf('  function currentDesktopSettings()'), desktopHostSource.indexOf('  function updateDesktopSettings('));
     const api = runInNewContext(source + settings + '\n({ syncServiceContext, configuredGoalConnections, currentDesktopSettings })', {
-      pendingLogout: null, currentStatus: {}, lastServiceContextKey: '',
+      pendingLogout: null, installedActivationDrainPending: false, currentStatus: {}, lastServiceContextKey: '',
       readGuiConfig: () => ({ tunnelId: 'tunnel_primaryfixture123' }),
       readDesktopSettings: () => ({ tunnelId: 'tunnel_primaryfixture123' }),
       tunnelConnections: store, updateRuntimeAccess: () => ({ blocked: false }),

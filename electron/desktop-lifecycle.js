@@ -3,6 +3,7 @@
 import { execFile } from "node:child_process";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
+import * as fs from "node:fs";
 
 // Packaged Windows lifecycle state stays inside the existing async mutation
 // queue. The native owner must acknowledge the fixed profile write before a
@@ -45,6 +46,55 @@ async function windowsLifecycleState(profile, state) {
   return receipt;
 }
 
+const WINDOWS_INSTALLED_BOOTSTRAP = 'Rel.AI MCP.exe';
+const WINDOWS_INSTALLED_ELECTRON = 'Rel.AI MCP Electron.exe';
+
+// Only the separately named Electron child of the NSIS split needs a
+// different activation path. The OS uses the stable public entry for login
+// and relaunch, just as it does for the installed desktop shortcut. This
+// resolves a fixed package name, not an executable identity or IPC authority.
+function installedWindowsActivationPath({
+  app, platform = process.platform, env = process.env, execPath = process.execPath,
+  resourcesPath = process.resourcesPath, files = fs
+}) {
+  const win = path.win32;
+  if (platform !== 'win32' || app.isPackaged !== true
+      || win.basename(execPath).toLowerCase() !== WINDOWS_INSTALLED_ELECTRON.toLowerCase()) return null;
+  const unavailable = () => new Error('Installed Windows launch entry is unavailable.');
+  const same = (left, right) => typeof left === 'string' && typeof right === 'string'
+    && win.normalize(left).toLowerCase() === win.normalize(right).toLowerCase();
+  if (!/^[a-z]:[\\/]/i.test(execPath) || Object.keys(env).some(key =>
+    ['PORTABLE_EXECUTABLE_DIR', 'PORTABLE_EXECUTABLE_FILE', 'PORTABLE_EXECUTABLE_APP_FILENAME'].includes(key.toUpperCase()))) {
+    throw unavailable();
+  }
+  const root = win.dirname(execPath);
+  const resources = win.join(root, 'resources');
+  const appFile = win.join(resources, 'app.asar');
+  const launcher = win.join(root, WINDOWS_INSTALLED_BOOTSTRAP);
+  if (!same(resourcesPath, resources) || !same(app.getAppPath(), appFile)) throw unavailable();
+  try {
+    for (const entry of [execPath, launcher, win.join(resources, 'relai-windows-bootstrap.json')]) {
+      const item = files.lstatSync(entry);
+      if (!item.isFile() || item.nlink !== 1 || !same(files.realpathSync.native(entry), entry)) throw unavailable();
+    }
+  } catch {
+    // Do not silently bypass the stable launcher after an incomplete split.
+    throw unavailable();
+  }
+  return launcher;
+}
+
+// Match StartMode in the installed Rust launcher. A background restart
+// stays hidden; logout opens the foreground. --updated is a one-shot
+// installer transition, never a new claim made by desktop relaunch.
+function installedWindowsRelaunchArgs(argv, logout = false) {
+  const args = argv.slice(1);
+  if (args.length > 1 || (args.length === 1 && !['--background', '--updated'].includes(args[0]))) {
+    throw new Error('Installed Windows relaunch role is unavailable.');
+  }
+  return !logout && args[0] === '--background' ? ['--background'] : [];
+}
+
 async function createDesktopLifecycleManager(options = {}) {
   const {
     app,
@@ -52,6 +102,7 @@ async function createDesktopLifecycleManager(options = {}) {
     env = process.env,
     argv = process.argv,
     execPath = process.execPath,
+    verifyActivation = () => {},
     now = () => new Date().toISOString(),
     onLog = () => {},
     readStateFile,
@@ -156,6 +207,7 @@ async function createDesktopLifecycleManager(options = {}) {
       return { ok: false, errorCode: codes.unsupported, error: startupSupport.reason, status: getStatus() };
     }
     try {
+      if (enabled === true) verifyActivation();
       app.setLoginItemSettings({
         openAtLogin: enabled === true,
         openAsHidden: true,
@@ -410,4 +462,4 @@ function cleanText(value, limit) {
   return `${text.slice(0, Math.max(0, limit - 1)).trimEnd()}…`;
 }
 
-export { createDesktopLifecycleManager, detectStartupSupport };
+export { createDesktopLifecycleManager, detectStartupSupport, installedWindowsActivationPath, installedWindowsRelaunchArgs };

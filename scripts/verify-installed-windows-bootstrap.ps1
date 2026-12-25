@@ -447,8 +447,248 @@ function Assert-OwnedUpdateTiming([Diagnostics.Process] $Runtime, [DateTimeOffse
     throw 'The actual installed updated launch did not report its completion timing.'
 }
 
-function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $IsBackground) {
-    $turn = if ($IsBackground) { 'background-reopen' } elseif ($Role -ceq '--updated') { 'updated' } else { 'foreground-shortcut' }
+# As in the installed native setup proof, use UI Automation only underneath
+# a held application HWND. Never address the desktop, send input, or expose
+# a remote debugger. Names here describe the installed Dashboard's own UI.
+function Find-InstalledLogoutElement($Scope, [int] $Owner, [string] $Name, $Type) {
+    $condition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $Name),
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $Type)
+    ))
+    $elements = $Scope.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    if ($elements.Count -gt 1) { throw 'The installed Logout control was ambiguous.' }
+    if ($elements.Count -eq 0) { return $null }
+    $element = $elements[0]
+    if ($element.Current.ProcessId -ne $Owner -or $element.Current.Name -cne $Name -or $element.Current.ControlType -ne $Type) {
+        throw 'The installed Logout control was not owned by the pinned Dashboard.'
+    }
+    return $element
+}
+
+function Invoke-InstalledLogoutUi([Diagnostics.Process] $Runtime, [Diagnostics.Process] $Service, [ref] $Phase, [ref] $InvokedAt) {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $hwnd = $Runtime.MainWindowHandle
+    if ($hwnd -eq [IntPtr]::Zero -or $Runtime.HasExited -or $Runtime.MainModule.FileName -ine $electron) {
+        throw 'The installed Logout Dashboard was not retained.'
+    }
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    $step = 0
+    $scrolled = $false
+    while ($step -lt 4 -and $deadline.Elapsed.TotalSeconds -lt 40) {
+        $Phase.Value = @('settings', 'connection', 'logout', 'confirm')[$step]
+        $Runtime.Refresh()
+        if ($Runtime.HasExited -or $Runtime.MainWindowHandle -ne $hwnd -or $Runtime.MainModule.FileName -ine $electron) {
+            throw 'The installed Logout Dashboard changed before its action.'
+        }
+        $action = $null
+        try {
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+            if (-not $root -or $root.Current.ProcessId -ne $Runtime.Id) {
+                throw 'The installed Logout root was not the pinned Dashboard.'
+            }
+            $scope = $root
+            if ($step -eq 3) {
+                $scope = Find-InstalledLogoutElement $root $Runtime.Id 'Log out of Rel.AI' ([System.Windows.Automation.ControlType]::Window)
+                if (-not $scope) { Start-Sleep -Milliseconds 150; continue }
+                $keep = Find-InstalledLogoutElement $scope $Runtime.Id 'Keep my local Rel.AI data' ([System.Windows.Automation.ControlType]::CheckBox)
+                $toggle = $null
+                if (-not $keep -or $keep.Current.IsOffscreen -or -not $keep.TryGetCurrentPattern(
+                        [System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle) -or
+                    $toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+                    throw 'The installed Logout confirmation did not keep local data selected.'
+                }
+            }
+            $name = @('Settings', 'Connection', 'Log out', 'Log out')[$step]
+            $type = if ($step -lt 2) { [System.Windows.Automation.ControlType]::Hyperlink } else { [System.Windows.Automation.ControlType]::Button }
+            $element = Find-InstalledLogoutElement $scope $Runtime.Id $name $type
+            if ($element -and $element.Current.IsEnabled) {
+                if ($element.Current.IsOffscreen -and $step -eq 2 -and -not $scrolled) {
+                    $scroll = $null
+                    if ($element.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+                        $scrolled = $true
+                        $scroll.ScrollIntoView()
+                    }
+                } elseif (-not $element.Current.IsOffscreen -and -not $element.Current.BoundingRectangle.IsEmpty) {
+                    if (-not $element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$action)) {
+                        throw 'The exact installed Logout control did not expose Invoke.'
+                    }
+                }
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            $action = $null
+        }
+        if (-not $action) { Start-Sleep -Milliseconds 150; continue }
+        $Runtime.Refresh()
+        if ($Runtime.HasExited -or $Runtime.MainWindowHandle -ne $hwnd -or $element.Current.ProcessId -ne $Runtime.Id) {
+            throw 'The installed Logout control changed at Invoke.'
+        }
+        # Never retry an Invoke (even if the provider disappears as Logout exits).
+        if ($step -eq 3) {
+            $listeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction Stop)
+            if ($listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $Service.Id -or $Service.HasExited -or
+                $toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+                throw 'The exact installed Logout admission changed at confirmation.'
+            }
+            $InvokedAt.Value = [DateTime]::UtcNow
+        }
+        $action.Invoke()
+        $step++
+    }
+    if ($step -ne 4) {
+        throw 'The exact installed Logout UI was unavailable.'
+    }
+}
+
+function Pin-InstalledLogoutLauncher($Row, $Prior, [DateTime] $After) {
+    if ($Row.ProcessId -eq $Prior.Id -or $Row.CreationDate.ToUniversalTime() -lt $After) {
+        throw 'Logout did not produce a new installed launcher generation.'
+    }
+    $candidate = [Diagnostics.Process]::GetProcessById($Row.ProcessId)
+    $retained = $false
+    try {
+        $handle = $candidate.SafeHandle
+        if (-not $handle -or $handle.IsInvalid -or $handle.IsClosed -or $candidate.HasExited -or
+            $candidate.MainModule.FileName -ine $launcher -or $candidate.SessionId -ne $Row.SessionId -or
+            $candidate.StartTime.ToUniversalTime() -lt $After) {
+            throw 'The replacement installed launcher could not be pinned.'
+        }
+        $retained = $true
+        return $candidate
+    } finally { if (-not $retained) { $candidate.Dispose() } }
+}
+
+function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, [string] $LifecycleFile) {
+    $config = Join-Path $state 'config.json'
+    $sentinel = Join-Path $state 'keep-logout-proof.txt'
+    $file = [IO.File]::Open($sentinel, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $file.WriteByte(42) } finally { $file.Dispose() }
+    $configInput = Get-ExactFile $config
+    $sentinelInput = Get-ExactFile $sentinel
+    $session = $Primary.SessionId
+    $serviceHandle = $Service.SafeHandle
+    if (-not $serviceHandle -or $serviceHandle.IsInvalid -or $serviceHandle.IsClosed -or
+        $Service.HasExited -or $Service.MainModule.FileName -ine $electron) {
+        throw 'The installed Logout listener process was not retained.'
+    }
+    $launcherFilter = "Name = 'Rel.AI MCP.exe' AND SessionId = $session"
+    $beforeLaunchers = @(Get-CimInstance Win32_Process -Filter $launcherFilter | Where-Object ExecutablePath -ieq $launcher)
+    if ($beforeLaunchers.Count -ne 1 -or $beforeLaunchers[0].ProcessId -ne $Primary.Id) {
+        throw 'The installed Logout launcher was not exclusive before the action.'
+    }
+    $next = $null
+    $nextRuntime = $null
+    $nextRuntimeHandle = $null
+    $phase = 'uia'
+    $invokedAt = $null
+    $failed = $false
+    $cleanupFailed = $false
+    try {
+        Invoke-InstalledLogoutUi $Runtime $Service ([ref]$phase) ([ref]$invokedAt)
+        $phase = 'old-drain'
+        if (-not $Runtime.WaitForExit(95000) -or $Runtime.ExitCode -ne 0 -or
+            -not $Primary.WaitForExit(5000) -or $Primary.ExitCode -ne 0 -or -not $Service.WaitForExit(5000)) {
+            throw 'The old installed Logout processes did not drain cleanly.'
+        }
+        Assert-PortClosed 'old installed Logout owner drained'
+        $phase = 'replacement'
+        $deadline = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $rows = @(Get-CimInstance Win32_Process -Filter $launcherFilter | Where-Object ExecutablePath -ieq $launcher)
+            if ($rows.Count -gt 1) { throw 'Logout produced more than one installed launcher.' }
+            if ($rows.Count -eq 1) {
+                $row = $rows[0]
+                if (-not $next) { $next = Pin-InstalledLogoutLauncher $row $Primary $invokedAt }
+                if ($next.Id -ne $row.ProcessId -or $next.HasExited) { throw 'The replacement installed launcher changed.' }
+                $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($next.Id)" | Where-Object ExecutablePath -ieq $electron)
+                if ($children.Count -gt 1) { throw 'Logout produced more than one replacement Electron host.' }
+                if ($children.Count -eq 1) {
+                    if ([string]$children[0].CommandLine -ine ('"' + $electron + '"')) {
+                        throw 'The replacement Electron host was not started with the foreground role.'
+                    }
+                    if (-not $nextRuntime) {
+                        $nextRuntime = [Diagnostics.Process]::GetProcessById($children[0].ProcessId)
+                        $nextRuntimeHandle = $nextRuntime.SafeHandle
+                        if (-not $nextRuntimeHandle -or $nextRuntimeHandle.IsInvalid -or $nextRuntimeHandle.IsClosed) {
+                            throw 'The replacement Electron process handle could not be retained.'
+                        }
+                    }
+                    $nextRuntime.Refresh()
+                    if ($nextRuntime.Id -ne $children[0].ProcessId -or $nextRuntime.HasExited -or
+                        $nextRuntime.MainModule.FileName -ine $electron) {
+                        throw 'The exact replacement Electron host changed.'
+                    }
+                    if ($nextRuntime.MainWindowHandle -ne [IntPtr]::Zero -and $nextRuntime.MainWindowTitle -ceq 'Rel.AI MCP Setup') { break }
+                }
+            }
+            Start-Sleep -Milliseconds 150
+        } while ($deadline.Elapsed.TotalSeconds -lt 40)
+        if (-not $nextRuntime -or $nextRuntime.HasExited -or $nextRuntime.MainWindowHandle -eq [IntPtr]::Zero -or
+            $nextRuntime.MainWindowTitle -cne 'Rel.AI MCP Setup') {
+            throw 'The installed Logout replacement did not open the foreground setup window.'
+        }
+        $phase = 'preservation'
+        Assert-PortClosed 'new installed Logout setup has no listener'
+        $saved = Get-Content -LiteralPath $LifecycleFile -Raw | ConvertFrom-Json
+        if ($saved.running -ne $true -or -not $saved.launchId -or $saved.launchId -ceq $Before.launchId -or
+            $saved.launchCount -ne ($Before.launchCount + 1) -or -not $saved.lastCleanExitAt -or
+            $saved.lastCleanExitAt -ceq $Before.lastCleanExitAt) {
+            throw 'Logout did not persist a new launch after the old clean shutdown.'
+        }
+        foreach ($name in @('.env', 'connection.json', '.env.bak', 'connection.json.bak')) {
+            if (Test-Path -LiteralPath (Join-Path $state $name)) { throw 'The installed Logout left synthetic connection state behind.' }
+        }
+        Assert-SameFile $config $configInput
+        Assert-SameFile $sentinel $sentinelInput
+    } catch { $failed = $true }
+    finally {
+        if ($failed -and $invokedAt -and -not $next) {
+            # Invoke may report provider loss even after committing the UI
+            # action. Retire the same held old fixture first, then look only
+            # for this action's exact expected successor. Never kill a row.
+            try {
+                foreach ($old in @($Primary, $Runtime)) {
+                    if (-not $old.HasExited) { $old.Kill($true) }
+                    if (-not $old.WaitForExit(5000)) { throw 'The old Logout fixture did not exit during disposal.' }
+                }
+                $cleanupDeadline = [Diagnostics.Stopwatch]::StartNew()
+                do {
+                    $rows = @(Get-CimInstance Win32_Process -Filter $launcherFilter | Where-Object ExecutablePath -ieq $launcher)
+                    if ($rows.Count -gt 1) { throw 'The Logout cleanup candidate was ambiguous.' }
+                    if ($rows.Count -eq 1) {
+                        $next = Pin-InstalledLogoutLauncher $rows[0] $Primary $invokedAt
+                        break
+                    }
+                    Start-Sleep -Milliseconds 150
+                } while ($cleanupDeadline.Elapsed.TotalSeconds -lt 5)
+            } catch { $cleanupFailed = $true }
+        }
+        # Setup has no normal app-quit button. Dispose only the held, exact
+        # replacement launcher tree; the old owner had to exit normally.
+        if ($next) {
+            try {
+                if (-not $next.HasExited) { $next.Kill($true) }
+                if (-not $next.WaitForExit(5000)) { $cleanupFailed = $true }
+            } catch { $cleanupFailed = $true } finally { $next.Dispose() }
+        }
+        if ($nextRuntime) {
+            try {
+                if (-not $nextRuntimeHandle -or $nextRuntimeHandle.IsInvalid -or $nextRuntimeHandle.IsClosed -or
+                    -not $nextRuntime.WaitForExit(5000)) { $cleanupFailed = $true }
+            } catch { $cleanupFailed = $true } finally { $nextRuntime.Dispose() }
+        }
+    }
+    if ($failed -or $cleanupFailed) {
+        $cleanup = if ($cleanupFailed) { 'failed' } elseif ($next) { 'verified' } else { 'not-acquired' }
+        throw "The installed keep-data Logout proof failed (phase=$phase cleanup=$cleanup)."
+    }
+    Write-Host "RELAI_WINDOWS_INSTALLED_LOGOUT=keep-data installer=$ArtifactSha old-owner-drained foreground-setup data-preserved"
+}
+
+function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $IsBackground, [switch] $KeepDataLogout) {
+    if ($KeepDataLogout -and ($Entry -ine $launcher -or $Role -or $IsBackground)) {
+        throw 'Keep-data Logout must start with the ordinary installed foreground launcher.'
+    }
+    $turn = if ($KeepDataLogout) { 'keep-data-logout' } elseif ($IsBackground) { 'background-reopen' } elseif ($Role -ceq '--updated') { 'updated' } else { 'foreground-shortcut' }
     Assert-PortClosed "$turn before launch"
     $updateSeeded = if ($turn -ceq 'updated') { New-UpdateTimingFixture } else { $null }
     $start = [Diagnostics.ProcessStartInfo]::new($Entry, $Role)
@@ -557,6 +797,10 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
             if ($before.running -ne $true -or $before.keepRunningOnClose -ne $false -or -not $before.launchId) {
                 throw "Installed $turn lifecycle did not commit the normal-close fixture setting."
             }
+            if ($KeepDataLogout) {
+                Assert-InstalledLogoutRoundtrip $primary $runtime $serviceProcess $before $lifecycleFile
+                return
+            }
             if (-not $runtime.CloseMainWindow()) { throw "Installed $turn dashboard did not accept normal close." }
 
             # The ordinary coordinator allows 35s for the service and up to
@@ -661,6 +905,9 @@ Set-FixtureTunnelPeers @($tunnelA)
 Invoke-InstalledTurn $launcher '--background' -IsBackground
 Assert-WithheldBearerOwner
 Invoke-InstalledTurn $launcher '--updated'
+# Logout clears only the synthetic connection state; run it after the
+# existing three normal close turns, with no launcher role or test switch.
+Invoke-InstalledTurn $launcher -KeepDataLogout
 Assert-SameFile $launcher $launcherInput
 Assert-SameFile $electron $electronInput
 Assert-SameFile $Artifact $artifactInput

@@ -6,7 +6,7 @@ import { configureApplicationIdentity } from './app-identity.js';
 import { createBrowserSurfaceHost } from './browser-surface-host.js';
 import { readBuildStatus } from './build-provenance.js';
 import { createDashboardWindowManager } from './dashboard-window.js';
-import { createDesktopLifecycleManager } from './desktop-lifecycle.js';
+import { createDesktopLifecycleManager, installedWindowsActivationPath, installedWindowsRelaunchArgs } from './desktop-lifecycle.js';
 import { createDesktopLocalDataManager } from './desktop-local-data.js';
 import { createDesktopOsOperations } from './desktop-os-operations.js';
 import { createDesktopNotifications } from './desktop-notifications.js';
@@ -106,6 +106,9 @@ async function createDesktopHost(options = {}) {
   let updateSupportPolicy = null;
   let isQuitting = false;
   let pendingLogout = null;
+  // Split activation must not erase an uncertain old-owner drain merely
+  // because utility invalidation removed its last queryable child.
+  let installedActivationDrainPending = false;
   let allowUpdaterQuit = false;
   let updateInstallPrepared = false;
   let lastServiceContextKey = '';
@@ -181,8 +184,18 @@ async function createDesktopHost(options = {}) {
     onLog: entry => publicConnectionLog('openai-tunnel', entry),
     onStatus: status => setStatus({ additionalTunnelStatuses: status.connections })
   });
+  const activationExecPath = installedWindowsActivationPath({ app });
+  const recheckInstalledActivation = () => {
+    if (activationExecPath && installedWindowsActivationPath({ app }) !== activationExecPath) {
+      throw new Error('Installed Windows launch entry is unavailable.');
+    }
+    return activationExecPath;
+  };
+  const lifecycleExecPath = activationExecPath ?? process.execPath;
   const desktopLifecycle = await createDesktopLifecycleManager({
     app,
+    execPath: lifecycleExecPath,
+    verifyActivation: recheckInstalledActivation,
     onLog: (message, logOptions) => runtimeLogs.append(message, logOptions),
     errorCodes: ERROR_CODES
   });
@@ -255,6 +268,7 @@ async function createDesktopHost(options = {}) {
   serviceProcessClient = createServiceProcessClient({
     utilityProcess,
     modulePath: path.join(electronRoot, 'service-process.js'),
+    isAdmissionPaused: () => installedActivationDrainPending || installedLogoutPending(),
     cwd: serviceCwd,
     env: makeServiceProcessEnvironment({
       REL_AI_OFFICIAL_BUILD: app.isPackaged === true ? '1' : '0',
@@ -316,6 +330,8 @@ async function createDesktopHost(options = {}) {
     openSettings: openDashboardSettings,
     startServer,
     stopServer,
+    retryLogout: activationExecPath ? restartConnection : null,
+    canRetryLogout: () => !installedActivationDrainPending,
     getUpdateStatus: combinedUpdateStatus,
     checkForUpdates: checkApplicationUpdates,
     downloadUpdate: downloadApplicationUpdate,
@@ -355,7 +371,9 @@ async function createDesktopHost(options = {}) {
     pushStatus
   });
   tunnelRecoverySupervisor = createTunnelRecoverySupervisor({
-    restartConnection: () => serviceRuntime.restartConnection(),
+    restartConnection: () => installedActivationDrainPending
+      ? Promise.reject(installedActivationPaused())
+      : serviceRuntime.restartConnection(),
     onSchedule: ({ attempt, delayMs, nextRetryAt, lastError }) => {
       runtimeLogs.append('Secure MCP Tunnel reconnect scheduled.', {
         level: 'warning',
@@ -408,10 +426,18 @@ async function createDesktopHost(options = {}) {
     getTaskActivity: desktopPower.getStatus,
     onStatusChange: pushUpdateStatus,
     onLog: (message, logOptions) => runtimeLogs.append(message, logOptions),
-    onBeforeInstall: prepareApplicationUpdate,
-    onInstallCommit: commitApplicationUpdate,
+    onBeforeInstall: () => {
+      if (installedActivationDrainPending) throw installedActivationPaused();
+      return prepareApplicationUpdate();
+    },
+    onInstallCommit: () => {
+      if (installedActivationDrainPending) throw installedActivationPaused();
+      return commitApplicationUpdate();
+    },
     onInstallerLaunch: () => process.platform === 'win32' ? markUpdateInstallPhase(app, 'installing') : null,
-    onInstallFailed: recoverApplicationUpdate,
+    onInstallFailed: (...args) => {
+      if (!installedActivationDrainPending) return recoverApplicationUpdate(...args);
+    },
     openUpdateFile: file => shell.openPath(file),
     shouldAutoDownload: () => desktopLifecycle.getStatus().autoDownloadUpdates !== false,
     getUpdateChannel: () => desktopLifecycle.getStatus().updateChannel,
@@ -429,6 +455,7 @@ async function createDesktopHost(options = {}) {
     BrowserWindow,
     clipboard,
     shell,
+    assertSetupAdmission: assertInstalledLogoutFinished,
     saveLauncherConfig: savePrimaryLauncherConfig,
     getWizardWindow: setupWindowManager.getWindow,
     closeWizard: setupWindowManager.close,
@@ -523,7 +550,7 @@ async function createDesktopHost(options = {}) {
     // foreground launches show feedback before lifecycle disk I/O completes.
     let openedAtLogin = process.argv.includes('--background');
     if (!openedAtLogin) {
-      try { openedAtLogin = app.getLoginItemSettings({ path: process.execPath, args: ['--background'] })?.wasOpenedAtLogin === true; }
+      try { openedAtLogin = app.getLoginItemSettings({ path: lifecycleExecPath, args: ['--background'] })?.wasOpenedAtLogin === true; }
       catch { /* Unsupported login-item inspection is not a startup failure. */ }
     }
     if (!openedAtLogin) {
@@ -573,6 +600,7 @@ async function createDesktopHost(options = {}) {
       if (win === dashboardWindowManager.getWindow()) pulseWindowManager.setSuppressed(false);
     });
     app.on('second-instance', () => {
+      if (installedLogoutPending()) return;
       const setupWindow = setupWindowManager.getWindow();
       if (setupWindow) {
         setupWindow.show();
@@ -787,6 +815,7 @@ async function createDesktopHost(options = {}) {
   }
 
   function focusActiveWindow() {
+    if (installedLogoutPending()) return;
     if (dashboardWindowManager.getWindow() && serviceRuntime.isListening()) {
       void openRunningDashboard().catch(() => {}); // The common open path already reports and schedules recovery.
       return;
@@ -963,6 +992,10 @@ async function createDesktopHost(options = {}) {
       showStartupProblem('Update could not be verified. Check diagnostics.', true);
       return;
     }
+    await resumeDesktopAfterShutdown();
+  }
+
+  async function resumeDesktopAfterShutdown() {
     appUpdater.start({ preserveState: true });
     updateSupportPolicy.start();
     desktopPower.start();
@@ -1049,7 +1082,7 @@ async function createDesktopHost(options = {}) {
   function syncServiceContext() {
     // Logout can remove connection files before a later cleanup step fails.
     // Recovery stays local and must not reread partial state or wake the service.
-    if (pendingLogout) return false;
+    if (pendingLogout || installedActivationDrainPending) return false;
     const additional = readAdditionalTunnelSettings(readGuiConfig().tunnelId);
     currentStatus = { ...currentStatus, additionalTunnelError: additional.error };
     const { taskActivity: _taskActivity, ...status } = currentStatus;
@@ -1079,13 +1112,27 @@ async function createDesktopHost(options = {}) {
     ].map(({ tunnelId, label, enabled }) => ({ tunnelId, label, enabled }));
   }
 
+  function installedActivationPaused() {
+    return new Error('The previous Windows runtime has not confirmed a clean shutdown. Connections remain paused.');
+  }
+
+  function installedLogoutPending() {
+    return Boolean(activationExecPath && pendingLogout);
+  }
+
+  function assertInstalledLogoutFinished() {
+    if (installedLogoutPending()) throw new Error('Finish logout with Retry logout, or quit Rel.AI.');
+  }
+
   function assertInstallerSettled() {
+    if (installedActivationDrainPending) throw installedActivationPaused();
     if (appUpdater?.getStatus()?.installLaunchUncertain === true) {
       throw new Error('The installer outcome is uncertain. Verify that it has finished before reopening Rel.AI.');
     }
   }
 
   function startServer() {
+    if (installedActivationDrainPending) return Promise.reject(installedActivationPaused());
     assertInstallerSettled();
     if (pendingLogout) throw new Error('Finish logout with Retry logout, or quit Rel.AI. Connections remain paused.');
     syncServiceContext();
@@ -1113,6 +1160,8 @@ async function createDesktopHost(options = {}) {
   }
 
   async function buildDashboardConnection() {
+    if (installedActivationDrainPending) throw installedActivationPaused();
+    assertInstalledLogoutFinished();
     const connection = await serviceRuntime.buildDashboardConnection();
     const url = new URL(connection.url);
     url.searchParams.set('theme', desktopLifecycle.getStatus().themePreference || 'system');
@@ -1126,6 +1175,8 @@ async function createDesktopHost(options = {}) {
   }
 
   async function openDashboardWindow(routeHash = '', windowOptions = {}) {
+    if (installedLogoutPending()) return { ok: false, reason: 'logout-pending' };
+    if (installedActivationDrainPending) return { ok: false, reason: 'activation-drain-unconfirmed' };
     const isConfigured = hasConfiguredDesktop();
     if (!isConfigured) {
       setupWindowManager.create();
@@ -1202,7 +1253,7 @@ async function createDesktopHost(options = {}) {
   }
 
   function scheduleStartupRetry(options = {}) {
-    if (startupRetryTimer || isQuitting || pendingLogout || appUpdater?.getStatus()?.state === 'installing') return;
+    if (startupRetryTimer || isQuitting || pendingLogout || installedActivationDrainPending || appUpdater?.getStatus()?.state === 'installing') return;
     const delayMs = Math.min(60_000, 2_000 * 2 ** Math.min(startupRetryAttempt++, 5));
     runtimeLogs.append('Local desktop startup retry scheduled.', {
       level: 'warning',
@@ -1217,6 +1268,7 @@ async function createDesktopHost(options = {}) {
   }
 
   async function launchConfiguredDesktop(launchOptions = {}) {
+    if (installedActivationDrainPending || installedLogoutPending()) return currentStatus;
     if (launchOptions.restart) {
       const restartBlock = taskActivityBlockReason(desktopPower.getStatus(), 'restarting the connection');
       if (restartBlock) throw new Error(restartBlock);
@@ -1302,11 +1354,51 @@ async function createDesktopHost(options = {}) {
     if (pendingLogout) throw new Error('Finish logout with Retry logout, or quit Rel.AI.');
     const restartBlock = taskActivityBlockReason(desktopPower.getStatus(), 'restarting Rel.AI');
     if (restartBlock) throw new Error(restartBlock);
+    const launcher = recheckInstalledActivation();
+    if (!launcher) {
+      // Older/portable/non-Windows Electron uses its original relaunch
+      // contract. Some POSIX refusals occur after spawning the helper.
+      isQuitting = true;
+      const shutdown = await shutdownCoordinator.prepare('relaunch');
+      app.relaunch();
+      app.exit(0);
+      return { ok: true, clean: shutdown.clean !== false };
+    }
+    if (isQuitting || appUpdater?.getStatus()?.state === 'installing') {
+      throw new Error('Rel.AI is already shutting down.');
+    }
+    const args = installedWindowsRelaunchArgs(process.argv);
+    installedActivationDrainPending = true;
     isQuitting = true;
-    const shutdown = await shutdownCoordinator.prepare('relaunch');
-    app.relaunch();
+    let shutdown;
+    try {
+      shutdown = await shutdownCoordinator.prepare('relaunch');
+      if (shutdown?.clean !== true) throw installedActivationPaused();
+      if (app.relaunch({ execPath: recheckInstalledActivation(), args }) !== true) {
+        throw new Error('Rel.AI could not schedule its restart.');
+      }
+    } catch (cause) {
+      isQuitting = false;
+      if (shutdown?.clean === true) {
+        installedActivationDrainPending = false;
+        shutdownCoordinator.reset();
+        desktopTray.setup();
+        try {
+          await resumeDesktopAfterShutdown();
+        } catch (recoveryError) {
+          showStartupProblem('Restart failed and the local service could not resume. See diagnostics.', true);
+          throw new AggregateError([cause, recoveryError], 'Rel.AI could not restart or restore the current session.');
+        }
+      } else {
+        // Keep the original unconfirmed result. A retry must not infer
+        // a clean drain after the previous child handle was invalidated.
+        desktopTray.setup();
+        showStartupProblem('Restart stopped before a clean shutdown. Connections remain paused.', true);
+      }
+      throw cause;
+    }
     app.exit(0);
-    return { ok: true, clean: shutdown.clean !== false };
+    return { ok: true, clean: true };
   }
 
   async function logoutApplication({ clearData = false } = {}) {
@@ -1316,38 +1408,61 @@ async function createDesktopHost(options = {}) {
     const block = taskActivityBlockReason(desktopPower.getStatus(), action);
     if (block) throw new Error(block);
 
+    const launcher = recheckInstalledActivation();
+    if (launcher && (isQuitting || appUpdater?.getStatus()?.state === 'installing')) {
+      throw new Error('Rel.AI is already shutting down.');
+    }
+    const launcherArgs = launcher ? installedWindowsRelaunchArgs(process.argv, true) : null;
     if (pendingLogout) clearData = pendingLogout.clearData;
     const clearPlan = pendingLogout?.clearPlan || (clearData ? desktopLocalData.prepareClearAll() : null);
     if (clearPlan?.ok === false) throw new Error(clearPlan.error || 'Rel.AI local data cannot be cleared safely.');
-    if (clearData && desktopLifecycle.getStatus().launchAtLogin?.enabled === true) {
-      const launchResult = desktopLifecycle.setLaunchAtLogin(false);
-      if (launchResult?.ok === false) throw new Error(launchResult.error || 'Launch at sign-in could not be disabled before clearing local data.');
-    }
+    const disableLaunchAtLogin = () => {
+      if (clearData && desktopLifecycle.getStatus().launchAtLogin?.enabled === true) {
+        const launchResult = desktopLifecycle.setLaunchAtLogin(false);
+        if (launchResult?.ok === false) throw new Error(launchResult.error || 'Launch at sign-in could not be disabled before clearing local data.');
+      }
+    };
+    if (!launcher) disableLaunchAtLogin();
 
-    pendingLogout = { clearData, clearPlan };
+    const cleanupComplete = launcher && pendingLogout?.cleanupComplete === true;
+    pendingLogout = launcher ? { clearData, clearPlan, cleanupComplete } : { clearData, clearPlan };
+    if (launcher) installedActivationDrainPending = true;
     isQuitting = true;
     let shutdown;
     try {
       shutdown = await shutdownCoordinator.prepare(clearData ? 'logout_clear_data' : 'logout');
       if (shutdown?.clean !== true) throw new Error('Shutdown could not confirm that local work stopped safely. No saved data was cleared.');
-      if (clearData) {
-        const cleared = await desktopLocalData.clearAll(clearPlan);
-        if (!cleared?.ok) throw new Error(cleared?.error || 'Rel.AI local data could not be cleared.');
-      } else {
-        await tunnelCredentials.clear();
-        await tunnelConnections.clear();
-        const cleared = await connection.clearConnectionState();
-        if (cleared?.ok !== true) throw new Error(cleared?.error || 'Some saved connection data could not be cleared. Try again.');
+      // Do not clear anything if activation was lost during the drain.
+      if (launcher) recheckInstalledActivation();
+      if (!cleanupComplete) {
+        if (launcher) disableLaunchAtLogin();
+        if (clearData) {
+          const cleared = await desktopLocalData.clearAll(clearPlan);
+          if (!cleared?.ok) throw new Error(cleared?.error || 'Rel.AI local data could not be cleared.');
+        } else {
+          await tunnelCredentials.clear();
+          await tunnelConnections.clear();
+          const cleared = await connection.clearConnectionState();
+          if (cleared?.ok !== true) throw new Error(cleared?.error || 'Some saved connection data could not be cleared. Try again.');
+        }
+        // Retry only the failed scheduling step after this exact cleanup.
+        if (launcher) pendingLogout.cleanupComplete = true;
       }
       const cleanArgs = process.argv.slice(1).filter(arg => arg !== '--background' && arg !== '--hidden');
-      app.relaunch({ args: cleanArgs });
+      const scheduled = launcher
+        ? app.relaunch({ execPath: recheckInstalledActivation(), args: launcherArgs })
+        : app.relaunch({ args: cleanArgs });
+      if (launcher && scheduled !== true) throw new Error('Rel.AI could not schedule its post-logout restart.');
       app.exit(0);
       pendingLogout = null;
       return { ok: true, clearData, clean: true };
     } catch (cause) {
       const error = new Error(`Logout did not finish. ${cause?.message || cause} Use Retry logout, or quit Rel.AI. Connections remain paused.`, { cause });
       isQuitting = false;
-      shutdownCoordinator.reset();
+      if (!launcher || shutdown?.clean === true) {
+        if (launcher) installedActivationDrainPending = false;
+        shutdownCoordinator.reset();
+      }
       desktopTray.setup();
       setStatus({
         error: error.message,

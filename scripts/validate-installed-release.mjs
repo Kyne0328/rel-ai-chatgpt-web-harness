@@ -95,7 +95,7 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
         '-Install', installedRoot, '-Unpacked', bootstrapInput,
         '-Artifact', currentArtifact, '-ArtifactSha', bootstrapInstallerSha,
         '-TestRoot', context.testRoot, '-RunId', context.runId],
-      // Five bootstrap refusals, one bounded bearer-owner loss, and three normal installed turns.
+      // Five refusals, bearer-owner loss, three close turns, and an installed keep-data Logout.
       { timeoutMs: 690_000 });
       const matches = result.stdout.split(/\r?\n/).filter(line =>
         /^RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=[0-9a-f]{64} launcher=[0-9a-f]{64} electron=[0-9a-f]{64} shortcuts foreground background reopen drained refused=5$/.test(line));
@@ -116,11 +116,13 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
       const backendSha = / backend=([0-9a-f]{64}) /.exec(desktopResources[0])[1];
       const computer = requireInstalledComputerWindowProof(result.stdout, bootstrapInstallerSha);
       const updateTiming = requireWindowsUpdateTimingProof(result.stdout, bootstrapInstallerSha, backendSha);
+      const logout = requireInstalledWindowsLogoutProof(result.stdout, bootstrapInstallerSha);
       console.log(catalogs[0]);
       console.log(bearers[0]);
       console.log(desktopResources[0]);
       console.log(computer);
       console.log(updateTiming);
+      console.log(logout);
       console.log(matches[0]);
     }
   } finally {
@@ -134,6 +136,15 @@ function requireInstalledComputerWindowProof(stdout, installerSha) {
   assert.ok(receipts[0] === 'RELAI_WINDOWS_INSTALLED_COMPUTER_WINDOWS=app-owned-http installer=' + installerSha
     + ' tools-call screenshot observe exact-target child-bounds stale-refused revoked both-destroyed',
     'Invalid installed Computer window proof or different installer.');
+  return receipts[0];
+}
+
+function requireInstalledWindowsLogoutProof(stdout, installerSha) {
+  const receipts = stdout.split(/\r?\n/).filter(line => /^\s*RELAI_WINDOWS_INSTALLED_LOGOUT\b/i.test(line));
+  assert.equal(receipts.length, 1, 'Expected one installed Windows Logout proof.');
+  assert.ok(receipts[0] === 'RELAI_WINDOWS_INSTALLED_LOGOUT=keep-data installer=' + installerSha
+    + ' old-owner-drained foreground-setup data-preserved',
+    'Invalid installed Windows Logout proof or different installer.');
   return receipts[0];
 }
 
@@ -445,6 +456,7 @@ export {
   isSecureLinuxSandboxConfiguration,
   parseStableVersion,
   requireInstalledComputerWindowProof,
+  requireInstalledWindowsLogoutProof,
   requireWindowsUpdateTimingProof,
   verifyDownloadedAssetBytes
 };

@@ -707,6 +707,7 @@ let restarts = 0;
 uncertainLaunch = true;
 const serviceContext = {
   pendingLogout: null,
+  installedActivationDrainPending: false,
   currentStatus: {},
   appUpdater: { getStatus: () => ({ installLaunchUncertain: uncertainLaunch }) },
   syncServiceContext() {},

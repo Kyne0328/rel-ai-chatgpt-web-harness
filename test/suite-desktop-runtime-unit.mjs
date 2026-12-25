@@ -17,7 +17,7 @@ async function case_desktop_lifecycle_unit() {
     const path = __m3.default;
   
     const __m4 = await import("../electron/desktop-lifecycle.js");
-    const { createDesktopLifecycleManager, detectStartupSupport } = __m4;
+    const { createDesktopLifecycleManager, detectStartupSupport, installedWindowsActivationPath } = __m4;
   
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-lifecycle-'));
   const manifest = JSON.parse(fs.readFileSync(new URL('../release-manifest.json', import.meta.url), 'utf8'));
@@ -73,6 +73,44 @@ async function case_desktop_lifecycle_unit() {
     path: process.execPath,
     args: ['--background']
   });
+  {
+    const root = 'C:\\Installed\\Rel.AI MCP';
+    const resourcesPath = path.win32.join(root, 'resources');
+    const execPath = path.win32.join(root, 'Rel.AI MCP Electron.exe');
+    const launcher = path.win32.join(root, 'Rel.AI MCP.exe');
+    const bootApp = { ...app, getAppPath: () => path.win32.join(resourcesPath, 'app.asar') };
+    let launcherMissing = false;
+    let redirected = false;
+    const files = {
+      lstatSync(entry) {
+        if (entry === launcher && launcherMissing) throw new Error('fixture absent');
+        return { isFile: () => true, nlink: 1 };
+      },
+      realpathSync: { native: entry => redirected && entry === launcher ? 'C:\\Unrelated\\Rel.AI MCP.exe' : entry }
+    };
+    const options = { app: bootApp, env: {}, platform: 'win32', execPath, resourcesPath, files };
+    assert.equal(installedWindowsActivationPath(options), launcher);
+    assert.equal(installedWindowsActivationPath({ ...options, platform: 'linux' }), null);
+    assert.equal(installedWindowsActivationPath({ ...options, execPath: launcher }), null);
+    assert.equal(installedWindowsActivationPath({ ...options, execPath: launcher, env: { PORTABLE_EXECUTABLE_FILE: 'portable.exe' } }), null);
+    assert.throws(() => installedWindowsActivationPath({ ...options, env: { PORTABLE_EXECUTABLE_DIR: root } }), /launch entry is unavailable/);
+    assert.throws(() => installedWindowsActivationPath({ ...options, resourcesPath: 'C:\\Unrelated' }), /launch entry is unavailable/);
+    launcherMissing = true;
+    assert.throws(() => installedWindowsActivationPath(options), /launch entry is unavailable/);
+    launcherMissing = false;
+    redirected = true;
+    assert.throws(() => installedWindowsActivationPath(options), /launch entry is unavailable/);
+    const registrar = await createDesktopLifecycleManager({
+      ...options,
+      execPath: launcher,
+      verifyActivation: () => installedWindowsActivationPath(options)
+    });
+    assert.equal(registrar.setLaunchAtLogin(true).ok, false, 'an incomplete split cannot schedule a dead startup command');
+    redirected = false;
+    assert.equal(registrar.setLaunchAtLogin(true).ok, true);
+    assert.deepEqual(loginReadSettings, { path: launcher, args: ['--background'] });
+    assert.equal(loginSettings.path, launcher);
+  }
   // Native registration is synchronous but the void setter can silently fail.
   {
     let readback = 'unchanged';
@@ -2525,6 +2563,7 @@ async function case_logout_connection_clear_failure() {
       appUpdater: { getStatus: () => ({ installLaunchUncertain: installerUncertain }) },
       pendingLogout: null,
       isQuitting: false,
+      installedActivationDrainPending: false,
       desktopPower: { getStatus: () => ({}) },
       taskActivityBlockReason: () => '',
       shutdownCoordinator: { prepare: async () => ({ clean: true }), reset: () => { calls.resets += 1; } },
@@ -2536,7 +2575,8 @@ async function case_logout_connection_clear_failure() {
       setStatus: update => Object.assign(status, update),
       startServer: () => { calls.networkStarts += 1; },
       process: { argv: ['fixture-node', 'fixture-app'] },
-      app: { relaunch: () => { calls.relaunches += 1; }, exit: () => { calls.exits += 1; } }
+      recheckInstalledActivation: () => null,
+      app: { relaunch: () => { calls.relaunches += 1; return true; }, exit: () => { calls.exits += 1; } }
     };
     const logout = runInNewContext(guard + hostSource.slice(begin, end) + '\nlogoutApplication', context);
     await assert.rejects(() => logout(), /installer outcome is uncertain/i, 'logout must not race a potentially running installer');
@@ -2556,6 +2596,211 @@ async function case_logout_connection_clear_failure() {
   }
 }
 await case_logout_connection_clear_failure();
+
+// Exercise the actual desktop-host activation code, including the same
+// normal shutdown and logout barriers used by the registered desktop IPC.
+async function case_windows_split_relaunch() {
+  const { default: assert } = await import('node:assert/strict');
+  const { default: fs } = await import('node:fs');
+  const { runInNewContext } = await import('node:vm');
+  const { installedWindowsRelaunchArgs } = await import('../electron/desktop-lifecycle.js');
+  const source = fs.readFileSync(new URL('../electron/desktop-host.js', import.meta.url), 'utf8');
+  const begin = source.indexOf('  async function relaunchApplication()');
+  const end = source.indexOf('  async function quitApplication()', begin);
+  const stable = 'C:\\Installed\\Rel.AI MCP\\Rel.AI MCP.exe';
+  for (const [mode, roles] of [
+    ['legacy', []], ['foreground', []], ['background', ['--background']], ['updated', ['--updated']],
+    ['logout', ['--background']], ['logout-updated', ['--updated']],
+    ['restart-withheld', []], ['restart-refused', []], ['logout-withheld', []],
+    ['logout-refused', []], ['logout-clear-refused', []], ['unknown-role', ['--unknown']], ['unclean', []]
+  ]) {
+    const calls = [];
+    let retryRelaunch = false;
+    const saved = { credentials: true, startup: true, data: true };
+    const check = () => {
+      calls.push('checked');
+      if (mode.endsWith('withheld') && calls.includes('shutdown')) throw new Error('fixture launch entry revoked');
+      return mode === 'legacy' ? null : stable;
+    };
+    const context = {
+      assertInstallerSettled() {}, pendingLogout: null, isQuitting: false, installedActivationDrainPending: false,
+      installedActivationPaused: () => new Error('Shutdown could not confirm a clean drain.'), appUpdater: null,
+      recheckInstalledActivation: check, installedWindowsRelaunchArgs, desktopPower: { getStatus: () => ({}) },
+      taskActivityBlockReason: () => '',
+      shutdownCoordinator: {
+        prepare: async () => { calls.push('shutdown'); return { clean: mode !== 'unclean' }; },
+        reset: () => { calls.push('reset'); }
+      },
+      desktopTray: { setup: () => { calls.push('tray'); } },
+      resumeDesktopAfterShutdown: async () => { calls.push('resume'); },
+      showStartupProblem: () => { calls.push('shown'); },
+      setStatus: () => {},
+      desktopLifecycle: {
+        getStatus: () => ({ launchAtLogin: { enabled: saved.startup } }),
+        setLaunchAtLogin: enabled => { saved.startup = enabled; return { ok: true }; }
+      },
+      desktopLocalData: {
+        prepareClearAll: () => ({ ok: true }),
+        clearAll: async () => { calls.push('clear-data'); saved.data = false; return { ok: true }; }
+      },
+      tunnelCredentials: { clear() { calls.push('clear-credentials'); saved.credentials = false; } }, tunnelConnections: { clear() {} },
+      connection: { clearConnectionState: () => ({ ok: true }) },
+      process: { argv: ['Rel.AI MCP Electron.exe', ...roles] },
+      app: {
+        relaunch(...options) {
+          if (mode === 'legacy') {
+            assert.deepEqual(options, []);
+            calls.push('legacy-relaunch');
+            return false;
+          }
+          calls.push(JSON.stringify(options[0]));
+          return retryRelaunch || !mode.endsWith('refused');
+        },
+        exit: status => { assert.equal(status, 0); calls.push('exit'); }
+      }
+    };
+    const methods = runInNewContext(source.slice(begin, end) + '\n({ relaunchApplication, logoutApplication })', context);
+    const logout = mode.startsWith('logout');
+    const clearData = mode === 'logout-withheld' || mode === 'logout-clear-refused';
+    const action = logout ? () => methods.logoutApplication({ clearData }) : methods.relaunchApplication;
+    if (mode === 'unknown-role') {
+      await assert.rejects(action(), /relaunch role is unavailable/);
+      assert.deepEqual(calls, ['checked']);
+      assert.equal(context.isQuitting, false);
+      continue;
+    }
+    if (/withheld|refused|unclean/.test(mode)) {
+      await assert.rejects(action(), /launch entry revoked|could not schedule|could not confirm/);
+      assert.equal(context.isQuitting, false);
+      assert.equal(calls.includes('exit'), false);
+      assert.equal(calls.includes('resume'), mode === 'restart-refused' || mode === 'restart-withheld');
+      assert.equal(Boolean(context.pendingLogout), logout);
+      if (logout && mode.endsWith('refused')) {
+        assert.deepEqual(saved, { credentials: clearData, startup: !clearData, data: !clearData });
+        assert.equal(context.pendingLogout.cleanupComplete, true);
+        retryRelaunch = true;
+        // Even a different retry payload must keep the original choice and
+        // must not repeat a destructive phase that already acknowledged.
+        const retried = await methods.logoutApplication({ clearData: !clearData });
+        assert.equal(retried.clearData, clearData);
+        assert.equal(calls.filter(value => value === 'clear-data').length, Number(clearData));
+        assert.equal(calls.filter(value => value === 'clear-credentials').length, Number(!clearData));
+      } else assert.deepEqual(saved, { credentials: true, startup: true, data: true });
+      continue;
+    }
+    assert.equal((await action()).ok, true);
+    if (mode === 'legacy') {
+      assert.deepEqual(calls, ['checked', 'shutdown', 'legacy-relaunch', 'exit']);
+      continue;
+    }
+    const scheduled = calls.find(call => call.startsWith('{'));
+    assert.deepEqual(JSON.parse(scheduled), { execPath: stable, args: mode === 'background' ? ['--background'] : [] });
+    assert.equal(calls.at(-1), 'exit');
+  }
+}
+await case_windows_split_relaunch();
+
+// An old utility can disappear without a drain receipt. Drive the actual
+// Tray, host guards, shutdown coordinator, and final utility request seam.
+async function case_windows_split_uncertain_activation_drain() {
+  const { default: assert } = await import('node:assert/strict');
+  const { default: fs } = await import('node:fs');
+  const { EventEmitter } = await import('node:events');
+  const { runInNewContext } = await import('node:vm');
+  const { createDesktopTray } = await import('../electron/desktop-tray.js');
+  const { createShutdownCoordinator } = await import('../electron/shutdown-coordinator.js');
+  const { createServiceProcessClient } = await import('../electron/service-process-client.js');
+  const { installedWindowsRelaunchArgs } = await import('../electron/desktop-lifecycle.js');
+  const source = fs.readFileSync(new URL('../electron/desktop-host.js', import.meta.url), 'utf8');
+  const slice = (a, b) => source.slice(source.indexOf(a), source.indexOf(b, source.indexOf(a) + a.length));
+  for (const reenter of ['relaunchApplication', 'logoutApplication']) {
+    let model;
+    let forks = 0;
+    let kills = 0;
+    let trayMenu;
+    let trayBlocked;
+    const requests = [];
+    class Utility extends EventEmitter {
+      pid = 1234;
+      kill() { kills++; } // absence of a child does not establish that it reaped
+      postMessage(message) {
+        if (message.type !== 'request') return;
+        requests.push(message.method);
+        setImmediate(() => this.emit('message', {
+          type: 'response',
+          id: message.id,
+          ok: true,
+          result: message.method === 'stop' ? { cleanup: { clean: false } } : { port: 12345 }
+        }));
+      }
+    }
+    const utilityProcess = {
+      fork() {
+        forks++;
+        const utility = new Utility();
+        queueMicrotask(() => utility.emit('spawn'));
+        return utility;
+      }
+    };
+    const client = createServiceProcessClient({
+      utilityProcess,
+      modulePath: 'synthetic service module',
+      isAdmissionPaused: () => model.installedActivationDrainPending
+    });
+    const coordinator = createShutdownCoordinator({ stopService: () => client.stop() });
+    const startup = {
+      installedActivationDrainPending: false, isQuitting: false, pendingLogout: null, activationExecPath: 'C:\\RelAI\\Rel.AI MCP.exe',
+      currentStatus: { serverRunning: false }, recheckInstalledActivation: () => 'C:\\RelAI\\Rel.AI MCP.exe',
+      installedWindowsRelaunchArgs, appUpdater: null, shutdownCoordinator: coordinator,
+      desktopPower: { getStatus: () => ({}) }, taskActivityBlockReason: () => '',
+      process: { argv: ['Rel.AI MCP Electron.exe', '--background'] },
+      resumeDesktopAfterShutdown() { assert.fail('must not resume without the old drain'); },
+      showStartupProblem() {}, syncServiceContext() { assert.fail('must not activate context'); },
+      tunnelCredentials: { clear() { assert.fail('must not clear credentials'); } }, setStatus() {},
+      app: { relaunch() { assert.fail('must not schedule'); }, exit() { assert.fail('must not exit'); } },
+      serviceRuntime: { startServer: () => client.start() },
+      setTimeout() { assert.fail('must not schedule another startup'); }, startupRetryTimer: null
+    };
+    model = startup;
+    const actions = runInNewContext([
+      slice('  function installedActivationPaused()', '  function stopServer('),
+      slice('  async function openDashboardWindow(', '  async function openRunningDashboard('),
+      slice('  function scheduleStartupRetry(', '  async function quitApplication('),
+      '({ startServer, restartConnection, openDashboardWindow, launchConfiguredDesktop, scheduleStartupRetry, relaunchApplication, logoutApplication })'
+    ].join('\n'), model);
+    const image = { isEmpty: () => false, resize: () => image };
+    model.desktopTray = createDesktopTray({
+      Tray: class extends EventEmitter { setToolTip() {} setContextMenu(value) { trayMenu = value; } },
+      Menu: { buildFromTemplate: value => value },
+      nativeImage: { createFromPath: () => image },
+      getStatus: () => ({ serverRunning: false }),
+      focusPrimaryWindow() {},
+      startServer: actions.startServer,
+      onError: error => { trayBlocked = error; }
+    });
+    await client.start();
+    await assert.rejects(actions[reenter](), /not confirmed|could not confirm/);
+    assert.equal(coordinator.isPrepared(), true, 'the first refusal must not reset the old shutdown');
+    assert.equal(model.installedActivationDrainPending, true);
+    assert.equal(Boolean(model.pendingLogout), reenter === 'logoutApplication');
+    assert.equal(kills, 1);
+    assert.equal((await client.stop()).cleanup.clean, true, 'synthetic absent-child reply cannot certify the old drain');
+    trayMenu.find(item => item.label === 'Start Rel.AI').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(trayBlocked.message, /not confirmed/);
+    assert.equal((await actions.openDashboardWindow()).ok, false);
+    assert.equal(await actions.launchConfiguredDesktop({ restart: true }), model.currentStatus);
+    actions.scheduleStartupRetry();
+    assert.throws(actions.restartConnection, /not confirmed/);
+    await assert.rejects(actions[reenter](), /not confirmed/);
+    await assert.rejects(client.start(), /admission is paused/);
+    await assert.rejects(client.getLocalUsage(), /admission is paused/);
+    assert.equal((await coordinator.prepare('retry')).clean, false);
+    assert.deepEqual(requests, ['start', 'stop']);
+    assert.equal(forks, 1);
+  }
+}
+await case_windows_split_uncertain_activation_drain();
 
 async function case_logout_data_failure_recovery() {
   const assert = (await import('node:assert/strict')).default;
@@ -2583,7 +2828,7 @@ async function case_logout_data_failure_recovery() {
     let failing = true;
     const clearPlan = { ok: true, roots: ['mock-root-a', 'mock-root-b'] };
     const context = {
-      pendingLogout: null, isQuitting: false, currentStatus: {}, lastServiceContextKey: '',
+      pendingLogout: null, isQuitting: false, installedActivationDrainPending: false, currentStatus: {}, lastServiceContextKey: '',
       normalizeDesktopStatus: status => status,
       pulseWindowManager: { update() {} },
       desktopNotifications: { handleDesktopStatusChange() {} },
@@ -2617,7 +2862,8 @@ async function case_logout_data_failure_recovery() {
       desktopTray: { setup: () => calls.push('tray') },
       showStartupProblem: () => calls.push('splash'),
       process: { argv: ['fixture', 'fixture-app'] },
-      app: { relaunch: () => { if (failing && failure === 'relaunch') throw new Error('fixture relaunch unavailable'); calls.push('relaunch'); }, exit: () => calls.push('exit') }
+      recheckInstalledActivation: () => null,
+      app: { relaunch: () => { if (failing && failure === 'relaunch') throw new Error('fixture relaunch unavailable'); calls.push('relaunch'); return true; }, exit: () => calls.push('exit') }
     };
     const publication = source.slice(source.indexOf('  function setStatus('), source.indexOf('  function replaceCurrentStatus('));
     const serviceContext = source.slice(source.indexOf('  function syncServiceContext()'), source.indexOf('  function assertInstallerSettled()'));

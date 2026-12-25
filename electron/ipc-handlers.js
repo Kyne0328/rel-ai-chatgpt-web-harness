@@ -28,6 +28,7 @@ function registerIpcHandlers(deps) {
     channels: DESKTOP_IPC,
     shell: deps.shell,
     closeWizard: deps.closeWizard,
+    assertSetupAdmission: deps.assertSetupAdmission,
     getRecoveryConfig: deps.getRecoveryConfig,
     setTunnelApiKey: deps.setTunnelApiKey,
     saveLauncherConfig: deps.saveLauncherConfig,
@@ -135,8 +136,9 @@ function registerIpcHandlers(deps) {
   });
 }
 
-function registerSetupIpc({ ipc, channels, shell, closeWizard, getRecoveryConfig, setTunnelApiKey, saveLauncherConfig, launchConfiguredDesktop }) {
+function registerSetupIpc({ ipc, channels, shell, closeWizard, getRecoveryConfig, setTunnelApiKey, saveLauncherConfig, launchConfiguredDesktop, assertSetupAdmission = () => {} }) {
   ipc.handle(channels.WIZARD_DONE, 'Setup completion', async (_event, config = {}) => {
+    assertSetupAdmission();
     const apiKey = String(config.tunnelApiKey || '').trim();
     if (apiKey) setTunnelApiKey(apiKey);
     saveLauncherConfig(config);

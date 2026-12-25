@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createPackage } from '@electron/asar';
 import { assertNativeButtonDestroyed, installedDescendantFailure, installedWindowFailureLine, runOwnedDispatchAcceptance } from './fixtures/app-capture-dispatch-probe.mjs';
 
-import { isSecureLinuxSandboxConfiguration, requireInstalledComputerWindowProof, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
+import { isSecureLinuxSandboxConfiguration, requireInstalledComputerWindowProof, requireInstalledWindowsLogoutProof, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
 import { assertElectronRuntimeCoverage } from '../scripts/packaged-runtime-parity.mjs';
 import { verifyPackagedWindowsUpdaterVersion } from '../scripts/packaged-windows-updater-version.mjs';
 import { omittedPackageResource, sevenZipRuntimeDirectory } from '../scripts/node-runtime-utils.mjs';
@@ -307,6 +307,25 @@ for (const invalid of [undefined,{windowId:'7301',destroyed:false},{windowId:'73
   {windowId:7301,destroyed:true}]) {
   assert.throws(() => assertNativeButtonDestroyed('7301',invalid),/exact native child/);
 }
+const logout = 'RELAI_WINDOWS_INSTALLED_LOGOUT=keep-data installer=' + installerSha
+  + ' old-owner-drained foreground-setup data-preserved';
+const logoutProof = stdout => requireInstalledWindowsLogoutProof(stdout, installerSha);
+assert.equal(logoutProof(unrelatedChildLine + '\r\n' + logout + '\r\n'), logout);
+for (const invalid of [unrelatedChildLine, logout + '\n' + logout, logout + '\n ' + logout,
+  logout.replace(installerSha, backendSha), logout.replace(' old-owner-drained', ''),
+  logout.replace('foreground-setup', 'background-setup'), logout.replace('keep-data', 'clear-data')]) {
+  assert.throws(() => logoutProof(invalid), /installed Windows Logout proof/);
+}
+const logoutVerifier = read('scripts/verify-installed-windows-bootstrap.ps1');
+assert.match(logoutVerifier, /Invoke-InstalledTurn \$launcher '--updated'\s*(?:#[^\n]*\n){2}Invoke-InstalledTurn \$launcher -KeepDataLogout/);
+assert.match(logoutVerifier, /AutomationElement\]::FromHandle\(\$hwnd\)/);
+assert.match(logoutVerifier, /InvokePattern\]::Pattern/);
+assert.match(logoutVerifier, /ToggleState\]::On/);
+assert.match(logoutVerifier, /Assert-PortClosed 'old installed Logout owner drained'/);
+assert.match(logoutVerifier, /Assert-PortClosed 'new installed Logout setup has no listener'/);
+assert.match(logoutVerifier, /Assert-SameFile \$sentinel \$sentinelInput/);
+assert.doesNotMatch(logoutVerifier, /SendKeys|SendInput|RootElement|remote-debugging|desktop:logout/);
+
 const timing = stdout => requireWindowsUpdateTimingProof(stdout, installerSha, backendSha);
 assert.equal(timing(`${unrelatedChildLine}\r\n${timingReceipt}\r\n`), timingReceipt);
 assert.throws(() => timing(unrelatedChildLine), /Expected one installed Windows update timing proof/);
