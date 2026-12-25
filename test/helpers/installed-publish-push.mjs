@@ -53,16 +53,102 @@ export async function withLocalPublishRemote(project, run) {
   }
 }
 
+export async function verifyInstalledNestedPush({workspace,work_id,request,peer,transport}) {
+  const {pushLaunches,stage2Frames,stage2Correlations} = peer;
+  const start = stage2Frames.length, before = pushLaunches().length;
+  // Same budget as the ordinary Compose request. No change to the transport
+  // grace, the producer's deadline, or the surrounding launcher watchdogs.
+  const deadline = performance.now() + 60_000;
+  const remaining = () => {
+    const ms = Math.floor(deadline - performance.now());
+    assert(ms > 0,'nested Git Push did not settle within its Compose budget');
+    return ms;
+  };
+  const bounded = async run => {
+    let timer;
+    try {
+      return await Promise.race([
+        new Promise((_, reject) => { timer = setTimeout(() =>
+          reject(new Error('nested Git Push did not settle within its Compose budget')),remaining()); }),
+        run()
+      ]);
+    } finally { clearTimeout(timer); }
+  };
+  const composed = await bounded(() => request('relai_compose',{workspace,work_id,
+    code:"const value = await tools.relai_publish({action:'push',dryRun:true}); text(value);"}));
+  let bundle = composed?.structuredContent;
+  assert(composed?.isError === false && bundle?.ok === true,'nested Git Push Compose did not succeed');
+  assert(bundle.truncated !== true,'nested Git Push Compose returned truncated evidence');
+  const queued = !Array.isArray(bundle.calls) && bundle.status === 'running';
+  const operationId = queued ? bundle.operationId : undefined;
+  if (queued) {
+    assert(bundle.workspace === workspace && bundle.work_id === work_id
+      && typeof operationId === 'string' && /^fallback_[A-Za-z0-9_-]{20,160}$/u.test(operationId),
+    'nested Git Push pending receipt is not bound to the requested Work');
+    // A running HTTP receipt can precede either producer frame. Finish the
+    // exact original witness slice before any Result receiver can add a
+    // public owner launch or frame. These are not substitutes for its result.
+    while (stage2Frames.length < start + 2) {
+      await new Promise(resolve => setTimeout(resolve,Math.min(5,remaining())));
+    }
+  } else {
+    assert(Array.isArray(bundle.calls),'nested Git Push Compose has neither calls nor a pending receipt');
+  }
+  const composeCoordinatorDispatches = [];
+  const composeDispatches = await bounded(() => waitForInstalledStage2Dispatch(stage2Frames,start,{
+    transport,label:'nested Git Push',routedBinding:'relai_publish:push',correlations:stage2Correlations,composeFrames:composeCoordinatorDispatches
+  }));
+  assertExactNativeLaunchSlice(pushLaunches(),before,['public','public','private-exec-stdio']);
+
+  if (queued) {
+    for (;;) {
+      const resultStart = stage2Frames.length, resultBefore = pushLaunches().length;
+      const reply = await bounded(() => request('relai_work',{action:'result',workspace,work_id,operationId,
+        waitMs:Math.min(5_000,remaining()),maxResponseBytes:524288}));
+      const row = reply?.structuredContent?.backgroundOperation;
+      assert(reply?.isError === false && reply.structuredContent.ok === true && row?.operationId === operationId
+        && row.work_id === work_id && row.workspace === workspace && row.tool === 'relai_compose'
+        && row.retrievalInterrupted !== true,'Work Result did not observe the same admitted Compose operation');
+      await bounded(() => waitForInstalledStage2Dispatch(stage2Frames,resultStart,{
+        transport,label:'nested Git Push Work Result',routedBinding:'relai_work:result',correlations:stage2Correlations
+      }));
+      assertExactNativeLaunchSlice(pushLaunches(),resultBefore,['public'],{allowGit:false});
+      if (row.status !== 'running') {
+        assert(row.status === 'completed' && row.isError !== true && row.resultAvailable === true
+          && row.resultTruncated === false && row.result?.operationId === operationId,
+        'Work Result did not return the exact successful complete Compose body');
+        bundle = row.result;
+        break;
+      }
+      assert(Number.isSafeInteger(row.pollAfterMs) && row.pollAfterMs > 0,'invalid Compose result polling bound');
+      await new Promise(resolve => setTimeout(resolve,Math.min(row.pollAfterMs,remaining())));
+    }
+  }
+  assert(bundle.ok === true && bundle.truncated !== true && Array.isArray(bundle.calls)
+    && bundle.calls.length === 1 && Array.isArray(bundle.outputs) && bundle.outputs.length === 1
+    && bundle.outputs[0]?.type === 'text' && typeof bundle.outputs[0].text === 'string',
+  'nested Git Push Compose did not return one call and one text output');
+  assert.deepEqual([bundle.ok,bundle.calls[0]?.tool,bundle.calls[0]?.action,
+    bundle.calls[0]?.status,bundle.calls[0]?.dispatched,bundle.unsettledCalls],
+  [true,'relai_publish','push','completed',true,0]);
+  let nested;
+  try { nested = JSON.parse(bundle.outputs[0].text); }
+  catch { assert.fail('nested Git Push Compose output is not JSON'); }
+  assert(nested?.ok === true && nested.workspace === workspace && nested.push?.exitCode === 0,
+    'nested Git Push dry run failed');
+  return {composeDispatches,composeCoordinatorDispatches};
+}
+
 export async function verifyInstalledPublishPush({project,workspace,work_id,request,peer,transport,foreign}) {
   const {pushLaunches,stage2Frames,stage2Correlations} = peer;
   assert.equal(typeof pushLaunches,'function','Push requires the installed launcher spawn witness');
-  const stdio = transport === 'stdio', dispatches = [], composeDispatches = [], composeCoordinatorDispatches = [];
+  const stdio = transport === 'stdio', dispatches = [];
+  let composeDispatches, composeCoordinatorDispatches;
   const scoped = {action:'push',work_id,remote,branch,setUpstream:true};
   // The fixture serializes these call slices. The live witness has already
   // matched the launch FD and real child executable; NODE_DEBUG may arrive
   // after the short-lived private unit's launch FD closes.
-  const assertOwners = (before,compose = false) => assertExactNativeLaunchSlice(pushLaunches(),before,
-    compose ? ['public','public','private-exec-stdio'] : ['public','private-exec-stdio']);
+  const assertOwners = before => assertExactNativeLaunchSlice(pushLaunches(),before,['public','private-exec-stdio']);
   await withLocalPublishRemote(project,async fixture => {
     if (foreign) {
       const start = foreign.pushLaunches().length;
@@ -82,20 +168,9 @@ export async function verifyInstalledPublishPush({project,workspace,work_id,requ
       if (args.remote === 'not-configured') assertOwners(n);
       fixture.unpushed();
     }
-    const start = stage2Frames.length, n = pushLaunches().length;
-    const composed = await request('relai_compose',{workspace,work_id,
-      code:"const value = await tools.relai_publish({action:'push',dryRun:true}); text(value);"});
-    const bundle = composed?.structuredContent;
-    assert.equal(composed?.isError,false,bundle?.error);
-    assert.deepEqual([bundle.ok,bundle.calls.length,bundle.calls[0].tool,bundle.calls[0].action,
-      bundle.calls[0].status,bundle.calls[0].dispatched,bundle.unsettledCalls],
-    [true,1,'relai_publish','push','completed',true,0]);
-    const nested = JSON.parse(bundle.outputs[0].text);
-    assert.deepEqual([nested.ok,nested.workspace,nested.push?.exitCode],[true,workspace,0]);
-    composeDispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
-      transport,label:'nested Git Push',routedBinding:'relai_publish:push',correlations:stage2Correlations,composeFrames:composeCoordinatorDispatches
+    ({composeDispatches,composeCoordinatorDispatches} = await verifyInstalledNestedPush({
+      workspace,work_id,request,peer,transport
     }));
-    assertOwners(n,true);
     fixture.unpushed();
     for (const dryRun of [true,false]) {
       const start = stage2Frames.length, n = pushLaunches().length;

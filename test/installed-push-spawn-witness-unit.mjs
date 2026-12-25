@@ -3,6 +3,7 @@ import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { verifyInstalledNestedPush } from './helpers/installed-publish-push.mjs';
 import {createHash} from 'node:crypto';
 import {makeLiveSpawnObserver,nativeLaunchLabel,assertExactNativeLaunchSlice,completeLaunchWitnessRecords,makeInstalledPushLaunchWitness} from './helpers/installed-push-spawn-witness.mjs';
 
@@ -161,3 +162,69 @@ async function checkConventionalEntry() {
 }
 await checkConventionalEntry();
 console.log('Live canonical child: normal .bin preload and valid match; pending, missing, duplicate, wrong binary, failed spawn and real descriptor reuse refused.');
+
+// The installed acceptance must follow the original live operation after a
+// nonterminal Compose receipt, without confusing retrieval with a producer.
+async function nestedTurn(mode, fault = '') {
+  const workspace = 'app', work_id = '11111111-1111-4111-8111-111111111111';
+  const operationId = 'fallback_22222222-2222-4222-8222-222222222222';
+  const transport = 'streamable-http', stage2Frames = [], launches = [], requests = [];
+  const stage2Correlations = new Set();
+  const evidence = (routedBinding, labels) => {
+    stage2Frames.push('REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=' + JSON.stringify({
+      routedBinding, method:'tools/call', transport, handler:'rust', entrypoint:'installed-production-default',
+      usedLegacyFallback:false, implementationCrate:'relai-mcp', correlation:'fixture-' + stage2Frames.length
+    }));
+    for (const label of labels) launches.push({label,sequence:launches.length + 1,hashMatch:true});
+  };
+  const bundle = {ok:true,workspace,operationId,unsettledCalls:0,
+    calls:[{tool:'relai_publish',action:'push',status:'completed',dispatched:true}],
+    outputs:[{type:'text',text:JSON.stringify({ok:true,workspace,push:{exitCode:0}})}]};
+  const response = structuredContent => ({isError:false,structuredContent});
+  const request = async (name,args) => {
+    requests.push(name);
+    if (name === 'relai_compose') {
+      assert.equal(requests.length,1,'Compose must never be submitted twice');
+      assert(args.workspace === workspace && args.work_id === work_id && /dryRun:true/.test(args.code));
+      const producer = () => {
+        evidence('relai_publish:push',['public','public','private-exec-stdio']);
+        evidence('relai_compose:default',[]);
+        if (fault === 'extra-producer') evidence('relai_compose:default',['public']);
+      };
+      if (mode === 'inline') {
+        producer();
+        return response(fault === 'missing-inline' ? {ok:true,workspace} : bundle);
+      }
+      // Delay the opaque producer evidence past the real running-response turn.
+      setTimeout(producer,0);
+      return response({ok:true,status:'running',workspace,work_id,operationId});
+    }
+    assert.equal(name,'relai_work');
+    assert(stage2Correlations.size >= 2,'Result ran before proving the original exact witnesses');
+    assert(args.action === 'result' && args.operationId === operationId && args.workspace === workspace
+      && args.work_id === work_id && args.waitMs > 0 && args.waitMs <= 5_000 && args.maxResponseBytes === 524288);
+    evidence('relai_work:result',fault === 'extra-result' ? ['public','public'] : ['public']);
+    const owner = {operationId,work_id,workspace,tool:'relai_compose'};
+    if (requests.length === 2 && !fault) return response({ok:true,backgroundOperation:{
+      ...owner,status:'running',pollAfterMs:1,resultAvailable:false
+    }});
+    return response({ok:true,backgroundOperation:{...owner,
+      ...(fault === 'wrong-operation' ? {operationId:'fallback_wrong'} : {}),
+      status:'completed',resultAvailable:fault !== 'body-unavailable',
+      resultTruncated:false,result:bundle}});
+  };
+  await verifyInstalledNestedPush({workspace,work_id,request,peer:{
+    pushLaunches:() => launches,stage2Frames,stage2Correlations
+  },transport});
+  assert.deepEqual(requests,mode === 'inline' ? ['relai_compose'] : ['relai_compose','relai_work','relai_work']);
+  assert.equal(stage2Correlations.size,mode === 'inline' ? 2 : 4);
+}
+await nestedTurn('inline');
+await nestedTurn('deferred');
+for (const [fault, expected] of [
+  ['extra-producer',/exactly the expected number/],
+  ['extra-result',/unexpected number/],
+  ['wrong-operation',/same admitted Compose operation/],
+  ['body-unavailable',/successful complete Compose body/]
+]) await assert.rejects(nestedTurn('deferred',fault),expected);
+await assert.rejects(nestedTurn('inline','missing-inline'),/neither calls nor a pending receipt/);
