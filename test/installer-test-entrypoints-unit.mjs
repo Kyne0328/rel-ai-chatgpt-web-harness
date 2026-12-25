@@ -343,7 +343,7 @@ assert.match(nativeInstalledComputer, /scratch, port:3333, token, workspace, bui
 // The native builder must accept the actual disposable owner's environment
 // scoping. Evaluate its real guard with an inert compiler, not another gate.
 const nativeOwnerEnv = read('scripts/verify-installed-native-desktop-windows.ps1')
-  .match(/function Assert-InstalledNativeComputer\([\s\S]*?\$ownedEnvironment = @\{([\s\S]*?)\r?\n    \}/)?.[1];
+  .match(/function Assert-InstalledNativeComputer\([\s\S]*?\$ownedEnvironment = @\{([\s\S]*?)\r?\n {4}\}/)?.[1];
 assert.ok(nativeOwnerEnv);
 const nativeOwnerFlags = Object.fromEntries([...nativeOwnerEnv.matchAll(/^\s*([A-Z_]+) = '1'\s*$/gm)]
   .map(([, name]) => [name, '1']));
