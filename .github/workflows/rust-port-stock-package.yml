@@ -42,7 +42,6 @@ on:
       - 'src/codeIntelligence/**'
       - 'src/bridge/*Projection.js'
       - 'test/desktop-project-folder-integration.mjs'
-      - 'test/desktop-startup-recovery-audit-unit.mjs'
       - 'test/service-process-client-unit.mjs'
       - 'test/everyday-manifest.js'
       - 'test/code-intelligence-unit.mjs'
