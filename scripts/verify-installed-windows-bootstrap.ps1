@@ -541,50 +541,142 @@ function Invoke-InstalledLogoutUi([Diagnostics.Process] $Runtime, [Diagnostics.P
     }
 }
 
-function Get-InstalledLogoutSetupCaption([string] $Title) {
-    # The native constructor and the loaded document use different captions.
-    # Neither caption by itself is a successful setup observation.
-    $comparison = [StringComparison]::Ordinal
-    if ($Title.Equals('Rel.AI MCP - Setup', $comparison) -or $Title.Equals('Rel.AI MCP Setup', $comparison)) {
-        return 'setup-caption'
+function Initialize-InstalledLogoutWindowProbe {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class RelaiInstalledLogoutWindowProbe {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint owner);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect bounds);
+
+    public static string Inspect(IntPtr hwnd, uint expectedOwner) {
+        uint owner;
+        Rect bounds;
+        if (!IsWindow(hwnd)) return "setup-window-stale";
+        if (GetWindowThreadProcessId(hwnd, out owner) == 0 || owner != expectedOwner) return "setup-window-owner";
+        if (GetAncestor(hwnd, 2) != hwnd) return "setup-window-not-top-level";
+        if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || MonitorFromWindow(hwnd, 0) == IntPtr.Zero ||
+            !GetWindowRect(hwnd, out bounds) || bounds.Right <= bounds.Left || bounds.Bottom <= bounds.Top) {
+            return "setup-window-not-visible";
+        }
+        return GetWindowThreadProcessId(hwnd, out owner) != 0 && owner == expectedOwner
+            ? "setup-ready" : "setup-window-owner";
     }
-    if ($Title.Equals('Starting Rel.AI MCP', $comparison)) { return 'setup-splash-view' }
-    if ($Title.Equals('Rel.AI MCP - Update', $comparison) -or $Title.Equals('Rel.AI MCP Update', $comparison)) {
-        return 'setup-update-view'
-    }
-    if ($Title.Equals('Rel.AI MCP - Connection Recovery', $comparison)) { return 'setup-recovery-view' }
-    if ($Title.Equals("Overview $([char]0x00b7) Rel.AI MCP", $comparison)) { return 'setup-dashboard-view' }
-    return 'setup-title-mismatch'
+}
+'@
 }
 
-function Get-InstalledLogoutSetupState([Diagnostics.Process] $Runtime, [IntPtr] $Hwnd) {
-    if ($Hwnd -eq [IntPtr]::Zero) { return 'setup-window-missing' }
-    $caption = Get-InstalledLogoutSetupCaption $Runtime.MainWindowTitle
-    if (@('setup-caption', 'setup-title-mismatch') -cnotcontains $caption) { return $caption }
+function Get-LiveInstalledLogoutSetup([Diagnostics.Process] $Runtime, [IntPtr] $Hwnd) {
+    # Start at the exact, already pinned and visible top-level window, not a
+    # caption or the process's inferred MainWindowHandle. Only read the
+    # document's own URL and fixed normal wizard controls, never input values.
     try {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($Hwnd)
         if (-not $root -or $root.Current.ProcessId -ne $Runtime.Id -or
-            ([IntPtr]$root.Current.NativeWindowHandle) -ne $Hwnd) { return 'setup-root-mismatch' }
-        $heading = Find-InstalledLogoutElement $root $Runtime.Id 'Connect this computer to OpenAI' ([System.Windows.Automation.ControlType]::Text) -ControlView
-        if (-not $heading -or $heading.Current.IsOffscreen -or $heading.Current.BoundingRectangle.IsEmpty) {
-            if ($caption -ceq 'setup-caption') { return 'setup-heading-missing' }
-            return 'setup-title-mismatch'
+            ([IntPtr]$root.Current.NativeWindowHandle) -ne $Hwnd) { return 'setup-live-root-mismatch' }
+        $documentType = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
+        $documentCondition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
+            $documentType, [System.Windows.Automation.Automation]::ControlViewCondition))
+        $documents = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $documentCondition)
+        if ($documents.Count -ne 1) { return 'setup-live-document-count' }
+        $document = $documents[0]
+        $value = $null
+        if ($document.Current.ProcessId -ne $Runtime.Id -or $document.Current.IsOffscreen -or
+            $document.Current.BoundingRectangle.IsEmpty -or
+            -not $document.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value)) {
+            return 'setup-live-document-unavailable'
         }
-        # This action can be below the fold. Merely inspect the exact, enabled
-        # button; the update renderer replaces both its label and the heading.
-        $connect = Find-InstalledLogoutElement $root $Runtime.Id 'Connect this computer' ([System.Windows.Automation.ControlType]::Button) -ControlView
-        if (-not $connect -or -not $connect.Current.IsEnabled) { return 'setup-action-missing' }
-    } catch [System.Windows.Automation.ElementNotAvailableException] {
-        return 'setup-provider-unavailable'
+        if ($value.Current.Value -cne 'relai-app://renderer/wizard.html') { return 'setup-live-document-route' }
+        $heading = Find-InstalledLogoutElement $document $Runtime.Id 'Connect this computer to OpenAI' ([System.Windows.Automation.ControlType]::Text) -ControlView
+        if (-not $heading -or $heading.Current.IsOffscreen -or $heading.Current.BoundingRectangle.IsEmpty) {
+            return 'setup-live-heading-missing'
+        }
+        $connect = Find-InstalledLogoutElement $document $Runtime.Id 'Connect this computer' ([System.Windows.Automation.ControlType]::Button) -ControlView
+        if (-not $connect -or -not $connect.Current.IsEnabled) { return 'setup-live-action-missing' }
+        if ($value.Current.Value -cne 'relai-app://renderer/wizard.html') { return 'setup-live-document-route' }
+        return [RelaiInstalledLogoutWindowProbe]::Inspect($Hwnd, [uint32]$Runtime.Id)
+    } catch {
+        return 'setup-live-provider-unavailable'
     }
-    $Runtime.Refresh()
-    if ($Runtime.HasExited) { return 'setup-process-exited' }
-    if ($Runtime.MainWindowHandle -ne $Hwnd -or $Runtime.MainModule.FileName -ine $electron -or
-        (Get-InstalledLogoutSetupCaption $Runtime.MainWindowTitle) -cne $caption) {
-        return 'setup-window-changed'
+}
+
+function Get-InstalledLogoutSetupState([Diagnostics.Process] $Runtime, [DateTime] $After) {
+    $markerFile = Join-Path $state 'controller-runtime.json'
+    $item = Get-Item -LiteralPath $markerFile -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return @{ Step = 'setup-controller-marker-missing' } }
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        return @{ Step = 'setup-controller-marker-invalid' }
     }
-    if ($caption -cne 'setup-caption') { return 'setup-controls-unexpected-caption' }
-    return 'setup-ready'
+    try {
+        # The ordinary main-process marker is atomically replaced. Share
+        # delete while taking one bounded snapshot of exactly that handle.
+        $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+        $stream = [IO.File]::Open($markerFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+        try {
+            $length = $stream.Length
+            if ($length -lt 1 -or $length -gt 4096) { return @{ Step = 'setup-controller-marker-invalid' } }
+            $bytes = [byte[]]::new([int]$length)
+            $stream.ReadExactly($bytes)
+            if ($stream.ReadByte() -ne -1) { return @{ Step = 'setup-controller-marker-invalid' } }
+        } finally { $stream.Dispose() }
+        $marker = [Text.UTF8Encoding]::new($false, $true).GetString($bytes) | ConvertFrom-Json -AsHashtable
+        if ($marker -isnot [Collections.IDictionary] -or $marker.schemaVersion -ne 1 -or
+            ($marker.pid -isnot [long] -and $marker.pid -isnot [int]) -or
+            $marker.packaged -isnot [bool] -or -not $marker.packaged -or
+            $marker.version -isnot [string] -or $marker.version -cne $version -or
+            $marker.execPath -isnot [string] -or $marker.execPath -ine $electron -or
+            $marker.resourcesPath -isnot [string] -or $marker.appPath -isnot [string] -or
+            $marker.resourcesPath -ine (Join-Path $Install 'resources') -or
+            $marker.appPath -ine (Join-Path $Install $desktopAsarRelative)) {
+            return @{ Step = 'setup-controller-marker-identity' }
+        }
+        if ($marker.pid -ne $Runtime.Id) { return @{ Step = 'setup-controller-marker-other-generation' } }
+        $startedAt = ([DateTimeOffset]$marker.startedAt).UtcDateTime
+        if ($startedAt -lt $After -or $startedAt -lt $Runtime.StartTime.ToUniversalTime() -or $startedAt -gt [DateTime]::UtcNow) {
+            return @{ Step = 'setup-controller-marker-chronology' }
+        }
+    } catch {
+        return @{ Step = 'setup-controller-marker-invalid' }
+    }
+    $view = $marker.initialView
+    if ($null -eq $view) { return @{ Step = 'setup-route-not-recorded' } }
+    if ($view -isnot [Collections.IDictionary] -or $view.phase -isnot [string]) { return @{ Step = 'setup-route-invalid' } }
+    switch -CaseSensitive -Exact ($view.phase) {
+        'configured' { return @{ Step = 'setup-route-configured' } }
+        'update' { return @{ Step = 'setup-route-update' } }
+        'normal-loading' { return @{ Step = 'setup-route-normal-loading' } }
+        'normal-load-failed' { return @{ Step = 'setup-route-normal-load-failed' } }
+        'normal-response-invalid' { return @{ Step = 'setup-route-normal-response-invalid' } }
+        'normal-dom-unverified' { return @{ Step = 'setup-route-normal-dom-unverified' } }
+        'normal-window-unavailable' { return @{ Step = 'setup-route-normal-window-unavailable' } }
+        'normal-ready' {
+            $number = [long]0
+            if ($view.hwnd -isnot [string] -or $view.hwnd -cnotmatch '\A[1-9][0-9]{0,18}\z' -or
+                -not [long]::TryParse($view.hwnd, [ref]$number) -or $number -le 0) {
+                return @{ Step = 'setup-route-invalid' }
+            }
+            $hwnd = [IntPtr]::new($number)
+            $step = [RelaiInstalledLogoutWindowProbe]::Inspect($hwnd, [uint32]$Runtime.Id)
+            if ($step -ceq 'setup-ready') { $step = Get-LiveInstalledLogoutSetup $Runtime $hwnd }
+            if ($step -ceq 'setup-ready') {
+                $Runtime.Refresh()
+                if ($Runtime.HasExited) { return @{ Step = 'setup-process-exited' } }
+                if ($Runtime.MainModule.FileName -ine $electron) { return @{ Step = 'setup-window-owner' } }
+                return @{ Step = $step; Hwnd = $hwnd; StartedAt = $startedAt }
+            }
+            return @{ Step = $step }
+        }
+        default { return @{ Step = 'setup-route-invalid' } }
+    }
 }
 
 function Pin-InstalledLogoutLauncher($Row, $Prior, [DateTime] $After) {
@@ -632,6 +724,7 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
     $failed = $false
     $cleanupFailed = $false
     try {
+        Initialize-InstalledLogoutWindowProbe
         Invoke-InstalledLogoutUi $Runtime $Service ([ref]$phase) ([ref]$invokedAt)
         $phase = 'old-drain'
         if (-not $Runtime.WaitForExit(95000) -or $Runtime.ExitCode -ne 0 -or
@@ -643,10 +736,13 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
         $deadline = [Diagnostics.Stopwatch]::StartNew()
         $setupReady = $false
         $setupHwnd = [IntPtr]::Zero
+        $setupStartedAt = $null
         do {
             $priorSetupHwnd = $setupHwnd
+            $priorSetupStartedAt = $setupStartedAt
             $setupHwnd = [IntPtr]::Zero
-            $setupStep = 'setup-window-missing'
+            $setupStartedAt = $null
+            $setupStep = 'setup-route-not-recorded'
             $replacementStep = 'launcher-query'
             $rows = @(Get-CimInstance Win32_Process -Filter $launcherFilter | Where-Object ExecutablePath -ieq $launcher)
             $replacementStep = 'launcher-count'
@@ -687,18 +783,20 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
                     $replacementStep = 'electron-continuity'
                     $nextRuntime.Refresh()
                     if ($nextRuntime.Id -ne $children[0].ProcessId -or $nextRuntime.HasExited -or
+                        $nextRuntime.SessionId -ne $session -or $nextRuntime.StartTime -lt $next.StartTime -or
                         $nextRuntime.MainModule.FileName -ine $electron) {
                         throw 'The exact replacement Electron host changed.'
                     }
                     $replacementStep = 'setup-window-read'
-                    $hwnd = $nextRuntime.MainWindowHandle
-                    $setupStep = Get-InstalledLogoutSetupState $nextRuntime $hwnd
+                    $setup = Get-InstalledLogoutSetupState $nextRuntime $invokedAt
+                    $setupStep = $setup.Step
                     if ($setupStep -ceq 'setup-ready') {
-                        $setupHwnd = $hwnd
+                        $setupHwnd = $setup.Hwnd
+                        $setupStartedAt = $setup.StartedAt
                         $setupStep = 'setup-unstable'
-                        # Let the normal local page finish replacing startup or
-                        # updater captions/content without adding a new wait.
-                        if ($priorSetupHwnd -eq $setupHwnd -and $deadline.Elapsed.TotalSeconds -lt 40) {
+                        # Require the same live setup in two consecutive polls.
+                        if ($priorSetupHwnd -eq $setupHwnd -and $priorSetupStartedAt -eq $setupStartedAt -and
+                            $deadline.Elapsed.TotalSeconds -lt 40) {
                             $setupReady = $true
                             break
                         }
@@ -728,6 +826,10 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
         }
         Assert-SameFile $config $configInput
         Assert-SameFile $sentinel $sentinelInput
+        $setup = Get-InstalledLogoutSetupState $nextRuntime $invokedAt
+        if ($setup.Step -cne 'setup-ready' -or $setup.Hwnd -ne $setupHwnd -or $setup.StartedAt -ne $setupStartedAt) {
+            throw 'The installed Logout setup window changed during the preservation check.'
+        }
     } catch { $failed = $true }
     finally {
         if ($failed -and $invokedAt -and -not $next) {
@@ -774,10 +876,15 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
                 'electron-query', 'electron-count', 'electron-pin', 'electron-continuity', 'electron-missing',
                 'foreground-command-read', 'foreground-command-missing', 'foreground-command-suffix',
                 'foreground-command-spelling', 'foreground-command-shape',
-                'setup-window-read', 'setup-process-exited', 'setup-window-missing', 'setup-title-mismatch',
-                'setup-splash-view', 'setup-update-view', 'setup-recovery-view', 'setup-dashboard-view',
-                'setup-root-mismatch', 'setup-heading-missing', 'setup-action-missing', 'setup-provider-unavailable',
-                'setup-window-changed', 'setup-controls-unexpected-caption', 'setup-unstable'
+                'setup-window-read', 'setup-process-exited', 'setup-unstable',
+                'setup-controller-marker-missing', 'setup-controller-marker-invalid', 'setup-controller-marker-identity',
+                'setup-controller-marker-other-generation', 'setup-controller-marker-chronology', 'setup-route-not-recorded',
+                'setup-route-invalid', 'setup-route-configured', 'setup-route-update', 'setup-route-normal-loading',
+                'setup-route-normal-load-failed', 'setup-route-normal-response-invalid', 'setup-route-normal-dom-unverified',
+                'setup-route-normal-window-unavailable',
+                'setup-window-stale', 'setup-window-owner', 'setup-window-not-top-level', 'setup-window-not-visible',
+                'setup-live-root-mismatch', 'setup-live-document-count', 'setup-live-document-unavailable',
+                'setup-live-document-route', 'setup-live-heading-missing', 'setup-live-action-missing', 'setup-live-provider-unavailable'
             )
             if ($allowed -cnotcontains $replacementStep) { $replacementStep = 'unknown' }
             " step=$replacementStep"

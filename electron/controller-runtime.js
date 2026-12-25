@@ -1,15 +1,24 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 const MARKER_FILE = 'controller-runtime.json';
+const INITIAL_VIEWS = new Set([
+  'configured', 'update', 'normal-loading', 'normal-load-failed', 'normal-response-invalid',
+  'normal-dom-unverified', 'normal-window-unavailable', 'normal-ready'
+]);
+let activeInitialView = null;
+let initialViewEpoch = 0;
 
 function controllerRuntimeMarkerPath() {
   const stateDir = process.env.REL_AI_MCP_STATE_DIR || path.join(os.homedir(), '.rel-ai-mcp');
   return path.join(path.resolve(stateDir), MARKER_FILE);
 }
 
-async function writeControllerRuntimeMarker(app) {
+async function writeControllerRuntimeMarker(app, { initialViewDiagnostics = false } = {}) {
+  activeInitialView = null;
+  const epoch = ++initialViewEpoch;
   const markerPath = controllerRuntimeMarkerPath();
   const marker = {
     schemaVersion: 1,
@@ -27,13 +36,66 @@ async function writeControllerRuntimeMarker(app) {
   try {
     await fs.promises.writeFile(temporary, `${JSON.stringify(marker, null, 2)}\n`, { mode: 0o600 });
     await fs.promises.rename(temporary, markerPath);
+    if (initialViewDiagnostics && marker.packaged && epoch === initialViewEpoch) {
+      activeInitialView = { markerPath, marker: Object.freeze(marker), revision: 0 };
+    }
     return marker;
   } finally {
     await fs.promises.rm(temporary, { force: true }).catch(() => {});
   }
 }
 
+// Local diagnostics for the ordinary split launch only. Prepare its small
+// payload independently of startup and shutdown, then commit only while this
+// exact owner and its most recent observation are still current.
+async function recordControllerInitialView(launch, phase, hwnd = '') {
+  const owner = activeInitialView;
+  if (!owner || owner.marker !== launch) return false;
+  if (!INITIAL_VIEWS.has(phase) || (phase === 'normal-ready'
+    ? typeof hwnd !== 'string' || !/^[1-9][0-9]{0,18}$/.test(hwnd)
+    : hwnd !== '')) throw new TypeError('Invalid initial desktop view.');
+  const revision = ++owner.revision;
+  const isCurrent = () => activeInitialView === owner && owner.revision === revision;
+  const temporary = `${owner.markerPath}.${process.pid}.${randomUUID()}.view.tmp`;
+  const payload = {
+    ...launch,
+    initialView: phase === 'normal-ready' ? { phase, hwnd } : { phase }
+  };
+  const file = await fs.promises.open(temporary, 'wx', 0o600);
+  try {
+    try {
+      await file.writeFile(`${JSON.stringify(payload, null, 2)}\n`);
+    } finally {
+      await file.close();
+    }
+    if (!isCurrent() || !await currentMarkerMatches(owner.markerPath, launch) || !isCurrent()) return false;
+    // No await between the owner recheck and the atomic rename: the normal
+    // removal can retire the owner immediately without waiting for telemetry.
+    fs.renameSync(temporary, owner.markerPath);
+    return true;
+  } finally {
+    await fs.promises.rm(temporary, { force: true }).catch(() => {});
+  }
+}
+
+async function currentMarkerMatches(markerPath, launch) {
+  const file = await fs.promises.open(markerPath, 'r');
+  try {
+    const { size } = await file.stat();
+    if (!(size > 0 && size <= 4096)) return false;
+    const bytes = Buffer.alloc(size + 1);
+    const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
+    if (bytesRead !== size) return false;
+    const marker = JSON.parse(bytes.toString('utf8', 0, bytesRead));
+    return marker?.pid === launch.pid && marker.startedAt === launch.startedAt
+      && marker.execPath === launch.execPath && marker.appPath === launch.appPath;
+  } finally {
+    await file.close();
+  }
+}
+
 async function removeControllerRuntimeMarker() {
+  activeInitialView = null;
   const markerPath = controllerRuntimeMarkerPath();
   try {
     const marker = JSON.parse(await fs.promises.readFile(markerPath, 'utf8'));
@@ -45,4 +107,4 @@ async function removeControllerRuntimeMarker() {
   }
 }
 
-export { removeControllerRuntimeMarker, writeControllerRuntimeMarker };
+export { recordControllerInitialView, removeControllerRuntimeMarker, writeControllerRuntimeMarker };

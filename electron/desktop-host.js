@@ -37,7 +37,7 @@ import { createTunnelRecoverySupervisor } from './tunnel-recovery-supervisor.js'
 import { createTunnelRuntimePool } from './tunnel-runtime-pool.js';
 import { createUpdateSupportPolicy } from './update-support-policy.js';
 import { fitWindowToContent } from './window-size.js';
-import { removeControllerRuntimeMarker, writeControllerRuntimeMarker } from './controller-runtime.js';
+import { recordControllerInitialView, removeControllerRuntimeMarker, writeControllerRuntimeMarker } from './controller-runtime.js';
 import { readDesktopSettings, saveDesktopSettings } from './desktop-settings.js';
 
 const electronRoot = path.dirname(fileURLToPath(import.meta.url));
@@ -557,8 +557,8 @@ async function createDesktopHost(options = {}) {
       try { startupSplash.show(); startupSplash.update('Loading settings…'); }
       catch (error) { runtimeLogs.append(`Startup splash unavailable: ${formatError(error)}`, { level: 'warning', source: 'startup-splash' }); }
     }
-    const [, lifecycleStatus] = await Promise.all([
-      writeControllerRuntimeMarker(app),
+    const [controllerLaunch, lifecycleStatus] = await Promise.all([
+      writeControllerRuntimeMarker(app, { initialViewDiagnostics: Boolean(activationExecPath) }),
       desktopLifecycle.start()
     ]);
     smokeLog('desktop lifecycle ready');
@@ -571,7 +571,13 @@ async function createDesktopHost(options = {}) {
     pulseWindowManager.update(currentStatus);
     serviceProcessClient.updateContext({ reducedBackgroundWork: lifecycleStatus.reducedBackgroundWork === true });
     desktopTray.setup();
-    routeInitialWindow(lifecycleStatus);
+    const reportInitialView = activationExecPath ? (phase, hwnd) => {
+      if (isQuitting) return;
+      void recordControllerInitialView(controllerLaunch, phase, hwnd).catch(() => {
+        runtimeLogs.append('Could not record the initial desktop view.', { level: 'warning', source: 'desktop-lifecycle' });
+      });
+    } : undefined;
+    routeInitialWindow(lifecycleStatus, reportInitialView);
     smokeLog('initial desktop window routed');
     desktopPower.start();
     if (process.platform === 'darwin') {
@@ -1212,12 +1218,13 @@ async function createDesktopHost(options = {}) {
     return openDashboardWindow('#diagnostics');
   }
 
-  function routeInitialWindow(lifecycleStatus = {}) {
+  function routeInitialWindow(lifecycleStatus = {}, reportInitialView) {
     const hasConfig = hasConfiguredDesktop();
     if (hasConfig) {
       if (lifecycleStatus.updated === true && lifecycleStatus.previousVersion) {
         runtimeLogs.append(`Rel.AI MCP updated from ${lifecycleStatus.previousVersion} to ${lifecycleStatus.currentVersion}. Existing connection restored.`, { source: 'desktop-lifecycle' });
       }
+      reportInitialView?.('configured');
       void launchConfiguredDesktop({ background: lifecycleStatus.openedAtLogin === true && lifecycleStatus.firstLaunch !== true });
       return { mode: 'configured', hasConfig: true };
     }
@@ -1229,11 +1236,13 @@ async function createDesktopHost(options = {}) {
         source: 'desktop-lifecycle'
       });
       startupSplash.hide();
+      reportInitialView?.('update');
       setupWindowManager.create({ update: true, previousVersion, currentVersion });
       return { mode: 'update', hasConfig: false };
     }
     startupSplash.hide();
-    setupWindowManager.create();
+    reportInitialView?.('normal-loading');
+    setupWindowManager.create(reportInitialView ? { reportInitialView } : undefined);
     return { mode: 'fresh', hasConfig: false };
   }
 

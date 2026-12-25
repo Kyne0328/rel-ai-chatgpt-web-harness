@@ -321,19 +321,34 @@ assert.match(logoutVerifier, /Invoke-InstalledTurn \$launcher '--updated'\s*(?:#
 assert.match(logoutVerifier, /AutomationElement\]::FromHandle\(\$hwnd\)/);
 assert.match(logoutVerifier, /InvokePattern\]::Pattern/);
 assert.match(logoutVerifier, /ToggleState\]::On/);
-// A caption alone cannot certify the replacement's loaded setup UI.
+// The installed receipt must be joined to the real, normal wizard window.
 const setupManager = read('electron/setup-window.js');
 const setupMarkup = read('electron/renderer/wizard.html');
-assert.match(setupManager, /title:.*'Rel\.AI MCP - Setup'/);
-assert.match(setupMarkup, /<title>Rel\.AI MCP Setup<\/title>/);
+assert.match(setupManager, /localRendererUrl\('wizard\.html', query\)/);
+assert.match(setupManager, /url !== NORMAL_SETUP_URL \|\| statusCode !== 200/);
+assert.match(setupManager, /contents\.getURL\(\) === NORMAL_SETUP_URL && !contents\.isLoadingMainFrame\(\)/);
+assert.match(setupManager, /executeJavaScriptInIsolatedWorld\(NORMAL_SETUP_WORLD, \[\{ code: NORMAL_SETUP_DOM \}\], false\)/);
+assert.match(setupManager, /if \(revision !== boundRevision \|\| !canInspect\(\)\) return;/);
 assert.match(setupMarkup, /id="wizardTitle">Connect this computer to OpenAI<\/h1>/);
 assert.match(setupMarkup, /id="connectBtn"[^>]*>Connect this computer<\/button>/);
-assert.match(logoutVerifier, /\$comparison = \[StringComparison\]::Ordinal/);
-assert.match(logoutVerifier, /\$Title\.Equals\('Rel\.AI MCP - Setup', \$comparison\) -or \$Title\.Equals\('Rel\.AI MCP Setup', \$comparison\)/);
-assert.match(logoutVerifier, /\$root\.Current\.ProcessId -ne \$Runtime\.Id[\s\S]*?\$root\.Current\.NativeWindowHandle\) -ne \$Hwnd/);
-assert.match(logoutVerifier, /'Connect this computer to OpenAI' \(\[System\.Windows\.Automation\.ControlType\]::Text\) -ControlView/);
-assert.match(logoutVerifier, /'Connect this computer' \(\[System\.Windows\.Automation\.ControlType\]::Button\) -ControlView/);
-assert.match(logoutVerifier, /Get-InstalledLogoutSetupState \$nextRuntime \$hwnd[\s\S]*?\$priorSetupHwnd -eq \$setupHwnd -and \$deadline\.Elapsed\.TotalSeconds -lt 40/);
+const logoutSetupProof = logoutVerifier.slice(logoutVerifier.indexOf('function Get-InstalledLogoutSetupState'),
+  logoutVerifier.indexOf('function Pin-InstalledLogoutLauncher'));
+assert.match(logoutSetupProof, /Join-Path \$state 'controller-runtime\.json'/);
+assert.match(logoutSetupProof, /\$length -lt 1 -or \$length -gt 4096/);
+assert.match(logoutSetupProof, /\$marker\.pid -ne \$Runtime\.Id/);
+assert.match(logoutSetupProof, /\$startedAt -lt \$After -or \$startedAt -lt \$Runtime\.StartTime\.ToUniversalTime\(\)/);
+assert.match(logoutSetupProof, /'normal-ready'\s*\{[\s\S]*?\[RelaiInstalledLogoutWindowProbe\]::Inspect\(\$hwnd, \[uint32\]\$Runtime\.Id\)/);
+assert.doesNotMatch(logoutSetupProof, /MainWindow(?:Handle|Title)|AutomationElement/);
+assert.match(logoutSetupProof, /if \(\$step -ceq 'setup-ready'\) \{ \$step = Get-LiveInstalledLogoutSetup \$Runtime \$hwnd \}/);
+const liveLogoutSetup = logoutVerifier.slice(logoutVerifier.indexOf('function Get-LiveInstalledLogoutSetup'),
+  logoutVerifier.indexOf('function Get-InstalledLogoutSetupState'));
+assert.match(liveLogoutSetup, /AutomationElement\]::FromHandle\(\$Hwnd\)/);
+assert.match(liveLogoutSetup, /\$document\.TryGetCurrentPattern\(\[System\.Windows\.Automation\.ValuePattern\]::Pattern/);
+assert.equal(liveLogoutSetup.match(/\$value\.Current\.Value -cne 'relai-app:\/\/renderer\/wizard\.html'/g)?.length, 2);
+assert.match(liveLogoutSetup, /Connect this computer to OpenAI[\s\S]*?'Connect this computer'/);
+assert.match(logoutVerifier, /GetWindowThreadProcessId\(hwnd, out owner\)[\s\S]*?owner != expectedOwner/);
+assert.match(logoutVerifier, /!IsWindowVisible\(hwnd\) \|\| IsIconic\(hwnd\)/);
+assert.match(logoutVerifier, /\$priorSetupHwnd -eq \$setupHwnd -and \$priorSetupStartedAt -eq \$setupStartedAt -and\s*\$deadline\.Elapsed\.TotalSeconds -lt 40/);
 assert.match(logoutVerifier, /Assert-PortClosed 'old installed Logout owner drained'/);
 assert.match(logoutVerifier, /Assert-PortClosed 'new installed Logout setup has no listener'/);
 assert.match(logoutVerifier, /Assert-SameFile \$sentinel \$sentinelInput/);
