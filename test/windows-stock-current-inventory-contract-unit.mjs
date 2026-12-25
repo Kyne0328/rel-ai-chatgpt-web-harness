@@ -137,7 +137,7 @@ const stagedSmoke = verifier.slice(stockInstalledAt, handoffAt);
 assert.ok(stagedSmoke.includes(stagedManifest));
 assert.match(stagedSmoke, /\(Get-Sha \$stagedBinary\.FullName\) -cne \$builtSha/);
 assert.match(stagedSmoke, /\$stockPublic = Join-Path \$install 'resources\/public'/);
-assert.match(stagedSmoke, /Test-LocalPortClosed \$servicePort[\s\S]*?python -B[^\n]+backend-transport-smoke\.py[^\n]+--assets \$stockPublic --sha256 \$builtSha/);
+assert.match(stagedSmoke, /Test-LocalPortClosed \$servicePort[\s\S]*?& \$pwsh -NoLogo -NoProfile -NonInteractive -File \(Join-Path \$root 'scripts\/with-windows-fixture-owner\.ps1'\)[\s\S]*?python -B[^\n]+backend-transport-smoke\.py[^\n]+--assets \$stockPublic --sha256 \$builtSha/);
 assert.match(stagedSmoke, /\$LASTEXITCODE -ne 0[^\n]+ throw/);
 const packageAt = upgrade.indexOf('      - name: Build and inspect the stock-identity migration installer');
 const freshAt = upgrade.indexOf('      - name: Fresh install and uninstall the exact stock-identity migration installer');

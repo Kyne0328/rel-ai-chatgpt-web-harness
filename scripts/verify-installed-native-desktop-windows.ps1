@@ -1855,7 +1855,11 @@ if ($nativePredecessor) {
             throw 'The stock service port must be vacant before staged discovery.'
         }
         # The fixture itself binds port zero and verifies its own loopback port.
-        python -B (Join-Path $root 'rust-port/backend/tests/backend-transport-smoke.py') $stagedBinary.FullName --assets $stockPublic --sha256 $builtSha
+        # Use the same isolated TokenUser-owned TEMP as the Windows Rust
+        # fixtures. The staged service must still verify the config itself.
+        $pwsh = Join-Path $env:ProgramFiles 'PowerShell/7/pwsh.exe'
+        & $pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $root 'scripts/with-windows-fixture-owner.ps1') `
+            python -B (Join-Path $root 'rust-port/backend/tests/backend-transport-smoke.py') $stagedBinary.FullName --assets $stockPublic --sha256 $builtSha
         if ($LASTEXITCODE -ne 0) { throw 'The staged Windows MCP discovery subprocess fixture failed.' }
         Write-Host "RELAI_WINDOWS_STAGED_MCP_DISCOVERY=$builtSha archived-renderer not-installed-owner"
     }

@@ -17,6 +17,7 @@ import time
 
 TIMEOUT = 8
 READY_LIMIT = 512
+DISCOVERY_STDERR_LIMIT = 4096
 WIRE_LIMIT = 1024 * 1024 + 8192
 ROUTES = {
     "/health": (None, "application/json", "no-store"),
@@ -173,9 +174,60 @@ def http_smoke(service, assets, helper):
     }
 
 
+class DiscoveryReadinessError(ValueError):
+    pass
+
+
+def windows_discovery_ready(ready):
+    if ready is None:
+        raise DiscoveryReadinessError("timeout")
+    if not ready:
+        raise DiscoveryReadinessError("empty")
+    if len(ready) > READY_LIMIT:
+        raise DiscoveryReadinessError("oversize")
+    if not ready.endswith(b"\n"):
+        raise DiscoveryReadinessError("incomplete")
+    try:
+        frame = json.loads(ready)
+    except ValueError:
+        raise DiscoveryReadinessError("invalid-json") from None
+    port = frame.get("port") if isinstance(frame, dict) else None
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise DiscoveryReadinessError("invalid-port")
+    return port
+
+
+def windows_discovery_stderr(stream):
+    stream.seek(0)
+    observed = stream.read(DISCOVERY_STDERR_LIMIT + 1)
+    if len(observed) > DISCOVERY_STDERR_LIMIT:
+        return "over-limit"
+    if not observed:
+        return "empty"
+    # Only label the fixed startup errors owned by the staged service.
+    # Never print stderr, including the suffix of an asset error.
+    categories = (
+        (b'Error: "Verified Windows MCP configuration is unavailable."', "owned-profile"),
+        (b'Error: "Local MCP requires an owner-provided REL_AI_MCP_TOKEN."', "missing-bearer"),
+        (b'Error: "The normal local MCP listener requires a strong visible ASCII bearer token.', "invalid-bearer"),
+        (b'Error: "Unexpected service arguments.', "arguments"),
+        (b'Error: "Unsupported release asset manifest', "asset-manifest"),
+        (b'Error: "Invalid release asset manifest', "asset-manifest"),
+        (b'Error: "Invalid release asset path', "asset-path"),
+        (b'Error: "Unexpected release asset bytes:', "asset-content"),
+        (b'Error: Os { code:', "os-error"),
+    )
+    matched = {label for prefix, label in categories
+               if any(line.startswith(prefix) for line in observed.splitlines())}
+    return next(iter(matched)) if len(matched) == 1 else "other"
+
+
 def windows_discovery_smoke(service, assets, helper):
     fixed_assets(assets)
-    with tempfile.TemporaryDirectory(prefix="relai-native-windows-discovery-") as directory:
+    # The installed gate sets TMPDIR in the isolated fixture-owner wrapper.
+    # Use that directory directly rather than selecting a fallback if unusable.
+    with tempfile.TemporaryDirectory(prefix="relai-native-windows-discovery-",
+                                      dir=os.environ.get("TMPDIR")) as directory:
         root = Path(directory).resolve()
         home = root / "home"
         profile = home / ".rel-ai-mcp"
@@ -218,20 +270,25 @@ def windows_discovery_smoke(service, assets, helper):
                 conn.close()
 
         def exercise(*, candidate):
-            with subprocess.Popen(argv(0, candidate=candidate), cwd=root, env=env,
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL) as process:
+            role = "candidate" if candidate else "default"
+            # A separate private spool keeps startup stderr out of both the HTTP
+            # fixture snapshot and the readable stdout readiness protocol.
+            with (tempfile.TemporaryFile(dir=root.parent) as stderr,
+                  subprocess.Popen(argv(0, candidate=candidate), cwd=root, env=env,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=stderr) as process):
+                startup_issue = None
                 output = queue.Queue(maxsize=1)
                 # Windows select() only handles sockets, not subprocess pipes.
                 reader = threading.Thread(
                     target=lambda: output.put(process.stdout.readline(READY_LIMIT + 1)), daemon=True)
                 reader.start()
                 try:
-                    ready = output.get(timeout=TIMEOUT)
-                    check(len(ready) <= READY_LIMIT and ready.endswith(b"\n"),
-                          "Windows discovery did not emit bounded private readiness")
-                    port = json.loads(ready).get("port")
-                    check(type(port) is int and 1 <= port <= 65535, "invalid discovery port")
+                    try:
+                        ready = output.get(timeout=TIMEOUT)
+                    except queue.Empty:
+                        ready = None
+                    port = windows_discovery_ready(ready)
                     status, _, body = rpc(port, "server/discover", {})
                     if not candidate:
                         check(status == 405 and "jsonrpc" not in body,
@@ -266,11 +323,19 @@ def windows_discovery_smoke(service, assets, helper):
                         probe.settimeout(1)
                         check(probe.connect_ex(("127.0.0.1", port)) != 0,
                               "the retired Windows listener is still live")
+                except DiscoveryReadinessError as exc:
+                    code = process.poll()
+                    exit_state = "running" if code is None else "exit-zero" if code == 0 else "exit-nonzero"
+                    startup_issue = (str(exc), exit_state)
                 finally:
                     if process.poll() is None:
                         process.kill()
                         process.wait(timeout=TIMEOUT)
                     reader.join(timeout=TIMEOUT)
+                if startup_issue:
+                    frame, exit_state = startup_issue
+                    raise ValueError(f"Windows discovery readiness failed: case={role} frame={frame} "
+                                     f"child={exit_state} stderr={windows_discovery_stderr(stderr)}")
 
         refusal(argv(0, selected=profile / "missing.json"), env)
         refusal(argv(0), {key: value for key, value in env.items() if key != "REL_AI_MCP_TOKEN"})
