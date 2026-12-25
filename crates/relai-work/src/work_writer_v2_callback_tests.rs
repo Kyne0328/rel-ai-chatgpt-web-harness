@@ -169,7 +169,7 @@ fn exercise_sqlite_phases(db: &mut Connection, verify_fixture_identity: impl Fn(
 fn exact_v2_single_connection_joins_writes_retires_and_rolls_back() {
     #[cfg(windows)]
     {
-        use crate::read_authority::live_windows::{sqlite_win32_file_uri, tests::fixture};
+        use crate::read_authority::live_windows::tests::fixture;
         use crate::writer_lifetime::with_existing_producer;
         use rusqlite::OpenFlags;
         use std::fs;
@@ -187,12 +187,11 @@ fn exact_v2_single_connection_joins_writes_retires_and_rolls_back() {
                 .unwrap();
         }
         with_existing_producer(&state, |held| {
-            let uri = sqlite_win32_file_uri(&db_path).map_err(|_| "invalid fixture path")?;
+            // This disposable fixture uses a canonical drive path, not
+            // the pinned volume-GUID URI used by the live observer.
             let mut db = Connection::open_with_flags_and_vfs(
-                format!("{uri}?mode=rw"),
-                OpenFlags::SQLITE_OPEN_READ_WRITE
-                    | OpenFlags::SQLITE_OPEN_URI
-                    | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+                &db_path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
                 "win32-longpath",
             )
             .unwrap();
