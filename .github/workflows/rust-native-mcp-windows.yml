@@ -110,3 +110,18 @@ jobs:
           if ($passed.Count -ne 1 -or $passed[0] -cne $phaseCase) {
             throw 'The exact Windows inert Work SQL phase fixture did not pass.'
           }
+      - name: Verify same-file publication and exact schema on one fresh inert NTFS generation
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'relai-windows-mcp-target'
+          $publicationCase = 'writer_lifetime::publication_preflight::setup_publication::fresh_fixture_reopens_exact_v2_after_owned_publication_without_ready_marker'
+          $publicationOutput = @(pwsh -NoLogo -NoProfile -NonInteractive -File scripts/with-windows-fixture-owner.ps1 cargo +1.95.0 test --locked --color never --manifest-path crates/relai-work/Cargo.toml --lib $publicationCase)
+          $publicationExit = $LASTEXITCODE
+          $publicationOutput | ForEach-Object { Write-Host $_ }
+          if ($publicationExit -ne 0) { exit $publicationExit }
+          $passed = @($publicationOutput | ForEach-Object {
+            if ($_ -cmatch '^test ([a-zA-Z0-9_:]+) \.\.\. ok$') { $Matches[1] }
+          })
+          if ($passed.Count -ne 1 -or $passed[0] -cne $publicationCase) {
+            throw 'The exact Windows same-file fresh v2 publication fixture did not pass.'
+          }

@@ -263,8 +263,22 @@ fn ntfs_write_through(file: &File) -> bool {
 // target and null RootDirectory. The held config-domain profile supplies
 // the physical Volume-GUID path, and its directory pins remain live.
 fn rename_inert_same_directory(held: &WorkWriterLifetime<'_>, candidate: &File) -> io::Result<()> {
+    rename_fixture_name(held, candidate, COLLISION)
+}
+
+fn rename_fixture_name(
+    held: &WorkWriterLifetime<'_>,
+    candidate: &File,
+    name: &str,
+) -> io::Result<()> {
     held.verify().map_err(io::Error::other)?;
-    let target = held.state.join(COLLISION);
+    if !matches!(name, COLLISION | DATABASE) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid fixture destination",
+        ));
+    }
+    let target = held.state.join(name);
     let mut name: Vec<u16> = target.as_os_str().encode_wide().collect();
     if !target.is_absolute() || name.is_empty() || name.contains(&0) {
         return Err(io::Error::new(
@@ -483,3 +497,6 @@ fn finalized_fixture_renames_same_object_no_replace_without_readiness() {
     })
     .unwrap();
 }
+
+#[path = "setup_publication.rs"]
+mod setup_publication;

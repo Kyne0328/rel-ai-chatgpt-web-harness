@@ -26,4 +26,5 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Stor
 rusqlite = { version = "0.37", features = ["functions"] }
 
 [target.'cfg(windows)'.dev-dependencies]
+getrandom = "0.4"
 tempfile = "3.27"

@@ -415,6 +415,7 @@ name = "relai-work"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "getrandom",
  "libc",
  "regex",
  "relai-config-domain",
