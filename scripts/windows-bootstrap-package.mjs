@@ -35,7 +35,7 @@ function readRegular(file, cap, singleLink = false) {
   }
   const fd = fs.openSync(file, 'r');
   const same = stat => stat.isFile() && (!singleLink || stat.nlink === 1n)
-    && ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(key => stat[key] === initial[key]);
+    && ['dev', 'ino', 'nlink', 'size', 'mtimeNs', 'ctimeNs'].every(key => stat[key] === initial[key]);
   try {
     if (!same(fs.fstatSync(fd, { bigint: true }))) throw new Error('Windows bootstrap file changed before read.');
     const bytes = Buffer.alloc(Number(initial.size));
@@ -215,6 +215,9 @@ function stageWindowsSplit({ directory, version, build, peLibrary, measuredBacke
     throw new Error('The measured Windows Portable ASAR must match the measured NSIS ASAR.');
   }
   verifyWindowsClipboardPin(archivePath, measuredBackend);
+  // Cargo may hardlink the private build output from deps into release.
+  // Read stable bytes only; the decorated launcher is created with wx below.
+  // All Portable package members still require a single link.
   const launcher = readRegular(build({
     RELAI_WINDOWS_BOOTSTRAP_ELECTRON_SHA256: electron.sha256,
     RELAI_WINDOWS_BOOTSTRAP_ELECTRON_BYTES: String(electron.size),
@@ -225,7 +228,7 @@ function stageWindowsSplit({ directory, version, build, peLibrary, measuredBacke
       RELAI_WINDOWS_BOOTSTRAP_PORTABLE_ASAR_SHA256: expectedAsar.sha256,
       RELAI_WINDOWS_BOOTSTRAP_PORTABLE_ASAR_BYTES: String(expectedAsar.size)
     } : {})
-  }), MAX_EXE_BYTES, portable);
+  }), MAX_EXE_BYTES);
   assertUnsignedX64(launcher);
   const decorated = addShortcutIcon(source, launcher, peLibrary);
   const expected = {

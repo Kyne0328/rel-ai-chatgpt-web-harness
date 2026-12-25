@@ -231,7 +231,17 @@ try {
   assert(!fs.existsSync(path.join(portable, portableChild)));
   fs.writeFileSync(portableAsar, portableAsarBytes);
 
+  // Cargo's release executable may be a hardlink to its private deps artifact.
+  // That source is read, never linked or moved into the Portable application.
+  const deps = path.join(directory, 'deps');
+  fs.mkdirSync(deps);
+  const cargoArtifact = path.join(deps, 'relai_windows_launcher-0123456789abcdef.exe');
+  fs.linkSync(portableRust, cargoArtifact);
+  const beforeDecoration = fs.readFileSync(cargoArtifact);
   const portableStage = stageWindowsPortableBootstrap(portableOptions);
+  assert.deepEqual(fs.readFileSync(cargoArtifact), beforeDecoration);
+  assert.equal(fs.statSync(portableRust).nlink, 2);
+  assert.equal(fs.statSync(path.join(portable, stableName)).nlink, 1);
   assert.equal(portableStage.asarSha256, staged.asarSha256);
   assert.notEqual(portableStage.launcherSha256, staged.launcherSha256);
   assert.equal(portableStage.restoreUnpacked, undefined);
@@ -244,6 +254,10 @@ try {
   assert.deepEqual(portableInventory.asar, { size: portableAsarBytes.length, sha256: digest(portableAsarBytes) });
   const archivedPortable = path.join(directory, 'portable-extracted');
   fs.cpSync(portable, archivedPortable, { recursive: true, errorOnExist: true, force: false });
+  portableStage.verifyExtracted(archivedPortable);
+  fs.linkSync(path.join(archivedPortable, stableName), link);
+  assert.throws(() => portableStage.verifyExtracted(archivedPortable), /bounded regular file/);
+  fs.unlinkSync(link);
   portableStage.verifyExtracted(archivedPortable);
   assert.throws(() => staged.verifyExtracted(archivedPortable), /ENOENT/);
   for (const forbidden of portableForbiddenNames) {
