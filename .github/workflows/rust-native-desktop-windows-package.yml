@@ -32,6 +32,7 @@ on:
       - 'src/desktop/nativeEffectChannel.ts'
       - 'bin/rel-ai-mcp-http.js'
       - 'test/fixtures/app-capture-dispatch-probe.mjs'
+      - 'test/fixtures/app-capture-probe.ps1'
       - 'test/fixtures/native-owned-all-effects.mjs'
       - 'test/fixtures/native-effect-owned-form.cs'
       - 'test/fixtures/build-native-effect-owned-form.ps1'

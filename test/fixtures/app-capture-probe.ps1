@@ -147,17 +147,23 @@ public static class RelaiFixturePushButton {
   if (-not $reused.reused -or $reused.candidates[0].windowId -ne $ownedIdentity.windowId) { throw 'Pinned target reuse failed.' }
   $receipt.cases += [pscustomobject]@{ name = 'explicit-owned-identity-and-binding'; passed = $true; processName = $ownedIdentity.processName }
   $stage = 'baseline'
-  Assert-TargetPixels (Get-FixtureCapture 'Synthetic friendly product alias' $match) 'verified-identity-alias-capture'
-  # No root-window enumeration: capture only this process's explicit fixture HWND.
-  $visibleCapture = Get-FixtureCapture $ownProcess.ProcessName $match
-  $inputTarget = [pscustomobject]@{
-    provenance = $visibleCapture.Provenance; width = $visibleCapture.Bitmap.Width; height = $visibleCapture.Bitmap.Height
-    points = @([pscustomobject]@{ x = $visibleCapture.Provenance.originX + 160; y = $visibleCapture.Provenance.originY + 90 })
-    requiresFocus = $false
+  # The installed dispatch fixture tests app pixels through the packaged MCP
+  # route. Its owned HWND can be published without first running the source
+  # helper's unrelated WGC capture and input preflight on this STA thread.
+  # Preserve those source helper assertions for the standalone fixture.
+  if (-not $DispatchReadyPath) {
+    Assert-TargetPixels (Get-FixtureCapture 'Synthetic friendly product alias' $match) 'verified-identity-alias-capture'
+    # No root-window enumeration: capture only this process's explicit fixture HWND.
+    $visibleCapture = Get-FixtureCapture $ownProcess.ProcessName $match
+    $inputTarget = [pscustomobject]@{
+      provenance = $visibleCapture.Provenance; width = $visibleCapture.Bitmap.Width; height = $visibleCapture.Bitmap.Height
+      points = @([pscustomobject]@{ x = $visibleCapture.Provenance.originX + 160; y = $visibleCapture.Provenance.originY + 90 })
+      requiresFocus = $false
+    }
+    Assert-TargetPixels $visibleCapture 'visible-control'
+    $visibleInput = Assert-AppInputTarget $ownProcess.ProcessName $inputTarget
+    $receipt.inputGuards = [ordered]@{ visiblePointer = ($visibleInput.verified -eq $true) }
   }
-  Assert-TargetPixels $visibleCapture 'visible-control'
-  $visibleInput = Assert-AppInputTarget $ownProcess.ProcessName $inputTarget
-  $receipt.inputGuards = [ordered]@{ visiblePointer = ($visibleInput.verified -eq $true) }
   $stage = 'occluder'
   $occluder = [System.Windows.Forms.Form]::new()
   $occluder.Text = 'RelAI synthetic occluder only'
