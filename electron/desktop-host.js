@@ -1387,7 +1387,7 @@ async function createDesktopHost(options = {}) {
           await resumeDesktopAfterShutdown();
         } catch (recoveryError) {
           showStartupProblem('Restart failed and the local service could not resume. See diagnostics.', true);
-          throw new AggregateError([cause, recoveryError], 'Rel.AI could not restart or restore the current session.');
+          throw new AggregateError([cause, recoveryError], 'Rel.AI could not restart or restore the current session.', { cause: recoveryError });
         }
       } else {
         // Keep the original unconfirmed result. A retry must not infer
