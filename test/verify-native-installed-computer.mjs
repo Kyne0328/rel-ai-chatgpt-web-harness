@@ -1,0 +1,29 @@
+// Explicit installed Windows runner acceptance of the *packaged* native
+// desktop service. Does not launch a standalone Node owner or test user apps.
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runOwnedDispatchAcceptance, installedWindowFailureLine } from './fixtures/app-capture-dispatch-probe.mjs';
+
+if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true'
+    || process.env.RELAI_NATIVE_INSTALLED_COMPUTER_TEST !== '1') {
+  throw new Error('Owned Windows native computer smoke requires the hosted installed test gate.');
+}
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const scratch = process.env.RELAI_NATIVE_INSTALLED_SCRATCH;
+const token = process.env.RELAI_NATIVE_INSTALLED_TOKEN;
+const workspace = process.env.RELAI_NATIVE_INSTALLED_WORKSPACE;
+if (!scratch || !token || !workspace || !/^[A-Za-z0-9_-]{1,64}$/.test(workspace)) {
+  throw new Error('Installed native computer fixture is missing a bounded owner input.');
+}
+try {
+  const result = await runOwnedDispatchAcceptance(root, scratch, {
+    port: 3333, token, workspace
+  });
+  if (result?.appOwnedHttp !== true || result?.osInput !== false) {
+    throw new Error('Installed computer proof did not use the app-owned HTTP service.');
+  }
+  process.stdout.write('RELAI_WINDOWS_INSTALLED_NATIVE_COMPUTER=owned-screenshot+observe approve-revoke rust-route\n');
+} catch (error) {
+  console.error(installedWindowFailureLine(error));
+  process.exitCode = 1;
+}

@@ -577,6 +577,51 @@ function Assert-InstalledNativeClipboard([string] $Token, [string] $Workspace) {
     }
 }
 
+function Assert-InstalledNativeComputer([string] $Token, [string] $Workspace) {
+    # Only the disposable hosted release-runner may observe its own two
+    # synthetic test windows. No customer desktop, production clipboard
+    # contents, or ambient process list is used as the evidence source.
+    if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REF -cne 'refs/heads/rust-port' -or
+        $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $Mode -cne 'InstalledSmoke') {
+        throw 'Native installed computer proof requires the isolated rust-port Windows runner.'
+    }
+    $ownerId = 'n' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
+    $scratch = Join-Path $env:RUNNER_TEMP ('relai-release-install-' + $ownerId)
+    [void](New-Item -ItemType Directory -Path $scratch -ErrorAction Stop)
+    $owner = @{ runId = $ownerId; testRoot = $scratch } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText((Join-Path $scratch '.relai-installer-test-owner.json'),
+        $owner, [Text.UTF8Encoding]::new($false))
+    $ownedEnvironment = @{
+        REL_AI_RELEASE_INSTALL_TEST = '1'
+        REL_AI_INSTALLER_TEST_ISOLATED = '1'
+        REL_AI_ALLOW_PRODUCTION_INSTALLER_TEST = '1'
+        RELAI_NATIVE_INSTALLED_COMPUTER_TEST = '1'
+        RELAI_NATIVE_INSTALLED_SCRATCH = $scratch
+        RELAI_NATIVE_INSTALLED_TOKEN = $Token
+        RELAI_NATIVE_INSTALLED_WORKSPACE = $Workspace
+    }
+    $previous = @{}
+    foreach ($entry in $ownedEnvironment.GetEnumerator()) {
+        $previous[$entry.Key] = [Environment]::GetEnvironmentVariable($entry.Key, 'Process')
+        [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, 'Process')
+    }
+    try {
+        & node (Join-Path $PSScriptRoot '../test/verify-native-installed-computer.mjs')
+        if ($LASTEXITCODE -ne 0) {
+            throw "The installed Rust computer-owned Observe/Screenshot proof failed."
+        }
+    } finally {
+        foreach ($key in $ownedEnvironment.Keys) {
+            [Environment]::SetEnvironmentVariable($key, $previous[$key], 'Process')
+        }
+        # The synthetic test window fixture owns and destroys its HWNDs. We
+        # own only this newly created runner-scoped scratch directory.
+        if (Test-Path -LiteralPath $scratch -PathType Container) {
+            Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Stop
+        }
+    }
+}
+
 function Wait-InstalledSetupButton($Process) {
     $property = [System.Windows.Automation.AutomationElement]::NameProperty
     $condition = [System.Windows.Automation.PropertyCondition]::new($property, 'Start local service')
@@ -2103,6 +2148,7 @@ try {
         Assert-InstalledNativeService $process.Id $exactNode $exactEntry $token
         if ($Mode -eq 'InstalledSmoke') {
             Assert-InstalledNativeClipboard $token $workspaceAlias
+            Assert-InstalledNativeComputer $token $workspaceAlias
         }
         Assert-InstalledDuplicateActivation $process $verifiedHandle $launch $homeDir $labels
         if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(15000) -or $process.ExitCode -ne 0) {

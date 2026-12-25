@@ -64,7 +64,7 @@ function requireInstalledFixture(scratch, {port, token}) {
   const owner = JSON.parse(fs.readFileSync(path.join(scratch, '.relai-installer-test-owner.json'), 'utf8'));
   assert(/^[a-z0-9]{6,20}$/.test(owner.runId) && owner.testRoot === scratch
     && path.join(env.RUNNER_TEMP, 'relai-release-install-' + owner.runId) === scratch);
-  assert(Number.isSafeInteger(port) && port > 0 && port <= 65535 && /^[a-f0-9]{32}$/.test(token));
+  assert(Number.isSafeInteger(port) && port > 0 && port <= 65535 && /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(token));
 }
 
 function insideOwnedWindow(target, originX, originY) {
@@ -120,9 +120,9 @@ export function assertNativeButtonDestroyed(windowId, cleanup) {
   assert.deepEqual(cleanup,{windowId,destroyed:true},'The exact native child must be independently destroyed.');
 }
 
-async function checkInstalledWindows({port, token}, fixture, owned, signal, probe) {
+async function checkInstalledWindows({port, token, workspace = 'installed-bootstrap-fixture'}, fixture, owned, signal, probe) {
   probe.phase = 'identity'; probe.category = 'identity';
-  const app = fixture.spawnfile, workspace = 'installed-bootstrap-fixture';
+  const app = fixture.spawnfile;
   assert.equal(owned.executablePath.toLowerCase(), app.toLowerCase());
   assert.equal(owned.title, 'RelAI synthetic target only');
   assert(owned.displayId && Number.isSafeInteger(owned.originX) && Number.isSafeInteger(owned.originY));
