@@ -760,22 +760,32 @@ async fn run_service(
 
 #[cfg(all(windows, feature = "windows-native-mcp-discovery"))]
 fn windows_discovery_token(config: &Path) -> Result<String, &'static str> {
-    const UNAVAILABLE: &str = "Verified Windows MCP configuration is unavailable.";
     if !config.is_absolute() {
-        return Err(UNAVAILABLE);
+        return Err("Windows discovery profile refused: absolute-path.");
     }
     let location = relai_config_domain::ConfigLocation::from_parts(
-        env::home_dir().ok_or(UNAVAILABLE)?,
-        env::current_dir().map_err(|_| UNAVAILABLE)?,
+        env::home_dir().ok_or("Windows discovery profile refused: home-context.")?,
+        env::current_dir().map_err(|_| "Windows discovery profile refused: cwd-context.")?,
         Some(config.as_os_str().to_owned()),
         None,
     )
-    .map_err(|_| UNAVAILABLE)?;
+    .map_err(|_| "Windows discovery profile refused: location.")?;
     let raw = location
         .read_owned_windows_primary(relai_config_domain::CONFIG_LIMIT)
-        .map_err(|_| UNAVAILABLE)?;
+        // No paths or OS details leave this nondefault startup. A refusal
+        // still comes from the unchanged NTFS primary admission.
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => "Windows discovery profile refused: primary-missing.",
+            std::io::ErrorKind::InvalidInput | std::io::ErrorKind::NotADirectory => {
+                "Windows discovery profile refused: primary-path."
+            }
+            std::io::ErrorKind::PermissionDenied => {
+                "Windows discovery profile refused: primary-denied."
+            }
+            _ => "Windows discovery profile refused: primary-read.",
+        })?;
     if raw.get("version").and_then(serde_json::Value::as_u64) != Some(7) {
-        return Err(UNAVAILABLE);
+        return Err("Windows discovery profile refused: version.");
     }
     // Like the Linux managed MCP role, the owner supplies the credential.
     // Do not use an HTTP field, a Work credential or any configured grant.

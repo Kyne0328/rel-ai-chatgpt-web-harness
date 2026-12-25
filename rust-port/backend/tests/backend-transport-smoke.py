@@ -217,8 +217,17 @@ def windows_discovery_stderr(stream):
         (b'Error: "Unexpected release asset bytes:', "asset-content"),
         (b'Error: Os { code:', "os-error"),
     )
+    lines = observed.splitlines()
     matched = {label for prefix, label in categories
-               if any(line.startswith(prefix) for line in observed.splitlines())}
+               if any(line.startswith(prefix) for line in lines)}
+    profile_stages = (
+        "absolute-path", "home-context", "cwd-context", "location",
+        "primary-missing", "primary-path", "primary-denied", "primary-read", "version",
+    )
+    matched.update(
+        f"owned-profile-{stage}" for stage in profile_stages
+        if f'Error: "Windows discovery profile refused: {stage}."'.encode("ascii") in lines
+    )
     return next(iter(matched)) if len(matched) == 1 else "other"
 
 
