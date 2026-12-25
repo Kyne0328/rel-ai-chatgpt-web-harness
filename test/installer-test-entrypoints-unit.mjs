@@ -9,7 +9,7 @@ import { createPackage } from '@electron/asar';
 import { assertComputerAppApproved } from '../src/computer/computerPolicy.ts';
 import { serializeToolError } from '../src/tools/errors.js';
 import { toolResult } from '../src/mcp/results.js';
-import { assertNativeEffectReply } from './fixtures/native-owned-all-effects.mjs';
+import { assertNativeEffectReply, isInstalledFixtureBearer } from './fixtures/native-owned-all-effects.mjs';
 import { assertNativeButtonDestroyed, createOwnedWindowStartupTrace, installedDescendantFailure, installedWindowFailureLine, installedWindowToolCategory, runOwnedDispatchAcceptance } from './fixtures/app-capture-dispatch-probe.mjs';
 
 import { isSecureLinuxSandboxConfiguration, requireInstalledComputerWindowProof, requireInstalledWindowsClipboardProof, requireWindowsPortableClipboardProof, requireInstalledWindowsLogoutProof, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
@@ -396,7 +396,7 @@ assert.doesNotMatch(nativeInstalledComputer,/error\?\.message|error\.stack|Nativ
       '\n verifyNativeInstalledComputer({scratch:"runner/relai-release-install-test",port:3333,workspace:"demo",token:"a".repeat(32)})'+
       '.catch(error=>installedWindowFailureLine(error))';
     const marker=await runInNewContext(program,{
-      assert, path:path.posix, assertNativeEffectReply, requireInstalledFixture(){},
+      assert, path:path.posix, assertNativeEffectReply, isInstalledFixtureBearer, requireInstalledFixture(){},
       process:{platform:'win32',env:{GITHUB_ACTIONS:'true',RUNNER_ENVIRONMENT:'github-hosted',GITHUB_REF:'refs/heads/rust-port',
         REL_AI_RELEASE_INSTALL_TEST:'1', REL_AI_INSTALLER_TEST_ISOLATED:'1', REL_AI_ALLOW_PRODUCTION_INSTALLER_TEST:'1',
         RUNNER_TEMP:'runner'}},

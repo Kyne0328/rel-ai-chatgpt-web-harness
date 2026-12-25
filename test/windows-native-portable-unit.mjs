@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isInstalledFixtureBearer } from './fixtures/native-owned-all-effects.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = relativePath => fs.readFileSync(path.join(root, relativePath), 'utf8');
@@ -55,5 +56,72 @@ assert.doesNotMatch(portableWorkflow, /electron:dist|electron-builder|latest\.ym
   'the native portable workflow must not touch the Electron feed');
 assert.match(portableWorkflow, /Rel\.AI-MCP-Portable-\$version\.exe/,
   'the workflow must assert the public Electron portable EXE is not replaced');
+
+const recipe = read('crates/relai-desktop/packaging/windows/portable.nsi');
+const installer = read('crates/relai-desktop/packaging/windows/candidate.nsi');
+const directoryPin = read('crates/relai-desktop/packaging/windows/held-directory.nsh');
+const smoke = read('test/fixtures/native-installed-windows-portable.ps1');
+assert.match(portableWorkflow, /if: github\.event_name == 'push'[\s\S]*-Mode Standalone -Payload \$payload -Version \$version -Work \$work/);
+assert.match(portableWorkflow, /"path=\$archive"[\s\S]*path: \$\{\{ steps\.portable\.outputs\.path \}\}/);
+assert.equal((portableWorkflow.match(/uses: actions\/upload-artifact/g) ?? []).length, 1, 'only the ZIP is exported');
+assert.match(portableScript, /\$candidate = Join-Path \$Work "Rel\.AI-MCP-Portable-\$Version\.exe"/);
+assert.match(portableScript, /'sha256\.txt'[\s\S]*\$hashes\[0\][\s\S]*\$hashes\[1\]/);
+assert.match(portableScript, /\$validation = Assert-NativePayload \$Stage[\s\S]*Write-ResourceCleanupInclude[\s\S]*& \$Compiler '\/WX'/);
+assert.match(portableScript, /Plugins\/x86-unicode\/System\.dll/);
+assert.match(portableScript, /Assert-PortableRecords \$expected \(Get-PayloadFiles \$expanded\) -ArchiveMembers/);
+assert.match(portableScript, /\$pending\[\$relative\]\.sha256 -cne \$item\.sha256/);
+for (const source of [recipe, installer]) assert.match(source, /!include "held-directory\.nsh"/);
+assert.match(directoryPin, /CreateFileW[\s\S]*0x02200000[\s\S]*GetFileInformationByHandleEx[\s\S]*GetFinalPathNameByHandleW/);
+assert.match(recipe, /RequestExecutionLevel user[\s\S]*SilentInstall silent[\s\S]*CRCCheck force/);
+assert.match(recipe, /CoCreateGuid[\s\S]*GetTokenInformation[\s\S]*ConvertSidToStringSidW[\s\S]*O:\$3D:P\(A;OICI;FA;;;\$3\)[\s\S]*CreateDirectoryW/);
+assert.match(recipe, /Call ReservePortableRoot[\s\S]*ExecWait '"\$INSTDIR\\\$\{APP_EXE\}" \$R4' \$R6[\s\S]*!insertmacro RemoveNativeResources[\s\S]*RMDir "\$INSTDIR"[\s\S]*SetErrorLevel \$R6/);
+assert.doesNotMatch(recipe, /WriteReg|WriteUninstaller|CreateShortcut|RMDir\s+\/r|ExecShell|electron|powershell|cmd\.exe/i);
+for (const source of [portableScript, smoke]) {
+  assert.match(source, /RUNNER_ENVIRONMENT -cne 'github-hosted'/);
+  assert.match(source, /GITHUB_EVENT_NAME -cne 'push'/);
+  assert.match(source, /rust-native-desktop-windows-portable\.yml@refs\/heads\/rust-port/);
+}
+assert.match(smoke, /'fresh','relocated'/);
+assert.match(smoke, /Assert-InstalledNativeService \$desktop\.Id \$node \$entryPath \$token/);
+assert.match(smoke, /RELAI_NATIVE_PORTABLE_FRESH_BEARER[\s\S]*Assert-InstalledNativeComputer \$token \$alias[\s\S]*SetEnvironmentVariable\(\$testMarker, \$savedMarker, 'Process'\)/);
+assert.doesNotMatch(smoke, /WriteAllText\(\$bearer|RandomNumberGenerator|rotated|\$before\[1\]\s*=/);
+assert.match(smoke, /Get-PortableDesktop \$wrapper \$Expected/);
+assert.match(smoke, /ParentProcessId=\$\(\$Wrapper\.Id\) AND Name='Rel\.AI MCP\.exe'/);
+assert.match(smoke, /AreAccessRulesProtected[\s\S]*GetOwner[\s\S]*Assert-PortableRecords \$Expected \(Get-PayloadFiles \$Path\)/);
+assert.match(smoke, /Wait-InstalledSetupButton[\s\S]*Assert-PristineServiceCredentials[\s\S]*Get-InstalledEffectOwner[\s\S]*Assert-InstalledNativeService[\s\S]*Assert-InstalledNativeClipboard[\s\S]*Assert-InstalledNativeComputer[\s\S]*Get-InstalledEffectOwner/);
+assert.match(smoke, /CloseMainWindow[\s\S]*Wait-InstalledServiceStopped[\s\S]*\$wrapper\.WaitForExit[\s\S]*Test-Path -LiteralPath \$extraction[\s\S]*Compare-Object \$before \$after/);
+assert.doesNotMatch(smoke, /Remove-Item|Stop-Process|\.Kill\(|Invoke-Installer/);
+
+const exampleBytes = Buffer.alloc(32, 0xff);
+const sample = exampleBytes.toString('base64url');
+const repo = 'Kyne0328/rel-ai-chatgpt-web-harness';
+const hosted = {
+  GITHUB_ACTIONS:'true', RUNNER_OS:'Windows', RUNNER_ENVIRONMENT:'github-hosted',
+  GITHUB_REPOSITORY:repo, GITHUB_REF:'refs/heads/rust-port', GITHUB_EVENT_NAME:'push',
+  GITHUB_WORKFLOW_REF:repo + '/.github/workflows/rust-native-desktop-windows-portable.yml@refs/heads/rust-port',
+  RELAI_NATIVE_INSTALLED_COMPUTER_TEST:'1', RELAI_NATIVE_PORTABLE_FRESH_BEARER:'1',
+  RELAI_NATIVE_INSTALLED_TOKEN:sample,
+};
+for (const native of [true,false]) {
+  for (const size of [32,64]) {
+    assert.equal(isInstalledFixtureBearer('d'.repeat(size),{},native),true,'stock hex fixture unchanged');
+  }
+}
+assert.equal(isInstalledFixtureBearer(sample,hosted,true),true);
+assert.equal(isInstalledFixtureBearer(sample,hosted,false),false);
+for (const [key,value] of Object.entries(hosted)) {
+  assert.equal(isInstalledFixtureBearer(sample,{...hosted,[key]:undefined},true),false);
+  assert.equal(isInstalledFixtureBearer(sample,{...hosted,[key]:value + '-invalid'},true),false);
+}
+for (const spelling of [sample + '=', sample + '\\n', sample.slice(0,-1) + 'B', '+' + sample.slice(1),
+                       '/' + sample.slice(1), sample.slice(1), sample + 'A', null, {}]) {
+  assert.equal(isInstalledFixtureBearer(spelling,{...hosted,RELAI_NATIVE_INSTALLED_TOKEN:spelling},true),false);
+}
+for (let value=0; value<256; value++) {
+  const generated=Buffer.alloc(32,value).toString('base64url');
+  assert.equal(isInstalledFixtureBearer(generated,{...hosted,RELAI_NATIVE_INSTALLED_TOKEN:generated},true),true);
+}
+assert.match(read('test/fixtures/app-capture-dispatch-probe.mjs'), /isInstalledFixtureBearer\(token,env,nativeTargetsOnly\)/);
+assert.match(read('test/fixtures/native-owned-all-effects.mjs'), /isInstalledFixtureBearer\(token,env,true\)/);
 
 console.log('Native Windows portable artifact boundary tests passed.');

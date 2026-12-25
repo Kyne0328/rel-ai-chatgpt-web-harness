@@ -1,4 +1,4 @@
-name: Rust native desktop Windows portable ZIP
+name: Rust native desktop Windows portable ZIP and standalone EXE
 
 on:
   workflow_dispatch:
@@ -15,6 +15,16 @@ on:
       - 'crates/relai-snapshot/**'
       - 'scripts/package-native-desktop-windows-portable.ps1'
       - 'test/windows-native-portable-unit.mjs'
+      - 'test/fixtures/native-installed-windows-portable.ps1'
+      - 'test/fixtures/app-capture-dispatch-probe.mjs'
+      - 'test/fixtures/app-capture-probe.ps1'
+      - 'test/fixtures/native-owned-all-effects.mjs'
+      - 'test/fixtures/native-effect-owned-form.cs'
+      - 'test/fixtures/build-native-effect-owned-form.ps1'
+      - 'test/verify-native-installed-computer.mjs'
+      - 'src/computerManager.ts'
+      - 'src/desktopManager.ts'
+      - 'src/desktop/nativeEffectChannel.ts'
       - 'scripts/verify-installed-native-desktop-windows.ps1'
       - 'scripts/stage-node-service-resources.mjs'
       - 'scripts/verify-node-service-resources.mjs'
@@ -113,6 +123,16 @@ jobs:
           }
           "path=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
         id: portable
+      - name: Verify the standalone native EXE under its own wrapper
+        if: github.event_name == 'push'
+        timeout-minutes: 10
+        shell: powershell
+        run: |
+          $payload = Join-Path $env:RUNNER_TEMP 'relai-native-windows-portable-package/payload'
+          $work = Join-Path $env:RUNNER_TEMP 'relai-native-portable-standalone'
+          $version = [string](Get-Content -LiteralPath 'release-manifest.json' -Raw | ConvertFrom-Json).applicationVersion
+          & scripts/package-native-desktop-windows-portable.ps1 -Mode Standalone -Payload $payload -Version $version -Work $work
+          if ($LASTEXITCODE -ne 0) { throw 'Standalone native portable proof failed.' }
       - name: Upload native portable ZIP sidecar
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

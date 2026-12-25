@@ -8,6 +8,23 @@ import {createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {mcpBody,mcpHeaders,readMcpResponse} from '../helpers/http-mcp.mjs';
 
+// Keep the stock fixtures on their existing synthetic token shape. Only the
+// exact hosted Native Portable proof may reuse its generated bearer.
+export function isInstalledFixtureBearer(token, env, nativeTargetsOnly) {
+  if (typeof token !== 'string') return false;
+  if (/^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(token)) return true;
+  const repo = 'Kyne0328/rel-ai-chatgpt-web-harness';
+  return nativeTargetsOnly === true
+    && env.RELAI_NATIVE_PORTABLE_FRESH_BEARER === '1'
+    && env.RELAI_NATIVE_INSTALLED_COMPUTER_TEST === '1'
+    && env.GITHUB_ACTIONS === 'true' && env.RUNNER_OS === 'Windows'
+    && env.RUNNER_ENVIRONMENT === 'github-hosted' && env.GITHUB_REPOSITORY === repo
+    && env.GITHUB_REF === 'refs/heads/rust-port' && env.GITHUB_EVENT_NAME === 'push'
+    && env.GITHUB_WORKFLOW_REF === repo + '/.github/workflows/rust-native-desktop-windows-portable.yml@refs/heads/rust-port'
+    && token === env.RELAI_NATIVE_INSTALLED_TOKEN
+    && token.length === 43 && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(token);
+}
+
 const EFFECTS = [
   'observe','screenshot','wait_for_change','wait_for_stable',
   'activate','set_value','move','click','double_click','right_click',
@@ -99,7 +116,7 @@ export async function verifyNativeInstalledComputer({scratch,port,token,workspac
   assert(scratch.startsWith(path.join(env.RUNNER_TEMP,'relai-release-install-'))
     &&/^[a-zA-Z0-9_-]{1,64}$/.test(workspace)
     &&Number.isSafeInteger(port)&&port>0&&port<=65535
-    &&/^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(token));
+    &&isInstalledFixtureBearer(token,env,true));
   const exe=path.join(scratch,'RelaiNativeOwnedFixture.exe');
   const ready=path.join(scratch,'owned-form-ready.txt');
   const trigger=path.join(scratch,'owned-form-change.txt');

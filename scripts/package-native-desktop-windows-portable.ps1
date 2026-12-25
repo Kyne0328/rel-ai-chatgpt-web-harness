@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('Package', 'Verify')][string] $Mode,
+    [Parameter(Mandatory = $true)][ValidateSet('Package', 'Verify', 'Standalone')][string] $Mode,
     [string] $Payload,
     [Parameter(Mandatory = $true)][ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string] $Version,
     [string] $Output,
@@ -10,11 +10,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# This is intentionally a ZIP, not an EXE. The existing public
-# Rel.AI-MCP-Portable-${version}.exe remains Electron-owned until an updater,
-# profile, launch, and portable-contract parity proof exists. This script only
-# packages an already verified native ReleaseInput payload and never installs,
-# upgrades, uninstalls, or reads a user profile.
+# The ZIP remains a distinct sidecar. Standalone builds and runs an unpublished
+# direct native wrapper in a separate disposable work directory. Neither path
+# replaces the public portable owner or changes installer/updater registration.
 $root = Split-Path -Parent $PSScriptRoot
 $manifestName = 'relai-native-portable.json'
 $readmeName = 'README-PORTABLE.txt'
@@ -268,6 +266,113 @@ function Assert-PortableArchive([string] $ArchivePath, [string] $ExpectedVersion
         }
         Write-Host "RELAI_WINDOWS_NATIVE_PORTABLE_VERIFIED=version=$ExpectedVersion files=$($records.Count) self-contained=true electron=false updater=false"
     } finally { $zip.Dispose() }
+}
+
+# The EXE input is the same already-inspected, unpacked ReleaseInput tree,
+# never a ZIP, a second build, an installer or a legacy portable executable.
+function Assert-PortableRecords([object[]] $Expected, [object[]] $Actual, [switch] $ArchiveMembers) {
+    $pending = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($item in $Expected) { $pending.Add([string]$item.path, $item) }
+    foreach ($item in $Actual) {
+        $relative = [string]$item.path
+        if ($ArchiveMembers) { $relative = $relative -creplace '^\$INSTDIR/', '' }
+        if (-not $pending.ContainsKey($relative) -or $pending[$relative].path -cne $relative -or
+            $pending[$relative].bytes -ne $item.bytes -or $pending[$relative].sha256 -cne $item.sha256) {
+            throw 'Portable EXE contents differ from the verified ReleaseInput.'
+        }
+        [void]$pending.Remove($relative)
+    }
+    if ($pending.Count -ne 0) { throw 'Portable EXE is missing a required file.' }
+}
+
+function New-PortableExe([string] $Stage, [string] $Target, [string] $Directory, [string] $Compiler, [string] $Extractor) {
+    $validation = Assert-NativePayload $Stage
+    $cleanup = Join-Path $Directory 'portable-resources.nsh'
+    Write-ResourceCleanupInclude (Join-Path $Stage 'resources') $cleanup
+    $recipe = Join-Path $root 'crates/relai-desktop/packaging/windows/portable.nsi'
+    & $Compiler '/WX' '/V3' "/DPAYLOAD_DIR=$Stage" "/DAPP_VERSION=$Version" "/DPORTABLE_EXE=$Target" "/DRESOURCE_CLEANUP=$cleanup" $recipe | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'The native standalone portable build failed.' }
+    Assert-RegularFile $Target 'native standalone Windows portable'
+    Assert-ExecutableProductVersion $Target $Version
+    $engineFile = Join-Path (Split-Path -Parent $Compiler) 'Plugins/x86-unicode/System.dll'
+    Assert-RegularFile $engineFile 'pinned compiler plugin'
+    $engine = [PSCustomObject]@{
+        path = '$PLUGINSDIR/System.dll'
+        bytes = (Get-Item -LiteralPath $engineFile).Length
+        sha256 = Get-Sha256 $engineFile
+    }
+    $expected = @($validation.records) + $engine
+    $listing = & $Extractor 'l' '-slt' '--' $Target
+    if ($LASTEXITCODE -ne 0 -or -not ($listing -match '^Type = Nsis$')) { throw 'Unable to inspect the portable NSIS container.' }
+    $members = @($listing | Where-Object { $_ -like 'Path = *' } | Select-Object -Skip 1 |
+        ForEach-Object { ($_.Substring(7).Replace('\','/') -creplace '^\$INSTDIR/', '') })
+    if (Compare-Object -CaseSensitive ($expected.path | Sort-Object) ($members | Sort-Object)) {
+        throw 'The portable EXE archive is not the exact native file set.'
+    }
+    $expanded = Join-Path $Directory 'inspected'
+    & $Extractor 'x' '-y' "-o$expanded" '--' $Target | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not extract the portable archive for inspection.' }
+    Assert-PortableRecords $expected (Get-PayloadFiles $expanded) -ArchiveMembers
+    return $validation.records
+}
+
+if ($Mode -eq 'Standalone') {
+    $repo = 'Kyne0328/rel-ai-chatgpt-web-harness'
+    if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+        $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_REF -cne 'refs/heads/rust-port' -or
+        $env:GITHUB_REPOSITORY -cne $repo -or $env:GITHUB_EVENT_NAME -cne 'push' -or
+        $env:GITHUB_WORKFLOW_REF -cne "$repo/.github/workflows/rust-native-desktop-windows-portable.yml@refs/heads/rust-port" -or
+        [Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
+        throw 'Standalone smoke requires the disposable first-party Windows push job.'
+    }
+    if ($Work -cne (Join-Path $env:RUNNER_TEMP 'relai-native-portable-standalone') -or
+        $Payload -cne (Join-Path $env:RUNNER_TEMP 'relai-native-windows-portable-package/payload') -or
+        $Output -or $Archive -or (Test-Path -LiteralPath $Work) -or
+        $Version -cne (Get-Content -LiteralPath (Join-Path $root 'release-manifest.json') -Raw | ConvertFrom-Json).applicationVersion) {
+        throw 'A fresh private portable work directory and same-job release payload are required.'
+    }
+    $receipt = Join-Path (Split-Path -Parent $Payload) 'sha256.txt'
+    Assert-RegularFile $receipt 'same-job package hashes'
+    $hashes = [IO.File]::ReadAllLines($receipt)
+    if ($hashes.Count -ne 3 -or $hashes[0] -cne (Get-Sha256 (Join-Path $Payload $entryRelative)) -or
+        $hashes[1] -cne (Get-Sha256 (Join-Path $Payload $mcpRelative))) {
+        throw 'The native release input binaries differ from the inspected payload.'
+    }
+    # Reuse only the exact named definitions from the installed verifier.
+    # Keep the source filename for its repository-relative Computer probe.
+    # No top-level installer, uninstaller or upgrade command is evaluated.
+    $source = Join-Path $PSScriptRoot 'verify-installed-native-desktop-windows.ps1'
+    $tokens = $null
+    $errors = $null
+    $parser = [Management.Automation.Language.Parser]
+    $ast = $parser::ParseFile($source, [ref]$tokens, [ref]$errors)
+    if ($errors.Count) { throw 'Could not parse installed native verifier.' }
+    $required = @('Convert-ToNsisPath','Write-ResourceCleanupInclude','Assert-ExecutableProductVersion',
+        'Assert-Evergreen','Get-RegistrationState','Set-InstalledDesktopFixtureEnvironment',
+        'Normalize-InstalledServicePath','Test-InstalledServiceCommand','Get-InstalledServiceChild',
+        'Invoke-LocalServiceRequest','Convert-McpResponse','Test-LocalPortClosed','Wait-InstalledServiceStopped',
+        'Assert-InstalledNativeService','Get-InstalledEffectOwner','Clear-InstalledClipboardFixture','Assert-InstalledNativeClipboard',
+        'Assert-InstalledNativeComputer','Wait-InstalledSetupButton','Assert-PristineServiceCredentials','Test-VisibleName')
+    foreach ($name in $required) {
+        $fn = @($ast.EndBlock.Statements | Where-Object {
+            $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name
+        })
+        if ($fn.Count -ne 1) { throw 'The installed native proof contract changed.' }
+        $declaration = $parser::ParseInput($fn[0].Extent.Text, $source, [ref]$tokens, [ref]$errors)
+        if ($errors.Count) { throw 'Invalid installed native proof function.' }
+        . ($declaration.GetScriptBlock())
+    }
+    Assert-Evergreen
+    [void](New-Item -ItemType Directory -Path $Work -ErrorAction Stop)
+    $candidate = Join-Path $Work "Rel.AI-MCP-Portable-$Version.exe"
+    $compiler = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'NSIS/makensis.exe'
+    $extractor = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+    $sourceRecords = @(New-PortableExe $Payload $candidate $Work $compiler $extractor)
+    $candidateHash = Get-Sha256 $candidate
+    Write-Host "RELAI_NATIVE_PORTABLE_EXE_VERIFIED=sha256=$candidateHash exact-release-input electron=false"
+    . (Join-Path $PSScriptRoot '../test/fixtures/native-installed-windows-portable.ps1')
+    Invoke-NativePortableProof $candidate $candidateHash $sourceRecords
+    return
 }
 
 if ($Mode -eq 'Package') {

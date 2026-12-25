@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { buildNativeOwnedForm, verifyNativeInstalledComputer as runEffects } from './native-owned-all-effects.mjs';
+import { buildNativeOwnedForm, isInstalledFixtureBearer, verifyNativeInstalledComputer as runEffects } from './native-owned-all-effects.mjs';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import sharp from 'sharp';
@@ -137,14 +137,14 @@ function hostedRustPortFixture() {
     && env.RUNNER_ENVIRONMENT === 'github-hosted' && env.GITHUB_REF === 'refs/heads/rust-port';
 }
 
-function requireInstalledFixture(scratch, {port, token}) {
+function requireInstalledFixture(scratch, {port, token, nativeTargetsOnly}) {
   const env = process.env;
   assert(hostedRustPortFixture() && env.REL_AI_RELEASE_INSTALL_TEST === '1'
     && env.REL_AI_INSTALLER_TEST_ISOLATED === '1' && env.REL_AI_ALLOW_PRODUCTION_INSTALLER_TEST === '1');
   const owner = JSON.parse(fs.readFileSync(path.join(scratch, '.relai-installer-test-owner.json'), 'utf8'));
   assert(/^[a-z0-9]{6,20}$/.test(owner.runId) && owner.testRoot === scratch
     && path.join(env.RUNNER_TEMP, 'relai-release-install-' + owner.runId) === scratch);
-  assert(Number.isSafeInteger(port) && port > 0 && port <= 65535 && /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(token));
+  assert(Number.isSafeInteger(port) && port > 0 && port <= 65535 && isInstalledFixtureBearer(token,env,nativeTargetsOnly));
 }
 
 function insideOwnedWindow(target, originX, originY) {
@@ -330,7 +330,7 @@ export async function verifyNativeInstalledComputer(installation) {
     remember: () => rememberFailure(probe),
     toolFailure: body => installedWindowToolCategory(body, true)};
   try {
-    requireInstalledFixture(installation.scratch,installation);
+    requireInstalledFixture(installation.scratch,{...installation,nativeTargetsOnly:true});
     return await runEffects(installation,probe);
   } catch {
     throw new InstalledWindowProbeFailure(probe);
