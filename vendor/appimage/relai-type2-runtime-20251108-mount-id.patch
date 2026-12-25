@@ -1,0 +1,27 @@
+--- a/src/runtime/runtime.c
++++ b/src/runtime/runtime.c
+@@ -66,0 +67,8 @@
++#include "relai_release_identity.h"
++
++// A build-generated constant, never the user-selected outer filename.
++static int relai_mount_options(char* options, size_t capacity, size_t offset) {
++    int count = snprintf(options, capacity, "ro,offset=%zu,subtype=%s,fsname=%s",
++                         offset, RELAI_RELEASE_MOUNT_ID, RELAI_RELEASE_MOUNT_ID);
++    return count >= 0 && (size_t) count < capacity;
++}
+@@ -728 +736 @@
+-        if (length < 0) {
++        if (length < 0 || (size_t) length >= sizeof(fullpath)) {
+@@ -734 +742,3 @@
+-        sprintf(portable_dir, "%s.%s", fullpath, name);
++        int written = snprintf(portable_dir, sizeof(portable_dir), "%s.%s", fullpath, name);
++        if (written < 0 || (size_t) written >= sizeof(portable_dir))
++            exit(EXIT_FAILURE);
+@@ -1761,2 +1771,5 @@
+-        char options[100];
+-        sprintf(options, "ro,offset=%zu", fs_offset);
++        char options[64 + 2 * sizeof(RELAI_RELEASE_MOUNT_ID)];
++        if (!relai_mount_options(options, sizeof(options), fs_offset)) {
++            fprintf(stderr, "Cannot encode the fixed Rel.AI AppImage mount identity.\n");
++            exit(EXIT_EXECERROR);
++        }

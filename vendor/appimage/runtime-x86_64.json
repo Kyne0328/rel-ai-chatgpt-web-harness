@@ -1,0 +1,49 @@
+{
+  "tag": "20251108",
+  "source": "https://github.com/AppImage/type2-runtime/commit/dd6cebedcbddde9c82f89b011e8e1d40b6e43868",
+  "variant": "Rel.AI fixed mount ID (not an upstream binary)",
+  "mountId": "Rel.AI-MCP-1.3.0-linux-x64.AppImage",
+  "sha256": "6361be7dd58b89480e82d3e6f4195aae0fe72e4b253a97e92c64a6ba5536c2d9",
+  "size": 522720,
+  "licenseSha256": "aa154fc9070614bbe7921f89db11efd1dba7a1f3a41685958110e2230f9c0ca1",
+  "patchSha256": "554a3e24f7c1e8c62868bac0238dcc51cb61ffad060aae6830681644d1538f52",
+  "resultingSourceSha256": "62494568d24525ec46dea6af982bd5cb0932af8d47957e8ceed382b199ae5020",
+  "headerSha256": "53540598b2318b322ecff812674e4f519b167cd69fc7b936c5e2aa8fd63ff4ad",
+  "inputs": {
+    "type2-runtime.tar.gz": {
+      "url": "https://codeload.github.com/AppImage/type2-runtime/tar.gz/dd6cebedcbddde9c82f89b011e8e1d40b6e43868",
+      "sha256": "f5fec23be76e50e2445ed2d018bac49b367490fc483c62c4637e99ec705d27ba"
+    },
+    "x86-64--musl--stable-2026.08-1.tar.xz": {
+      "url": "https://toolchains.bootlin.com/downloads/releases/toolchains/x86-64/tarballs/x86-64--musl--stable-2026.08-1.tar.xz",
+      "sha256": "78d3a4683d6ac47b5ee73bd5bce210b55eb93dff1b137c61298af97eb0d2b5a6"
+    },
+    "fuse-3.15.0.tar.xz": {
+      "url": "https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz",
+      "sha256": "70589cfd5e1cff7ccd6ac91c86c01be340b227285c5e200baa284e401eea2ca0"
+    },
+    "0.5.2.tar.gz": {
+      "url": "https://github.com/vasi/squashfuse/archive/0.5.2.tar.gz",
+      "sha256": "db0238c5981dabbd80ee09ae15387f390091668ca060a7bc38047912491443d3"
+    },
+    "zstd-1.5.7.tar.gz": {
+      "url": "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz",
+      "sha256": "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3"
+    },
+    "zlib-1.3.2.tar.gz": {
+      "url": "https://zlib.net/fossils/zlib-1.3.2.tar.gz",
+      "sha256": "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16"
+    },
+    "v2.2.4.tar.gz": {
+      "url": "https://github.com/microsoft/mimalloc/archive/refs/tags/v2.2.4.tar.gz",
+      "sha256": "754a98de5e2912fddbeaf24830f982b4540992f1bab4a0a8796ee118e0752bda"
+    }
+  },
+  "noticesSha256": "e7084eee5a8866af89c74fc7897c4b624770104aff971f8cbb52dfe5e049cfec",
+  "recipeSha256": "b2bf5f2e93282a628147511a2478278becc17e7d04d3634a48446657c8715ed6",
+  "bundledMuslNotice": {
+    "url": "https://musl.libc.org/releases/musl-1.2.6.tar.gz",
+    "sha256": "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a",
+    "copyrightSha256": "b870108ec5e7790e9f9919064f1b9421d62d5f9b0e6c230c6adf7ea2da62e97b"
+  }
+}

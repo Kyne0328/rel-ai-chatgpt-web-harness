@@ -17,6 +17,25 @@ const runtime = read('crates/relai-desktop/src/service_runtime.rs');
 const identity = JSON.parse(read('release-linux-identity.json'));
 const license = fs.readFileSync(path.join(root, 'vendor/appimage/type2-runtime-LICENSE'));
 
+const type2 = JSON.parse(read('vendor/appimage/runtime-x86_64.json'));
+const compiler = read('scripts/build-native-appimage-runtime.py');
+const sha256File = relative => crypto.createHash('sha256').update(fs.readFileSync(path.join(root, relative))).digest('hex');
+assert.equal(type2.source, 'https://github.com/AppImage/type2-runtime/commit/dd6cebedcbddde9c82f89b011e8e1d40b6e43868');
+assert.equal(type2.mountId, 'Rel.AI-MCP-' + JSON.parse(read('release-manifest.json')).applicationVersion + '-linux-x64.AppImage');
+assert.equal(type2.patchSha256, sha256File('vendor/appimage/relai-type2-runtime-20251108-mount-id.patch'));
+assert.equal(type2.recipeSha256, sha256File('vendor/appimage/build-runtime.sh'));
+assert.equal(type2.bundledMuslNotice.copyrightSha256, sha256File('vendor/appimage/musl-1.2.6-COPYRIGHT'));
+const lockDigest = sha256File('vendor/appimage/runtime-x86_64.json');
+assert(compiler.includes(lockDigest) && packager.includes(lockDigest));
+assert(packager.includes('RUNTIME_SHA = "' + type2.sha256 + '"') && packager.includes('RUNTIME_BYTES = ' + type2.size));
+assert.equal(type2.licenseSha256, crypto.createHash('sha256').update(license).digest('hex'));
+assert.match(workflow, /scripts\/build-native-appimage-runtime\.py/);
+assert.doesNotMatch(workflow, /type2-runtime\/releases\/download/);
+assert.equal(workflow.match(/scripts\/smoke-native-appimage-linux\.py/g)?.length, 2);
+assert.match(workflow, /my-desktop\.AppImage/);
+assert.match(workflow, /cmp -- "\$RELAI_APPIMAGE" "\$alternate"/);
+assert.match(workflow, /"\$alternate" "\$RELAI_APPIMAGE_DESKTOP_SHA" "\$RELAI_APPIMAGE_MCP_SHA"/);
+
 assert.deepEqual(identity, {
   debianPackage: 'rel-ai-mcp-launcher',
   desktopId: 'com.relai.mcp',

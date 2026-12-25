@@ -20,10 +20,10 @@ import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-RUNTIME_TAG = "20251108"
-RUNTIME_SHA = "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
-RUNTIME_URL = f"https://github.com/AppImage/type2-runtime/releases/download/{RUNTIME_TAG}/runtime-x86_64"
-RUNTIME_BYTES = 944632
+RUNTIME_LOCK = ROOT / "vendor/appimage/runtime-x86_64.json"
+RUNTIME_LOCK_SHA = "9afb3566378425abcdc040c0c751b1235d4bec3ce4f5be091dfcde23cb96e3cc"
+RUNTIME_SHA = "6361be7dd58b89480e82d3e6f4195aae0fe72e4b253a97e92c64a6ba5536c2d9"
+RUNTIME_BYTES = 522720
 RUNTIME_LICENSE_SHA = "aa154fc9070614bbe7921f89db11efd1dba7a1f3a41685958110e2230f9c0ca1"
 BLOCKMAP_CHUNK = 32 * 1024
 MAX_BLOCKMAP = 4 * 1024 * 1024
@@ -44,7 +44,7 @@ def regular(path):
 
 def runtime_header(path):
     if not regular(path) or path.stat().st_size != RUNTIME_BYTES:
-        raise SystemExit(f"Supply the pinned amd64 runtime locally: {RUNTIME_URL}.")
+        raise SystemExit("Use scripts/build-native-appimage-runtime.py for the pinned amd64 prefix.")
     runtime = path.read_bytes()
     if (hashlib.sha256(runtime).hexdigest() != RUNTIME_SHA
             or not runtime.startswith(b"\x7fELF\x02\x01")
@@ -137,6 +137,15 @@ def main():
     runtime_license = ROOT / "vendor/appimage/type2-runtime-LICENSE"
     require(regular(runtime_license) and sha256(runtime_license) == RUNTIME_LICENSE_SHA,
             "The pinned AppImage runtime license is missing or changed.")
+    require(regular(RUNTIME_LOCK) and sha256(RUNTIME_LOCK) == RUNTIME_LOCK_SHA,
+            "The Rel.AI runtime source and build pins changed.")
+    receipt = json.loads(RUNTIME_LOCK.read_bytes())
+    require(receipt["mountId"] == args.output.name and receipt["size"] == len(runtime)
+            and receipt["sha256"] == RUNTIME_SHA and receipt["licenseSha256"] == RUNTIME_LICENSE_SHA,
+            "The Rel.AI runtime is not pinned for this release.")
+    notices = args.runtime.with_name("type2-runtime-NOTICES")
+    require(regular(notices) and sha256(notices) == receipt["noticesSha256"],
+            "Build the pinned runtime with its dependency notices.")
     epoch = os.environ.get("SOURCE_DATE_EPOCH") or run("git", "-C", ROOT, "log", "-1", "--format=%ct").strip()
     require(epoch.isascii() and epoch.isdecimal() and 0 <= int(epoch) < 2**32, "Invalid image build timestamp.")
     desktop_sha, mcp_sha = sha256(args.desktop), sha256(args.mcp)
@@ -172,13 +181,15 @@ def main():
         for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
             shutil.copyfile(ROOT / name, doc / name)
         shutil.copyfile(runtime_license, doc / "type2-runtime-LICENSE")
+        shutil.copyfile(notices, doc / notices.name)
+        require(sha256(doc / notices.name) == receipt["noticesSha256"],
+                "AppImage runtime notices changed during staging.")
         versions = [desktop_glibc, mcp_glibc] + ([resource_glibc] if resource_glibc else [])
         glibc = max(versions, key=lambda v: tuple(map(int, v.split("."))))
         requirements = doc / "system-runtime.json"
         requirements.write_text(json.dumps({
             "appImageType": 2,
-            "appImageRuntime": {"tag": RUNTIME_TAG, "sha256": RUNTIME_SHA, "source": RUNTIME_URL,
-                                "licenseSha256": RUNTIME_LICENSE_SHA},
+            "appImageRuntime": receipt,
             "distribution": "Ubuntu 24.04 amd64",
             "glibcMinimum": glibc,
             "runtimePackages": sorted(desktop_deps | mcp_deps | resource_deps),

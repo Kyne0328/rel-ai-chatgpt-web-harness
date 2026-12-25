@@ -10,8 +10,9 @@ use std::{
 
 const BIN: &str = "usr/bin/rel-ai-mcp";
 const RESOURCES: &str = "usr/libexec/rel-ai-mcp-launcher/resources";
-// The pinned Type 2 runtime supplies the resolved archive as argv[0] and
-// no mount name. Its libfuse defaults both labels to that basename.
+// The pinned Type 2 derivative sets both mount labels at build time. A
+// legacy updater may preserve a user-chosen name for the outer file; that
+// basename must never authorize an arbitrary mount here.
 const APPIMAGE_BASENAME: &str = concat!(
     "Rel.AI-MCP-",
     env!("CARGO_PKG_VERSION"),
@@ -164,6 +165,10 @@ mod tests {
         let old_generic =
             b"2 1 0:5 / /tmp/mount\\040RelAI ro,nosuid,nodev - fuse.squashfuse squashfuse ro\n";
         assert!(proof(&[HOST, old_generic]).is_err());
+        let unpinned = std::str::from_utf8(IMAGE)
+            .unwrap()
+            .replace(APPIMAGE_BASENAME, "my-desktop.AppImage");
+        assert!(proof(&[HOST, unpinned.as_bytes()]).is_err());
         let wrong_version = std::str::from_utf8(IMAGE)
             .unwrap()
             .replace(APPIMAGE_BASENAME, "Rel.AI-MCP-0.0.0-linux-x64.AppImage");
