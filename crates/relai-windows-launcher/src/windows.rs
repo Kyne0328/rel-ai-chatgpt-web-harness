@@ -1,16 +1,22 @@
+#[cfg(feature = "portable-clipboard-turn")]
+mod extraction;
+#[cfg(feature = "portable-clipboard-turn")]
+pub(crate) use extraction::run as run_portable;
 mod image;
 mod process;
 mod registry;
 
-use crate::{ExpectedImage, StartMode};
+use crate::ExpectedImage;
+#[cfg(not(feature = "portable-clipboard-turn"))]
+use crate::StartMode;
 use image::PinnedImage;
 use relai_config_domain::PinnedWindowsDirectory;
-use std::{
-    ffi::OsStr,
-    io::{self, Write},
-};
+use std::io;
+#[cfg(not(feature = "portable-clipboard-turn"))]
+use std::{ffi::OsStr, io::Write};
 
 const BOOTSTRAP: &str = "Rel.AI MCP.exe";
+#[cfg(not(feature = "portable-clipboard-turn"))]
 const ELECTRON: &str = "Rel.AI MCP Electron.exe";
 const BACKEND_DIR: &str = "resources/bin/relai-native/desktop-backend";
 const BACKEND: &str = "relai-mcp.exe";
@@ -22,6 +28,7 @@ pub(super) fn refused() -> io::Error {
     )
 }
 
+#[cfg(not(feature = "portable-clipboard-turn"))]
 pub(crate) fn run(
     mode: StartMode,
     expected: &ExpectedImage,
@@ -95,7 +102,10 @@ fn profile_digest() -> io::Result<String> {
     Ok(format!("{:x}", Sha256::digest(absolute.as_bytes())))
 }
 
-#[cfg(feature = "clipboard-launcher-turn")]
+#[cfg(all(
+    feature = "clipboard-launcher-turn",
+    not(feature = "portable-clipboard-turn")
+))]
 fn run_measured_main(
     mode: StartMode,
     expected: &ExpectedImage,

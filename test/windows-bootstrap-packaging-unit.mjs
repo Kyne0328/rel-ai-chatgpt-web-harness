@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPackage, createPackageWithOptions } from '@electron/asar';
 import {
-  loadWindowsPeLibrary, stageWindowsBootstrap, verifyWindowsClipboardPin, withWindowsClipboardPin
+  loadWindowsPeLibrary, stageWindowsBootstrap, stageWindowsPortableBootstrap, verifyWindowsClipboardPin, withWindowsClipboardPin
 } from '../scripts/windows-bootstrap-package.mjs';
 
 const packager = fs.readFileSync(new URL('../scripts/electron-package.mjs', import.meta.url), 'utf8');
@@ -15,6 +15,13 @@ assert.match(packager, /else if \(value === '--windows-installed-bootstrap'\) wi
 assert.match(packager, /REL_AI_WINDOWS_INSTALLED_BOOTSTRAP: '1'/);
 assert.match(packager, /const bootstrap = stageWindowsBootstrap\(\{/);
 assert.match(packager, /'--features', 'clipboard-launcher-turn'/);
+assert.match(packager, /'--features', 'portable-clipboard-turn'/);
+assert.match(packager, /'portable-bootstrap-target'/);
+assert.match(packager, /const portableBootstrap = stageWindowsPortableBootstrap\(\{\s*directory: portablePrepackaged/);
+assert.match(packager, /expectedAsarSha256: bootstrap\.asarSha256/);
+assert.ok(packager.indexOf("'--windows-portable-input'") < packager.indexOf('const portableBootstrap = stageWindowsPortableBootstrap'));
+assert.match(packager, /verifyWindowsPortableBootstrapArchive\(\{\s*zip, wrapper: path\.join\(stagingRoot, canonical\.portable\)/);
+assert.match(packager, /runProof\(jobTest, portableArgs, portableEnv, verifiedPortable\)/);
 assert.match(packager, /inert_archived_image_is_created_inside_exact_worker_job/);
 assert.match(packager, /withWindowsClipboardPin\(electronRoot, mode === '--windows-release-stage' \? desktopBackend : null/);
 assert.ok(packager.indexOf("'--windows-portable-input'") < packager.indexOf('const bootstrap = stageWindowsBootstrap'));
@@ -31,6 +38,9 @@ const { NtExecutable, NtExecutableResource } = peLibrary;
 const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relai-boot-package-')));
 const stableName = 'Rel.AI MCP.exe', childName = 'Rel.AI MCP Electron.exe';
 const sealName = 'resources/relai-windows-bootstrap.json';
+const portableChild = 'Rel.AI MCP Portable Electron.exe';
+const portableSeal = 'resources/relai-windows-portable-bootstrap.json';
+const portableForbiddenNames = ['resources/app-update.yml', sealName, childName, 'latest.yml'];
 const backendName = 'resources/bin/relai-native/desktop-backend/relai-mcp.exe';
 function fixture(icon = true) {
   const pe = NtExecutable.createEmpty(false, false);
@@ -159,6 +169,98 @@ try {
   assert.deepEqual(fs.readFileSync(path.join(portable, backendName)), backend);
   assert(!fs.existsSync(path.join(app, childName)));
   assert(!fs.existsSync(path.join(app, sealName)));
+  // An independently cloned Portable application selects a distinct inner
+  // executable and keeps the original wrapper name and updater-free layout.
+  const portableAsar = path.join(portable, 'resources', 'app.asar');
+  const portableBackend = path.join(portable, backendName);
+  const portableAsarBytes = fs.readFileSync(portableAsar);
+  const portableRust = path.join(directory, 'portable-launcher.exe');
+  const portablePe = NtExecutable.from(fixture(false));
+  portablePe.newHeader.optionalHeader.majorImageVersion = 3;
+  fs.writeFileSync(portableRust, Buffer.from(portablePe.generate()));
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+  const portableOptions = {
+    ...options, directory: portable, expectedAsarSha256: staged.asarSha256,
+    build(pins) {
+      assert.deepEqual(pins, {
+        RELAI_WINDOWS_BOOTSTRAP_ELECTRON_SHA256: digest(electron),
+        RELAI_WINDOWS_BOOTSTRAP_ELECTRON_BYTES: String(electron.length),
+        RELAI_WINDOWS_BOOTSTRAP_BACKEND_SHA256: digest(backend),
+        RELAI_WINDOWS_BOOTSTRAP_BACKEND_BYTES: String(backend.length),
+        RELAI_WINDOWS_BOOTSTRAP_PACKAGE_VERSION: '1.3.0',
+        RELAI_WINDOWS_BOOTSTRAP_PORTABLE_ASAR_SHA256: digest(portableAsarBytes),
+        RELAI_WINDOWS_BOOTSTRAP_PORTABLE_ASAR_BYTES: String(portableAsarBytes.length)
+      });
+      return portableRust;
+    }
+  };
+  for (const forbidden of portableForbiddenNames) {
+    const candidate = path.join(portable, forbidden);
+    fs.writeFileSync(candidate, 'unexpected');
+    assert.throws(() => stageWindowsPortableBootstrap(portableOptions), /unoccupied staging path/);
+    fs.unlinkSync(candidate);
+  }
+  const link = path.join(directory, 'backend-hardlink');
+  fs.linkSync(portableBackend, link);
+  assert.throws(() => stageWindowsPortableBootstrap(portableOptions), /bounded regular file/);
+  fs.unlinkSync(link);
+  assert.throws(() => stageWindowsPortableBootstrap({
+    ...portableOptions,
+    build(pins) {
+      const launcher = portableOptions.build(pins);
+      // The change is outside the backend-pin member, so compare all ASAR bytes.
+      const otherAsar = Buffer.from(portableAsarBytes);
+      otherAsar[0] ^= 1;
+      fs.writeFileSync(portableAsar, otherAsar);
+      return launcher;
+    }
+  }), /Portable ASAR changed during/);
+  assert.deepEqual(fs.readFileSync(path.join(portable, stableName)), electron);
+  assert(!fs.existsSync(path.join(portable, portableChild)));
+  assert(!fs.existsSync(path.join(portable, portableSeal)));
+  fs.writeFileSync(portableAsar, portableAsarBytes);
+
+  const otherAsar = path.join(directory, 'portable-mismatched.asar');
+  fs.writeFileSync(path.join(input, 'portable-only.txt'), 'Different packaged source.');
+  await createPackage(input, otherAsar);
+  verifyWindowsClipboardPin(otherAsar, measuredBackend);
+  fs.copyFileSync(otherAsar, portableAsar);
+  assert.throws(() => stageWindowsPortableBootstrap({ ...portableOptions, build: () => assert.fail() }),
+    /Portable ASAR must match the measured NSIS ASAR/);
+  assert.deepEqual(fs.readFileSync(path.join(portable, stableName)), electron);
+  assert(!fs.existsSync(path.join(portable, portableChild)));
+  fs.writeFileSync(portableAsar, portableAsarBytes);
+
+  const portableStage = stageWindowsPortableBootstrap(portableOptions);
+  assert.equal(portableStage.asarSha256, staged.asarSha256);
+  assert.notEqual(portableStage.launcherSha256, staged.launcherSha256);
+  assert.equal(portableStage.restoreUnpacked, undefined);
+  assert.deepEqual(fs.readFileSync(path.join(portable, portableChild)), electron);
+  assert.deepEqual(fs.readFileSync(path.join(app, stableName)), electron);
+  assert.deepEqual(fs.readFileSync(path.join(portable, backendName)), backend);
+  assert.deepEqual(fs.readFileSync(portableAsar), portableAsarBytes);
+  const portableInventory = JSON.parse(fs.readFileSync(path.join(portable, portableSeal)));
+  assert.equal(portableInventory.role, 'windows-portable-bootstrap');
+  assert.deepEqual(portableInventory.asar, { size: portableAsarBytes.length, sha256: digest(portableAsarBytes) });
+  const archivedPortable = path.join(directory, 'portable-extracted');
+  fs.cpSync(portable, archivedPortable, { recursive: true, errorOnExist: true, force: false });
+  portableStage.verifyExtracted(archivedPortable);
+  assert.throws(() => staged.verifyExtracted(archivedPortable), /ENOENT/);
+  for (const forbidden of portableForbiddenNames) {
+    const candidate = path.join(archivedPortable, forbidden);
+    fs.writeFileSync(candidate, 'unexpected');
+    assert.throws(() => portableStage.verifyExtracted(archivedPortable), /unoccupied staging path/);
+    fs.unlinkSync(candidate);
+  }
+  for (const file of [stableName, portableChild, backendName, 'resources/app.asar']) {
+    const dest = path.join(archivedPortable, file);
+    const changed = fs.readFileSync(dest);
+    changed[changed.length - 1] ^= 1;
+    fs.writeFileSync(dest, changed);
+    assert.throws(() => portableStage.verifyExtracted(archivedPortable), /measured package inventory/);
+    fs.copyFileSync(path.join(portable, file), dest);
+  }
+  portableStage.verifyExtracted(archivedPortable);
   const signed = Buffer.from(electron);
   signed.writeUInt32LE(signed.length - 8, signed.readUInt32LE(0x3c) + 24 + 144);
   signed.writeUInt32LE(8, signed.readUInt32LE(0x3c) + 24 + 148);
@@ -170,4 +272,4 @@ try {
 } finally {
   fs.rmSync(directory, { recursive: true, force: true });
 }
-console.log('Windows bootstrap staging: exact inputs, sealed inventory, unchanged portable/unpacked and signed-package refusal.');
+console.log('Windows bootstrap staging: distinct measured NSIS and Portable archives, unchanged direct unpacked and signed-package refusal.');

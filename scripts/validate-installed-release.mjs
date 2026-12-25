@@ -37,7 +37,7 @@ async function main() {
   });
 
   if (platform === 'win32') {
-    await validateWindowsLifecycle({ currentArtifact, currentVersion, previous });
+    await validateWindowsLifecycle({ currentArtifact, portableArtifact: path.join(root, 'dist', names.portable), currentVersion, previous });
   } else {
     await validateLinuxLifecycle({ currentArtifact, currentVersion, previous });
   }
@@ -50,13 +50,14 @@ function assertDisposableReleaseRunner(env) {
   assert.ok(String(env.GITHUB_REPOSITORY || '').includes('/'), 'GITHUB_REPOSITORY is required for previous-release lookup.');
 }
 
-async function validateWindowsLifecycle({ currentArtifact, currentVersion, previous }) {
+async function validateWindowsLifecycle({ currentArtifact, portableArtifact, currentVersion, previous }) {
   const runId = installerRunId(process.env);
   const testRoot = path.join(path.resolve(process.env.RUNNER_TEMP), `relai-release-install-${runId}`);
   const context = createInstallerTestContext(process.env, { runId, testRoot });
   const bootstrapInput = String(process.env.RELAI_WINDOWS_BOOTSTRAP_ACCEPTANCE_UNPACKED || '').trim();
   try {
     let bootstrapInstallerSha = '';
+    let portableSha = '';
     if (bootstrapInput) {
       assert.equal(process.env.GITHUB_REF, 'refs/heads/rust-port',
         'Installed Windows bootstrap acceptance is restricted to rust-port.');
@@ -66,6 +67,9 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
       const installerHash = crypto.createHash('sha256');
       for await (const bytes of fs.createReadStream(currentArtifact)) installerHash.update(bytes);
       bootstrapInstallerSha = installerHash.digest('hex');
+      const portableHash = crypto.createHash('sha256');
+      for await (const bytes of fs.createReadStream(portableArtifact)) portableHash.update(bytes);
+      portableSha = portableHash.digest('hex');
     }
     let previousRoot = null;
     if (previous) {
@@ -94,9 +98,10 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
         path.join(root, 'scripts', 'verify-installed-windows-bootstrap.ps1'),
         '-Install', installedRoot, '-Unpacked', bootstrapInput,
         '-Artifact', currentArtifact, '-ArtifactSha', bootstrapInstallerSha,
+        '-PortableArtifact', portableArtifact, '-PortableSha', portableSha,
         '-TestRoot', context.testRoot, '-RunId', context.runId],
-      // Five refusals, bearer-owner loss, four close turns (including the stock Clipboard handoff), and keep-data Logout.
-      { timeoutMs: 840_000 });
+      // Existing NSIS turns plus two ordinary launches of the completed Portable artifact.
+      { timeoutMs: 1_210_000 });
       const matches = result.stdout.split(/\r?\n/).filter(line =>
         /^RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=[0-9a-f]{64} launcher=[0-9a-f]{64} electron=[0-9a-f]{64} shortcuts foreground background reopen drained refused=5$/.test(line));
       assert.equal(matches.length, 1, 'Expected one complete installed Windows bootstrap proof.');
@@ -116,6 +121,7 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
       const backendSha = / backend=([0-9a-f]{64}) /.exec(desktopResources[0])[1];
       const computer = requireInstalledComputerWindowProof(result.stdout, bootstrapInstallerSha);
       const clipboard = requireInstalledWindowsClipboardProof(result.stdout, bootstrapInstallerSha, backendSha);
+      const portable = requireWindowsPortableClipboardProof(result.stdout, portableSha, backendSha);
       const updateTiming = requireWindowsUpdateTimingProof(result.stdout, bootstrapInstallerSha, backendSha);
       const logout = requireInstalledWindowsLogoutProof(result.stdout, bootstrapInstallerSha);
       console.log(catalogs[0]);
@@ -123,6 +129,7 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
       console.log(desktopResources[0]);
       console.log(computer);
       console.log(clipboard);
+      console.log(portable);
       console.log(updateTiming);
       console.log(logout);
       console.log(matches[0]);
@@ -130,6 +137,15 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
   } finally {
     if (fs.existsSync(context.testRoot)) removeOwnedTestRoot(context.testRoot, context.runId);
   }
+}
+
+function requireWindowsPortableClipboardProof(stdout, portableSha, backendSha) {
+  const receipts = stdout.split(/\r?\n/).filter(line => /^\s*RELAI_WINDOWS_PORTABLE_CLIPBOARD\b/i.test(line));
+  assert.equal(receipts.length, 1, 'Expected one shipped Windows Portable Clipboard proof.');
+  assert.equal(receipts[0], 'RELAI_WINDOWS_PORTABLE_CLIPBOARD=rust portable=' + portableSha + ' backend=' + backendSha
+    + ' relocated-outer same-wrapper argv-profile keep-data-logout exact-unicode private-dispatch owner-withheld live-service no-fallback extracted-cleanup',
+  'Invalid shipped Windows Portable Clipboard proof or different artifact/backend.');
+  return receipts[0];
 }
 
 function requireInstalledWindowsClipboardProof(stdout, installerSha, backendSha) {
@@ -468,6 +484,7 @@ export {
   parseStableVersion,
   requireInstalledComputerWindowProof,
   requireInstalledWindowsClipboardProof,
+  requireWindowsPortableClipboardProof,
   requireInstalledWindowsLogoutProof,
   requireWindowsUpdateTimingProof,
   verifyDownloadedAssetBytes

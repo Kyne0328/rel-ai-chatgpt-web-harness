@@ -3,6 +3,8 @@ param(
     [Parameter(Mandatory = $true)][string] $Unpacked,
     [Parameter(Mandatory = $true)][string] $Artifact,
     [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-f]{64}$')][string] $ArtifactSha,
+    [Parameter(Mandatory = $true)][string] $PortableArtifact,
+    [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-f]{64}$')][string] $PortableSha,
     [Parameter(Mandatory = $true)][string] $TestRoot,
     [Parameter(Mandatory = $true)][string] $RunId
 )
@@ -1443,6 +1445,9 @@ Invoke-InstalledTurn $launcher '--updated'
 # Logout clears only the synthetic connection state; run it after the
 # existing three normal close turns, with no launcher role or test switch.
 Invoke-InstalledTurn $launcher -KeepDataLogout
+# The same guarded runner owns both distinct ordinary Windows packages.
+. (Join-Path $PSScriptRoot '..\test\fixtures\stock-installed-windows-portable.ps1')
+Assert-ExactShippedPortable
 Assert-SameFile $launcher $launcherInput
 Assert-SameFile $electron $electronInput
 Assert-SameFile $Artifact $artifactInput

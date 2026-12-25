@@ -2,6 +2,8 @@
 
 use std::ffi::OsStr;
 
+#[cfg(all(feature = "portable-clipboard-turn", any(windows, test)))]
+mod portable;
 #[cfg(windows)]
 mod windows;
 
@@ -104,7 +106,21 @@ impl ExpectedImage {
 }
 
 fn main() {
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "portable-clipboard-turn"))]
+    {
+        if let Some(expected) = ExpectedImage::compiled()
+            && let Some(backend) = ExpectedImage::compiled_backend()
+            && let Some(archive) = ExpectedImage::parse(
+                expected.version,
+                option_env!("RELAI_WINDOWS_BOOTSTRAP_PORTABLE_ASAR_BYTES").unwrap_or_default(),
+                option_env!("RELAI_WINDOWS_BOOTSTRAP_PORTABLE_ASAR_SHA256").unwrap_or_default(),
+            )
+            && let Ok(status) = windows::run_portable(&expected, &backend, &archive)
+        {
+            std::process::exit(status as i32);
+        }
+    }
+    #[cfg(all(windows, not(feature = "portable-clipboard-turn")))]
     {
         use std::io::Write;
         let args: Vec<_> = std::env::args_os().skip(1).take(2).collect();

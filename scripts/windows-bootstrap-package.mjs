@@ -1,5 +1,5 @@
-// Only the normal installed Windows archive uses this split. The Rust
-// bootstrap's compiled pins are authority; the JSON is packaging evidence.
+// The Rust launcher has separately compiled NSIS and Portable roles. The
+// compiled pins are authority; the JSON records are packaging evidence.
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -12,6 +12,9 @@ const STABLE = 'Rel.AI MCP.exe';
 const ELECTRON = 'Rel.AI MCP Electron.exe';
 const BACKEND = 'resources/bin/relai-native/desktop-backend/relai-mcp.exe';
 const SEAL = 'resources/relai-windows-bootstrap.json';
+const PORTABLE_ELECTRON = 'Rel.AI MCP Portable Electron.exe';
+const PORTABLE_SEAL = 'resources/relai-windows-portable-bootstrap.json';
+const PORTABLE_FORBIDDEN = Object.freeze(['resources/app-update.yml', SEAL, ELECTRON, 'latest.yml']);
 const ASAR = 'resources/app.asar';
 const CLIPBOARD_PIN = 'build/installed-clipboard-backend-pin.json';
 const MAX_EXE_BYTES = 512 * 1024 * 1024;
@@ -24,15 +27,15 @@ function absent(file) {
   }
 }
 
-function readRegular(file, cap) {
+function readRegular(file, cap, singleLink = false) {
   const initial = fs.lstatSync(file, { bigint: true });
-  if (!initial.isFile() || initial.size === 0n || initial.size > BigInt(cap)
+  if (!initial.isFile() || (singleLink && initial.nlink !== 1n) || initial.size === 0n || initial.size > BigInt(cap)
       || fs.realpathSync(file) !== path.resolve(file)) {
     throw new Error('Windows bootstrap expected a bounded regular file.');
   }
   const fd = fs.openSync(file, 'r');
-  const same = stat => stat.isFile() && ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs']
-    .every(key => stat[key] === initial[key]);
+  const same = stat => stat.isFile() && (!singleLink || stat.nlink === 1n)
+    && ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(key => stat[key] === initial[key]);
   try {
     if (!same(fs.fstatSync(fd, { bigint: true }))) throw new Error('Windows bootstrap file changed before read.');
     const bytes = Buffer.alloc(Number(initial.size));
@@ -162,60 +165,100 @@ function addShortcutIcon(electron, launcher, { NtExecutable, NtExecutableResourc
   return output;
 }
 
-function verifySplit(directory, expected, expectedAsar) {
-  const actual = JSON.parse(readRegular(path.join(directory, SEAL), 1024).toString('utf8'));
+function assertNoPortableForeignFiles(directory) {
+  for (const file of PORTABLE_FORBIDDEN) absent(path.join(directory, file));
+}
+
+function verifySplit(directory, expected, expectedAsar, portable) {
+  const electronName = portable ? PORTABLE_ELECTRON : ELECTRON;
+  const sealName = portable ? PORTABLE_SEAL : SEAL;
+  if (portable) assertNoPortableForeignFiles(directory);
+  const actual = JSON.parse(readRegular(path.join(directory, sealName), 1024, portable).toString('utf8'));
+  const measured = file => record(readRegular(path.join(directory, file), MAX_EXE_BYTES, portable));
   if (!isDeepStrictEqual(actual, expected)
-      || !isDeepStrictEqual(record(readRegular(path.join(directory, ASAR), MAX_EXE_BYTES)), expectedAsar)
-      || !isDeepStrictEqual(record(readRegular(path.join(directory, ELECTRON), MAX_EXE_BYTES)), expected.electron)
-      || !isDeepStrictEqual(record(readRegular(path.join(directory, BACKEND), MAX_EXE_BYTES)), expected.backend)
-      || !isDeepStrictEqual(record(readRegular(path.join(directory, STABLE), MAX_EXE_BYTES)), expected.launcher)) {
-    throw new Error('The Windows NSIS bootstrap files do not match the measured package inventory.');
+      || !isDeepStrictEqual(measured(ASAR), expectedAsar)
+      || !isDeepStrictEqual(measured(electronName), expected.electron)
+      || !isDeepStrictEqual(measured(BACKEND), expected.backend)
+      || !isDeepStrictEqual(measured(STABLE), expected.launcher)) {
+    throw new Error(`The Windows ${portable ? 'Portable' : 'NSIS'} bootstrap files do not match the measured package inventory.`);
   }
 }
 
-export function stageWindowsBootstrap({ directory, version, build, peLibrary, measuredBackend }) {
+export function stageWindowsBootstrap(options) {
+  return stageWindowsSplit(options, false);
+}
+
+export function stageWindowsPortableBootstrap(options) {
+  return stageWindowsSplit(options, true);
+}
+
+function stageWindowsSplit({ directory, version, build, peLibrary, measuredBackend, expectedAsarSha256 }, portable) {
   if (!VERSION.test(version)) throw new Error('Unsupported Windows bootstrap package version.');
-  const stable = path.join(directory, STABLE), child = path.join(directory, ELECTRON), seal = path.join(directory, SEAL);
+  const stable = path.join(directory, STABLE);
+  const child = path.join(directory, portable ? PORTABLE_ELECTRON : ELECTRON);
+  const seal = path.join(directory, portable ? PORTABLE_SEAL : SEAL);
   absent(child);
   absent(seal);
-  const source = readRegular(stable, MAX_EXE_BYTES);
+  if (portable) assertNoPortableForeignFiles(directory);
+  const source = readRegular(stable, MAX_EXE_BYTES, portable);
   assertUnsignedX64(source);
   const electron = record(source);
   const backendPath = path.join(directory, BACKEND);
-  const backend = record(readRegular(backendPath, MAX_EXE_BYTES));
+  const backend = record(readRegular(backendPath, MAX_EXE_BYTES, portable));
   if (backend.sha256 !== measuredBackend?.sha256 || backend.size !== measuredBackend?.size) {
     throw new Error('Windows bootstrap backend differs from the locked build.');
   }
   const archivePath = path.join(directory, ASAR);
-  const expectedAsar = record(readRegular(archivePath, MAX_EXE_BYTES));
+  const expectedAsar = record(readRegular(archivePath, MAX_EXE_BYTES, portable));
+  if (portable && expectedAsar.size < 64) throw new Error('The Windows Portable ASAR is not a measured release archive.');
+  if (portable && expectedAsar.sha256 !== expectedAsarSha256) {
+    throw new Error('The measured Windows Portable ASAR must match the measured NSIS ASAR.');
+  }
   verifyWindowsClipboardPin(archivePath, measuredBackend);
   const launcher = readRegular(build({
     RELAI_WINDOWS_BOOTSTRAP_ELECTRON_SHA256: electron.sha256,
     RELAI_WINDOWS_BOOTSTRAP_ELECTRON_BYTES: String(electron.size),
     RELAI_WINDOWS_BOOTSTRAP_BACKEND_SHA256: backend.sha256,
     RELAI_WINDOWS_BOOTSTRAP_BACKEND_BYTES: String(backend.size),
-    RELAI_WINDOWS_BOOTSTRAP_PACKAGE_VERSION: version
-  }), MAX_EXE_BYTES);
+    RELAI_WINDOWS_BOOTSTRAP_PACKAGE_VERSION: version,
+    ...(portable ? {
+      RELAI_WINDOWS_BOOTSTRAP_PORTABLE_ASAR_SHA256: expectedAsar.sha256,
+      RELAI_WINDOWS_BOOTSTRAP_PORTABLE_ASAR_BYTES: String(expectedAsar.size)
+    } : {})
+  }), MAX_EXE_BYTES, portable);
   assertUnsignedX64(launcher);
   const decorated = addShortcutIcon(source, launcher, peLibrary);
-  const expected = { schemaVersion: 1, role: 'windows-nsis-bootstrap', version, electron, backend, launcher: record(decorated) };
+  const expected = {
+    schemaVersion: 1, role: portable ? 'windows-portable-bootstrap' : 'windows-nsis-bootstrap',
+    version, electron, backend, ...(portable ? { asar: expectedAsar } : {}), launcher: record(decorated)
+  };
   // Compilation may take time. Inputs must still match their compiled pins.
-  if (!isDeepStrictEqual(record(readRegular(stable, MAX_EXE_BYTES)), electron)) {
+  if (!isDeepStrictEqual(record(readRegular(stable, MAX_EXE_BYTES, portable)), electron)) {
     throw new Error('Sealed Electron executable changed during bootstrap compilation.');
   }
-  if (!isDeepStrictEqual(record(readRegular(backendPath, MAX_EXE_BYTES)), backend)) {
+  if (!isDeepStrictEqual(record(readRegular(backendPath, MAX_EXE_BYTES, portable)), backend)) {
     throw new Error('Sealed desktop backend changed during bootstrap compilation.');
   }
+  if (portable && !isDeepStrictEqual(record(readRegular(archivePath, MAX_EXE_BYTES, true)), expectedAsar)) {
+    throw new Error('Sealed Portable ASAR changed during bootstrap compilation.');
+  }
+  if (portable) assertNoPortableForeignFiles(directory);
   absent(child);
   fs.renameSync(stable, child);
   fs.writeFileSync(stable, decorated, { flag: 'wx' });
   fs.writeFileSync(seal, JSON.stringify(expected) + '\n', { flag: 'wx' });
-  verifySplit(directory, expected, expectedAsar);
+  verifySplit(directory, expected, expectedAsar, portable);
 
+  const evidence = {
+    launcherSha256: expected.launcher.sha256,
+    asarSha256: expectedAsar.sha256,
+    verifyExtracted(installedPayload) { verifySplit(installedPayload, expected, expectedAsar, portable); }
+  };
+  if (portable) return Object.freeze(evidence);
   return Object.freeze({
-    verifyExtracted(installedPayload) { verifySplit(installedPayload, expected, expectedAsar); },
+    ...evidence,
     restoreUnpacked() {
-      verifySplit(directory, expected, expectedAsar);
+      verifySplit(directory, expected, expectedAsar, false);
       // This private stage is not promoted unless every restore check passes.
       fs.unlinkSync(stable);
       fs.renameSync(child, stable);
@@ -229,15 +272,19 @@ export function stageWindowsBootstrap({ directory, version, build, peLibrary, me
   });
 }
 
-function extractExactMembers({ zip, type, archive, directory, members }) {
+export function extractExactMembers({ zip, type, archive, directory, members, forbidden = [] }) {
   const args = ['-sccUTF-8', '--', archive, ...members];
-  const result = spawnSync(zip, ['l', '-slt', ...args], {
+  // Include known forbidden names in the listing so a sparse extraction
+  // cannot hide an updater or NSIS identity left in the Portable archive.
+  const listArgs = forbidden.length ? ['-ssc-', ...args, ...forbidden] : args;
+  const result = spawnSync(zip, ['l', '-slt', ...listArgs], {
     encoding: 'utf8', maxBuffer: 1024 * 1024, windowsHide: true
   });
   const lines = result.stdout?.split(/\r?\n/) || [];
   const names = lines.filter(line => line.startsWith('Path = ')).slice(1)
     .map(line => line.slice(7).replaceAll('\\', '/'));
   if (result.status !== 0 || !lines.includes('Type = ' + type)
+      || forbidden.some(member => names.some(name => name.toLowerCase() === member.toLowerCase()))
       || members.some(member => {
         const found = names.filter(name => name.toLowerCase() === member.toLowerCase());
         return found.length !== 1 || found[0] !== member;
@@ -250,14 +297,24 @@ function extractExactMembers({ zip, type, archive, directory, members }) {
 }
 
 export function verifyWindowsBootstrapArchive({ zip, installer, directory, bootstrap }) {
-  // The pinned NSIS x64 template stores the application in this single
-  // nested member. Inspect the completed Setup.exe without running it.
+  return verifySplitArchive({ zip, file: installer, directory, bootstrap, portable: false });
+}
+
+export function verifyWindowsPortableBootstrapArchive({ zip, wrapper, directory, bootstrap }) {
+  return verifySplitArchive({ zip, file: wrapper, directory, bootstrap, portable: true });
+}
+
+function verifySplitArchive({ zip, file, directory, bootstrap, portable }) {
+  // Both pinned x64 Electron Builder wrappers use extractAppPackage.nsh.
+  // Inspect the completed artifact without starting the wrapper/application.
   const member = '$PLUGINSDIR/app-64.7z';
-  const outer = path.join(directory, 'bootstrap-outer');
-  const inner = path.join(directory, 'bootstrap-installed');
-  extractExactMembers({ zip, type: 'Nsis', archive: installer, directory: outer, members: [member] });
+  const outer = path.join(directory, portable ? 'portable-bootstrap-outer' : 'bootstrap-outer');
+  const inner = path.join(directory, portable ? 'portable-bootstrap-extracted' : 'bootstrap-installed');
+  extractExactMembers({ zip, type: 'Nsis', archive: file, directory: outer, members: [member] });
   extractExactMembers({
-    zip, type: '7z', archive: path.join(outer, member), directory: inner, members: [STABLE, ELECTRON, BACKEND, SEAL, ASAR]
+    zip, type: '7z', archive: path.join(outer, member), directory: inner,
+    members: [STABLE, portable ? PORTABLE_ELECTRON : ELECTRON, BACKEND, portable ? PORTABLE_SEAL : SEAL, ASAR],
+    forbidden: portable ? PORTABLE_FORBIDDEN : []
   });
   bootstrap.verifyExtracted(inner);
   return inner;

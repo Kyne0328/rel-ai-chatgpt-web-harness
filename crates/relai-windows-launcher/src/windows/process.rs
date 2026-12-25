@@ -4,6 +4,7 @@ use super::{
     image::{PinnedImage, ReconcileFailure},
     refused,
 };
+#[cfg(any(test, not(feature = "portable-clipboard-turn")))]
 use crate::StartMode;
 #[cfg(not(feature = "clipboard-launcher-turn"))]
 use std::io::Write;
@@ -306,16 +307,40 @@ pub(super) struct Child {
 impl Child {
     #[cfg(any(test, not(feature = "clipboard-launcher-turn")))]
     pub(super) fn suspended(image: &PinnedImage, root: &Path, mode: StartMode) -> io::Result<Self> {
-        Self::suspended_role(image, root, mode.argument(), None, false)
+        Self::suspended_role(
+            image,
+            root,
+            &mode.argument().encode_utf16().collect::<Vec<_>>(),
+            None,
+            false,
+        )
     }
 
-    #[cfg(feature = "clipboard-launcher-turn")]
+    #[cfg(feature = "portable-clipboard-turn")]
+    pub(super) fn suspended_portable(
+        image: &PinnedImage,
+        root: &Path,
+        arguments: &[u16],
+    ) -> io::Result<Self> {
+        Self::suspended_role(image, root, arguments, None, true)
+    }
+
+    #[cfg(all(
+        feature = "clipboard-launcher-turn",
+        not(feature = "portable-clipboard-turn")
+    ))]
     pub(super) fn suspended_main(
         image: &PinnedImage,
         root: &Path,
         mode: StartMode,
     ) -> io::Result<Self> {
-        Self::suspended_role(image, root, mode.argument(), None, true)
+        Self::suspended_role(
+            image,
+            root,
+            &mode.argument().encode_utf16().collect::<Vec<_>>(),
+            None,
+            true,
+        )
     }
 
     #[cfg(feature = "clipboard-launcher-turn")]
@@ -325,13 +350,19 @@ impl Child {
         argument: &'static str,
         job: &OwnedHandle,
     ) -> io::Result<Self> {
-        Self::suspended_role(image, root, argument, Some(job), false)
+        Self::suspended_role(
+            image,
+            root,
+            &argument.encode_utf16().collect::<Vec<_>>(),
+            Some(job),
+            false,
+        )
     }
 
     fn suspended_role(
         image: &PinnedImage,
         root: &Path,
-        arguments: &'static str,
+        arguments: &[u16],
         job: Option<&OwnedHandle>,
         retain_main: bool,
     ) -> io::Result<Self> {
@@ -352,7 +383,8 @@ impl Child {
         let cwd = wide(root.as_os_str())?;
         let mut command = Vec::new();
         // The quoted executable contains no literal quote (Windows rejects it
-        // in a normal file name), and the option/role tokens are not user data.
+        // in a normal file name). Arguments are either fixed role tokens
+        // or the separately quoted tail of the portable extractor.
         if app.contains(&u16::from(b'"')) {
             return Err(refused());
         }
@@ -361,7 +393,10 @@ impl Child {
         command.push(u16::from(b'"'));
         if !arguments.is_empty() {
             command.push(u16::from(b' '));
-            command.extend(arguments.encode_utf16());
+            command.extend_from_slice(arguments);
+        }
+        if command.len() >= PATH_LIMIT - 1 || command.contains(&0) {
+            return Err(refused());
         }
         command.push(0);
         // SAFETY: only the explicit inherited standard handle list crosses CreateProcessW.

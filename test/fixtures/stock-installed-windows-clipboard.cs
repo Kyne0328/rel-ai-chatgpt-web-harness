@@ -3,6 +3,9 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -43,6 +46,77 @@ public static class RelaiStockInstalledClipboard
     private static extern IntPtr GetClipboardData(uint format);
     [DllImport("user32.dll")]
     private static extern IntPtr SetClipboardData(uint format, IntPtr block);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint client);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr memory);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern IntPtr CommandLineToArgvW(string command, out int count);
+
+    public static NamedPipeServerStream NewPortableObserver(string nonce)
+    {
+        if (nonce == null || nonce.Length != 32) throw new IOException("Invalid portable observer nonce.");
+        foreach (char ch in nonce)
+            if (!(ch >= '0' && ch <= '9') && !(ch >= 'a' && ch <= 'f'))
+                throw new IOException("Invalid portable observer nonce.");
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+        {
+            SecurityIdentifier sid = identity.User;
+            if (sid == null) throw new IOException("Portable observer has no current-user SID.");
+            var acl = new PipeSecurity();
+            acl.SetAccessRuleProtection(true, false);
+            acl.SetOwner(sid);
+            acl.AddAccessRule(new PipeAccessRule(sid, PipeAccessRights.FullControl, AccessControlType.Allow));
+            // Windows .NET maps maxNumberOfServerInstances=1 to
+            // FILE_FLAG_FIRST_PIPE_INSTANCE. The handle is not inheritable.
+            return NamedPipeServerStreamAcl.Create("relai-portable-observer-" + nonce, PipeDirection.In, 1,
+                PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 0, acl, HandleInheritability.None);
+        }
+    }
+
+    public static bool IsPortableObserverPeer(NamedPipeServerStream stream, Process inner)
+    {
+        uint pid;
+        SafeProcessHandle process = inner.SafeHandle;
+        return !process.IsInvalid && !process.IsClosed && !inner.HasExited && stream.IsConnected
+            && GetNamedPipeClientProcessId(stream.SafePipeHandle, out pid) && pid == (uint)inner.Id
+            && !inner.HasExited;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint owner);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool PostMessageW(IntPtr hwnd, uint message, UIntPtr wparam, IntPtr lparam);
+
+    public static bool ClosePortableSetupWindow(IntPtr hwnd, Process exactProcess)
+    {
+        uint owner;
+        SafeProcessHandle process = exactProcess.SafeHandle;
+        return !process.IsInvalid && !process.IsClosed && !exactProcess.HasExited
+            && hwnd != IntPtr.Zero && GetAncestor(hwnd, 2) == hwnd
+            && GetWindowThreadProcessId(hwnd, out owner) != 0 && owner == (uint)exactProcess.Id
+            && !exactProcess.HasExited && PostMessageW(hwnd, 0x10, UIntPtr.Zero, IntPtr.Zero);
+    }
+
+    public static string[] ParsePortableCommand(string command)
+    {
+        if (String.IsNullOrEmpty(command) || command.Length > 8192) throw new IOException("Invalid portable command.");
+        int count;
+        IntPtr array = CommandLineToArgvW(command, out count);
+        if (array == IntPtr.Zero) throw new IOException("Invalid portable command.");
+        try
+        {
+            if (count < 1 || count > 16) throw new IOException("Invalid portable argument count.");
+            var result = new string[count];
+            for (int i = 0; i < count; ++i) result[i] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(array, i * IntPtr.Size));
+            return result;
+        }
+        finally { LocalFree(array); }
+    }
 
     public static bool SameFile(FileStream first, FileStream second)
     {

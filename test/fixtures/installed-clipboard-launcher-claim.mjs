@@ -11,7 +11,7 @@ const claimedLine = '{"phase":"claimed","version":1}\n';
 
 function sha256(bytes) { return createHash('sha256').update(bytes).digest('hex'); }
 
-function fixture({ receipt = probeLine, closed = true, code = 0, claimed = claimedLine, pid = 4321 } = {}) {
+function fixture({ receipt = probeLine, closed = true, code = 0, claimed = claimedLine, pid = 4321, portable = false } = {}) {
   const root = 'C:\\RelaiTest\\Programs\\Rel.AI MCP';
   const resourcesPath = root + '\\resources';
   const exePath = resourcesPath + '\\bin\\relai-native\\desktop-backend\\relai-mcp.exe';
@@ -72,7 +72,7 @@ function fixture({ receipt = probeLine, closed = true, code = 0, claimed = claim
     }
   };
   input.write(JSON.stringify({ version: 1, installedBootstrap: {
-    role: 'windows-installed-electron', electronPid: pid
+    role: portable ? 'windows-portable-electron' : 'windows-installed-electron', electronPid: pid
   } }) + '\n');
   return { input, output, options, checked, exePath, utilityConfigPath };
 }
@@ -92,6 +92,33 @@ async function verifyInstalledClipboardLauncherClaim() {
   }), null, 'a canonical portable executable is not the separately pinned installed Electron role');
   assert.equal(ordinary.checked.calls.length, 0);
 
+  const portableFixture = (role = true) => {
+    const f = fixture({ portable: role });
+    f.options.portable = true;
+    f.options.execPath = f.options.execPath.replace(' Electron.exe', ' Portable Electron.exe');
+    f.options.env = {
+      PORTABLE_EXECUTABLE_DIR: 'D:\\Removable Media',
+      PORTABLE_EXECUTABLE_FILE: 'D:\\Removable Media\\renamed portable.exe',
+      PORTABLE_EXECUTABLE_APP_FILENAME: 'Rel.AI MCP'
+    };
+    const stat = f.options.files.lstatSync;
+    f.options.files.lstatSync = (entry, opts) => {
+      if (entry.endsWith('\\app-update.yml')) throw Object.assign(new Error('missing'), { code:'ENOENT' });
+      return stat(entry, opts);
+    };
+    return f;
+  };
+  const moved = portableFixture();
+  const portable = await claimInstalledClipboardLauncher(moved.options);
+  assert.equal(portable.endpoint.isLive(), true);
+  portable.endpoint.dispose();
+  const nsis = portableFixture(false);
+  assert.deepEqual(await claimInstalledClipboardLauncher(nsis.options), { required:true });
+  assert.equal(nsis.checked.writes.length, 0, 'another role must not receive the portable claim');
+  const configured = portableFixture();
+  configured.options.files.lstatSync = () => ({ isFile: () => true, nlink: 1 });
+  assert.deepEqual(await claimInstalledClipboardLauncher(configured.options), { required:true });
+  assert.equal(configured.checked.calls.length, 0, 'the portable image cannot have an updater');
   const wrongDigest = fixture();
   assert.deepEqual(await claimInstalledClipboardLauncher({
     ...wrongDigest.options, packagedPin: { ...wrongDigest.options.packagedPin, sha256: '0'.repeat(64) }

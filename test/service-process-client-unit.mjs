@@ -871,6 +871,99 @@ async function verifyWithheldInstalledClipboard() {
   await installed.dispose();
 }
 
+async function verifyPortableUtilityRetirement() {
+  const paused = /admission is paused/;
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  async function setup({ kill = 'wait', ack = true, timeout = 1_000, unreported = false } = {}) {
+    const events = [];
+    let held;
+    let blocked = false;
+    const owner = {
+      portable: true,
+      async closePortableGeneration(intent) { events.push(intent); return ack; }
+    };
+    class PortableUtility extends FakeUtilityProcess {
+      postMessage(message) {
+        if (unreported && message.method === 'stop') {
+          this.emit('message', { type: 'response', id: message.id, ok: true,
+            result: { ok: true, cleanup: { clean: true, runtimeCleanupReported: false,
+              localService: { closed: true }, managedProcesses: { orphaned: 0 } } } });
+          return;
+        }
+        super.postMessage(message);
+      }
+      kill() {
+        this.killed = true;
+        if (kill === 'throw') throw new Error('unavailable');
+        if (kill === 'sync' || kill === 'false') this.emit('exit', 0);
+        return kill !== 'false';
+      }
+    }
+    const service = createServiceProcessClient({
+      installedClipboard: owner, modulePath: 'inert', stopTimeoutMs: timeout,
+      isAdmissionPaused: () => blocked,
+      utilityProcess: { fork() { held = new PortableUtility(); return held; } },
+      onExit() { events.push('unexpected'); }
+    });
+    await service.start({});
+    blocked = true;
+    return { service, held, events, unpause() { blocked = false; } };
+  }
+  const live = await setup();
+  await assert.rejects(live.service.closePortableGeneration('restart'), paused);
+  await live.service.stop();
+  let disposed = false;
+  const retiring = live.service.dispose({ stop: false }).then(() => { disposed = true; });
+  assert.equal(live.held.killed, true);
+  const foreign = new FakeUtilityProcess(); // same fake PID, different object
+  foreign.emit('exit', 0);
+  await turn();
+  assert.equal(disposed, false, 'stop + successful kill + another Utility exit must not release the wrapper');
+  await assert.rejects(live.service.closePortableGeneration('restart'), paused);
+  live.held.emit('exit', 0);
+  await retiring;
+  await assert.rejects(live.service.closePortableGeneration('other'), paused);
+  assert.equal(await live.service.closePortableGeneration('restart'), true);
+  await assert.rejects(live.service.closePortableGeneration('logout'), paused);
+  live.unpause();
+  await assert.rejects(live.service.start({}), paused);
+  assert.deepEqual(live.events, ['restart']);
+
+  for (const ack of [true, false]) {
+    const f = await setup({ kill: 'sync', ack });
+    await f.service.dispose();
+    if (ack) await f.service.closePortableGeneration('logout');
+    else await assert.rejects(f.service.closePortableGeneration('logout'), paused);
+    await assert.rejects(f.service.closePortableGeneration('logout'), paused);
+    assert.deepEqual(f.events, ['logout'], 'an ambiguous close acknowledgement is never retried');
+  }
+  for (const mode of ['throw', 'false', 'timeout', 'nonzero', 'error', 'no-stop']) {
+    const f = await setup({ kill: mode, timeout: mode === 'timeout' ? 25 : 1_000 });
+    if (mode !== 'no-stop') await f.service.stop();
+    const attempt = f.service.dispose({ stop: false });
+    if (mode === 'nonzero') f.held.emit('exit', 1);
+    if (mode === 'error') f.held.emit('error', new Error('failed'));
+    if (mode === 'no-stop') f.held.emit('exit', 0);
+    await assert.rejects(attempt, paused, mode);
+    f.held.emit('exit', 0);
+    await assert.rejects(f.service.stop(), paused);
+    await assert.rejects(f.service.closePortableGeneration('restart'), paused);
+    f.unpause();
+    await assert.rejects(f.service.start({}), paused);
+    assert.deepEqual(f.events, [], mode);
+  }
+  const lost = await setup();
+  lost.held.emit('exit', 0);
+  await assert.rejects(lost.service.stop(), paused);
+  await assert.rejects(lost.service.closePortableGeneration('restart'), paused);
+  assert.deepEqual(lost.events, ['unexpected']);
+  const missing = await setup({ unreported: true });
+  await assert.rejects(missing.service.stop(), paused);
+  await assert.rejects(missing.service.closePortableGeneration('logout'), paused);
+  assert.deepEqual(missing.events, []);
+}
+
+await verifyPortableUtilityRetirement();
 await verifyClipboardAdmissionAndRetirement();
 await verifyWithheldInstalledClipboard();
 await verifyServiceNativeRequestLifecycle();

@@ -6,7 +6,7 @@ const sha256 = 'a'.repeat(64);
 const pin = { size: 19, sha256 };
 const encoded = val => Buffer.from(JSON.stringify(val) + '\n');
 
-function fixture({ mode = 'ok', pinBytes = encoded(pin), active = true, attested = true } = {}) {
+function fixture({ mode = 'ok', pinBytes = encoded(pin), active = true, attested = true, portable = false } = {}) {
   const records = [];
   let claims = 0;
   let disposed = false;
@@ -40,7 +40,11 @@ function fixture({ mode = 'ok', pinBytes = encoded(pin), active = true, attested
     write(bytes, _encoding, done) {
       const msg = JSON.parse(bytes);
       records.push(msg);
-      if (msg.version === 1) {
+      if (msg.phase === 'portableClose') {
+        if (mode === 'close-eof') queueMicrotask(() => input.end());
+        else reply({ phase:'portableClosing', intent:mode === 'close-intent' ? 'different' : msg.intent,
+          requestId: mode === 'close-id' ? 'stale' : msg.requestId });
+      } else if (msg.version === 1) {
         request = msg;
         if (mode === 'bad-frame') {
           queueMicrotask(() => input.write(Buffer.from([0xff, 0x0a])));
@@ -60,11 +64,13 @@ function fixture({ mode = 'ok', pinBytes = encoded(pin), active = true, attested
   });
   const owner = createInstalledClipboardOwner({
     app: { getAppPath: () => '/owned/test/app.asar' },
-    activationExecPath: active ? 'verified-installed-layout' : null,
+    portable,
+    activationExecPath: active && !portable ? 'verified-installed-layout' : null,
     utilityConfigPath: 'C:\\RelaiTest\\config.json',
     files: { statSync: () => ({ isFile: () => true, size: pinBytes.length }), readFileSync: () => pinBytes },
     claim: async received => {
       claims++;
+      assert.equal(received.portable, portable);
       assert.deepEqual(received.packagedPin, pin);
       assert.equal(received.utilityConfigPath, 'C:\\RelaiTest\\config.json');
       return attested ? {
@@ -112,6 +118,33 @@ async function verifyInstalledClipboardExecutor() {
   assert.equal(f.claims(), 1, 'two completed ownership transfers used the same verified endpoint');
   assert.notEqual(f.records.find(msg => msg.action === 'clipboard_write').requestId, first.requestId);
   assert.equal(f.disposed(), false);
+  assert.equal(f.owner.closePortableGeneration, undefined);
+  const withheld = fixture({ portable: true, pinBytes: Buffer.from('null\n') });
+  assert.deepEqual(withheld.owner, { portable: true });
+  assert.equal(withheld.claims(), 0);
+  const invalid = fixture({ portable: true, attested: false });
+  assert.equal(await invalid.owner.isPortableCurrent(), false);
+  assert.equal(await invalid.owner.closePortableGeneration('restart'), false);
+  assert.deepEqual(await invalid.owner.execute(read, grant), unavailable);
+  assert.equal(invalid.records.length, 0);
+  for (const mode of ['ok', 'close-intent', 'close-id', 'close-eof']) {
+    const p = fixture({ portable: true, mode });
+    assert.equal((await p.owner.execute(read, grant)).outcome.ok, true);
+    assert.equal(await p.owner.isPortableCurrent(), true);
+    assert.equal(await p.owner.closePortableGeneration('logout'), mode === 'ok');
+    assert.equal(await p.owner.isPortableCurrent(), false);
+    const last = p.records.at(-1);
+    assert.match(last.requestId, /^[a-f0-9-]{36}$/);
+    assert.deepEqual(last, { phase:'portableClose', intent:'logout', requestId:last.requestId });
+    assert.equal(await p.owner.closePortableGeneration('restart'), false);
+    assert.deepEqual(await p.owner.execute(read, grant), unavailable);
+    assert.equal(p.records.at(-1), last, 'never reuse a consumed generation or retry a failed close');
+  }
+  const ambiguous = fixture({ portable:true, mode:'unknown' });
+  assert.deepEqual(await ambiguous.owner.execute(write, grant), { retired: true, outcome: null });
+  assert.equal(await ambiguous.owner.isPortableCurrent(), false);
+  assert.equal(await ambiguous.owner.closePortableGeneration('restart'), false);
+  assert(!ambiguous.records.some(row => row.phase === 'portableClose'));
 
   for (const mode of ['bad-worker', 'bad-frame', 'eof', 'wrong-phase', 'unknown', 'unretired']) {
     const lost = fixture({ mode });

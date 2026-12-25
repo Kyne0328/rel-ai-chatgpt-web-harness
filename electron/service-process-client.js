@@ -25,6 +25,26 @@ function unconfirmedClipboardStop(result) {
   };
 }
 
+// The portable wrapper removes the entire extraction when the inner
+// launcher exits. A successful kill request is not an observed Utility exit.
+async function retirePortableUtility(utility, timeoutMs) {
+  const { promise, resolve } = Promise.withResolvers();
+  const exited = code => resolve(code === 0);
+  const failed = () => resolve(false);
+  const timer = setTimeout(failed, timeoutMs);
+  utility.once('exit', exited);
+  utility.once('error', failed);
+  try {
+    return utility.kill() === true && await promise;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    utility.off('exit', exited);
+    utility.off('error', failed);
+  }
+}
+
 function createServiceProcessClient(options = {}) {
   const {
     utilityProcess,
@@ -45,6 +65,15 @@ function createServiceProcessClient(options = {}) {
   if (!utilityProcess || typeof utilityProcess.fork !== 'function') throw new TypeError('Electron utilityProcess is required.');
   if (!modulePath) throw new TypeError('A service-process module path is required.');
 
+  // Only the Main-owned portable actor selects this barrier, never an env
+  // var, path, IPC argument or the ordinary Windows installer. Keep the exact
+  // object until both stop and exit are witnessed. Invalidation must NOT
+  // turn a discarded Utility handle into a successful no-child stop.
+  const portable = installedClipboard?.portable === true;
+  let portableUtility = null;
+  let portableRuntime = false;
+  let portableStopped = false;
+  let portableClosing = false;
   let child = null;
   let spawnPromise = null;
   let cancelSpawn = null;
@@ -89,18 +118,32 @@ function createServiceProcessClient(options = {}) {
 
   async function stop() {
     if (!child) {
+      if (portableUtility) throw admissionPaused();
       const absent = { ok: true, cleanup: { clean: true, managedProcesses: { attempted: 0, stopped: 0, orphaned: 0 }, localService: { closed: true, forced: false } } };
       return clipboardRetirementUnconfirmed ? unconfirmedClipboardStop(absent) : absent;
     }
     stopGeneration++;
     activePort = 0;
     const owned = child;
+    const expectedStop = requestSequence + 1;
     const reported = await request('stop', {}, stopTimeoutMs);
     const errors = reported?.cleanup?.errors;
     if (activeClipboardReads.size || (Array.isArray(errors) && errors.some(item => item?.step === 'clipboardRead'))) {
       clipboardRetirementUnconfirmed = true;
     }
     const result = clipboardRetirementUnconfirmed ? unconfirmedClipboardStop(reported) : reported;
+    if (portable) {
+      const cleanup = result?.cleanup;
+      if (owned !== child || owned !== portableUtility || expectedStop !== requestSequence
+          || result?.ok !== true || cleanup?.clean !== true
+          || cleanup.localService?.closed !== true || cleanup.managedProcesses?.orphaned !== 0
+          || (portableRuntime && cleanup.runtimeCleanupReported === false)) {
+        invalidateChild(owned, admissionPaused());
+        throw admissionPaused();
+      }
+      portableRuntime = false;
+      portableStopped = true;
+    }
     if (result?.ok === false || result?.cleanup?.clean === false) {
       invalidateChild(owned, new Error('Rel.AI service process could not confirm a clean stop.'));
     }
@@ -162,16 +205,34 @@ function createServiceProcessClient(options = {}) {
       try { await stop(); } catch {}
     }
     if (child !== owned) return;
+    const drained = portableStopped && owned === portableUtility && !startupPending
+      && !pending.size && !activeNativeRequests.size && !clipboardRetirementUnconfirmed;
     rejectPending(new Error('Rel.AI service process closed.'));
     abortNativeRequests(new Error('Rel.AI service process closed.'));
     owned.removeAllListeners();
-    try { owned.kill(); } catch {}
+    if (!portable) {
+      try { owned.kill(); } catch {}
+    }
     child = null;
     spawnPromise = null;
     cancelSpawn = null;
     activePort = 0;
     // No current utility is reporting work; this is not a descendant-exit receipt.
     publishActivity({ phase: 'snapshot', snapshot: emptyActivity() });
+    if (portable) {
+      if (!(await retirePortableUtility(owned, stopTimeoutMs)) || !drained) throw admissionPaused();
+      portableUtility = null;
+      portableStopped = false;
+    }
+  }
+
+  async function closePortableGeneration(intent) {
+    if (!portable || portableClosing || !isAdmissionPaused() || child || portableUtility
+        || clipboardRetirementUnconfirmed || activeNativeRequests.size || clipboardChecks.size
+        || !['restart', 'logout'].includes(intent)) throw admissionPaused();
+    portableClosing = true;
+    if (await installedClipboard.closePortableGeneration?.(intent) !== true) throw admissionPaused();
+    return true;
   }
 
   function isListening() {
@@ -183,7 +244,7 @@ function createServiceProcessClient(options = {}) {
   }
 
   async function ensureChild() {
-    if (isAdmissionPaused()) throw admissionPaused();
+    if (isAdmissionPaused() || portableClosing || (!child && portableUtility)) throw admissionPaused();
     if (child && spawnPromise) {
       const owned = child;
       await spawnPromise;
@@ -196,6 +257,7 @@ function createServiceProcessClient(options = {}) {
       ...(env ? { env } : {})
     });
     child = utility;
+    if (portable) portableUtility = utility;
     bindChild(utility);
     spawnPromise = new Promise((resolve, reject) => {
       let settled = false;
@@ -304,6 +366,10 @@ function createServiceProcessClient(options = {}) {
     if (method !== 'stop' && isAdmissionPaused()) return Promise.reject(admissionPaused());
     const utility = child;
     if (!utility) return Promise.reject(new Error('Rel.AI service process is not running.'));
+    if (portable) {
+      portableStopped = false;
+      if (method === 'start') portableRuntime = true;
+    }
     const id = `request-${++requestSequence}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -537,6 +603,7 @@ function createServiceProcessClient(options = {}) {
     start,
     stop,
     dispose,
+    ...(portable ? { closePortableGeneration } : {}),
     dashboardBootstrap,
     getLocalUsage,
     markOnboardingHandoff,

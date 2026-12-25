@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { claimInstalledClipboardLauncher } from './installed-clipboard-launcher.js';
+import { acknowledgePortableClose, claimInstalledClipboardLauncher } from './installed-clipboard-launcher.js';
 
 const NATIVE_DENIED = 'NATIVE_DESKTOP_TURN_UNAVAILABLE';
 const WRITE_UNKNOWN = 'CLIPBOARD_WRITE_OUTCOME_UNKNOWN';
@@ -56,7 +56,7 @@ function retiredOutcome(reply, requestId, backendSha256, write, started) {
 function createClipboardExecutor(endpoint, backendSha256) {
   let active = false;
   let revoked = false;
-  return function execute({ action, workspace, text }, { signal, recheck, started }) {
+  function execute({ action, workspace, text }, { signal, recheck, started }) {
     const write = action === 'clipboard_write';
     if (revoked || !endpoint.isLive()) return Promise.resolve(DENIED);
     if (active || signal?.aborted || (!write && action !== 'clipboard_read')
@@ -199,7 +199,18 @@ function createClipboardExecutor(endpoint, backendSha256) {
         catch { failed(); }
       }
     });
-  };
+  }
+
+  async function closePortableGeneration(intent) {
+    if (revoked || active || !endpoint.isLive()) return false;
+    // No next operation on this channel even if the acknowledgement fails.
+    revoked = true;
+    const accepted = await acknowledgePortableClose(endpoint, intent);
+    if (!accepted) endpoint.dispose();
+    return accepted;
+  }
+
+  return { execute, closePortableGeneration, isCurrent: () => !revoked && !active && endpoint.isLive() };
 }
 
 function packagedClipboardPin(app, files) {
@@ -218,21 +229,33 @@ function packagedClipboardPin(app, files) {
 }
 
 function createInstalledClipboardOwner({
-  app, activationExecPath, utilityConfigPath, files = fs, claim = claimInstalledClipboardLauncher
+  app, activationExecPath, utilityConfigPath, portable = false, files = fs, claim = claimInstalledClipboardLauncher
 }) {
-  // This path came from installedWindowsActivationPath; unpacked/portable and
-  // other platforms must not even examine the Windows-only packaged pin.
-  if (!activationExecPath) return null;
+  // Existing unpacked/unsplit and non-Windows roles stay outside selection.
+  // A distinct portable split can never downgrade to the old Electron bridge.
+  if (!activationExecPath && !portable) return null;
+  const refused = Object.freeze(portable ? { portable: true } : {});
+  if (portable && activationExecPath) return refused;
   let pin;
   try { pin = packagedClipboardPin(app, files); }
-  catch { return Object.freeze({}); }
-  if (!pin) return null;
-  const admitted = Promise.resolve().then(() => claim({ app, packagedPin: pin, utilityConfigPath }))
+  catch { return refused; }
+  if (!pin) return portable ? refused : null;
+  const admitted = Promise.resolve().then(() => claim({ app, packagedPin: pin, utilityConfigPath, portable }))
     .then(result => result?.endpoint ? createClipboardExecutor(result.endpoint, pin.sha256) : null, () => null);
   return Object.freeze({
+    ...(portable ? {
+      portable: true,
+      async isPortableCurrent() {
+        return (await admitted)?.isCurrent() === true;
+      },
+      async closePortableGeneration(intent) {
+        const executor = await admitted;
+        return executor ? executor.closePortableGeneration(intent) : false;
+      }
+    } : {}),
     async execute(request, lease) {
       const executor = await admitted;
-      return executor ? executor(request, lease) : DENIED;
+      return executor ? executor.execute(request, lease) : DENIED;
     }
   });
 }

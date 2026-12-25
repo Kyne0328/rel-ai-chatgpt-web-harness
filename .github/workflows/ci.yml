@@ -216,9 +216,9 @@ jobs:
       - name: Verify packaged MCP connector flow
         shell: pwsh
         run: npm run test:connector-acceptance -- --dir '${{ steps.unpacked.outputs.path }}'
-      - name: Exercise the verified Windows launcher through the installed NSIS package
+      - name: Exercise the verified Windows launcher through the ordinary NSIS and Portable packages
         if: github.ref == 'refs/heads/rust-port'
-        timeout-minutes: 18
+        timeout-minutes: 26
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REL_AI_RELEASE_INSTALL_TEST: '1'

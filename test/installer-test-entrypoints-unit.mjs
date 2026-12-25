@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createPackage } from '@electron/asar';
 import { assertNativeButtonDestroyed, createOwnedWindowStartupTrace, installedDescendantFailure, installedWindowFailureLine, runOwnedDispatchAcceptance } from './fixtures/app-capture-dispatch-probe.mjs';
 
-import { isSecureLinuxSandboxConfiguration, requireInstalledComputerWindowProof, requireInstalledWindowsClipboardProof, requireInstalledWindowsLogoutProof, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
+import { isSecureLinuxSandboxConfiguration, requireInstalledComputerWindowProof, requireInstalledWindowsClipboardProof, requireWindowsPortableClipboardProof, requireInstalledWindowsLogoutProof, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
 import { assertElectronRuntimeCoverage } from '../scripts/packaged-runtime-parity.mjs';
 import { verifyPackagedWindowsUpdaterVersion } from '../scripts/packaged-windows-updater-version.mjs';
 import { omittedPackageResource, sevenZipRuntimeDirectory } from '../scripts/node-runtime-utils.mjs';
@@ -259,6 +259,25 @@ assert.match(stockClipboard, /\[IO\.File\]::Move\(\$backendPath, \$backup\)[\s\S
 assert.match(stockClipboard, /\[IO\.File\]::Move\(\$backup, \$backendPath\)\s+Assert-StockClipboardBackendIdentity \$held \$backendPath/);
 assert.match(stockClipboard, /\[RelaiStockInstalledClipboard\]::ReadLauncherLine\(\$primary\.StandardError\.BaseStream, 2500\)/);
 assert.match(read('test/fixtures/stock-installed-windows-clipboard.cs'), /NextFormat\(0\) != 0/);
+const portableSha = '3'.repeat(64);
+const portableLine = 'RELAI_WINDOWS_PORTABLE_CLIPBOARD=rust portable=' + portableSha + ' backend=' + backendSha
+  + ' relocated-outer same-wrapper argv-profile keep-data-logout exact-unicode private-dispatch owner-withheld live-service no-fallback extracted-cleanup';
+const portableProof = output => requireWindowsPortableClipboardProof(output, portableSha, backendSha);
+assert.equal(portableProof('unrelated safe line\r\n' + portableLine + '\n'), portableLine);
+for (const invalid of ['', portableLine + '\n' + portableLine, portableLine + ' private-data',
+  ' ' + portableLine, portableLine.replace(portableSha, installerSha), portableLine.replace(backendSha, installerSha),
+  ...['relocated-outer','same-wrapper','keep-data-logout','argv-profile','private-dispatch',
+    'owner-withheld','live-service','no-fallback','extracted-cleanup'].map(token => portableLine.replace(' ' + token, ''))]) {
+  assert.throws(() => portableProof(invalid), /shipped Windows Portable Clipboard proof/);
+}
+const portableWindowsFixture = read('test/fixtures/stock-installed-windows-portable.ps1');
+assert.match(portableWindowsFixture, /Invoke-ExactPortableWrapper \$relocated \$outerInput \$pins \$false\s+[\s\S]*Invoke-ExactPortableWrapper \$relocated \$outerInput \$pins \$true/);
+assert.match(portableWindowsFixture, /Exec|Start\(\$start\)/);
+assert.match(portableWindowsFixture, /Invoke-InstalledLogoutUi \$Runtime \$Service/);
+assert.match(portableWindowsFixture, /\$Runtime\.ExitCode -ne 119 -or -not \$Service\.WaitForExit/);
+assert.match(portableWindowsFixture, /Assert-StockClipboardOwnerWithheld \$ServiceProcess \$value/);
+assert.match(portableWindowsFixture, /Get-InstalledLogoutSetupState \$next \$invoked/);
+assert.match(portableWindowsFixture, /\$null -ne \[RelaiStockInstalledClipboard\]::ReadLauncherLine\(\$observer, 2500\)/);
 const unrelatedChildLine = 'Private diagnostic fixture sentinel';
 const windows = 'RELAI_WINDOWS_INSTALLED_COMPUTER_WINDOWS=app-owned-http installer=' + installerSha
   + ' tools-call screenshot observe exact-target child-bounds stale-refused revoked both-destroyed';

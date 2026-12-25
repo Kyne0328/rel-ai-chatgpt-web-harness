@@ -12,8 +12,8 @@ import { verifyLinuxFeedConsumer, verifyWindowsFeedConsumer } from './verify-upd
 import { buildRuntimeWasm } from './build-runtime-wasm.mjs';
 import { buildDesktopBackend, verifyDesktopBackend } from './build-desktop-backend.mjs';
 import {
-  loadWindowsPeLibrary, stageWindowsBootstrap, verifyWindowsBootstrapArchive,
-  withWindowsClipboardPin, verifyWindowsClipboardPin
+  loadWindowsPeLibrary, stageWindowsBootstrap, stageWindowsPortableBootstrap,
+  verifyWindowsBootstrapArchive, verifyWindowsPortableBootstrapArchive, withWindowsClipboardPin, verifyWindowsClipboardPin
 } from './windows-bootstrap-package.mjs';
 import {
   buildSystemGitProbe, SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH, verifySystemGitProbe
@@ -243,7 +243,8 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
     const version = readVersion();
     const bootstrapTarget = path.join(targetRoot, 'bootstrap-target');
     // The completed --dir pass has applied fuses, PE edits, and any signing.
-    // The portable clone is already independent. Only the NSIS input changes.
+    // Each wrapper starts its own measured launcher in its independent input.
+    const peLibrary = await loadWindowsPeLibrary(electronRoot, electronLockfile);
     let launcherEnv;
     const launcherArgs = [
       '--locked', '--offline', '--features', 'clipboard-launcher-turn',
@@ -251,8 +252,7 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
       '--target', 'x86_64-pc-windows-msvc', '--target-dir', bootstrapTarget
     ];
     const bootstrap = stageWindowsBootstrap({
-      directory: prepackaged, version, measuredBackend: desktopBackend,
-      peLibrary: await loadWindowsPeLibrary(electronRoot, electronLockfile),
+      directory: prepackaged, version, measuredBackend: desktopBackend, peLibrary,
       build(pins) {
         launcherEnv = { ...artifactEnvironment, ...pins };
         runExecutable('Rust Windows installed bootstrap', 'cargo', [
@@ -261,6 +261,30 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
         return path.join(bootstrapTarget, 'x86_64-pc-windows-msvc', 'release', 'relai-windows-launcher.exe');
       }
     });
+    // The stock Portable wrapper still ExecWaits the canonical inner EXE.
+    // Use a separate feature and output directory, never the NSIS role or
+    // a registry exception. The wrapper, its arguments and feed stay stock.
+    const portableTarget = path.join(targetRoot, 'portable-bootstrap-target');
+    const portableArgs = [
+      '--locked', '--offline', '--features', 'portable-clipboard-turn',
+      '--manifest-path', path.join(root, 'crates', 'relai-windows-launcher', 'Cargo.toml'),
+      '--target', 'x86_64-pc-windows-msvc', '--target-dir', portableTarget
+    ];
+    let portableEnv;
+    const portableBootstrap = stageWindowsPortableBootstrap({
+      directory: portablePrepackaged, version, measuredBackend: desktopBackend, peLibrary,
+      expectedAsarSha256: bootstrap.asarSha256,
+      build(pins) {
+        portableEnv = { ...process.env, ...pins };
+        runExecutable('Rust Windows Portable bootstrap', 'cargo', [
+          '+1.95.0', 'build', '--release', ...portableArgs
+        ], { env: portableEnv });
+        return path.join(portableTarget, 'x86_64-pc-windows-msvc', 'release', 'relai-windows-launcher.exe');
+      }
+    });
+    if (portableBootstrap.launcherSha256 === bootstrap.launcherSha256) {
+      throw new Error('The Windows Portable bootstrap must not reuse the NSIS launcher.');
+    }
     runExecutable('Rust Windows archive builds', archiveOwner, [
       '--windows-archives', version, stagingRoot, process.execPath, electronBuilder, ...builderArgs
     ], { cwd: electronRoot, env: artifactEnvironment });
@@ -271,18 +295,22 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
     const requiredArtifacts = [canonical.installer, canonical.portable, canonical.blockmap, canonical.metadata];
     {
       if (!path.isAbsolute(process.env.ProgramFiles || '')) throw new Error('Windows ProgramFiles is unavailable.');
-      if (!launcherEnv) throw new Error('Windows bootstrap did not compile the measured pins.');
+      if (!launcherEnv || !portableEnv) throw new Error('Windows bootstraps did not compile the measured pins.');
+      const zip = path.join(process.env.ProgramFiles, '7-Zip', '7z.exe');
       const verifiedPayload = verifyWindowsBootstrapArchive({
-        zip: path.join(process.env.ProgramFiles, '7-Zip', '7z.exe'),
+        zip,
         installer: path.join(stagingRoot, canonical.installer),
         directory: targetRoot,
         bootstrap
       });
-      const runProof = name => spawnSync('cargo', [
-        '+1.95.0', 'test', '--release', ...launcherArgs,
+      const verifiedPortable = verifyWindowsPortableBootstrapArchive({
+        zip, wrapper: path.join(stagingRoot, canonical.portable), directory: targetRoot, bootstrap: portableBootstrap
+      });
+      const runProof = (name, args = launcherArgs, env = launcherEnv, input = verifiedPayload) => spawnSync('cargo', [
+        '+1.95.0', 'test', '--release', ...args,
         '--', '--ignored', '--color', 'never', '--exact', name
       ], {
-        cwd: root, env: { ...launcherEnv, RELAI_WINDOWS_BOOTSTRAP_TEST_ROOT: verifiedPayload },
+        cwd: root, env: { ...env, RELAI_WINDOWS_BOOTSTRAP_TEST_ROOT: input },
         stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true,
         encoding: 'utf8', maxBuffer: 64 * 1024
       });
@@ -312,15 +340,22 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
         throw new Error(`The measured inert Windows backend process proof was not confirmed (stage=${stage}).`);
       }
       console.log('RELAI_WINDOWS_INERT_BACKEND_PIN=archive-image-matched-exit-and-pipe-drained');
-      const job = runProof('windows::process::clipboard::tests::inert_archived_image_is_created_inside_exact_worker_job');
+      const jobTest = 'windows::process::clipboard::tests::inert_archived_image_is_created_inside_exact_worker_job';
+      const job = runProof(jobTest);
       if (job.error || job.signal || job.status !== 0
           || !/^test result: ok\. 1 passed; 0 failed; 0 ignored;/m.test(job.stdout || '')) {
         throw new Error('The measured Windows worker was not confirmed inside its creation Job.');
       }
+      const portableJob = runProof(jobTest, portableArgs, portableEnv, verifiedPortable);
+      if (portableJob.error || portableJob.signal || portableJob.status !== 0
+          || !/^test result: ok\. 1 passed; 0 failed; 0 ignored;/m.test(portableJob.stdout || '')) {
+        throw new Error('The measured Portable worker was not confirmed inside its creation Job.');
+      }
+      console.log('RELAI_WINDOWS_PORTABLE_BOOTSTRAP=rust exact archive inventory inert worker Job');
       // Installed and standalone-unpacked roles have intentionally different
       // entry points. The existing direct unpacked checks must test Electron.
       bootstrap.restoreUnpacked();
-      console.log('RELAI_WINDOWS_INSTALLED_BOOTSTRAP=rust exact archive inventory portable unchanged');
+      console.log('RELAI_WINDOWS_INSTALLED_BOOTSTRAP=rust exact archive inventory');
     }
     // Verify the exact collected bytes, before cleanup or any dist promotion.
     await verifyWindowsFeedConsumer({

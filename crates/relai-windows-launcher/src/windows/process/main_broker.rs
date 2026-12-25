@@ -7,10 +7,12 @@ use super::{
     overlapped, refused, verify_pipe_endpoint,
 };
 use serde::Deserialize;
+#[cfg(not(feature = "portable-clipboard-turn"))]
+use std::io::Write;
 use std::{
     cell::Cell,
     fs::File,
-    io::{self, Write},
+    io,
     os::windows::io::{AsRawHandle, OwnedHandle},
     path::Path,
     ptr::null_mut,
@@ -80,12 +82,16 @@ pub(in crate::windows) struct RetiredMainTurn {
 }
 
 impl RetiredMainTurn {
-    pub(in crate::windows) fn publish_after_unpin(self) -> bool {
+    pub(in crate::windows) fn publish_after_unpin(
+        self,
+        #[cfg(feature = "portable-clipboard-turn")]
+        observer: &mut crate::windows::extraction::Observer,
+    ) -> bool {
         if let Some(observation) = self.observation
             && std::env::var_os("REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH").as_deref()
                 == Some(std::ffi::OsStr::new("1"))
         {
-            // Observation only. The original launcher owns this stderr and
+            // Observation only. The original launcher owns this sink and
             // the exact child/Job/ACK witness. Captured role evidence never
             // carries paths, profile hashes, Clipboard bytes, or child text.
             let frame = serde_json::json!({
@@ -101,6 +107,9 @@ impl RetiredMainTurn {
                 },
                 "childPid": observation.pid,
             });
+            #[cfg(feature = "portable-clipboard-turn")]
+            observer.emit(format!("REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH={frame}\n").as_bytes());
+            #[cfg(not(feature = "portable-clipboard-turn"))]
             let _ = writeln!(
                 io::stderr().lock(),
                 "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH={frame}"
@@ -189,8 +198,12 @@ impl Child {
         // This is still the existing diagnostic, not a capability offer;
         // measured Main separately verifies its numeric stdio duplicate via
         // the pinned backend before sending a claim. Parent pins stay held.
+        #[cfg(feature = "portable-clipboard-turn")]
+        let role = crate::portable::ROLE;
+        #[cfg(not(feature = "portable-clipboard-turn"))]
+        let role = "windows-installed-electron";
         let startup = format!(
-            "{{\"version\":1,\"installedBootstrap\":{{\"role\":\"windows-installed-electron\",\"electronPid\":{}}}}}\n",
+            "{{\"version\":1,\"installedBootstrap\":{{\"role\":\"{role}\",\"electronPid\":{}}}}}\n",
             self.child_id,
         );
         overlapped::write(&self.stdin, startup.as_bytes(), &check)?;
@@ -228,6 +241,7 @@ impl Child {
         image: &PinnedImage,
         current_package: &dyn Fn() -> bool,
         previous_request: &mut Option<String>,
+        #[cfg(feature = "portable-clipboard-turn")] closing: &mut Option<crate::portable::Intent>,
     ) -> io::Result<RetiredMainTurn> {
         let initial_deadline = Instant::now() + INPUT_TIME;
         let input = self.main_output()?;
@@ -244,6 +258,24 @@ impl Child {
                 .then_some(())
                 .ok_or_else(refused)
         })?;
+        #[cfg(feature = "portable-clipboard-turn")]
+        if let Some((intent, acknowledgement)) = crate::portable::Intent::decode(&initial) {
+            // Entry is reachable only after a live profile claim and every
+            // prior Clipboard turn's exact delivery ACK and Job retirement.
+            // One terminal control on the original stream; no new requests.
+            let deadline = Instant::now() + DELIVERY_TIME;
+            overlapped::write(&self.stdin, acknowledgement.as_bytes(), &|| {
+                check()?;
+                (Instant::now() < deadline && available(input)? == 0)
+                    .then_some(())
+                    .ok_or_else(refused)
+            })?;
+            *closing = Some(intent);
+            return Ok(RetiredMainTurn {
+                keep_generation: false,
+                observation: None,
+            });
+        }
         let (request_id, binding) = checked_request(&initial)?;
         if previous_request.as_ref() == Some(&request_id) {
             return Err(refused());
@@ -370,6 +402,22 @@ impl Child {
             keep_generation: turn.retired && known,
             observation,
         })
+    }
+
+    #[cfg(feature = "portable-clipboard-turn")]
+    pub(in crate::windows) fn wait_for_portable_exit(mut self) -> io::Result<u32> {
+        // Keep both original endpoint witnesses through the signaled process
+        // boundary. EOF, a timeout or any queued tail is not a clean exit.
+        // SAFETY: this is the process handle returned by our CreateProcessW.
+        if unsafe { WaitForSingleObject(self.process.as_raw_handle(), 10_000) } != WAIT_OBJECT_0 {
+            self.close_main_carrier();
+            self.wait()?;
+            return Err(refused());
+        }
+        if available(self.main_output()?)? != 0 {
+            return Err(refused());
+        }
+        self.wait()
     }
 
     pub(in crate::windows) fn close_main_carrier(&mut self) {

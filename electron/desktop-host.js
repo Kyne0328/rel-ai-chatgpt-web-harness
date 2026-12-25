@@ -186,11 +186,22 @@ async function createDesktopHost(options = {}) {
     onStatus: status => setStatus({ additionalTunnelStatuses: status.connections })
   });
   const activationExecPath = installedWindowsActivationPath({ app });
+  // Only the distinct split payload enters this branch. A basename or the
+  // extractor environment selects stricter checks, never authorizes a turn.
+  const portable = process.platform === 'win32' && app.isPackaged === true
+    && path.win32.basename(process.execPath).toLowerCase() === 'rel.ai mcp portable electron.exe';
+  if (portable && (!process.env.PORTABLE_EXECUTABLE_DIR || !process.env.PORTABLE_EXECUTABLE_FILE
+      || !process.env.PORTABLE_EXECUTABLE_APP_FILENAME)) throw new Error('Portable Windows launch entry is unavailable.');
+  const portableEntry = portable ? Object.freeze({
+    kind: 'portable',
+    isCurrent: () => installedClipboard.isPortableCurrent?.(),
+    close: intent => serviceProcessClient.closePortableGeneration(intent)
+  }) : null;
   const recheckInstalledActivation = () => {
     if (activationExecPath && installedWindowsActivationPath({ app }) !== activationExecPath) {
       throw new Error('Installed Windows launch entry is unavailable.');
     }
-    return activationExecPath;
+    return portableEntry ?? activationExecPath;
   };
   const lifecycleExecPath = activationExecPath ?? process.execPath;
   const desktopLifecycle = await createDesktopLifecycleManager({
@@ -267,7 +278,7 @@ async function createDesktopHost(options = {}) {
   });
   const serviceCwd = path.dirname(electronRoot);
   const utilityConfigPath = path.resolve(serviceCwd, configModule.getConfigPath());
-  const installedClipboard = createInstalledClipboardOwner({ app, activationExecPath, utilityConfigPath });
+  const installedClipboard = createInstalledClipboardOwner({ app, activationExecPath, utilityConfigPath, portable });
   serviceProcessClient = createServiceProcessClient({
     utilityProcess,
     modulePath: path.join(electronRoot, 'service-process.js'),
@@ -334,7 +345,7 @@ async function createDesktopHost(options = {}) {
     openSettings: openDashboardSettings,
     startServer,
     stopServer,
-    retryLogout: activationExecPath ? restartConnection : null,
+    retryLogout: (activationExecPath || portableEntry) ? restartConnection : null,
     canRetryLogout: () => !installedActivationDrainPending,
     getUpdateStatus: combinedUpdateStatus,
     checkForUpdates: checkApplicationUpdates,
@@ -1127,7 +1138,7 @@ async function createDesktopHost(options = {}) {
   }
 
   function installedLogoutPending() {
-    return Boolean(activationExecPath && pendingLogout);
+    return Boolean((activationExecPath || pendingLogout?.portable) && pendingLogout);
   }
 
   function assertInstalledLogoutFinished() {
@@ -1380,19 +1391,25 @@ async function createDesktopHost(options = {}) {
     if (isQuitting || appUpdater?.getStatus()?.state === 'installing') {
       throw new Error('Rel.AI is already shutting down.');
     }
-    const args = installedWindowsRelaunchArgs(process.argv);
+    const extracted = launcher.kind === 'portable';
+    const args = extracted ? null : installedWindowsRelaunchArgs(process.argv);
     installedActivationDrainPending = true;
     isQuitting = true;
     let shutdown;
     try {
       shutdown = await shutdownCoordinator.prepare('relaunch');
       if (shutdown?.clean !== true) throw installedActivationPaused();
-      if (app.relaunch({ execPath: recheckInstalledActivation(), args }) !== true) {
+      if (extracted) {
+        // The wrapper's ExecWait must not finish between Main generations.
+        // No app.relaunch() into a temporary directory, no detached restart.
+        if (shutdown.serviceResult?.cleanup?.clean !== true) throw installedActivationPaused();
+        if (await launcher.close('restart') !== true) throw installedActivationPaused();
+      } else if (app.relaunch({ execPath: recheckInstalledActivation(), args }) !== true) {
         throw new Error('Rel.AI could not schedule its restart.');
       }
     } catch (cause) {
       isQuitting = false;
-      if (shutdown?.clean === true) {
+      if (!extracted && shutdown?.clean === true) {
         installedActivationDrainPending = false;
         shutdownCoordinator.reset();
         desktopTray.setup();
@@ -1410,7 +1427,7 @@ async function createDesktopHost(options = {}) {
       }
       throw cause;
     }
-    app.exit(0);
+    app.exit(extracted ? 118 : 0);
     return { ok: true, clean: true };
   }
 
@@ -1425,7 +1442,8 @@ async function createDesktopHost(options = {}) {
     if (launcher && (isQuitting || appUpdater?.getStatus()?.state === 'installing')) {
       throw new Error('Rel.AI is already shutting down.');
     }
-    const launcherArgs = launcher ? installedWindowsRelaunchArgs(process.argv, true) : null;
+    const extracted = launcher?.kind === 'portable';
+    const launcherArgs = launcher && !extracted ? installedWindowsRelaunchArgs(process.argv, true) : null;
     if (pendingLogout) clearData = pendingLogout.clearData;
     const clearPlan = pendingLogout?.clearPlan || (clearData ? desktopLocalData.prepareClearAll() : null);
     if (clearPlan?.ok === false) throw new Error(clearPlan.error || 'Rel.AI local data cannot be cleared safely.');
@@ -1439,7 +1457,11 @@ async function createDesktopHost(options = {}) {
 
     const cleanupComplete = launcher && pendingLogout?.cleanupComplete === true;
     pendingLogout = launcher ? { clearData, clearPlan, cleanupComplete } : { clearData, clearPlan };
+    if (extracted) pendingLogout.portable = true;
     if (launcher) installedActivationDrainPending = true;
+    // Only a local cleanup refusal can be retried for this portable
+    // generation. A failed terminal request consumes the original actor.
+    let mayRetry = !extracted;
     isQuitting = true;
     let shutdown;
     try {
@@ -1447,7 +1469,11 @@ async function createDesktopHost(options = {}) {
       if (shutdown?.clean !== true) throw new Error('Shutdown could not confirm that local work stopped safely. No saved data was cleared.');
       // Do not clear anything if activation was lost during the drain.
       if (launcher) recheckInstalledActivation();
+      if (extracted && (shutdown.serviceResult?.cleanup?.clean !== true || await launcher.isCurrent() !== true)) {
+        throw installedActivationPaused();
+      }
       if (!cleanupComplete) {
+        mayRetry = true;
         if (launcher) disableLaunchAtLogin();
         if (clearData) {
           const cleared = await desktopLocalData.clearAll(clearPlan);
@@ -1461,18 +1487,25 @@ async function createDesktopHost(options = {}) {
         // Retry only the failed scheduling step after this exact cleanup.
         if (launcher) pendingLogout.cleanupComplete = true;
       }
-      const cleanArgs = process.argv.slice(1).filter(arg => arg !== '--background' && arg !== '--hidden');
-      const scheduled = launcher
-        ? app.relaunch({ execPath: recheckInstalledActivation(), args: launcherArgs })
-        : app.relaunch({ args: cleanArgs });
-      if (launcher && scheduled !== true) throw new Error('Rel.AI could not schedule its post-logout restart.');
-      app.exit(0);
+      if (extracted) {
+        mayRetry = false;
+        if (await launcher.close('logout') !== true) throw installedActivationPaused();
+        app.exit(119);
+      } else {
+        const cleanArgs = process.argv.slice(1).filter(arg => arg !== '--background' && arg !== '--hidden');
+        const scheduled = launcher
+          ? app.relaunch({ execPath: recheckInstalledActivation(), args: launcherArgs })
+          : app.relaunch({ args: cleanArgs });
+        if (launcher && scheduled !== true) throw new Error('Rel.AI could not schedule its post-logout restart.');
+        app.exit(0);
+      }
       pendingLogout = null;
       return { ok: true, clearData, clean: true };
     } catch (cause) {
-      const error = new Error(`Logout did not finish. ${cause?.message || cause} Use Retry logout, or quit Rel.AI. Connections remain paused.`, { cause });
+      const recovery = mayRetry ? 'Use Retry logout, or quit Rel.AI.' : 'Quit Rel.AI before reopening the portable app.';
+      const error = new Error(`Logout did not finish. ${cause?.message || cause} ${recovery} Connections remain paused.`, { cause });
       isQuitting = false;
-      if (!launcher || shutdown?.clean === true) {
+      if (!launcher || (mayRetry && shutdown?.clean === true)) {
         if (launcher) installedActivationDrainPending = false;
         shutdownCoordinator.reset();
       }

@@ -2790,6 +2790,80 @@ async function case_windows_split_relaunch() {
     assert.deepEqual(JSON.parse(scheduled), { execPath: stable, args: mode === 'background' ? ['--background'] : [] });
     assert.equal(calls.at(-1), 'exit');
   }
+  // Use the real role selector, shutdown guards, and terminal callbacks.
+  // No wrapper or clipboard is launched here. The installed gate must
+  // separately witness the exact parent and the held original child exit.
+  const path = await import('node:path');
+  const selection = source.slice(source.indexOf('  const activationExecPath = installedWindowsActivationPath'),
+    source.indexOf('  const lifecycleExecPath ='));
+  const guard = source.slice(source.indexOf('  function installedActivationPaused()'), source.indexOf('  function startServer()'));
+  const legacyPath = 'C:\\Extracted\\Rel.AI MCP.exe';
+  const splitPath = 'C:\\Extracted\\Rel.AI MCP Portable Electron.exe';
+  const portableEnv = { PORTABLE_EXECUTABLE_DIR:'D:\\Moved Folder',
+    PORTABLE_EXECUTABLE_FILE:'D:\\Moved Folder\\renamed.exe', PORTABLE_EXECUTABLE_APP_FILENAME:'renamed' };
+  const select = (execPath, env) => runInNewContext(selection + '\nrecheckInstalledActivation()', {
+    path, process: { platform:'win32', execPath, env }, app:{ isPackaged:true }, installedWindowsActivationPath: () => null
+  });
+  assert.equal(select(legacyPath, portableEnv), null, 'the original portable image is not the measured split');
+  assert.throws(() => select(splitPath, {}), /launch entry is unavailable/);
+  for (const mode of ['restart', 'logout', 'restart-unclean', 'restart-missing', 'restart-denied',
+    'logout-denied', 'logout-missing', 'logout-revoked', 'logout-retry', 'restart-no-ack', 'logout-no-ack']) {
+    const calls = [];
+    let clearBlocked = mode === 'logout-retry';
+    const context = {
+      path, installedWindowsActivationPath: () => null,
+      app: {
+        isPackaged: true, relaunch() { assert.fail('must not relaunch the temporary executable'); },
+        exit(status) { calls.push(status); }
+      },
+      process: { platform:'win32', execPath:splitPath, env:portableEnv, argv:[splitPath, '--hidden', 'D:\\Moved Folder'] },
+      pendingLogout: null, isQuitting: false, installedActivationDrainPending: false, appUpdater: null,
+      installedClipboard: { isPortableCurrent: async () => mode !== 'logout-revoked' },
+      serviceProcessClient: {
+        async closePortableGeneration(intent) {
+          assert.equal(context.installedActivationDrainPending, true);
+          calls.push(intent);
+          if (mode.endsWith('denied')) throw new Error('terminal acknowledgement denied');
+          return mode.endsWith('no-ack') ? undefined : true;
+        }
+      },
+      shutdownCoordinator: {
+        async prepare() {
+          calls.push('drain');
+          return { clean: !mode.endsWith('unclean'),
+            serviceResult: mode.endsWith('missing') ? null : { cleanup:{ clean:true } } };
+        },
+        reset() { calls.push('reset'); }
+      },
+      desktopPower: { getStatus: () => ({}) }, taskActivityBlockReason: () => '',
+      desktopTray: { setup() {} }, showStartupProblem() {}, setStatus() {},
+      resumeDesktopAfterShutdown() { assert.fail('do not resume an uncertain portable generation'); },
+      desktopLifecycle: { getStatus: () => ({ launchAtLogin: { enabled: false } }) },
+      desktopLocalData: {
+        prepareClearAll: () => ({ ok:true }),
+        clearAll() { calls.push('cleanup'); return { ok: !clearBlocked }; }
+      }
+    };
+    const api = runInNewContext(selection + guard + source.slice(begin, end)
+      + '\n({ relaunchApplication, logoutApplication, installedLogoutPending })', context);
+    const logout = mode.startsWith('logout');
+    const run = logout ? () => api.logoutApplication({ clearData:true }) : api.relaunchApplication;
+    if (mode === 'logout-retry') {
+      await assert.rejects(run(), /Use Retry logout/);
+      assert.equal(api.installedLogoutPending(), true);
+      assert.deepEqual(calls.splice(0), ['drain','cleanup','reset']);
+      clearBlocked = false;
+    } else if (mode.includes('-')) {
+      await assert.rejects(run(), /acknowledgement denied|clean shutdown/);
+      assert.equal(context.installedActivationDrainPending, true);
+      await assert.rejects(run(), /clean shutdown/);
+      assert.deepEqual(calls, mode.endsWith('denied') || mode.endsWith('no-ack')
+        ? (logout ? ['drain','cleanup','logout'] : ['drain','restart']) : ['drain']);
+      continue;
+    }
+    assert.equal((await run()).ok, true);
+    assert.deepEqual(calls, logout ? ['drain','cleanup','logout',119] : ['drain','restart',118]);
+  }
 }
 await case_windows_split_relaunch();
 

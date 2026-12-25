@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -180,21 +180,55 @@ function expectExactFrame(endpoint, expected, write) {
   });
 }
 
+// The extraction path and environment identify legacy lifecycle behavior
+// only. Authority still requires the same held backend, inherited kernel
+// endpoints and exact, role-specific launcher claim below.
+function portableLayout(app, execPath, resourcesPath, files, env) {
+  const win = path.win32;
+  const root = win.dirname(execPath);
+  if (!/^[a-z]:[\\/]/i.test(execPath) || win.basename(execPath) !== 'Rel.AI MCP Portable Electron.exe'
+      || resourcesPath !== win.join(root, 'resources') || app.getAppPath() !== win.join(resourcesPath, 'app.asar')
+      || !env.PORTABLE_EXECUTABLE_DIR || !env.PORTABLE_EXECUTABLE_FILE || !env.PORTABLE_EXECUTABLE_APP_FILENAME
+      || win.dirname(env.PORTABLE_EXECUTABLE_FILE) !== env.PORTABLE_EXECUTABLE_DIR) return false;
+  for (const entry of [execPath, win.join(root, 'Rel.AI MCP.exe')]) {
+    const info = files.lstatSync(entry);
+    if (!info.isFile() || info.nlink !== 1 || files.realpathSync.native(entry) !== entry) return false;
+  }
+  try {
+    files.lstatSync(win.join(resourcesPath, 'app-update.yml'));
+    return false;
+  } catch (error) {
+    return error?.code === 'ENOENT';
+  }
+}
+
+// Terminal only. No executable, arguments, data, or Work authority crosses
+// this boundary. The held launcher, not Main, owns the original argument tail.
+async function acknowledgePortableClose(endpoint, intent) {
+  if (!['restart', 'logout'].includes(intent) || !endpoint.isLive()) return false;
+  const requestId = randomUUID();
+  const line = phase => Buffer.from(JSON.stringify({ phase, intent, requestId }) + '\n');
+  return expectExactFrame(endpoint, line('portableClosing'), line('portableClose'));
+}
+
 /**
  * Main-only selection. The final NSIS backend pin must come from the sealed
  * application build, never the outer bootstrap inventory, environment or
  * RPC input. No Clipboard work is submitted as part of this handshake.
  */
 async function claimInstalledClipboardLauncher({
-  app, packagedPin, utilityConfigPath, platform = process.platform, env = process.env,
+  app, packagedPin, utilityConfigPath, portable = false, platform = process.platform, env = process.env,
   execPath = process.execPath, resourcesPath = process.resourcesPath, files = fs,
   spawnChild = spawn, stdio = () => [process.stdin, process.stdout], selfPid = process.pid
 } = {}) {
   if (!packagedPin || platform !== 'win32' || app?.isPackaged !== true) return null;
   let stable;
-  try { stable = installedWindowsActivationPath({ app, platform, env, execPath, resourcesPath, files }); }
+  try {
+    stable = portable ? portableLayout(app, execPath, resourcesPath, files, env)
+      : installedWindowsActivationPath({ app, platform, env, execPath, resourcesPath, files });
+  }
   catch { return SELECTED_UNAVAILABLE; }
-  if (!stable) return null;
+  if (!stable) return portable ? SELECTED_UNAVAILABLE : null;
   if (typeof utilityConfigPath !== 'string' || !path.win32.isAbsolute(utilityConfigPath)) return SELECTED_UNAVAILABLE;
 
   let endpoint;
@@ -217,7 +251,7 @@ async function claimInstalledClipboardLauncher({
     // The old startup frame is diagnostic only. It is consumed only after
     // the exact executable attested both actual inherited kernel endpoints.
     const startup = Buffer.from(JSON.stringify({
-      version: 1, installedBootstrap: { role: 'windows-installed-electron', electronPid: selfPid }
+      version: 1, installedBootstrap: { role: portable ? 'windows-portable-electron' : 'windows-installed-electron', electronPid: selfPid }
     }) + '\n');
     if (!(await expectExactFrame(endpoint, startup))) return SELECTED_UNAVAILABLE;
     const profileSha256 = createHash('sha256').update(utilityConfigPath, 'utf8').digest('hex');
@@ -233,4 +267,4 @@ async function claimInstalledClipboardLauncher({
   }
 }
 
-export { claimInstalledClipboardLauncher };
+export { acknowledgePortableClose, claimInstalledClipboardLauncher };
