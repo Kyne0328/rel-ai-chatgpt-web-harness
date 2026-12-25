@@ -22,5 +22,8 @@ relai-config-domain = { path = "../relai-config-domain" }
 relai-config-domain = { path = "../relai-config-domain" }
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
+[dev-dependencies]
+rusqlite = { version = "0.37", features = ["functions"] }
+
 [target.'cfg(windows)'.dev-dependencies]
 tempfile = "3.27"

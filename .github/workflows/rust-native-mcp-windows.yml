@@ -95,3 +95,18 @@ jobs:
           if ($passed.Count -ne 1 -or $passed[0] -cne $renameCase) {
             throw 'The exact Windows inert NTFS rename fixture did not pass.'
           }
+      - name: Verify v2 Work SQL phases on one inert NTFS connection
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'relai-windows-mcp-target'
+          $phaseCase = 'work_writer_v2_callback_tests::exact_v2_single_connection_joins_writes_retires_and_rolls_back'
+          $phaseOutput = @(pwsh -NoLogo -NoProfile -NonInteractive -File scripts/with-windows-fixture-owner.ps1 cargo +1.95.0 test --locked --color never --manifest-path crates/relai-work/Cargo.toml --lib $phaseCase -- --exact)
+          $phaseExit = $LASTEXITCODE
+          $phaseOutput | ForEach-Object { Write-Host $_ }
+          if ($phaseExit -ne 0) { exit $phaseExit }
+          $passed = @($phaseOutput | ForEach-Object {
+            if ($_ -cmatch '^test ([a-zA-Z0-9_:]+) \.\.\. ok$') { $Matches[1] }
+          })
+          if ($passed.Count -ne 1 -or $passed[0] -cne $phaseCase) {
+            throw 'The exact Windows inert Work SQL phase fixture did not pass.'
+          }

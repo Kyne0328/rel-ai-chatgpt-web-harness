@@ -14,3 +14,6 @@ pub mod writer_lifetime;
 #[cfg(windows)]
 #[path = "writer_lifetime/windows.rs"]
 pub mod writer_lifetime;
+
+#[cfg(test)]
+mod work_writer_v2_callback_tests;
