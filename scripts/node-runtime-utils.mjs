@@ -278,7 +278,7 @@ async function retireMacElectronDesktopOperations(destination, rootDir) {
   // existing null-bridge refusal after cancellation and Computer policy,
   // including all four non-clipboard calls, just like native Debian.
   if (createHash('sha256').update(dispatcher.bytes).digest('hex')
-      !== '6fece7236db044e2a9c6799f44f3f9a8127de19a7be370c4bbdc698dd66eb2a3') {
+      !== 'e5425febd5a81c13102a4287037badb805ddf53dd53239af5d21e69124989ad2') {
     fail('expected the stock desktop dispatcher before Mac bridge retirement');
   }
   const stock = dispatcher.bytes.toString('utf8');

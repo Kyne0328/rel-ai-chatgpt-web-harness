@@ -1122,11 +1122,12 @@ def exercise_desktop_bridges():
         assert not adapter.exists()
         assert (ROOT / driver.DESKTOP_DISPATCH).read_bytes() == original
         native = dispatcher.read_bytes()
-        # The stock Clipboard cancellation changes do not change the bytes
-        # pinned by the signed release-input verifier.
+        # The stock Windows effect owner must not change the stripped bytes
+        # pinned independently by the signed release-input verifier.
         assert digest(dispatcher) == driver.NATIVE_DISPATCH_SHA256
         for marker in (b"configureDesktopNativeBridge", b"nativeDesktopBridge", b"clipboard_read",
-                       b"clipboard_write", b"normalizeClipboardText", b"assertDesktopClipboardSize"):
+                       b"clipboard_write", b"normalizeClipboardText", b"assertDesktopClipboardSize",
+                       b"owner?: { workspace:", b"const owner = {"):
             assert marker in original and marker not in native
         assert native.count(b"args, context, null") == 4
         assert (native.index(b"throwIfAborted") < native.index(b"assertComputerControlEnabled(config)")
