@@ -66,7 +66,7 @@ def main():
     args = parser.parse_args()
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise SystemExit("Use an amd64 Linux host.")
-    check(LOCK, "9afb3566378425abcdc040c0c751b1235d4bec3ce4f5be091dfcde23cb96e3cc")
+    check(LOCK, "61761ed02e13734c6b76d0f4208693ba78d5fd411c268b114301936d4e0ad23c")
     lock = json.loads(LOCK.read_bytes())
     check(PATCH, lock["patchSha256"])
     check(RECIPE, lock["recipeSha256"])

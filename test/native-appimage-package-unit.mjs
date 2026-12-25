@@ -25,6 +25,10 @@ assert.equal(type2.mountId, 'Rel.AI-MCP-' + JSON.parse(read('release-manifest.js
 assert.equal(type2.patchSha256, sha256File('vendor/appimage/relai-type2-runtime-20251108-mount-id.patch'));
 assert.equal(type2.recipeSha256, sha256File('vendor/appimage/build-runtime.sh'));
 assert.equal(type2.bundledMuslNotice.copyrightSha256, sha256File('vendor/appimage/musl-1.2.6-COPYRIGHT'));
+assert.deepEqual(type2.inputs['zlib-1.3.2.tar.gz'], {
+  url: 'https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz',
+  sha256: 'bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16',
+});
 const lockDigest = sha256File('vendor/appimage/runtime-x86_64.json');
 assert(compiler.includes(lockDigest) && packager.includes(lockDigest));
 assert(packager.includes('RUNTIME_SHA = "' + type2.sha256 + '"') && packager.includes('RUNTIME_BYTES = ' + type2.size));
