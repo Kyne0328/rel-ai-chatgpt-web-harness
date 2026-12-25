@@ -6,6 +6,10 @@ import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { createPackage } from '@electron/asar';
+import { assertComputerAppApproved } from '../src/computer/computerPolicy.ts';
+import { serializeToolError } from '../src/tools/errors.js';
+import { toolResult } from '../src/mcp/results.js';
+import { assertNativeEffectReply } from './fixtures/native-owned-all-effects.mjs';
 import { assertNativeButtonDestroyed, createOwnedWindowStartupTrace, installedDescendantFailure, installedWindowFailureLine, installedWindowToolCategory, runOwnedDispatchAcceptance } from './fixtures/app-capture-dispatch-probe.mjs';
 
 import { isSecureLinuxSandboxConfiguration, requireInstalledComputerWindowProof, requireInstalledWindowsClipboardProof, requireWindowsPortableClipboardProof, requireInstalledWindowsLogoutProof, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
@@ -317,6 +321,31 @@ assert.equal(installedWindowToolCategory({ok:false,error:'Windows UI Automation 
 assert.equal(installedWindowToolCategory({ok:false,error:'private'},true),'uncoded-error');
 assert.equal(installedWindowToolCategory({ok:true},true),'unexpected-success');
 assert.equal(installedWindowToolCategory(undefined,true),'reply-shape');
+// Exercise the same policy and public error envelope as tools/call. Both
+// before approval and after revocation there is no workspace-bearing result.
+{
+  const workspace='owned-fixture', code='COMPUTER_APP_APPROVAL_REQUIRED';
+  let denied;
+  try { assertComputerAppApproved('owned-fixture.exe',null,'owned-fixture-session'); }
+  catch (error) { denied=toolResult(serializeToolError('relai_computer',error),true); }
+  assert.equal(denied?.structuredContent?.errorCode,code);
+  for (const action of ['screenshot','observe']) {
+    const check = reply => assertNativeEffectReply(reply,workspace,action,code);
+    assert.equal(check(denied),denied.structuredContent);
+    for (const extra of [{workspace},{ok:true},{errorCode:'AUTHORIZATION_DENIED'},{capture:{}},{elements:[]}]) {
+      assert.throws(() => check({...denied,structuredContent:{...denied.structuredContent,...extra}}));
+    }
+    assert.throws(() => check({...denied,isError:false}));
+    assert.throws(() => check({...denied,content:[{type:'image'}]}));
+    const success = {ok:true,action,platform:'win32',workspace};
+    const accept = body => assertNativeEffectReply(toolResult(body,false),workspace,action);
+    assert.deepEqual(accept(success),success);
+    for (const alias of [undefined,'other-fixture']) {
+      assert.throws(() => accept({...success,workspace:alias}));
+    }
+    assert.throws(() => assertNativeEffectReply(denied,workspace,action));
+  }
+}
 const ownedTargetPreparation = read('test/fixtures/app-capture-probe.ps1');
 const ownedDispatchHarness = read('test/fixtures/app-capture-dispatch-probe.mjs');
 const nativeInstalledComputer = read('test/verify-native-installed-computer.mjs');

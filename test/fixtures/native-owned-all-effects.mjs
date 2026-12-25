@@ -68,6 +68,26 @@ export function buildNativeOwnedForm(root, scratch) {
   return fixtureImage(exe);
 }
 
+export function assertNativeEffectReply(result,workspace,action,expectedError='') {
+  const body=result?.structuredContent;
+  assert.equal(result?.isError,Boolean(expectedError),'Installed '+action+' refusal');
+  assert.equal(body?.ok,!expectedError,'Installed '+action+' outcome');
+  if(expectedError) {
+    // The approval refusal is a serialized policy error, not an action
+    // result. Neither the requested workspace nor target data may leak.
+    assert(body.errorCode===expectedError,'Installed '+action+' denial code');
+    assert(result.content?.length>0 && result.content.every(item=>item.type==='text'));
+    for(const key of ['workspace','image','capture','elements','window','observationId','semanticObservationId']) {
+      assert(!Object.hasOwn(body,key),'Installed '+action+' denial payload');
+    }
+  } else {
+    assert(body.workspace===workspace,'Installed '+action+' workspace');
+    assert.equal(body.platform,'win32');
+    assert.equal(body.action,action);
+  }
+  return body;
+}
+
 export async function verifyNativeInstalledComputer({scratch,port,token,workspace,built}) {
   const env=process.env;
   assert(process.platform==='win32'&&env.GITHUB_ACTIONS==='true'
@@ -107,16 +127,9 @@ export async function verifyNativeInstalledComputer({scratch,port,token,workspac
     assert.equal(response.status,200,'Installed '+action+' HTTP authentication or routing');
     const rpc=await readMcpResponse(response);
     assert(rpc?.jsonrpc==='2.0'&&rpc.id===id&&!Object.hasOwn(rpc,'error'));
-    const result=rpc.result,body=result?.structuredContent;
-    assert(body&&body.workspace===workspace);
-    assert.equal(result.isError,Boolean(expectedError),'Installed '+action+' refusal');
-    if(expectedError) {
-      assert.equal(body.errorCode,expectedError);
-      return {body,result};
-    }
-    assert.equal(body.ok,true,'Installed '+action+' success');
-    assert.equal(body.platform,'win32');
-    assert.equal(body.action,action);
+    const result=rpc.result;
+    const body=assertNativeEffectReply(result,workspace,action,expectedError);
+    if(expectedError) return {body,result};
     if(EFFECTS.includes(action)) proof.add(action);
     return {body,result};
   }
