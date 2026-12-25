@@ -100,7 +100,7 @@ jobs:
         run: |
           $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'relai-windows-mcp-target'
           $phaseCase = 'work_writer_v2_callback_tests::exact_v2_single_connection_joins_writes_retires_and_rolls_back'
-          $phaseOutput = @(pwsh -NoLogo -NoProfile -NonInteractive -File scripts/with-windows-fixture-owner.ps1 cargo +1.95.0 test --locked --color never --manifest-path crates/relai-work/Cargo.toml --lib $phaseCase -- --exact)
+          $phaseOutput = @(pwsh -NoLogo -NoProfile -NonInteractive -File scripts/with-windows-fixture-owner.ps1 cargo +1.95.0 test --locked --color never --manifest-path crates/relai-work/Cargo.toml --lib $phaseCase)
           $phaseExit = $LASTEXITCODE
           $phaseOutput | ForEach-Object { Write-Host $_ }
           if ($phaseExit -ne 0) { exit $phaseExit }
