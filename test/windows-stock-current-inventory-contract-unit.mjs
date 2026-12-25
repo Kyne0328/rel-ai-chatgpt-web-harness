@@ -200,6 +200,22 @@ assert.match(verifier, /Invoke-InstallerProcess \$installer 0 \$nativeInstallArg
 assert.match(verifier, /\$row\.ParentProcessId -eq \$PID[\s\S]*?\$row\.SessionId -ne \$sessionId[\s\S]*?\$row\.CreationDate\.ToUniversalTime\(\) -lt \$NotBefore/);
 assert.match(verifier, /\$process = \$reopenedProcess\s+\} else \{[\s\S]*?\$process = \[Diagnostics\.Process\]::Start\(\$launch\)/);
 assert.match(verifier, /RELAI_WINDOWS_INSTALLER_REOPEN_VERIFIED=[^\n]*no-verifier-launch no-stock-settings-or-feed/);
+// The app auto-reopened by the stock-identity replacement must handle the same
+// effects as a fresh install, before sealing the one installer for reuse.
+assert.match(verifier, /^\$updaterReopen = \$upgrade -and \(\$StockReleaseTag -ceq '1\.3\.0' -or \$nativePredecessor\)$/m);
+assert.match(verifier, /^\$stockReopenEffects = \$updaterReopen -and \$ReleaseInput -and -not \$nativePredecessor -and \$StockReleaseTag -ceq '1\.3\.0'$/m);
+assert.match(verifier, /^\$exerciseEffects = \$Mode -eq 'InstalledSmoke' -or \$stockReopenEffects$/m);
+assert.match(verifier, /if \(\$exerciseEffects\) \{\s*# Disposable CI-only owner consent[^\n]*\s*\$fixtureData\.computerControl = @\{ enabled = \$true; approvedApps = @\(\) \}/);
+assert.equal((verifier.match(/-or -not \$exerciseEffects\) \{/g) ?? []).length, 2,
+  'both effect probes must enforce the installed-effect scope');
+const beforeEffects = verifier.indexOf('Assert-InstalledNativeService $process.Id $exactNode $exactEntry $token');
+const afterEffects = verifier.indexOf('Assert-InstalledDuplicateActivation $process $verifiedHandle $launch $homeDir $labels');
+assert.ok(beforeEffects > verifier.indexOf('$process = $reopenedProcess') && afterEffects > beforeEffects);
+const effects = verifier.slice(beforeEffects, afterEffects);
+assert.match(effects, /if \(\$exerciseEffects\) \{\s*\$ownerBefore = Get-InstalledEffectOwner \$process \$exactNode \$exactEntry\s+Assert-InstalledNativeClipboard \$token \$workspaceAlias\s+Assert-InstalledNativeComputer \$token \$workspaceAlias\s+\$ownerAfter = Get-InstalledEffectOwner \$process \$exactNode \$exactEntry/);
+assert.match(effects, /\$ownerBefore\.ProcessId -ne \$ownerAfter\.ProcessId -or \$ownerBefore\.CreationDate -ne \$ownerAfter\.CreationDate/);
+assert.match(verifier, /function Get-InstalledEffectOwner[\s\S]*?Get-InstalledServiceChild \$Desktop\.Id \$NodePath \$EntryPath[\s\S]*?Get-NetTCPConnection -LocalAddress '127\.0\.0\.1' -LocalPort \$servicePort -State Listen[\s\S]*?\$listeners\[0\]\.OwningProcess -ne \$child\.ProcessId/);
+assert.match(verifier, /Assert-FreshReleaseProof \$freshProofPath \$freshProof\s+if \(-not \$stockReopenEffects -or -not \$effectsVerified\) \{[\s\S]*?RELAI_WINDOWS_STOCK_REOPEN_EFFECTS=installer=\$\(\$recorded\[2\]\) desktop=\$\(\$recorded\[0\]\) clipboard-2 computer-15 same-service profile-unchanged/);
 assert.match(verifier, /GITHUB_WORKFLOW_REF -cne \$proofRef/);
 assert.match(verifier, /Assert-ExecutableProductVersion \$installer \$version/);
 assert.match(verifier, /Assert-ExecutableProductVersion \$exactExe \$version/);

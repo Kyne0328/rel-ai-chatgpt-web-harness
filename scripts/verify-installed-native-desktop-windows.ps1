@@ -19,6 +19,11 @@ $releaseFresh = $ReleaseInput -and $Mode -eq 'InstalledSmoke'
 $currentLifecycle = $releaseFresh -or ($StockReleaseTag -ceq '1.3.0')
 $nativePredecessor = [bool]$NativePredecessorDirectory
 $updaterReopen = $upgrade -and ($StockReleaseTag -ceq '1.3.0' -or $nativePredecessor)
+# The stock 1.3.0 leg must exercise the installer-reopened app. Keep the
+# historical and native-predecessor installer-only controls out of input tests.
+$stockReopenEffects = $updaterReopen -and $ReleaseInput -and -not $nativePredecessor -and $StockReleaseTag -ceq '1.3.0'
+$exerciseEffects = $Mode -eq 'InstalledSmoke' -or $stockReopenEffects
+$effectsVerified = $false
 $migration = [bool]($MigrationHelper -and $MigrationInventory)
 if ($VerifyStagedMcpDiscovery -and (-not $upgrade -or -not $ReleaseInput -or
     $StockReleaseTag -cne '1.3.0' -or $nativePredecessor)) {
@@ -534,6 +539,18 @@ function Assert-InstalledNativeService([int] $ParentId, [string] $NodePath, [str
     Write-Host "RELAI_WINDOWS_INSTALLED_NATIVE_SERVICE=owned-node child=$($child.ProcessId) bearer-required mcp-discover"
 }
 
+function Get-InstalledEffectOwner($Desktop, [string] $NodePath, [string] $EntryPath) {
+    # The effect endpoint must belong to this installed app's own service,
+    # not a different listener on the expected port or a restarted child.
+    $child = Get-InstalledServiceChild $Desktop.Id $NodePath $EntryPath
+    $listeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $servicePort -State Listen -ErrorAction Stop)
+    if ($Desktop.HasExited -or $null -eq $child.CreationDate -or $listeners.Count -ne 1 -or
+        $listeners[0].OwningProcess -ne $child.ProcessId) {
+        throw 'The installed effect endpoint is not owned by the verified desktop service.'
+    }
+    return $child
+}
+
 function Clear-InstalledClipboardFixture([string] $Expected) {
     if ($Expected -cnotmatch '^installed-native-clipboard-[0-9a-f]{32}$' -or
         [Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
@@ -549,7 +566,7 @@ function Clear-InstalledClipboardFixture([string] $Expected) {
 function Assert-InstalledNativeClipboard([string] $Token, [string] $Workspace) {
     if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
         $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_REF -cne 'refs/heads/rust-port' -or
-        $env:GITHUB_REPOSITORY -cne 'Kyne0328/rel-ai-chatgpt-web-harness' -or $Mode -cne 'InstalledSmoke') {
+        $env:GITHUB_REPOSITORY -cne 'Kyne0328/rel-ai-chatgpt-web-harness' -or -not $exerciseEffects) {
         throw 'Native installed clipboard proof requires the isolated rust-port Windows runner.'
     }
     $metadata = @{
@@ -659,7 +676,8 @@ function Assert-InstalledNativeComputer([string] $Token, [string] $Workspace) {
     # synthetic test windows. No customer desktop, production clipboard
     # contents, or ambient process list is used as the evidence source.
     if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REF -cne 'refs/heads/rust-port' -or
-        $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $Mode -cne 'InstalledSmoke') {
+        $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+        $env:GITHUB_REPOSITORY -cne 'Kyne0328/rel-ai-chatgpt-web-harness' -or -not $exerciseEffects) {
         throw 'Native installed computer proof requires the isolated rust-port Windows runner.'
     }
     $ownerId = 'n' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
@@ -685,7 +703,7 @@ function Assert-InstalledNativeComputer([string] $Token, [string] $Workspace) {
     try {
         & node (Join-Path $PSScriptRoot '../test/verify-native-installed-computer.mjs')
         if ($LASTEXITCODE -ne 0) {
-            throw "The installed Rust computer-owned Observe/Screenshot proof failed."
+            throw "The installed Rust Computer effects proof failed."
         }
     } finally {
         foreach ($key in $ownedEnvironment.Keys) {
@@ -1247,7 +1265,7 @@ try {
     $workspaceEntries = @{}
     $workspaceEntries[$workspaceAlias] = @{ path = $project }
     $fixtureData = @{ version = 7; workspaces = $workspaceEntries }
-    if ($Mode -eq 'InstalledSmoke') {
+    if ($exerciseEffects) {
         # Disposable CI-only owner consent; the installed product remains off by default.
         $fixtureData.computerControl = @{ enabled = $true; approvedApps = @() }
     }
@@ -2223,9 +2241,15 @@ try {
         }
         Write-Host 'RELAI_WINDOWS_INSTALLED_UI_LABELS_VERIFIED=healthy projects=1'
         Assert-InstalledNativeService $process.Id $exactNode $exactEntry $token
-        if ($Mode -eq 'InstalledSmoke') {
+        if ($exerciseEffects) {
+            $ownerBefore = Get-InstalledEffectOwner $process $exactNode $exactEntry
             Assert-InstalledNativeClipboard $token $workspaceAlias
             Assert-InstalledNativeComputer $token $workspaceAlias
+            $ownerAfter = Get-InstalledEffectOwner $process $exactNode $exactEntry
+            if ($ownerBefore.ProcessId -ne $ownerAfter.ProcessId -or $ownerBefore.CreationDate -ne $ownerAfter.CreationDate) {
+                throw 'The installed app changed service identity during the native effects proof.'
+            }
+            $effectsVerified = $true
         }
         Assert-InstalledDuplicateActivation $process $verifiedHandle $launch $homeDir $labels
         if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(15000) -or $process.ExitCode -ne 0) {
@@ -2322,6 +2346,10 @@ if ($upgrade) {
             throw 'The retained inventory is not bound to the fresh proof.'
         }
         Assert-FreshReleaseProof $freshProofPath $freshProof
+        if (-not $stockReopenEffects -or -not $effectsVerified) {
+            throw 'The auto-reopened stock replacement did not verify its desktop actions.'
+        }
+        Write-Host "RELAI_WINDOWS_STOCK_REOPEN_EFFECTS=installer=$($recorded[2]) desktop=$($recorded[0]) clipboard-2 computer-15 same-service profile-unchanged"
         Write-Host "RELAI_WINDOWS_INSTALLED_NEWER_VERSION=$version installer=$($recorded[2]) desktop=$($recorded[0]) mcp=$($recorded[1]) exact-registration owned-http released-stdio"
         Write-Host "RELAI_WINDOWS_INSTALLER_REOPEN_VERIFIED=sha256=$($recorded[2]) exact-native interactive-session owned-http no-verifier-launch no-stock-settings-or-feed"
         Write-Host "RELAI_WINDOWS_SAME_INSTALLER_LIFECYCLE=sha256=$($recorded[2]) source=$env:GITHUB_SHA version=$version fresh-native-uninstall stock-1.3.0-migration"
