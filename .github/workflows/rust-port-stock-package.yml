@@ -34,6 +34,8 @@ on:
       - 'src/policyResolver.js'
       - 'src/processManager.ts'
       - 'src/stateDatabase.ts'
+      - 'crates/relai-work/schema/workWriterEpochSchema.json'
+      - 'crates/relai-work/schema/workStateMigrationSchema.json'
       - 'src/tools/callTool.js'
       - 'src/tools/cancellation.js'
       - 'src/tools/history.ts'

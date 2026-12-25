@@ -4,7 +4,7 @@ use rusqlite::Connection;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-const SCHEMA: &str = include_str!("../../../src/workWriterEpochSchema.json");
+const SCHEMA: &str = include_str!("../schema/workWriterEpochSchema.json");
 // Digest of the original Node-generated metadata and ordered DDL. Hash the
 // contents of the strings, not the JSON formatting or a database's page bytes.
 const STOCK: &str = "5b7d3f7a86ee959baba52aa86a78ccf4936b1d412af765b8417e5519fec77b8b";

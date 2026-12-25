@@ -128,6 +128,13 @@
         ]
       },
       {
+        "from": "../crates/relai-work/schema",
+        "to": "crates/relai-work/schema",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
         "from": "../bin",
         "to": "bin",
         "filter": [

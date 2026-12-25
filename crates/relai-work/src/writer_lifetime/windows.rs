@@ -278,6 +278,9 @@ fn with_existing<T>(
     .map_err(|_| UNAVAILABLE)?
 }
 
+#[path = "windows/fresh_schema.rs"]
+mod fresh_schema;
+
 #[cfg(test)]
 #[path = "windows/tests.rs"]
 mod tests;

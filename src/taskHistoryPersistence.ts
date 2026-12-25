@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { TASK_HISTORY_READ_FENCES_SQL } from './workStateMigrationSchema.ts';
 
 type StoredSession = Record<string, unknown> & { id: string };
 
@@ -46,26 +47,7 @@ function installTaskHistoryReadFences(db: DatabaseSync): void {
   // Additive at schema 2/extensions 6. Older app processes do not know this
   // protocol. SQLite must invalidate receipts on their writes as well, not
   // just on writes that enter this JavaScript function.
-  db.exec(`
-INSERT INTO state_meta(key,value)
-  SELECT '${CLEAR_REVISION_KEY}','0' WHERE NOT EXISTS (SELECT 1 FROM state_meta WHERE key='${CLEAR_REVISION_KEY}');
-CREATE TRIGGER IF NOT EXISTS task_history_read_fence_insert AFTER INSERT ON task_history
-BEGIN
-  INSERT INTO state_meta(key,value) VALUES('${READ_AUTHORITY_PREFIX}' || NEW.id,'invalidated')
-    ON CONFLICT(key) DO UPDATE SET value=excluded.value;
-END;
-CREATE TRIGGER IF NOT EXISTS task_history_read_fence_update AFTER UPDATE ON task_history
-BEGIN
-  DELETE FROM state_meta WHERE OLD.id <> NEW.id
-    AND key IN ('${READ_AUTHORITY_PREFIX}' || OLD.id, '${READ_PENDING_PREFIX}' || OLD.id);
-  INSERT INTO state_meta(key,value) VALUES('${READ_AUTHORITY_PREFIX}' || NEW.id,'invalidated')
-    ON CONFLICT(key) DO UPDATE SET value=excluded.value;
-END;
-CREATE TRIGGER IF NOT EXISTS task_history_read_fence_delete AFTER DELETE ON task_history
-BEGIN
-  DELETE FROM state_meta WHERE key IN ('${READ_AUTHORITY_PREFIX}' || OLD.id, '${READ_PENDING_PREFIX}' || OLD.id);
-  UPDATE state_meta SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT) WHERE key='${CLEAR_REVISION_KEY}';
-END;`);
+  db.exec(TASK_HISTORY_READ_FENCES_SQL);
 }
 
 function advanceTaskHistoryClearRevision(db: DatabaseSync): string {

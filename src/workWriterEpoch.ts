@@ -11,7 +11,7 @@ import { retainWorkWriterLifetime } from './workWriterLifetime.ts';
 // Load the same immutable schema data that the Rust fixture includes at
 // compile time. Only this declaration is shared; membership and publication
 // still require the existing owner and live database checks below.
-const schemaBytes = fs.readFileSync(new URL('./workWriterEpochSchema.json', import.meta.url));
+const schemaBytes = fs.readFileSync(new URL('../crates/relai-work/schema/workWriterEpochSchema.json', import.meta.url));
 if (createHash('sha256').update(schemaBytes).digest('hex')
   !== '3506c0d51b0f0c445d39f896171295470637746d43f84635a3359cb15d42b444') {
   throw new Error('The bundled v2 Work writer schema changed.');

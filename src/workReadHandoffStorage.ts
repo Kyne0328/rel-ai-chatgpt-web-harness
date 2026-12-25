@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { inspectWorkWriterV2, isWorkWriterV2 } from './workWriterEpoch.ts';
+import { WORK_READ_HANDOFF_SCHEMA as schema } from './workStateMigrationSchema.ts';
 import { serializeWorkReadProcessCustody, workReadProcessesGone, type WorkReadProcessCustody } from './workReadProcessCustody.ts';
 
 // A request-scoped handoff, not a new Work writer or an authorization seal.
@@ -20,43 +21,6 @@ const GLOBAL_KEYS = [
   'task_history_read_settlement_v1', 'session_policies_legacy_migrated_v1'
 ] as const;
 type SchemaEntry = Readonly<{ type: 'table' | 'trigger'; name: string; sql: string }>;
-
-function guard(name: string, event: string, table: string, condition: string): SchemaEntry {
-  return { type: 'trigger', name, sql: `CREATE TRIGGER ${name}
-BEFORE ${event} ON ${table}
-WHEN ${condition}
-BEGIN
-  SELECT RAISE(ABORT,'${BUSY}');
-END` };
-}
-
-const schema: readonly SchemaEntry[] = [
-  { type: 'table', name: LEASE_TABLE, sql: `CREATE TABLE ${LEASE_TABLE}(
-  work_id TEXT PRIMARY KEY,
-  token TEXT NOT NULL UNIQUE,
-  custody TEXT
-) STRICT` },
-  ...([
-    ['task_history', 'id'], ['task_history_summaries', 'id'],
-    ['session_policies', 'task_id'], ['task_integrity_tasks', 'task_id'],
-    ['task_history_events', 'task_id']
-  ] as const).flatMap(([table, column]) => [
-    guard(`work_read_handoff_${table}_insert_v1`, 'INSERT', table,
-      `EXISTS (SELECT 1 FROM ${LEASE_TABLE} WHERE work_id=NEW.${column})`),
-    guard(`work_read_handoff_${table}_update_v1`, 'UPDATE', table,
-      `EXISTS (SELECT 1 FROM ${LEASE_TABLE} WHERE work_id IN (OLD.${column},NEW.${column}))`),
-    guard(`work_read_handoff_${table}_delete_v1`, 'DELETE', table,
-      `EXISTS (SELECT 1 FROM ${LEASE_TABLE} WHERE work_id=OLD.${column})`)
-  ]),
-  ...(['INSERT', 'UPDATE', 'DELETE'] as const).map(event => {
-    const rows = event === 'INSERT' ? ['NEW'] : event === 'DELETE' ? ['OLD'] : ['OLD', 'NEW'];
-    const keys = rows.map(row => `${row}.key`);
-    const protectedKey = keys.map(key => `(${key} IN (${GLOBAL_KEYS.map(value => `'${value}'`).join(',')})
-    OR ${key}='${PENDING_PREFIX}' || work_id OR ${key}='${AUTHORITY_PREFIX}' || work_id)`).join(' OR ');
-    return guard(`work_read_handoff_state_meta_${event.toLowerCase()}_v1`, event, 'state_meta',
-      `EXISTS (SELECT 1 FROM ${LEASE_TABLE} WHERE ${protectedKey})`);
-  })
-];
 
 // This is a product-version compatibility fence, not a secret or a defense
 // against an arbitrary same-user database editor. Earlier official openers

@@ -9,7 +9,7 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
-const SCHEMA: &str = include_str!("../../../src/workWriterEpochSchema.json");
+const SCHEMA: &str = include_str!("../schema/workWriterEpochSchema.json");
 const SCHEMA_SHA256: &str = "3506c0d51b0f0c445d39f896171295470637746d43f84635a3359cb15d42b444";
 const MEMBER: &str = "fixture-phase-only";
 const EPOCH: &str = "not-a-production-generation";

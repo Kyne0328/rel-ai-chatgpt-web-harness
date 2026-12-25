@@ -8,6 +8,8 @@
   "topLevelFiles": [
     "package.json",
     "package-lock.json",
+    "crates/relai-work/schema/workWriterEpochSchema.json",
+    "crates/relai-work/schema/workStateMigrationSchema.json",
     "release-manifest.json",
     "CHANGELOG.md",
     "LICENSE",

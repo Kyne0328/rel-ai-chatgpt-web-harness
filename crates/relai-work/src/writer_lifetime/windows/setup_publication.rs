@@ -1,37 +1,41 @@
-//! Windows-only disposable setup composition. The seven empty base tables
-//! below are a test substrate, not a shipping profile schema. The v2 DDL
-//! is the actual shared immutable catalog consumed by the stock writer.
+//! Windows-only disposable publication of the stock fresh migration catalog.
+//! No settlement readiness, producer enrollment, or existing state upgrade.
+use super::super::fresh_schema::STAGE;
 use super::*;
 use serde_json::Value;
 
-const STAGE: &str = "inert-v2-stage.sqlite";
-const TABLES: [&str; 6] = [
-    "task_history",
-    "task_history_summaries",
-    "session_policies",
-    "task_integrity_tasks",
-    "task_history_events",
-    "work_read_handoff_leases_v1",
-];
-const SCHEMA_BYTES: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../src/workWriterEpochSchema.json"
-));
+const SCHEMA_BYTES: &[u8] = include_bytes!("../../../schema/workWriterEpochSchema.json");
 const SCHEMA_SHA: &str = "3506c0d51b0f0c445d39f896171295470637746d43f84635a3359cb15d42b444";
 const BAD_SETUP: &str = "inert Work writer setup refused";
-const META_DDL: &str = "CREATE TABLE state_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL) STRICT";
+// These are measurement witnesses from the actual complete stock fresh
+// publisher, not SQL or authority input. Include auto-index rows and all DDL.
+const STOCK_CATALOG_SHA: &str = "0a6e99d7a48eb677262ac4d5891a1a8e905af35976f4248fa72f37a5b6a6939c";
+// The actual stock default-page fresh file is 188,416 bytes. Do not widen
+// the independent 64 KiB preflight bounds; stream this full-schema file only.
+const FRESH_FILE_LIMIT: u64 = 256 * 1024;
 
-fn fixture_table_ddl(name: &str) -> String {
-    format!("CREATE TABLE {name}(id TEXT PRIMARY KEY) STRICT")
-}
-
-fn table_ddl(db: &Connection, name: &str) -> Result<String> {
-    db.query_row(
-        "SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=?1",
-        [name],
-        |row| row.get::<_, String>(0),
-    )
-    .map_err(|_| BAD_SETUP)
+fn fresh_digest(mut file: &File) -> Result<[u8; 32]> {
+    let expected = file.metadata().map_err(|_| BAD_SETUP)?.len();
+    if !(1..=FRESH_FILE_LIMIT).contains(&expected) {
+        return Err(BAD_SETUP);
+    }
+    file.seek(SeekFrom::Start(0)).map_err(|_| BAD_SETUP)?;
+    let mut stream = file.take(FRESH_FILE_LIMIT + 1);
+    let mut hash = Sha256::new();
+    let mut total = 0;
+    let mut buffer = [0; 8192];
+    loop {
+        let count = stream.read(&mut buffer).map_err(|_| BAD_SETUP)?;
+        if count == 0 {
+            break;
+        }
+        total += count as u64;
+        hash.update(&buffer[..count]);
+    }
+    if total != expected || file.metadata().map_err(|_| BAD_SETUP)?.len() != expected {
+        return Err(BAD_SETUP);
+    }
+    Ok(hash.finalize().into())
 }
 
 struct Schema {
@@ -64,54 +68,78 @@ impl Schema {
     }
 
     fn matches(&self, db: &Connection, expected_epoch: &str) -> Result<()> {
-        let count = |sql: &str| {
-            db.query_row(sql, [], |row| row.get::<_, usize>(0))
-                .map_err(|_| BAD_SETUP)
-        };
-        if count("SELECT count(*) FROM main.sqlite_schema WHERE type='trigger'")?
-            != self.triggers.len()
-            || count("SELECT count(*) FROM main.sqlite_schema WHERE type='table'")?
-                != TABLES.len() + 1
-            || table_ddl(db, "state_meta")? != META_DDL
-            || count("SELECT count(*) FROM main.state_meta")? != 1
-            || db
-                .query_row(
-                    "SELECT value FROM main.state_meta WHERE key=?1",
-                    [&self.epoch_key],
-                    |row| row.get::<_, String>(0),
-                )
-                .map_err(|_| BAD_SETUP)?
-                != expected_epoch
-            || db
-                .query_row(
-                    "SELECT count(*) FROM main.state_meta WHERE key GLOB ?1",
-                    [format!("{}*", self.member_prefix)],
-                    |row| row.get::<_, usize>(0),
-                )
-                .map_err(|_| BAD_SETUP)?
-                != 0
+        let mut catalog = db
+            .prepare("SELECT type,name,tbl_name,sql FROM main.sqlite_schema ORDER BY name,type")
+            .map_err(|_| BAD_SETUP)?;
+        let rows = catalog
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .map_err(|_| BAD_SETUP)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| BAD_SETUP)?;
+        let contents = serde_json::to_vec(&rows).map_err(|_| BAD_SETUP)?;
+        if format!("{:x}", Sha256::digest(contents)) != STOCK_CATALOG_SHA {
+            return Err(BAD_SETUP);
+        }
+        let mut metadata = db
+            .prepare("SELECT key,value FROM main.state_meta ORDER BY key")
+            .map_err(|_| BAD_SETUP)?;
+        let observed = metadata
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|_| BAD_SETUP)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| BAD_SETUP)?;
+        let expected = [
+            ("extension_schema_version", "6"),
+            ("schema_version", "2"),
+            ("task_history_clear_revision_v1", "0"),
+            ("task_history_event_index_v1", "1"),
+            (self.epoch_key.as_str(), expected_epoch),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()));
+        if observed != expected
+            || observed
+                .iter()
+                .any(|(key, _)| key.starts_with(&self.member_prefix))
         {
             return Err(BAD_SETUP);
         }
-        for (name, ddl) in &self.triggers {
-            if db
-                .query_row(
-                    "SELECT sql FROM main.sqlite_schema WHERE type='trigger' AND name=?1",
-                    [name],
-                    |row| row.get::<_, String>(0),
-                )
+        let number = |query| {
+            db.query_row(query, [], |row| row.get::<_, i64>(0))
+                .map_err(|_| BAD_SETUP)
+        };
+        let usage = |kind| {
+            db.query_row(
+                "SELECT bytes FROM task_history_storage_usage WHERE kind=?1",
+                [kind],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|_| BAD_SETUP)
+        };
+        if number("SELECT count(*) FROM task_history")? != 0
+            || number("SELECT count(*) FROM work_read_handoff_leases_v1")? != 0
+            || number("SELECT count(*) FROM task_history_storage_usage")? != 2
+            || usage("history")? != 0
+            || usage("events")? != 0
+            || number("PRAGMA main.page_size")? != 4096
+            || number("PRAGMA foreign_keys")? != 1
+            || number("PRAGMA trusted_schema")? != 0
+            || db
+                .query_row("PRAGMA main.journal_mode", [], |row| {
+                    row.get::<_, String>(0)
+                })
                 .map_err(|_| BAD_SETUP)?
-                != *ddl
-            {
-                return Err(BAD_SETUP);
-            }
-        }
-        for name in TABLES {
-            if table_ddl(db, name)? != fixture_table_ddl(name)
-                || count(&format!("SELECT count(*) FROM main.{name}"))? != 0
-            {
-                return Err(BAD_SETUP);
-            }
+                != "delete"
+        {
+            return Err(BAD_SETUP);
         }
         Ok(())
     }
@@ -148,7 +176,7 @@ fn open_sqlite(path: &Path, access: OpenFlags) -> Result<Connection> {
         "win32-longpath",
     )
     .map_err(|_| BAD_SETUP)?;
-    db.pragma_update(None, "trusted_schema", false)
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON")
         .map_err(|_| BAD_SETUP)?;
     Ok(db)
 }
@@ -194,19 +222,17 @@ fn initialize_stage(held: &WorkWriterLifetime<'_>, schema: &Schema) -> Result<St
     {
         return Err(BAD_SETUP);
     }
-    // Small fixture pages keep the canonical trigger catalog under the
-    // existing 64 KiB synthetic digest bound; no shipping page-size change.
-    db.execute_batch("PRAGMA page_size=1024; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL")
-        .map_err(|_| BAD_SETUP)?;
+    // Run the real shared staging implementation on this same owned VFS
+    // connection. The schema stage may neither reinitialize nor mint a writer.
+    held.initialize_fresh_stage_schema(&mut db)?;
+    assert!(held.initialize_fresh_stage_schema(&mut db).is_err());
+    if sqlite_main_identity(&db).map_err(|_| BAD_SETUP)? != id {
+        return Err(BAD_SETUP);
+    }
     let epoch = fresh_epoch(&id)?;
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| BAD_SETUP)?;
-    tx.execute_batch(META_DDL).map_err(|_| BAD_SETUP)?;
-    for name in TABLES {
-        tx.execute_batch(&fixture_table_ddl(name))
-            .map_err(|_| BAD_SETUP)?;
-    }
     // As in the stock initializer, seal the actual epoch before installing
     // the canonical guards; no actor, membership, Work row or ready marker.
     tx.execute(
@@ -335,14 +361,14 @@ fn fresh_fixture_reopens_exact_v2_after_owned_publication_without_ready_marker()
             reopened_receipt(held, &read, &schema, &staged),
             Err(BAD_SETUP)
         ));
-        let pinned_digest = digest(&witness).map_err(|_| BAD_SETUP)?;
+        let pinned_digest = fresh_digest(&witness)?;
         read.close().map_err(|_| BAD_SETUP)?;
 
         let candidate =
             reopen_delete_no_write(&witness, FILE_FLAG_WRITE_THROUGH).map_err(|_| BAD_SETUP)?;
         if !ntfs_write_through(&candidate)
             || identity(candidate.as_raw_handle(), false).map_err(|_| BAD_SETUP)? != staged.id
-            || digest(&candidate).map_err(|_| BAD_SETUP)? != pinned_digest
+            || fresh_digest(&candidate)? != pinned_digest
             || !exact_namespace_named(held.state, STAGE)
         {
             return Err(BAD_SETUP);
@@ -353,8 +379,8 @@ fn fresh_fixture_reopens_exact_v2_after_owned_publication_without_ready_marker()
         assert!(!source.exists());
         let after = open_witness(&dest)?;
         assert!(identity(after.as_raw_handle(), false).unwrap() == staged.id);
-        assert_eq!(digest(&after).unwrap(), pinned_digest);
-        assert_eq!(digest(&candidate).unwrap(), pinned_digest);
+        assert_eq!(fresh_digest(&after).unwrap(), pinned_digest);
+        assert_eq!(fresh_digest(&candidate).unwrap(), pinned_digest);
         drop(candidate);
         if !exact_namespace_named(held.state, DATABASE) {
             return Err(BAD_SETUP);
@@ -380,7 +406,7 @@ fn fresh_fixture_reopens_exact_v2_after_owned_publication_without_ready_marker()
         assert_eq!(receipt.epoch, staged.epoch);
         assert_eq!(receipt.schema_sha, SCHEMA_SHA);
         reopened.close().map_err(|_| BAD_SETUP)?;
-        assert_eq!(digest(&after).unwrap(), pinned_digest);
+        assert_eq!(fresh_digest(&after).unwrap(), pinned_digest);
         assert!(exact_namespace_named(held.state, DATABASE));
         expect_locked(held)
     })

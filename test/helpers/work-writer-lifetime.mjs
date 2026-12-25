@@ -12,7 +12,7 @@ import { prepareInstalledWorkReadState } from '../../src/installedWorkReadStartu
 import { registerWorkWriterConnection } from '../../src/workReadHandoffStorage.ts';
 import { hasWorkWriterLifetimeSlot } from '../../src/workWriterLifetime.ts';
 
-const writerSchema = JSON.parse(fs.readFileSync(new URL('../../src/workWriterEpochSchema.json', import.meta.url), 'utf8'));
+const writerSchema = JSON.parse(fs.readFileSync(new URL('../../crates/relai-work/schema/workWriterEpochSchema.json', import.meta.url), 'utf8'));
 
 function assertPublishedWriterSchema(dir) {
   const db = new DatabaseSync(path.join(dir, 'durable-state.sqlite'), {readOnly:true});

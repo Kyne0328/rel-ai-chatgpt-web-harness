@@ -3207,6 +3207,8 @@ try {
   // Materialize the real runtime, then use the same TS compiler as npm pack.
   // The only binaries below are inert ELF-shaped fixture bytes and are never run.
   fs.cpSync(path.join(root, 'src'), path.join(stage, 'src'), { recursive: true });
+  const workSchema = 'crates/relai-work/schema';
+  fs.cpSync(path.join(root, workSchema), path.join(stage, workSchema), { recursive: true });
   for (const file of ['package.json', 'release-manifest.json']) fs.copyFileSync(path.join(root, file), path.join(stage, file));
   fs.symlinkSync(fs.realpathSync(path.join(root, 'node_modules')), path.join(stage, 'node_modules'), 'dir');
   compilePackagedRuntimeTypeScript(stage);
