@@ -321,6 +321,19 @@ assert.match(logoutVerifier, /Invoke-InstalledTurn \$launcher '--updated'\s*(?:#
 assert.match(logoutVerifier, /AutomationElement\]::FromHandle\(\$hwnd\)/);
 assert.match(logoutVerifier, /InvokePattern\]::Pattern/);
 assert.match(logoutVerifier, /ToggleState\]::On/);
+// A caption alone cannot certify the replacement's loaded setup UI.
+const setupManager = read('electron/setup-window.js');
+const setupMarkup = read('electron/renderer/wizard.html');
+assert.match(setupManager, /title:.*'Rel\.AI MCP - Setup'/);
+assert.match(setupMarkup, /<title>Rel\.AI MCP Setup<\/title>/);
+assert.match(setupMarkup, /id="wizardTitle">Connect this computer to OpenAI<\/h1>/);
+assert.match(setupMarkup, /id="connectBtn"[^>]*>Connect this computer<\/button>/);
+assert.match(logoutVerifier, /\$comparison = \[StringComparison\]::Ordinal/);
+assert.match(logoutVerifier, /\$Title\.Equals\('Rel\.AI MCP - Setup', \$comparison\) -or \$Title\.Equals\('Rel\.AI MCP Setup', \$comparison\)/);
+assert.match(logoutVerifier, /\$root\.Current\.ProcessId -ne \$Runtime\.Id[\s\S]*?\$root\.Current\.NativeWindowHandle\) -ne \$Hwnd/);
+assert.match(logoutVerifier, /'Connect this computer to OpenAI' \(\[System\.Windows\.Automation\.ControlType\]::Text\) -ControlView/);
+assert.match(logoutVerifier, /'Connect this computer' \(\[System\.Windows\.Automation\.ControlType\]::Button\) -ControlView/);
+assert.match(logoutVerifier, /Get-InstalledLogoutSetupState \$nextRuntime \$hwnd[\s\S]*?\$priorSetupHwnd -eq \$setupHwnd -and \$deadline\.Elapsed\.TotalSeconds -lt 40/);
 assert.match(logoutVerifier, /Assert-PortClosed 'old installed Logout owner drained'/);
 assert.match(logoutVerifier, /Assert-PortClosed 'new installed Logout setup has no listener'/);
 assert.match(logoutVerifier, /Assert-SameFile \$sentinel \$sentinelInput/);

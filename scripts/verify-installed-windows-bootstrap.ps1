@@ -449,18 +449,20 @@ function Assert-OwnedUpdateTiming([Diagnostics.Process] $Runtime, [DateTimeOffse
 
 # As in the installed native setup proof, use UI Automation only underneath
 # a held application HWND. Never address the desktop, send input, or expose
-# a remote debugger. Names here describe the installed Dashboard's own UI.
-function Find-InstalledLogoutElement($Scope, [int] $Owner, [string] $Name, $Type) {
-    $condition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
+# a remote debugger. Names here describe the installed app's own UI.
+function Find-InstalledLogoutElement($Scope, [int] $Owner, [string] $Name, $Type, [switch] $ControlView) {
+    $conditions = @(
         [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $Name),
         [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $Type)
-    ))
+    )
+    if ($ControlView) { $conditions += [System.Windows.Automation.Automation]::ControlViewCondition }
+    $condition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]$conditions)
     $elements = $Scope.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
     if ($elements.Count -gt 1) { throw 'The installed Logout control was ambiguous.' }
     if ($elements.Count -eq 0) { return $null }
     $element = $elements[0]
     if ($element.Current.ProcessId -ne $Owner -or $element.Current.Name -cne $Name -or $element.Current.ControlType -ne $Type) {
-        throw 'The installed Logout control was not owned by the pinned Dashboard.'
+        throw 'The installed Logout control was not owned by the pinned app window.'
     }
     return $element
 }
@@ -539,6 +541,52 @@ function Invoke-InstalledLogoutUi([Diagnostics.Process] $Runtime, [Diagnostics.P
     }
 }
 
+function Get-InstalledLogoutSetupCaption([string] $Title) {
+    # The native constructor and the loaded document use different captions.
+    # Neither caption by itself is a successful setup observation.
+    $comparison = [StringComparison]::Ordinal
+    if ($Title.Equals('Rel.AI MCP - Setup', $comparison) -or $Title.Equals('Rel.AI MCP Setup', $comparison)) {
+        return 'setup-caption'
+    }
+    if ($Title.Equals('Starting Rel.AI MCP', $comparison)) { return 'setup-splash-view' }
+    if ($Title.Equals('Rel.AI MCP - Update', $comparison) -or $Title.Equals('Rel.AI MCP Update', $comparison)) {
+        return 'setup-update-view'
+    }
+    if ($Title.Equals('Rel.AI MCP - Connection Recovery', $comparison)) { return 'setup-recovery-view' }
+    if ($Title.Equals("Overview $([char]0x00b7) Rel.AI MCP", $comparison)) { return 'setup-dashboard-view' }
+    return 'setup-title-mismatch'
+}
+
+function Get-InstalledLogoutSetupState([Diagnostics.Process] $Runtime, [IntPtr] $Hwnd) {
+    if ($Hwnd -eq [IntPtr]::Zero) { return 'setup-window-missing' }
+    $caption = Get-InstalledLogoutSetupCaption $Runtime.MainWindowTitle
+    if (@('setup-caption', 'setup-title-mismatch') -cnotcontains $caption) { return $caption }
+    try {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($Hwnd)
+        if (-not $root -or $root.Current.ProcessId -ne $Runtime.Id -or
+            ([IntPtr]$root.Current.NativeWindowHandle) -ne $Hwnd) { return 'setup-root-mismatch' }
+        $heading = Find-InstalledLogoutElement $root $Runtime.Id 'Connect this computer to OpenAI' ([System.Windows.Automation.ControlType]::Text) -ControlView
+        if (-not $heading -or $heading.Current.IsOffscreen -or $heading.Current.BoundingRectangle.IsEmpty) {
+            if ($caption -ceq 'setup-caption') { return 'setup-heading-missing' }
+            return 'setup-title-mismatch'
+        }
+        # This action can be below the fold. Merely inspect the exact, enabled
+        # button; the update renderer replaces both its label and the heading.
+        $connect = Find-InstalledLogoutElement $root $Runtime.Id 'Connect this computer' ([System.Windows.Automation.ControlType]::Button) -ControlView
+        if (-not $connect -or -not $connect.Current.IsEnabled) { return 'setup-action-missing' }
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+        return 'setup-provider-unavailable'
+    }
+    $Runtime.Refresh()
+    if ($Runtime.HasExited) { return 'setup-process-exited' }
+    if ($Runtime.MainWindowHandle -ne $Hwnd -or $Runtime.MainModule.FileName -ine $electron -or
+        (Get-InstalledLogoutSetupCaption $Runtime.MainWindowTitle) -cne $caption) {
+        return 'setup-window-changed'
+    }
+    if ($caption -cne 'setup-caption') { return 'setup-controls-unexpected-caption' }
+    return 'setup-ready'
+}
+
 function Pin-InstalledLogoutLauncher($Row, $Prior, [DateTime] $After) {
     if ($Row.ProcessId -eq $Prior.Id -or $Row.CreationDate.ToUniversalTime() -lt $After) {
         throw 'Logout did not produce a new installed launcher generation.'
@@ -593,7 +641,12 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
         Assert-PortClosed 'old installed Logout owner drained'
         $phase = 'replacement'
         $deadline = [Diagnostics.Stopwatch]::StartNew()
+        $setupReady = $false
+        $setupHwnd = [IntPtr]::Zero
         do {
+            $priorSetupHwnd = $setupHwnd
+            $setupHwnd = [IntPtr]::Zero
+            $setupStep = 'setup-window-missing'
             $replacementStep = 'launcher-query'
             $rows = @(Get-CimInstance Win32_Process -Filter $launcherFilter | Where-Object ExecutablePath -ieq $launcher)
             $replacementStep = 'launcher-count'
@@ -638,7 +691,18 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
                         throw 'The exact replacement Electron host changed.'
                     }
                     $replacementStep = 'setup-window-read'
-                    if ($nextRuntime.MainWindowHandle -ne [IntPtr]::Zero -and $nextRuntime.MainWindowTitle -ceq 'Rel.AI MCP Setup') { break }
+                    $hwnd = $nextRuntime.MainWindowHandle
+                    $setupStep = Get-InstalledLogoutSetupState $nextRuntime $hwnd
+                    if ($setupStep -ceq 'setup-ready') {
+                        $setupHwnd = $hwnd
+                        $setupStep = 'setup-unstable'
+                        # Let the normal local page finish replacing startup or
+                        # updater captions/content without adding a new wait.
+                        if ($priorSetupHwnd -eq $setupHwnd -and $deadline.Elapsed.TotalSeconds -lt 40) {
+                            $setupReady = $true
+                            break
+                        }
+                    }
                 }
             }
             Start-Sleep -Milliseconds 150
@@ -646,8 +710,7 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
         $replacementStep = 'setup-window-read'
         $replacementFailure = if (-not $nextRuntime) { $replacementMissing }
         elseif ($nextRuntime.HasExited) { 'setup-process-exited' }
-        elseif ($nextRuntime.MainWindowHandle -eq [IntPtr]::Zero) { 'setup-window-missing' }
-        elseif ($nextRuntime.MainWindowTitle -cne 'Rel.AI MCP Setup') { 'setup-title-mismatch' }
+        elseif (-not $setupReady) { $setupStep }
         if ($replacementFailure) {
             $replacementStep = $replacementFailure
             throw 'The installed Logout replacement did not open the foreground setup window.'
@@ -711,9 +774,12 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
                 'electron-query', 'electron-count', 'electron-pin', 'electron-continuity', 'electron-missing',
                 'foreground-command-read', 'foreground-command-missing', 'foreground-command-suffix',
                 'foreground-command-spelling', 'foreground-command-shape',
-                'setup-window-read', 'setup-process-exited', 'setup-window-missing', 'setup-title-mismatch'
+                'setup-window-read', 'setup-process-exited', 'setup-window-missing', 'setup-title-mismatch',
+                'setup-splash-view', 'setup-update-view', 'setup-recovery-view', 'setup-dashboard-view',
+                'setup-root-mismatch', 'setup-heading-missing', 'setup-action-missing', 'setup-provider-unavailable',
+                'setup-window-changed', 'setup-controls-unexpected-caption', 'setup-unstable'
             )
-            if ($replacementStep -cnotin $allowed) { $replacementStep = 'unknown' }
+            if ($allowed -cnotcontains $replacementStep) { $replacementStep = 'unknown' }
             " step=$replacementStep"
         } else { '' }
         throw "The installed keep-data Logout proof failed (phase=$phase$detail cleanup=$cleanup)."
