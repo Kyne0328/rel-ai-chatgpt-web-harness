@@ -75,6 +75,12 @@ jobs:
           if ($parseErrors.Count -gt 0) {
             throw ($parseErrors | ForEach-Object { $_.ToString() } | Out-String)
           }
+      - name: Install locked dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/ensure-package-manager.mjs
+          npm ci --ignore-scripts --no-audit --no-fund
       - name: Run portable recipe unit gate
         shell: bash
         run: node test/windows-native-portable-unit.mjs
@@ -87,8 +93,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/ensure-package-manager.mjs
-          npm ci --ignore-scripts --no-audit --no-fund
           npm run build:frontend
           node scripts/prepare-native-dashboard.mjs
           npm run build:desktop-runtime
