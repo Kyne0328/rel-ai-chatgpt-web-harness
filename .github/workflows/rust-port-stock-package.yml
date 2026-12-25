@@ -25,6 +25,7 @@ on:
       - 'electron/package*.json'
       - 'electron/build/**'
       - 'electron/desktop-host.js'
+      - 'electron/controller-runtime.js'
       - 'electron/desktop-project-bridge.js'
       - 'electron/service-process.js'
       - 'electron/dashboard-window*.js'
