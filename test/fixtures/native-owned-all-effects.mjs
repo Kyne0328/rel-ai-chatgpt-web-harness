@@ -54,7 +54,7 @@ export function buildNativeOwnedForm(root, scratch) {
   const env = process.env;
   assert(process.platform === 'win32' && env.GITHUB_ACTIONS === 'true'
     && env.RUNNER_ENVIRONMENT === 'github-hosted' && env.GITHUB_REF === 'refs/heads/rust-port'
-    && env.REL_AI_NATIVE_INSTALLED_COMPUTER_TEST === '1'
+    && env.RELAI_NATIVE_INSTALLED_COMPUTER_TEST === '1'
     && scratch.startsWith(path.join(env.RUNNER_TEMP, 'relai-release-install-')));
   const exe = path.join(scratch, 'RelaiNativeOwnedFixture.exe');
   const builder = path.join(root, 'test', 'fixtures', 'build-native-effect-owned-form.ps1');

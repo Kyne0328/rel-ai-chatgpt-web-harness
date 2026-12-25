@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { createPackage } from '@electron/asar';
 import { assertNativeButtonDestroyed, createOwnedWindowStartupTrace, installedDescendantFailure, installedWindowFailureLine, runOwnedDispatchAcceptance } from './fixtures/app-capture-dispatch-probe.mjs';
@@ -339,6 +340,32 @@ assert.match(ownedDispatchHarness, /const fixtureArgs = built \? \['--capture-ta
 assert.match(ownedDispatchHarness, /: \['-NoProfile', '-NonInteractive', '-Sta', '-File',\s*path\.join\(root, 'test\/fixtures\/app-capture-probe\.ps1'\)/);
 assert.match(ownedDispatchHarness, /const fixture = spawn\(built\?\.exe \?\? shell,/);
 assert.match(nativeInstalledComputer, /scratch, port:3333, token, workspace, built: result\.built/);
+// The native builder must accept the actual disposable owner's environment
+// scoping. Evaluate its real guard with an inert compiler, not another gate.
+const nativeOwnerEnv = read('scripts/verify-installed-native-desktop-windows.ps1')
+  .match(/function Assert-InstalledNativeComputer\([\s\S]*?\$ownedEnvironment = @\{([\s\S]*?)\r?\n    \}/)?.[1];
+assert.ok(nativeOwnerEnv);
+const nativeOwnerFlags = Object.fromEntries([...nativeOwnerEnv.matchAll(/^\s*([A-Z_]+) = '1'\s*$/gm)]
+  .map(([, name]) => [name, '1']));
+const nativeBuilder = read('test/fixtures/native-owned-all-effects.mjs')
+  .match(/^export (function buildNativeOwnedForm[\s\S]*?^\})/m)?.[1];
+assert.ok(nativeBuilder);
+let nativeCompilerCalls = 0;
+const nativeBuilderControl = flags => runInNewContext(nativeBuilder + '\nbuildNativeOwnedForm', {
+  assert, path:path.win32, fs:{existsSync:file => file.endsWith('build-native-effect-owned-form.ps1')},
+  process:{platform:'win32',env:{GITHUB_ACTIONS:'true',RUNNER_ENVIRONMENT:'github-hosted',
+    GITHUB_REF:'refs/heads/rust-port',RUNNER_TEMP:'T:\\runner',SystemRoot:'C:\\Windows',...flags}},
+  spawnSync(_file,_args,options) {
+    nativeCompilerCalls++;
+    assert.equal(options.timeout,30_000);
+    return {status:0,signal:null};
+  },
+  fixtureEnvironment:() => ({}),
+  fixtureImage:exe => exe
+})('R:\\fixture','T:\\runner\\relai-release-install-n0123456789ab');
+assert.equal(nativeBuilderControl(nativeOwnerFlags),'T:\\runner\\relai-release-install-n0123456789ab\\RelaiNativeOwnedFixture.exe');
+assert.throws(() => nativeBuilderControl({REL_AI_NATIVE_INSTALLED_COMPUTER_TEST:'1'}),{code:'ERR_ASSERTION'});
+assert.equal(nativeCompilerCalls,1);
 const compiledFixture = read('test/fixtures/native-effect-owned-form.cs');
 const compiledStageOrder = [...compiledFixture.matchAll(/\bMark\("([a-z-]+)"\)/g)].map(match => match[1]);
 assert.deepEqual(compiledStageOrder, ['compiled-entry','target-form','target-show','child-hwnd','occluder',
