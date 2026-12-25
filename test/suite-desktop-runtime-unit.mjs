@@ -688,7 +688,7 @@ async function case_native_desktop_effect_frames() {
     const config = { computerControl: { enabled: true } };
     const candidate = {
       windowId:'41',processId:123,processStartedAt:'100000',
-      executablePath:'C:\\Fixture\\notes.exe',processName:'notes',title:'Owned form'
+      executablePath:'C:\\Fixture\\notes.exe',processName:'notes',title:'Owned form',displayId:'SCREEN'
     };
     const context = {
       conversationId:'private-native-fixture',
@@ -704,6 +704,7 @@ async function case_native_desktop_effect_frames() {
     const revoke = () => call({action:'revoke_app',app});
     const phases = [];
     let captureId = '41', failTargets = false, regrant = false;
+    let pointer;
     net.createConnection = name => {
       assert.equal(name, ownerVariables.REL_AI_MCP_NATIVE_DESKTOP_PIPE);
       const peer = new InertEffectSocket();
@@ -720,22 +721,32 @@ async function case_native_desktop_effect_frames() {
           send({requestId,phase:'recheck'});
         } else if (last.phase === 'recheck') {
           assert.equal(last.ok,true);
-          send({requestId,phase:'started'});
+          if (pointer?.refused && action === pointer.action) {
+            send({requestId,phase:'result',ok:false,error:'COMPUTER_INPUT_TARGET_UNVERIFIED'});
+          } else send({requestId,phase:'started'});
         } else {
           assert.deepEqual(last,{requestId,phase:'started',ok:true});
           if (action === 'app_targets') {
             assert.deepEqual(input,{windowId:'41'});
             assert.equal(peer.messages[0].timeoutMs,5000);
+            if (pointer?.disconnect) delete process.env.REL_AI_MCP_NATIVE_DESKTOP_PIPE;
             if (failTargets) send({requestId,phase:'result',ok:false,error:'NATIVE_DESKTOP_TURN_UNAVAILABLE'});
             else if (regrant) revoke().then(approve).then(() => {
               send({requestId,phase:'result',ok:true,result:{candidates:[candidate],truncated:false}});
             }).catch(error => peer.emit('error',error));
             else send({requestId,phase:'result',ok:true,result:{candidates:[candidate],truncated:false}});
           } else {
-            assert.equal(action,'observe');
             assert.deepEqual(target,{windowId:'41',process:{
               processId:123,processStartedAt:'100000',executablePath:app,packageFamily:'',applicationId:''
             }});
+            if (pointer) {
+              assert.equal(action,pointer.action);
+              assert.equal(peer.messages[0].observation,undefined);
+              for (const [key,value] of Object.entries(pointer.fields)) assert.equal(input[key],value);
+              send({requestId,phase:'result',ok:true,result:{executed:true,...pointer.fields}});
+              return true;
+            }
+            assert.equal(action,'observe');
             const capture = {scope:'app-window',method:'win32-print-window',app,
               windowId:captureId,processId:123,processStartedAt:'100000',displayId:'SCREEN',
               coordinateSpace:'window-local-pixels',originX:0,originY:0,capturedAt:Date.now()};
@@ -775,6 +786,41 @@ async function case_native_desktop_effect_frames() {
       captureId = '41';
       assert.equal((await call(args)).capture.targetIdentity.executablePath,app);
       assert.deepEqual(phases.splice(0),['app_targets','observe']);
+
+      // An adapter size probe can initialize a legacy desktop driver, capture
+      // the entire screen and move the cursor before the Rust turn starts.
+      const legacy = () => assert.fail('native pointer touched the legacy desktop adapter');
+      const scoped = {app,windowId:'41',windowTitle:candidate.title};
+      const direct = fields => call({...scoped,...fields},{...context,computerAdapter:{
+        engine:'forbidden-native-probe',size:legacy,move:legacy,click:legacy,doubleClick:legacy,
+        rightClick:legacy,drag:legacy,scroll:legacy
+      }});
+      try {
+        for (const action of ['move','click','double_click','right_click','drag','scroll']) {
+          const extra = action === 'drag' ? {toX:170,toY:240,displayId:'SCREEN'}
+            : action === 'scroll' ? {direction:'down',distance:200} : {};
+          pointer = {action,fields:{x:90,y:112,...extra}};
+          const reply = await direct({action,x:89.5,y:112.4,...extra});
+          assert.equal(reply.executed,true);
+          for (const [key,value] of Object.entries(pointer.fields)) assert.equal(reply[key],value);
+          assert.deepEqual(phases.splice(0),['app_targets',action]);
+        }
+        await assert.rejects(direct({action:'move',x:-1,y:112}),/between 0 and 100000/);
+        assert.deepEqual(phases.splice(0),['app_targets']);
+        await assert.rejects(direct({action:'move',x:90,y:112,displayId:'wrong'}),{code:'COMPUTER_APP_TARGET_STALE'});
+        assert.deepEqual(phases.splice(0),['app_targets']);
+        // Numeric bounds alone never admit a point. The owner must still
+        // accept its current display, held window and exact physical hit.
+        pointer = {action:'move',fields:{x:9000,y:9000},refused:true};
+        await assert.rejects(direct({action:'move',...pointer.fields}),{code:'COMPUTER_INPUT_TARGET_UNVERIFIED'});
+        assert.deepEqual(phases.splice(0),['app_targets','move']);
+        pointer = {action:'move',disconnect:true};
+        await assert.rejects(direct({action:'move',x:90,y:112}),{code:'NATIVE_DESKTOP_TURN_UNAVAILABLE'});
+        assert.deepEqual(phases.splice(0),['app_targets']);
+      } finally {
+        Object.assign(process.env,ownerVariables);
+        await call({action:'stop'});
+      }
     } finally {
       await revoke();
     }

@@ -625,6 +625,7 @@ async function executeInputAction(
   const { signal } = control;
   const app = requiredComputerApp((args as Record<string, unknown>).app);
   const displayId = resolveInputDisplayId(sessionId, app, args.displayId, args.observationId);
+  const nativePointer = hasNativeWindowsEffectOwner();
   const appTarget = await authorizeResolvedApp(semanticAdapter, app, config, args, sessionId, action, control);
   signal.throwIfAborted();
   acquireComputerLock(sessionId, app);
@@ -778,11 +779,21 @@ async function executeInputAction(
     ...(warningForComputerApp(app) ? { warning: warningForComputerApp(app) } : {})
   };
 
+  // Midscene.size() connects a device whose health check captures the
+  // display and moves the pointer. Never start it before a native effect.
+  // For direct coordinates Rust verifies the current monitor, exact window
+  // bounds and hit ownership before input. Keep one owner across awaits:
+  // a lost native pipe must refuse, not fall back to the desktop adapter.
+  const inputPoint = (x: unknown, y: unknown, label: string) =>
+    nativePointer && !appFields.observationId
+      ? boundedPoint(x, y, label)
+      : resolveDisplayPoint(adapter, displayId, x, y, label, sessionId, args.observationId, app);
+
   if (action === 'move' || action === 'click' || action === 'double_click' || action === 'right_click') {
-    const point = await resolveDisplayPoint(adapter, displayId, args.x, args.y, 'x/y', sessionId, args.observationId, app);
+    const point = await inputPoint(args.x, args.y, 'x/y');
     await assertObservationInputTarget(adapter, sessionId, app, displayId, args.observationId, [point], false, signal);
     signal.throwIfAborted();
-    if (hasNativeWindowsEffectOwner()) {
+    if (nativePointer) {
       const observation = optionalObservationId(args.observationId)
         ? requireComputerObservation(args.observationId, sessionId, app, displayId) : undefined;
       await executeNativeComputerEffect(workspace, config, action, app, appTarget, {
@@ -797,11 +808,11 @@ async function executeInputAction(
   }
 
   if (action === 'drag') {
-    const from = await resolveDisplayPoint(adapter, displayId, args.x, args.y, 'x/y', sessionId, args.observationId, app);
-    const to = await resolveDisplayPoint(adapter, displayId, args.toX, args.toY, 'toX/toY', sessionId, args.observationId, app);
+    const from = await inputPoint(args.x, args.y, 'x/y');
+    const to = await inputPoint(args.toX, args.toY, 'toX/toY');
     await assertObservationInputTarget(adapter, sessionId, app, displayId, args.observationId, [from, to], false, signal);
     signal.throwIfAborted();
-    if (hasNativeWindowsEffectOwner()) {
+    if (nativePointer) {
       const observation = optionalObservationId(args.observationId)
         ? requireComputerObservation(args.observationId, sessionId, app, displayId) : undefined;
       await executeNativeComputerEffect(workspace, config, action, app, appTarget, {
@@ -822,11 +833,11 @@ async function executeInputAction(
     let point: ComputerPoint | undefined;
     if (args.x !== undefined || args.y !== undefined) {
       if (args.x === undefined || args.y === undefined) throw new Error('scroll requires both x and y when either coordinate is provided.');
-      point = await resolveDisplayPoint(adapter, displayId, args.x, args.y, 'x/y', sessionId, args.observationId, app);
+      point = await inputPoint(args.x, args.y, 'x/y');
     }
     await assertObservationInputTarget(adapter, sessionId, app, displayId, args.observationId, point ? [point] : [], false, signal);
     signal.throwIfAborted();
-    if (hasNativeWindowsEffectOwner()) {
+    if (nativePointer) {
       const observation = optionalObservationId(args.observationId)
         ? requireComputerObservation(args.observationId, sessionId, app, displayId) : undefined;
       await executeNativeComputerEffect(workspace, config, action, app, appTarget, {
@@ -1452,6 +1463,12 @@ async function resolveDisplayPoint(
   return resolvePointInSize(displayId, xValue, yValue, label, size);
 }
 
+function boundedPoint(xValue: unknown, yValue: unknown, label: string): ComputerPoint {
+  const x = boundedInteger(xValue, 0, 100000, null, `${label} x`);
+  const y = boundedInteger(yValue, 0, 100000, null, `${label} y`);
+  return { x, y };
+}
+
 function resolvePointInSize(
   displayId: string | undefined,
   xValue: unknown,
@@ -1459,8 +1476,7 @@ function resolvePointInSize(
   label: string,
   size: { width: number; height: number }
 ): ComputerPoint {
-  const x = boundedInteger(xValue, 0, 100000, null, `${label} x`);
-  const y = boundedInteger(yValue, 0, 100000, null, `${label} y`);
+  const { x, y } = boundedPoint(xValue, yValue, label);
   if (x >= size.width || y >= size.height) {
     const target = displayId ? `display '${displayId}'` : 'the primary display';
     throw new Error(`${label} must be inside ${target} (${size.width}x${size.height}).`);
