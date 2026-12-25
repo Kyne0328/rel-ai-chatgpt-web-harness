@@ -362,6 +362,12 @@ const replacementVerdict = logoutVerifier.slice(replacementVerdictStart, replace
 assert.match(logoutVerifier, /\$setupStep = \$null\s*\$replacementStep = 'launcher-query'/);
 assert.match(replacementVerdict, /if \(\$setupStep\) \{ \$setupStep \} else \{ \$replacementMissing \}/);
 
+const startupEvidenceSource = logoutVerifier.slice(logoutVerifier.indexOf('function Read-InstalledLogoutStartupFile'),
+  logoutVerifier.indexOf('function Assert-InstalledLogoutRoundtrip'));
+assert.match(logoutSetupProof, /Step = 'setup-route-not-recorded'; StartedAt = \$startedAt/);
+assert.match(logoutVerifier, /if \(\$replacementFailure -ceq 'setup-route-not-recorded'\) \{\s*try \{ \$startupEvidence = ' ' \+ \(Get-InstalledLogoutStartupEvidence \$Before \$LifecycleFile \$setup.StartedAt\)/);
+assert.doesNotMatch(startupEvidenceSource, /Write-(?:Host|Output|Warning)|Get-Content/);
+
 // Windows Stock exercises the actual parser under the verifier's StrictMode,
 // with no installation, GUI, or live profile involved.
 if (process.platform === 'win32') {
@@ -417,10 +423,56 @@ ${replacementVerdict}
     [IO.Directory]::Delete($state, $true)
 }
 `;
-  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
-    Buffer.from(control, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 15_000, windowsHide: true });
-  assert.equal(result.status, 0, 'the isolated PowerShell Setup marker control must complete');
-  assert.equal(result.stdout.trim(), 'RELAI_WINDOWS_SETUP_MARKER_STRICT_MODE=verified');
+  const runStrictControl = (script, expected) => {
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    assert.ok(encoded.length < 28_000, 'the inert control must fit Win32 argv');
+    const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+      encoded], { encoding: 'utf8', timeout: 15_000, windowsHide: true });
+    assert.equal(result.status, 0, 'the isolated PowerShell Setup control must complete');
+    assert.equal(result.stdout.trim(), expected);
+  };
+  runStrictControl(control, 'RELAI_WINDOWS_SETUP_MARKER_STRICT_MODE=verified');
+
+  const startupControl = `
+${startupEvidenceSource}
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$fixture = [IO.Directory]::CreateTempSubdirectory('relai-logout-startup-unit-').FullName
+try {
+    $lifecycle = Join-Path $fixture 'desktop-lifecycle.json'
+    $diagnostics = [IO.Directory]::CreateDirectory((Join-Path $fixture 'diagnostics'))
+    $log = Join-Path $diagnostics.FullName 'service.log'
+    $startedAt = [DateTime]::UtcNow.AddSeconds(-5)
+    $older = $startedAt.AddSeconds(-1).ToString('o')
+    $fresh = $startedAt.AddSeconds(1).ToString('o')
+    $before = @{ launchCount = 7; launchId = 'synthetic-prior'; lastCleanExitAt = $older }
+    function Assert-StartupEvidence([string] $Expected) {
+        $actual = @(Get-InstalledLogoutStartupEvidence $before $lifecycle $startedAt)
+        if ($actual.Count -ne 1 -or $actual[0] -cne $Expected) { throw 'Unexpected bounded Logout startup evidence.' }
+    }
+    [IO.File]::WriteAllText($lifecycle, ($before | ConvertTo-Json -Compress))
+    $oldLog = @{ ts = $older; source = 'desktop-performance'; message = 'Desktop lifecycle ready.' }
+    $differentSource = @{ ts = $fresh; source = 'other'; message = 'Could not record the initial desktop view.'; level = 'warning' }
+    [IO.File]::WriteAllLines($log, [string[]]@(
+        ($oldLog | ConvertTo-Json -Compress), ($differentSource | ConvertTo-Json -Compress), 'INERT_FIXTURE_NOT_ALLOWED_IN_OUTPUT'
+    ))
+    Assert-StartupEvidence 'lifecycle=previous lifecycle_ready_event=not-observed view_write_error=not-observed'
+
+    $new = @{ running = $true; launchCount = 8; launchId = 'synthetic-current'; lastCleanExitAt = $fresh; launchedAt = $fresh }
+    [IO.File]::WriteAllText($lifecycle, ($new | ConvertTo-Json -Compress))
+    $ready = @{ ts = $fresh; source = 'desktop-performance'; message = 'Desktop lifecycle ready.'; details = 'INERT_NOT_OUTPUT' }
+    $warning = @{ ts = $fresh; source = 'desktop-lifecycle'; message = 'Could not record the initial desktop view.'; level = 'warning' }
+    [IO.File]::WriteAllLines($log, [string[]]@( ('x' * 16500), ($ready | ConvertTo-Json -Compress) ))
+    [IO.File]::AppendAllText($log, ($warning | ConvertTo-Json -Compress))
+    Assert-StartupEvidence 'lifecycle=new-committed lifecycle_ready_event=observed view_write_error=not-observed'
+    [IO.File]::AppendAllText($log, [Environment]::NewLine)
+    Assert-StartupEvidence 'lifecycle=new-committed lifecycle_ready_event=observed view_write_error=observed'
+    Write-Output 'RELAI_WINDOWS_SETUP_STARTUP_EVIDENCE=verified'
+} finally {
+    [IO.Directory]::Delete($fixture, $true)
+}
+`;
+  runStrictControl(startupControl, 'RELAI_WINDOWS_SETUP_STARTUP_EVIDENCE=verified');
   // Exercise real NTFS view-marker replacement in the same Windows job.
   await import('./controller-runtime-unit.mjs');
 }

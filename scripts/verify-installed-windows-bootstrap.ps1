@@ -650,7 +650,7 @@ function Get-InstalledLogoutSetupState([Diagnostics.Process] $Runtime, [DateTime
     # The main process atomically writes its base identity before recording a
     # view. Missing Hashtable keys return null without a strict-mode error.
     $view = $marker['initialView']
-    if ($null -eq $view) { return @{ Step = 'setup-route-not-recorded' } }
+    if ($null -eq $view) { return @{ Step = 'setup-route-not-recorded'; StartedAt = $startedAt } }
     if ($view -isnot [Collections.IDictionary] -or $view['phase'] -isnot [string]) { return @{ Step = 'setup-route-invalid' } }
     switch -CaseSensitive -Exact ($view['phase']) {
         'configured' { return @{ Step = 'setup-route-configured' } }
@@ -699,6 +699,89 @@ function Pin-InstalledLogoutLauncher($Row, $Prior, [DateTime] $After) {
     } finally { if (-not $retained) { $candidate.Dispose() } }
 }
 
+function Read-InstalledLogoutStartupFile([string] $Path, [int] $Limit, [switch] $Tail) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+    $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+    try {
+        $length = $stream.Length
+        if ($length -lt 1 -or (($length -gt $Limit) -and -not $Tail)) { return $null }
+        $offset = [Math]::Max([long]0, $length - $Limit)
+        if ($offset -gt 0) { $stream.Position = $offset }
+        $bytes = [byte[]]::new([int]($length - $offset))
+        $stream.ReadExactly($bytes)
+        $text = [Text.Encoding]::UTF8.GetString($bytes)
+        if ($Tail) {
+            # Observe complete rows only, not a partial cap boundary or append.
+            if ($offset -gt 0) {
+                $split = $text.IndexOf([char]10)
+                if ($split -lt 0) { return $null }
+                $text = $text.Substring($split + 1)
+            }
+            $last = $text.LastIndexOf([char]10)
+            if ($last -lt 0) { return $null }
+            $text = $text.Substring(0, $last + 1)
+        }
+        return $text
+    } finally { $stream.Dispose() }
+}
+
+function Get-InstalledLogoutStartupEvidence($Before, [string] $LifecycleFile, [DateTime] $StartedAt) {
+    $lifecycle = 'not-confirmed'
+    $readyEvent = 'unavailable'
+    $writeError = 'unavailable'
+    $profileParent = $null
+    try {
+        $profileParent = Get-Item -LiteralPath (Split-Path -Parent $LifecycleFile) -Force -ErrorAction Stop
+        if (-not $profileParent.PSIsContainer -or ($profileParent.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'The synthetic profile evidence directory changed.'
+        }
+        $snapshot = Read-InstalledLogoutStartupFile $LifecycleFile 4096
+        if ($snapshot) {
+            $saved = ConvertFrom-Json -InputObject $snapshot -AsHashtable
+            if ($saved -is [Collections.IDictionary]) {
+                if ($saved['launchCount'] -eq $Before.launchCount -and $saved['launchId'] -ceq $Before.launchId) {
+                    $lifecycle = 'previous'
+                } elseif ($saved['running'] -eq $true -and $saved['launchId'] -and $saved['launchId'] -cne $Before.launchId -and
+                    $saved['launchCount'] -eq ($Before.launchCount + 1) -and $saved['lastCleanExitAt'] -and
+                    $saved['lastCleanExitAt'] -cne $Before.lastCleanExitAt -and $saved['launchedAt'] -and
+                    ([DateTimeOffset]$saved['launchedAt']).UtcDateTime -ge $StartedAt) {
+                    $lifecycle = 'new-committed'
+                }
+            }
+        }
+    } catch {}
+    try {
+        if (-not $profileParent -or -not $profileParent.PSIsContainer -or
+            ($profileParent.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'The synthetic profile evidence directory changed.' }
+        $logDirectory = Get-Item -LiteralPath (Join-Path $profileParent.FullName 'diagnostics') -Force -ErrorAction Stop
+        if (-not $logDirectory.PSIsContainer -or ($logDirectory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'The synthetic startup log directory changed.'
+        }
+        $tail = Read-InstalledLogoutStartupFile (Join-Path $logDirectory.FullName 'service.log') 16384 -Tail
+        if ($tail) {
+            $readyEvent = $writeError = 'not-observed'
+            foreach ($line in $tail.Split([char]10)) {
+                if (-not $line.Contains('Desktop lifecycle ready.') -and
+                    -not $line.Contains('Could not record the initial desktop view.')) { continue }
+                try {
+                    $row = ConvertFrom-Json -InputObject $line -AsHashtable
+                    if ($row -isnot [Collections.IDictionary] -or -not ($row['lastTs'] -or $row['ts'])) { continue }
+                    $time = if ($row['lastTs']) { [DateTimeOffset]$row['lastTs'] } else { [DateTimeOffset]$row['ts'] }
+                    if ($time.UtcDateTime -lt $StartedAt -or $time.UtcDateTime -gt [DateTime]::UtcNow) { continue }
+                    if ($row['source'] -ceq 'desktop-performance' -and $row['message'] -ceq 'Desktop lifecycle ready.') {
+                        $readyEvent = 'observed'
+                    }
+                    if ($row['source'] -ceq 'desktop-lifecycle' -and $row['level'] -ceq 'warning' -and
+                        $row['message'] -ceq 'Could not record the initial desktop view.') { $writeError = 'observed' }
+                } catch {}
+            }
+        }
+    } catch {}
+    return "lifecycle=$lifecycle lifecycle_ready_event=$readyEvent view_write_error=$writeError"
+}
+
 function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, [string] $LifecycleFile) {
     $config = Join-Path $state 'config.json'
     $sentinel = Join-Path $state 'keep-logout-proof.txt'
@@ -722,6 +805,7 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
     $nextRuntimeHandle = $null
     $phase = 'uia'
     $replacementStep = 'launcher-query'
+    $startupEvidence = ''
     $invokedAt = $null
     $failed = $false
     $cleanupFailed = $false
@@ -813,6 +897,10 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
         elseif (-not $setupReady) { if ($setupStep) { $setupStep } else { $replacementMissing } }
         if ($replacementFailure) {
             $replacementStep = $replacementFailure
+            if ($replacementFailure -ceq 'setup-route-not-recorded') {
+                try { $startupEvidence = ' ' + (Get-InstalledLogoutStartupEvidence $Before $LifecycleFile $setup.StartedAt) }
+                catch { $startupEvidence = ' lifecycle=not-confirmed lifecycle_ready_event=unavailable view_write_error=unavailable' }
+            }
             throw 'The installed Logout replacement did not open the foreground setup window.'
         }
         $phase = 'preservation'
@@ -889,7 +977,7 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
                 'setup-live-document-route', 'setup-live-heading-missing', 'setup-live-action-missing', 'setup-live-provider-unavailable'
             )
             if ($allowed -cnotcontains $replacementStep) { $replacementStep = 'unknown' }
-            " step=$replacementStep"
+            " step=$replacementStep$startupEvidence"
         } else { '' }
         throw "The installed keep-data Logout proof failed (phase=$phase$detail cleanup=$cleanup)."
     }
