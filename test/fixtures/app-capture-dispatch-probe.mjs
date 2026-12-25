@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { buildNativeOwnedForm } from './native-owned-all-effects.mjs';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import sharp from 'sharp';
@@ -19,7 +20,7 @@ const phases = new Set(['entry','admission','spawn','ready','identity','unapprov
 const HOSTED_OWNED_CHILD_ROLE = 'Pane';
 const roleFailures = ['absent','empty','non-string','prefixed-button','case-variant','padded',
   'button','custom','window','text','known-other','unknown'];
-const categories = new Set(['unexpected','guard','start','deadline','child-exit','ready-record','identity','request',
+const categories = new Set(['unexpected','guard','start','build','deadline','child-exit','ready-record','identity','request',
   'http-auth','http-status','rpc','tool-error','disabled','authorization','approval','stale','capture-unavailable',
   'denial-payload','reply-shape','geometry','pixels','observation','descendant-missing','descendant-source','descendant-duplicate',
   ...roleFailures.map(role => 'descendant-role-' + role),
@@ -33,31 +34,33 @@ const STARTUP_STAGE_LIMIT = 2048;
 const startupStages = ['winforms-load','uia-load','capture-load','targets-load','target-form',
   'target-show','child-hwnd','self-uia','target-binding','occluder','target-paint',
   'child-bounds','ready-write','ready-rename','ready-published'];
-const startupResults = new Set(['none','invalid',...startupStages]);
+const compiledStartupStages = ['compiled-entry','target-form','target-show','child-hwnd','occluder',
+  'target-paint','child-bounds','ready-write','ready-rename','ready-published'];
+const startupResults = new Set(['none','invalid',...startupStages,...compiledStartupStages]);
 
 // A hung owned child may not reach its JSON cleanup receipt. Accept only a
 // contiguous prefix of complete fixed-order stage lines from its own stderr.
-function installedWindowStartupStage(bytes) {
+function installedWindowStartupStage(bytes, expected) {
   if (bytes.length > STARTUP_STAGE_LIMIT) return 'invalid';
   const lines = bytes.toString('utf8').split('\n');
   lines.pop(); // A partial line is not evidence.
   let count = 0;
   for (const line of lines) {
     if (!line.startsWith(STARTUP_STAGE_PREFIX)) continue;
-    if (line.slice(STARTUP_STAGE_PREFIX.length).replace(/\r$/, '') !== startupStages[count]) return 'invalid';
+    if (line.slice(STARTUP_STAGE_PREFIX.length).replace(/\r$/, '') !== expected[count]) return 'invalid';
     count++;
   }
-  return startupStages[count - 1] ?? 'none';
+  return expected[count - 1] ?? 'none';
 }
 
-export function createOwnedWindowStartupTrace() {
+export function createOwnedWindowStartupTrace(compiled = false) {
   const log = Buffer.alloc(STARTUP_STAGE_LIMIT + 1);
   let length = 0;
   return {
     push(bytes) {
       if (length < log.length) length += bytes.copy(log,length);
     },
-    latest() { return installedWindowStartupStage(log.subarray(0,length)); }
+    latest() { return installedWindowStartupStage(log.subarray(0,length), compiled ? compiledStartupStages : startupStages); }
   };
 }
 
@@ -303,6 +306,13 @@ async function exerciseOwnedDispatch(root, scratch, installed, probe) {
     serializeConnectorResult: (await import('../../src/tools/connector.js')).serializeConnectorResult,
     toolResult: (await import('../../src/mcp/results.js')).toolResult
   };
+  const nativeTargetsOnly = installed?.nativeTargetsOnly === true;
+  let built;
+  if (nativeTargetsOnly) {
+    probe.category = 'build';
+    built = buildNativeOwnedForm(root, scratch);
+    probe.category = 'start';
+  }
   const started = Date.now();
   const readyPath = path.join(scratch, 'dispatch-ready.json');
   const stopPath = path.join(scratch, 'dispatch-stop');
@@ -310,15 +320,14 @@ async function exerciseOwnedDispatch(root, scratch, installed, probe) {
   const shell = installed ? path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe') : 'powershell.exe';
   const env = installed ? Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(SystemRoot|Windir|Path|TEMP|TMP|APPDATA|LOCALAPPDATA|USERPROFILE|ProgramFiles|ProgramFiles\(x86\)|PSModulePath)$/i.test(key))) : process.env;
-  const nativeTargetsOnly = installed?.nativeTargetsOnly === true;
-  const fixtureArgs = ['-NoProfile', '-NonInteractive', '-Sta', '-File',
-    path.join(root, 'test/fixtures/app-capture-probe.ps1'), '-OutputPath', output,
-    '-DispatchReadyPath', readyPath, '-DispatchStopPath', stopPath];
-  if (nativeTargetsOnly) fixtureArgs.push('-NativeInstalledTargetsOnly');
-  const fixture = spawn(shell, fixtureArgs, { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const fixtureArgs = built ? ['--capture-targets', output, readyPath, stopPath]
+    : ['-NoProfile', '-NonInteractive', '-Sta', '-File',
+      path.join(root, 'test/fixtures/app-capture-probe.ps1'), '-OutputPath', output,
+      '-DispatchReadyPath', readyPath, '-DispatchStopPath', stopPath];
+  const fixture = spawn(built?.exe ?? shell, fixtureArgs, { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = '';
   fixture.stdout.on('data', value => { stdout = (stdout + value).slice(-8000); });
-  const startupTrace = nativeTargetsOnly ? createOwnedWindowStartupTrace() : null;
+  const startupTrace = nativeTargetsOnly ? createOwnedWindowStartupTrace(true) : null;
   fixture.stderr.on('data', value => {
     stderr = (stderr + value).slice(-8000);
     startupTrace?.push(value);
@@ -330,7 +339,7 @@ async function exerciseOwnedDispatch(root, scratch, installed, probe) {
   });
   const controller = new AbortController();
   const deadline = setTimeout(() => controller.abort(new Error('Owned dispatch acceptance deadline exceeded.')), 15_000);
-  const receipt = installed ? { appOwnedHttp: true, osInput: false }
+  const receipt = installed ? { appOwnedHttp: true, osInput: false, ...(built ? { built } : {}) }
     : { publicActionResolver: true, manager: true, realHelperTransport: true, osInput: false, helpers: [] };
   let failure;
   try {

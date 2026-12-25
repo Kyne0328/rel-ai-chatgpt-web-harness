@@ -26,7 +26,7 @@ try {
   }
   process.stdout.write('RELAI_WINDOWS_INSTALLED_NATIVE_COMPUTER=owned-screenshot+observe approve-revoke rust-route\n');
   const effects = await verifyNativeInstalledComputer({
-    scratch, port:3333, token, workspace
+    scratch, port:3333, token, workspace, built: result.built
   });
   if (effects.verified.length !== 15 || effects.osInput !== true) {
     throw new Error('Installed native computer fixture did not prove all 15 bindings.');

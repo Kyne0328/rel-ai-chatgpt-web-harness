@@ -315,7 +315,39 @@ assert.equal(startup(startupFrame('winforms-load with private text')), 'invalid'
 assert.equal(startup(startupFrame('winforms-load\rbroken')), 'invalid');
 assert.equal(startup(startupFrame('winforms-load') + 'x'.repeat(2048)), 'invalid');
 assert.match(nativeInstalledComputer, /runOwnedDispatchAcceptance\(root, scratch, \{\s*port: 3333, token, workspace, nativeTargetsOnly: true/);
-assert.match(ownedDispatchHarness, /if \(nativeTargetsOnly\) fixtureArgs\.push\('-NativeInstalledTargetsOnly'\);/);
+assert.match(ownedDispatchHarness, /if \(nativeTargetsOnly\) \{[\s\S]*?built = buildNativeOwnedForm\(root, scratch\);[\s\S]*?const started = Date\.now\(\);/);
+assert.match(ownedDispatchHarness, /const fixtureArgs = built \? \['--capture-targets', output, readyPath, stopPath\]/);
+assert.match(ownedDispatchHarness, /: \['-NoProfile', '-NonInteractive', '-Sta', '-File',\s*path\.join\(root, 'test\/fixtures\/app-capture-probe\.ps1'\)/);
+assert.match(ownedDispatchHarness, /const fixture = spawn\(built\?\.exe \?\? shell,/);
+assert.match(nativeInstalledComputer, /scratch, port:3333, token, workspace, built: result\.built/);
+const compiledFixture = read('test/fixtures/native-effect-owned-form.cs');
+const compiledStageOrder = [...compiledFixture.matchAll(/\bMark\("([a-z-]+)"\)/g)].map(match => match[1]);
+assert.deepEqual(compiledStageOrder, ['compiled-entry','target-form','target-show','child-hwnd','occluder',
+  'target-paint','child-bounds','ready-write','ready-rename','ready-published']);
+const compiledTrace = createOwnedWindowStartupTrace(true);
+assert.equal(compiledTrace.latest(), 'none');
+for (const stage of compiledStageOrder) {
+  const marker = startupFrame(stage);
+  for (const char of marker) compiledTrace.push(Buffer.from(char));
+  assert.equal(compiledTrace.latest(), stage);
+}
+compiledTrace.push(Buffer.from(startupFrame('ready-published')));
+assert.equal(compiledTrace.latest(), 'invalid', 'a replayed readiness marker is not evidence');
+const wrongProbe = createOwnedWindowStartupTrace(true);
+wrongProbe.push(Buffer.from(startupFrame('winforms-load')));
+assert.equal(wrongProbe.latest(), 'invalid', 'the compiled child cannot borrow the older preparation witness');
+const compiledCapture = compiledFixture.slice(compiledFixture.indexOf('internal static class RelaiNativeCaptureFixture'));
+assert.match(compiledCapture, /CreateWindowExW\(0, "BUTTON", Child,/);
+assert.match(compiledCapture, /Child = "TARGETCHILD"/);
+assert.match(compiledCapture, /Font\("Arial", 28, FontStyle\.Bold\)/);
+assert.match(compiledCapture, /"APPONLY"/);
+assert.match(compiledCapture, /"OTHERONLY"/);
+assert.match(compiledCapture, /SameRect\(root, other\)/);
+assert.match(compiledCapture, /WindowFromPoint\(new Point\(root\.Left \+ 160, root\.Top \+ 90\)\).*occluderHandle/);
+assert.match(compiledCapture, /DestroyWindow\(childHandle\) && !IsWindow\(childHandle\)/);
+assert.match(compiledCapture, /Process\.GetCurrentProcess\(\)/);
+assert.match(compiledCapture, /StartTime\.ToUniversalTime\(\)\.Ticks/);
+assert.doesNotMatch(compiledCapture, /AutomationElement|PowerShell|Add-Type|PressKey|InvokePattern/);
 assert.match(ownedDispatchHarness, /assert\.equal\(owned\.legacyBaseline, !nativeTargetsOnly/);
 assert.match(ownedTargetPreparation, /if \(-not \$NativeInstalledTargetsOnly\) \{[\s\S]*?\. \(\[ScriptBlock\]::Create\(\$helperLibrary\)\)\r?\n\}/);
 assert.match(ownedTargetPreparation, /if \(-not \$NativeInstalledTargetsOnly\) \{\s*#[^\n]+\s+\$stage = 'baseline'[\s\S]*?\$receipt\.legacyBaseline = \$true\s*\}\s*\$stage = 'occluder'/);

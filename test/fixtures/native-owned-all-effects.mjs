@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {mcpBody,mcpHeaders,readMcpResponse} from '../helpers/http-mcp.mjs';
 
@@ -38,7 +39,36 @@ function field(observation,name) {
   assert.equal(found.length,1,'Unique semantic identity for '+name);
   return found[0].targetId;
 }
-export async function verifyNativeInstalledComputer({scratch,port,token,workspace}) {
+function fixtureImage(exe) {
+  const stat = fs.lstatSync(exe);
+  assert(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && stat.size > 0 && stat.size <= 1024 * 1024);
+  return { exe, sha256: createHash('sha256').update(fs.readFileSync(exe)).digest('hex') };
+}
+
+function fixtureEnvironment(env) {
+  return Object.fromEntries(Object.entries(env).filter(([key]) =>
+    /^(SystemRoot|Windir|Path|TEMP|TMP|APPDATA|LOCALAPPDATA|USERPROFILE|ProgramFiles|ProgramFiles\(x86\)|PSModulePath)$/i.test(key)));
+}
+
+export function buildNativeOwnedForm(root, scratch) {
+  const env = process.env;
+  assert(process.platform === 'win32' && env.GITHUB_ACTIONS === 'true'
+    && env.RUNNER_ENVIRONMENT === 'github-hosted' && env.GITHUB_REF === 'refs/heads/rust-port'
+    && env.REL_AI_NATIVE_INSTALLED_COMPUTER_TEST === '1'
+    && scratch.startsWith(path.join(env.RUNNER_TEMP, 'relai-release-install-')));
+  const exe = path.join(scratch, 'RelaiNativeOwnedFixture.exe');
+  const builder = path.join(root, 'test', 'fixtures', 'build-native-effect-owned-form.ps1');
+  assert(!fs.existsSync(exe));
+  assert(fs.existsSync(builder));
+  const shell = path.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const build = spawnSync(shell, [
+    '-NoProfile', '-NonInteractive', '-File', builder, '-OutputPath', exe
+  ], { cwd: root, env: fixtureEnvironment(env), windowsHide: true, stdio:'pipe', timeout: 30_000, maxBuffer: 256 * 1024 });
+  assert(build.status === 0 && build.signal === null && !build.error, 'Owned native executable compilation failed.');
+  return fixtureImage(exe);
+}
+
+export async function verifyNativeInstalledComputer({scratch,port,token,workspace,built}) {
   const env=process.env;
   assert(process.platform==='win32'&&env.GITHUB_ACTIONS==='true'
     &&env.RUNNER_ENVIRONMENT==='github-hosted'
@@ -54,15 +84,8 @@ export async function verifyNativeInstalledComputer({scratch,port,token,workspac
   const ready=path.join(scratch,'owned-form-ready.txt');
   const trigger=path.join(scratch,'owned-form-change.txt');
   const statePath=path.join(scratch,'owned-form-state.txt');
-  const builder=path.join(process.cwd(),'test','fixtures','build-native-effect-owned-form.ps1');
-  assert(fs.existsSync(builder));
-  const build=spawnSync('powershell.exe',[
-    '-NoProfile','-NonInteractive','-File',builder,'-OutputPath',exe
-  ],{cwd:process.cwd(),encoding:'utf8',timeout:30000,maxBuffer:256*1024});
-  assert.equal(build.status,0,'Owned fixture C# compilation failed: '+(build.stderr||'').slice(-600));
-  assert(fs.statSync(exe).size>0);
-  const safeEnv=Object.fromEntries(Object.entries(env).filter(([key])=>
-    /^(SystemRoot|Windir|Path|TEMP|TMP|APPDATA|LOCALAPPDATA|USERPROFILE|ProgramFiles|ProgramFiles\(x86\)|PSModulePath)$/i.test(key)));
+  assert.deepEqual(fixtureImage(exe), built, 'Both installed phases must run the same executable built for this fixture.');
+  const safeEnv=fixtureEnvironment(env);
   const child=spawn(exe,[ready,trigger,statePath],{cwd:scratch,windowsHide:false,env:safeEnv,stdio:'ignore'});
   const exit=new Promise(resolve=>{
     child.once('exit',(code,signal)=>resolve({code,signal}));
