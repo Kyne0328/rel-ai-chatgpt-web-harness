@@ -85,7 +85,9 @@ export function invokeNativeWindowsEffect(
       ? request.action === 'clipboard_write' ? 'CLIPBOARD_WRITE_OUTCOME_UNKNOWN'
         : 'COMPUTER_INPUT_OUTCOME_UNKNOWN'
       : NATIVE_UNAVAILABLE);
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     let buffer = '';
+    let bufferedBytes = 0;
     let sequence = Promise.resolve();
     let terminal: { error: Error | undefined; value: Record<string, unknown> | undefined } | undefined;
     let retirementTimer: ReturnType<typeof setTimeout> | undefined;
@@ -176,15 +178,26 @@ export function invokeNativeWindowsEffect(
     });
     socket.on('data', (chunk: Buffer) => {
       if (finished || terminal) return;
-      buffer += chunk.toString('utf8');
-      if (Buffer.byteLength(buffer) > MAX_RESULT_BYTES + 4096) {
+      // Windows named pipes can split a UTF-8 scalar across data events.
+      // Count wire bytes, including any partial scalar still held by the decoder.
+      bufferedBytes += chunk.length;
+      if (bufferedBytes > MAX_RESULT_BYTES + 4096) {
+        finish(lostOutcome());
+        socket.destroy();
+        return;
+      }
+      try {
+        buffer += decoder.decode(chunk, { stream: true });
+      } catch {
         finish(lostOutcome());
         socket.destroy();
         return;
       }
       let index;
       while ((index = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, index).replace(/\r$/, '');
+        const framed = buffer.slice(0, index + 1);
+        bufferedBytes -= Buffer.byteLength(framed);
+        const line = framed.slice(0, -1).replace(/\r$/, '');
         buffer = buffer.slice(index + 1);
         sequence = sequence.then(() => onFrame(line)).catch(() => {
           finishFromPeer();

@@ -597,6 +597,99 @@ async function case_desktop_manager_unit() {
 }
 await case_desktop_manager_unit();
 
+async function case_native_desktop_effect_frames() {
+  const { default: assert } = await import('node:assert/strict');
+  const { EventEmitter } = await import('node:events');
+  const { default: net } = await import('node:net');
+  const { invokeNativeWindowsEffect } = await import('../src/desktop/nativeEffectChannel.ts');
+
+  // The socket is inert: this exercises the real client codec without a
+  // Windows pipe, a desktop session, or the operating system clipboard.
+  class InertEffectSocket extends EventEmitter {
+    messages = [];
+    write(line, callback) {
+      const frame = JSON.parse(line);
+      this.messages.push(frame);
+      callback?.();
+      if (frame.phase === 'received') queueMicrotask(() => this.emit('end'));
+      return true;
+    }
+    setTimeout() {}
+    end() {}
+    destroy() { this.emit('close'); }
+  }
+
+  const connection = net.createConnection;
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const ownerVariables = {
+    REL_AI_MCP_PARENT_CONTROL: '1',
+    REL_AI_MCP_NATIVE_DESKTOP_PIPE: '\\\\.\\pipe\\relai-native-01234567-' + '0'.repeat(64)
+  };
+  const savedVariables = Object.fromEntries(
+    Object.keys(ownerVariables).map(key => [key, process.env[key]])
+  );
+  const frame = value => Buffer.from(JSON.stringify(value) + '\n');
+  let socket;
+  try {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    Object.assign(process.env, ownerVariables);
+    net.createConnection = name => {
+      assert.equal(name, ownerVariables.REL_AI_MCP_NATIVE_DESKTOP_PIPE);
+      socket = new InertEffectSocket();
+      return socket;
+    };
+
+    async function exercise(action, chunks, errorCode, eof = false) {
+      const result = invokeNativeWindowsEffect(
+        { workspace: 'inert', action, arguments: {} },
+        { check: () => {} }
+      );
+      // Attach rejection handling before sending malformed controls.
+      const rejected = errorCode ? assert.rejects(result, { code: errorCode }) : undefined;
+      socket.emit('connect');
+      const [{ requestId }] = socket.messages;
+      socket.emit('data', frame({ requestId, phase: 'started' }));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(socket.messages[1], { requestId, phase: 'started', ok: true });
+      for (const chunk of chunks(requestId)) socket.emit('data', chunk);
+      if (eof) socket.emit('end');
+      if (rejected) await rejected;
+      const value = rejected ? undefined : await result;
+      assert.deepEqual(socket.messages.slice(2), rejected ? [] : [{ requestId, phase: 'received' }]);
+      return value;
+    }
+
+    const text = 'café 漢字 😀';
+    const read = await exercise('clipboard_read', requestId => Array.from(
+      frame({ requestId, phase: 'result', ok: true, result: { text } }),
+      byte => Buffer.from([byte])
+    ));
+    assert.deepEqual(read, { text });
+
+    const badFrame = requestId => {
+      const reply = frame({ requestId, phase: 'result', ok: true, result: { text: 'x' } });
+      reply[reply.lastIndexOf(0x78)] = 0xff;
+      return [reply];
+    };
+    await exercise('clipboard_read', badFrame, 'NATIVE_DESKTOP_TURN_UNAVAILABLE');
+    await exercise('clipboard_write', badFrame, 'CLIPBOARD_WRITE_OUTCOME_UNKNOWN');
+
+    const incomplete = requestId => {
+      const reply = frame({ requestId, phase: 'result', ok: true, result: { text: '😀' } });
+      return [reply.subarray(0, reply.indexOf(0xf0) + 1)];
+    };
+    await exercise('clipboard_read', incomplete, 'NATIVE_DESKTOP_TURN_UNAVAILABLE', true);
+  } finally {
+    net.createConnection = connection;
+    Object.defineProperty(process, 'platform', platform);
+    for (const [key, value] of Object.entries(savedVariables)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+await case_native_desktop_effect_frames();
+
 // Formerly desktop-updates-policy-unit.mjs
 async function case_desktop_updates_policy_unit() {
   const __m0 = await import("node:assert/strict");
