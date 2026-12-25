@@ -212,7 +212,9 @@ export async function verifyNativeInstalledComputer({scratch,port,token,workspac
       probe.category='state';
       await until(()=>state(statePath)?.clicks>before);
       const back={x:capture.originX+270,y:capture.originY+145};
-      const editorPoint={x:capture.originX+90,y:capture.originY+58};
+      // Reuse the existing editor click and the detail screenshot. The
+      // earlier click stays display-local. This one must map exactly once.
+      const editorPoint={observationId:photo.observationId,x:90,y:58};
       const pointer=[
         ['move',back],['click',back],['double_click',back],
         ['right_click',back],['drag',{...back,toX:back.x+12,toY:back.y+10}],
@@ -222,6 +224,13 @@ export async function verifyNativeInstalledComputer({scratch,port,token,workspac
       for (const [action,points] of pointer) {
         const {body}=await call(action,{...scoped,...points},'',points===editorPoint?'editor-click':action);
         assert.equal(body.executed,true,'Installed native '+action+' acknowledged');
+        if(points===editorPoint) {
+          probe.category='geometry';
+          assert.equal(body.observationId,photo.observationId);
+          assert.equal(body.displayId,capture.displayId);
+          assert.equal(body.x,capture.originX+editorPoint.x);
+          assert.equal(body.y,capture.originY+editorPoint.y);
+        }
       }
       const {body:typed}=await call('type',{...scoped,text:' Rust-type'});
       assert.equal(typed.executed,true);

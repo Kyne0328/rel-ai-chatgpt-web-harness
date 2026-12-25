@@ -603,6 +603,8 @@ async function case_native_desktop_effect_frames() {
   const { default: net } = await import('node:net');
   const { runComputerAction } = await import('../src/computerManager.ts');
   const { invokeNativeWindowsEffect } = await import('../src/desktop/nativeEffectChannel.ts');
+  const { default: sharp } = await import('sharp');
+  const png = await sharp({create:{width:2560,height:1440,channels:3,background:'#123456'}}).png().toBuffer();
 
   // The socket is inert: this exercises the real client codec without a
   // Windows pipe, a desktop session, or the operating system clipboard.
@@ -741,9 +743,26 @@ async function case_native_desktop_effect_frames() {
             }});
             if (pointer) {
               assert.equal(action,pointer.action);
+              if (pointer.observed) {
+                pointer.observed.push(peer.messages[0]);
+                send({requestId,phase:'result',ok:true,result:{executed:true,...pointer.fields}});
+                return true;
+              }
               assert.equal(peer.messages[0].observation,undefined);
               for (const [key,value] of Object.entries(pointer.fields)) assert.equal(input[key],value);
               send({requestId,phase:'result',ok:true,result:{executed:true,...pointer.fields}});
+              return true;
+            }
+            if (action === 'screenshot') {
+              send({requestId,phase:'result',ok:true,result:{image:{
+                mimeType:'image/png',data:png.toString('base64'),bytes:png.length,width:2560,height:1440,
+                provenance:{
+                  scope:'app-window',method:'win32-print-window',app:peer.messages[0].app,displayId:'SCREEN',
+                  windowId:captureId,processId:123,processStartedAt:'100000',capturedAt:Date.now(),
+                  coordinateSpace:'window-local-pixels',originX:50,originY:70,windowWidth:2560,windowHeight:1440,
+                  inputMappingReliable:true,boundsSource:'get-window-rect',freshness:'owner-rendered-request'
+                }
+              }}});
               return true;
             }
             assert.equal(action,'observe');
@@ -791,7 +810,9 @@ async function case_native_desktop_effect_frames() {
       // the entire screen and move the cursor before the Rust turn starts.
       const legacy = () => assert.fail('native pointer touched the legacy desktop adapter');
       const scoped = {app,windowId:'41',windowTitle:candidate.title};
+      const legacyHits = [];
       const direct = fields => call({...scoped,...fields},{...context,computerAdapter:{
+        assertAppInputTarget:async (_app,target) => legacyHits.push(target),
         engine:'forbidden-native-probe',size:legacy,move:legacy,click:legacy,doubleClick:legacy,
         rightClick:legacy,drag:legacy,scroll:legacy
       }});
@@ -814,6 +835,49 @@ async function case_native_desktop_effect_frames() {
         pointer = {action:'move',fields:{x:9000,y:9000},refused:true};
         await assert.rejects(direct({action:'move',...pointer.fields}),{code:'COMPUTER_INPUT_TARGET_UNVERIFIED'});
         assert.deepEqual(phases.splice(0),['app_targets','move']);
+        // Window origin (50,70), 2:1 fast profile. The Rust mouse planner
+        // takes image pixels, *not* the display pixels it returns after a hit.
+        pointer = undefined;
+        const photo = await direct({action:'screenshot',profile:'fast',forceImage:true});
+        const {observationId} = photo;
+        assert(observationId);
+        assert.deepEqual([photo.image.width,photo.image.height],[1280,720]);
+        assert.deepEqual(phases.splice(0),['app_targets','screenshot']);
+        for (const action of ['move','click','double_click','right_click','drag','scroll']) {
+          const wheel = action==='scroll' ? {direction:'down',distance:200} : {};
+          const end = action==='drag' ? {toX:1279,toY:719} : {};
+          const mappedEnd = action==='drag' ? {toX:2608,toY:1508} : {};
+          pointer = {action,observed:[],fields:{displayId:'SCREEN',x:252,y:190,...mappedEnd,...wheel}};
+          const reply = await direct({action,observationId,x:100.5,y:60.4,...end,...wheel});
+          assert.deepEqual(phases.splice(0),[action]);
+          const [turn] = pointer.observed;
+          assert.deepEqual([turn.arguments.x,turn.arguments.y],[101,60]);
+          assert.equal(turn.arguments.observationId,observationId);
+          assert.equal(turn.arguments.displayId,'SCREEN');
+          assert.equal(turn.observation.id,observationId);
+          assert.deepEqual([turn.observation.imageWidth,turn.observation.imageHeight,
+            turn.observation.sourceWidth,turn.observation.sourceHeight,turn.observation.originX,
+            turn.observation.originY],[1280,720,2560,1440,50,70]);
+          for (const [key,value] of Object.entries({...end,...wheel})) assert.equal(turn.arguments[key],value);
+          assert.equal(reply.observationId,observationId);
+          assert.equal(reply.executed,true);
+          for (const [key,value] of Object.entries(pointer.fields)) assert.equal(reply[key],value);
+        }
+        assert.deepEqual(legacyHits,[],'observed native input must not start the legacy verifier');
+        await assert.rejects(direct({action:'move',observationId,x:1280,y:0}),/must be inside/);
+        await assert.rejects(direct({action:'drag',observationId,x:0,y:0,toX:0,toY:720}),/must be inside/);
+        await assert.rejects(direct({action:'move',observationId,x:1,y:1,displayId:'wrong'}),/does not belong/);
+        await assert.rejects(direct({action:'scroll',observationId,direction:'down'}),
+          {code:'COMPUTER_INPUT_TARGET_UNVERIFIED'});
+        assert.deepEqual(phases,[]);
+        pointer = {action:'move',refused:true};
+        await assert.rejects(direct({action:'move',observationId,x:12,y:24}),{code:'COMPUTER_INPUT_TARGET_UNVERIFIED'});
+        assert.deepEqual(phases.splice(0),['move']);
+        pointer = {action:'move',observed:[],fields:{displayId:'other',x:74,y:118}};
+        await assert.rejects(direct({action:'move',observationId,x:12,y:24}),
+          {code:'COMPUTER_INPUT_OUTCOME_UNKNOWN',retryable:false});
+        assert.deepEqual(phases.splice(0),['move'],'no retry on a mismatched native result');
+        assert.deepEqual(legacyHits,[]);
         pointer = {action:'move',disconnect:true};
         await assert.rejects(direct({action:'move',x:90,y:112}),{code:'NATIVE_DESKTOP_TURN_UNAVAILABLE'});
         assert.deepEqual(phases.splice(0),['app_targets']);

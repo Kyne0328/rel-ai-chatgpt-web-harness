@@ -318,6 +318,10 @@ assert.equal(installedWindowFailureLine({ first:{phase:'observe',category:'pixel
 for (const [errorCode, expected] of [
   ['COMPUTER_HELPER_TIMEOUT','helper-timeout'], ['COMPUTER_HELPER_TERMINATION_UNCONFIRMED','helper-drain'],
   ['COMPUTER_APP_TARGET_AMBIGUOUS','target-ambiguous'], ['NATIVE_DESKTOP_TURN_UNAVAILABLE','native-turn'],
+  ['COMPUTER_WAIT_FOR_STABLE_TIMEOUT','stable-timeout'], ['COMPUTER_WAIT_FOR_CHANGE_TIMEOUT','change-timeout'],
+  ['COMPUTER_OBSERVE_TIMEOUT','observe-timeout'], ['COMPUTER_OBSERVE_UNAVAILABLE','observe-unavailable'],
+  ['WINDOWS_COMPOSITOR_TIMEOUT','compositor-timeout'], ['WINDOWS_COMPOSITOR_UNAVAILABLE','compositor-unavailable'],
+  ['APP_TARGET_STALE','stale'], ['COMPUTER_WAIT_FOR_STABLE_TIMEOUT private','tool-error'],
   ['INVALID_TOOL_ARGUMENTS','invalid-arguments'], ['ENOENT','file-missing'], ['EPERM','access-denied'],
   ['__proto__','tool-error'], ['COMPUTER_HELPER_TIMEOUT private','tool-error']
 ]) {
@@ -402,14 +406,21 @@ assert.doesNotMatch(nativeInstalledComputer,/error\?\.message|error\.stack|Nativ
         }
         return {status:200,body,signal};
       },
-      async readMcpResponse({body:{id,action},signal}) {
+      async readMcpResponse({body:{id,action,observationId,x,y},signal}) {
         if(action==='observe' && failure==='response') { signal.aborted=true; throw privateFailure; }
+        if(action==='wait_for_stable' && failure==='stable-timeout') {
+          return {jsonrpc:'2.0',id,result:{isError:true,structuredContent:{
+            ok:false,errorCode:'COMPUTER_WAIT_FOR_STABLE_TIMEOUT',error:privateFailure.message
+          }}};
+        }
         const denied = id===5401 || actions.includes('revoke_app') && action==='observe';
         const title='RelAI owned native effect fixture';
         return {jsonrpc:'2.0',id,result:{isError:denied,content:[{type:!denied&&action==='screenshot'?'image':'text'}],
           structuredContent: denied ? {ok:false,errorCode:'COMPUTER_APP_APPROVAL_REQUIRED'}
             : {ok:true,workspace:'demo',platform:'win32',action,approved:action==='approve_app',executed:true,
-              stable:true,observationId:'id-'+id,window:{title},capture:{originX:0,originY:0,windowWidth:420,windowHeight:260,
+              stable:true,observationId:observationId||'id-'+id,window:{title},
+              ...(action==='click'&&observationId ? {x:x+(failure==='remap'?160:80),y:y+120,displayId:'fixture'} : {}),
+              capture:{originX:80,originY:120,displayId:'fixture',windowWidth:420,windowHeight:260,
                 targetIdentity:{title,executablePath:'runner/relai-release-install-test/RelaiNativeOwnedFixture.exe'}}}}};
       }
     });
@@ -427,9 +438,13 @@ assert.doesNotMatch(nativeInstalledComputer,/error\?\.message|error\.stack|Nativ
   await verify({failure:'approve_app'},'approve_app','deadline','verified','verified',['screenshot','approve_app','revoke_app']);
   await verify({failure:'observe',revoke:true,cleanup:true},'observe','deadline','failed','timeout',attempted);
   await verify({failure:'response'},'observe','reply-deadline','verified','verified',attempted);
+  await verify({failure:'stable-timeout'},'wait_for_stable','stable-timeout','verified','verified',
+    [...attempted.slice(0,3),'screenshot','wait_for_stable','revoke_app']);
   await verify({failure:'child'},'observe','request','verified','verified',attempted);
   const completed=[...attempted.slice(0,3),'screenshot','wait_for_stable','wait_for_change','activate',
     'move','click','double_click','right_click','drag','scroll','click','type','key','hotkey','observe','set_value','revoke_app'];
+  await verify({failure:'remap'},'editor-click','geometry','verified','verified',
+    [...completed.slice(0,completed.indexOf('type')),'revoke_app']);
   await verify({revoke:true},'revoke_app','deadline','failed','verified',completed);
   await verify({cleanup:true},'cleanup','cleanup','verified','timeout',[...completed,'observe']);
 }
@@ -504,6 +519,12 @@ assert.equal(nativeBuilderControl(nativeOwnerFlags),'T:\\runner\\relai-release-i
 assert.throws(() => nativeBuilderControl({REL_AI_NATIVE_INSTALLED_COMPUTER_TEST:'1'}),{code:'ERR_ASSERTION'});
 assert.equal(nativeCompilerCalls,1);
 const compiledFixture = read('test/fixtures/native-effect-owned-form.cs');
+const initialForm = compiledFixture.slice(compiledFixture.indexOf('private static void RunEffects'),
+  compiledFixture.indexOf('internal static class RelaiNativeCaptureFixture'));
+assert.doesNotMatch(initialForm, /editor\.Focus\(/);
+assert.match(initialForm, /editor\.TabStop = false;/);
+assert.match(initialForm, /button\.TabStop = false;/);
+assert.match(initialForm, /form\.ActiveControl = null;[\s\S]*if \(editor\.Focused \|\| button\.Focused\)[\s\S]*File\.WriteAllText\(ready,/);
 const compiledStageOrder = [...compiledFixture.matchAll(/\bMark\("([a-z-]+)"\)/g)].map(match => match[1]);
 assert.deepEqual(compiledStageOrder, ['compiled-entry','target-form','target-show','child-hwnd','occluder',
   'target-paint','child-bounds','ready-write','ready-rename','ready-published']);

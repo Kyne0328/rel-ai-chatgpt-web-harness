@@ -779,27 +779,55 @@ async function executeInputAction(
     ...(warningForComputerApp(app) ? { warning: warningForComputerApp(app) } : {})
   };
 
-  // Midscene.size() connects a device whose health check captures the
-  // display and moves the pointer. Never start it before a native effect.
-  // For direct coordinates Rust verifies the current monitor, exact window
-  // bounds and hit ownership before input. Keep one owner across awaits:
-  // a lost native pipe must refuse, not fall back to the desktop adapter.
+  if (nativePointer && ['move', 'click', 'double_click', 'right_click', 'drag', 'scroll'].includes(action)) {
+    // Do not start Midscene or PowerShell for a native pointer turn. Rust
+    // rechecks the held window, display, capture and actual hit before input.
+    // Its planner expects image pixels for an observation, not the already
+    // mapped display coordinates returned to the caller.
+    const observation = appFields.observationId
+      ? requireComputerObservation(appFields.observationId, sessionId, app, displayId) : undefined;
+    const point = (x: unknown, y: unknown, label: string) => observation
+      ? resolvePointInSize(displayId, x, y, label, { width: observation.imageWidth, height: observation.imageHeight })
+      : boundedPoint(x, y, label);
+    const wheel = action === 'scroll' ? {
+      direction: normalizeScrollDirection(args.direction),
+      distance: boundedInteger(args.distance, 1, 100000, DEFAULT_SCROLL_DISTANCE, 'distance')
+    } : undefined;
+    if (wheel && (args.x === undefined) !== (args.y === undefined)) {
+      throw new Error('scroll requires both x and y when either coordinate is provided.');
+    }
+    const from = wheel && args.x === undefined ? undefined : point(args.x, args.y, 'x/y');
+    const to = action === 'drag' ? point(args.toX, args.toY, 'toX/toY') : undefined;
+    if (observation && (!from || observation.capture.inputMappingReliable !== true || !observation.capture.targetIdentity)) {
+      throw appInputTargetUnverified();
+    }
+    signal.throwIfAborted();
+    const native = await executeNativeComputerEffect(workspace, config, action, app, appTarget, {
+      action, ...(displayId ? { displayId } : {}), ...(observation ? { observationId: observation.id } : {}),
+      ...from, ...(to ? { toX: to.x, toY: to.y } : {}), ...wheel
+    }, sessionId, control, observation ? { observation } : {});
+    if (native.executed !== true || (displayId && native.displayId !== displayId)
+        || (from && (!Number.isSafeInteger(native.x) || !Number.isSafeInteger(native.y)))
+        || (to && (!Number.isSafeInteger(native.toX) || !Number.isSafeInteger(native.toY)))) {
+      throw Object.assign(new Error('Native pointer outcome could not be verified.'), {
+        code: 'COMPUTER_INPUT_OUTCOME_UNKNOWN', retryable: false
+      });
+    }
+    touchComputerLock(sessionId, signal);
+    return baseResult(workspace, action, {
+      ...(from ? { x: native.x, y: native.y } : {}), ...(to ? { toX: native.toX, toY: native.toY } : {}),
+      ...wheel, ...(displayId ? { displayId } : {}), executed: true, ...appFields
+    });
+  }
+
   const inputPoint = (x: unknown, y: unknown, label: string) =>
-    nativePointer && !appFields.observationId
-      ? boundedPoint(x, y, label)
-      : resolveDisplayPoint(adapter, displayId, x, y, label, sessionId, args.observationId, app);
+    resolveDisplayPoint(adapter, displayId, x, y, label, sessionId, args.observationId, app);
 
   if (action === 'move' || action === 'click' || action === 'double_click' || action === 'right_click') {
     const point = await inputPoint(args.x, args.y, 'x/y');
     await assertObservationInputTarget(adapter, sessionId, app, displayId, args.observationId, [point], false, signal);
     signal.throwIfAborted();
-    if (nativePointer) {
-      const observation = optionalObservationId(args.observationId)
-        ? requireComputerObservation(args.observationId, sessionId, app, displayId) : undefined;
-      await executeNativeComputerEffect(workspace, config, action, app, appTarget, {
-        ...args, action, ...(displayId ? { displayId } : {}), x: point.x, y: point.y
-      }, sessionId, control, { ...(observation ? { observation } : {}) });
-    } else if (action === 'move') await adapter.move(displayId, point);
+    if (action === 'move') await adapter.move(displayId, point);
     else if (action === 'click') await adapter.click(displayId, point);
     else if (action === 'double_click') await adapter.doubleClick(displayId, point);
     else await adapter.rightClick(displayId, point);
@@ -812,14 +840,7 @@ async function executeInputAction(
     const to = await inputPoint(args.toX, args.toY, 'toX/toY');
     await assertObservationInputTarget(adapter, sessionId, app, displayId, args.observationId, [from, to], false, signal);
     signal.throwIfAborted();
-    if (nativePointer) {
-      const observation = optionalObservationId(args.observationId)
-        ? requireComputerObservation(args.observationId, sessionId, app, displayId) : undefined;
-      await executeNativeComputerEffect(workspace, config, action, app, appTarget, {
-        ...args, action, ...(displayId ? { displayId } : {}),
-        x:from.x, y:from.y, toX:to.x, toY:to.y
-      }, sessionId, control, { ...(observation ? { observation } : {}) });
-    } else await adapter.drag(displayId, from, to);
+    await adapter.drag(displayId, from, to);
     touchComputerLock(sessionId, signal);
     return baseResult(workspace, action, {
       x: from.x, y: from.y, toX: to.x, toY: to.y,
@@ -837,15 +858,7 @@ async function executeInputAction(
     }
     await assertObservationInputTarget(adapter, sessionId, app, displayId, args.observationId, point ? [point] : [], false, signal);
     signal.throwIfAborted();
-    if (nativePointer) {
-      const observation = optionalObservationId(args.observationId)
-        ? requireComputerObservation(args.observationId, sessionId, app, displayId) : undefined;
-      await executeNativeComputerEffect(workspace, config, action, app, appTarget, {
-        ...args, action, direction, distance,
-        ...(displayId ? { displayId } : {}),
-        ...(point ? { x:point.x, y:point.y } : {})
-      }, sessionId, control, { ...(observation ? { observation } : {}) });
-    } else await adapter.scroll(displayId, { direction, distance, ...(point ? { point } : {}) });
+    await adapter.scroll(displayId, { direction, distance, ...(point ? { point } : {}) });
     touchComputerLock(sessionId, signal);
     return baseResult(workspace, action, {
       direction,

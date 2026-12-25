@@ -43,6 +43,9 @@ internal static class RelaiNativeEffectsFixture
         form.BackColor = Color.FromArgb(220, 30, 40);
 
         TextBox editor = new TextBox();
+        // Keep the initial wait target still. A focused TextBox blinks a
+        // caret, and the later editor click must establish focus itself.
+        editor.TabStop = false;
         editor.Name = "NativeEffectEditor";
         editor.AccessibleName = "NativeEffectEditor";
         editor.Location = new Point(24, 30);
@@ -50,6 +53,7 @@ internal static class RelaiNativeEffectsFixture
         editor.Text = "Initial native fixture";
 
         Button button = new Button();
+        button.TabStop = false;
         button.Name = "NativeEffectButton";
         button.AccessibleName = "NativeEffectButton";
         button.Text = "NativeEffectButton";
@@ -103,7 +107,12 @@ internal static class RelaiNativeEffectsFixture
         form.Shown += delegate
         {
             form.Activate();
-            editor.Focus();
+            form.ActiveControl = null;
+            if (editor.Focused || button.Focused)
+            {
+                form.Close();
+                return;
+            }
             File.WriteAllText(ready, form.Handle.ToInt64().ToString(), Encoding.UTF8);
             heartbeat.Start();
         };
