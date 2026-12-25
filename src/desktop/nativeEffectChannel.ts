@@ -87,7 +87,7 @@ export function invokeNativeWindowsEffect(
       : NATIVE_UNAVAILABLE);
     let buffer = '';
     let sequence = Promise.resolve();
-    let terminal: { error?: Error; value?: Record<string, unknown> } | undefined;
+    let terminal: { error: Error | undefined; value: Record<string, unknown> | undefined } | undefined;
     let retirementTimer: ReturnType<typeof setTimeout> | undefined;
     function finish(error?: Error, value?: Record<string, unknown>): void {
       if (finished) return;
