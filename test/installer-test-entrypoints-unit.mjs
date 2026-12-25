@@ -470,7 +470,10 @@ assert.match(logoutVerifier, /\$priorSetupHwnd -eq \$setupHwnd -and \$priorSetup
 assert.match(logoutVerifier, /Assert-PortClosed 'old installed Logout owner drained'/);
 assert.match(logoutVerifier, /Assert-PortClosed 'new installed Logout setup has no listener'/);
 assert.match(logoutVerifier, /Assert-SameFile \$sentinel \$sentinelInput/);
-assert.doesNotMatch(logoutVerifier, /SendKeys|SendInput|RootElement|remote-debugging|desktop:logout/);
+// This single JSON document access is not a desktop-wide UI Automation root.
+const clipboardReceiptJsonRoot = /^    \$json = \[Text\.Json\.JsonDocument\]::Parse\(\$Line\.Substring\(\$prefix\.Length\)\)\r?\n    try \{\r?\n        \$frame = \$json\.RootElement$/m;
+assert.match(logoutVerifier, clipboardReceiptJsonRoot);
+assert.doesNotMatch(logoutVerifier.replace(clipboardReceiptJsonRoot, ''), /SendKeys|SendInput|RootElement|remote-debugging|desktop:logout/);
 
 const replacementVerdictStart = logoutVerifier.indexOf('        $replacementFailure = if');
 const replacementVerdictEnd = logoutVerifier.indexOf('        if ($replacementFailure)', replacementVerdictStart);
