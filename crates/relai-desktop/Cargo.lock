@@ -2846,6 +2846,7 @@ dependencies = [
  "relai-git-system-probe",
  "relai-mcp",
  "relai-window-placement",
+ "relai-work",
  "serde",
  "serde_json",
  "tauri",

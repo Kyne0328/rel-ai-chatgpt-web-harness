@@ -8,6 +8,11 @@
 
 #![cfg(all(windows, feature = "windows-local-setup"))]
 
+// The private fresh-Work stage is not compiled into ordinary desktop setup.
+#[cfg(any(test, feature = "windows-unpublished-work-stage"))]
+#[allow(dead_code)]
+mod fresh_work_stage;
+
 use serde_json::json;
 use std::{
     ffi::OsStr,
@@ -887,6 +892,17 @@ pub(crate) fn write_connection_profile(receipt: &SetupReceipt, port: u16) -> Res
 #[cfg(test)]
 mod tests {
     use super::{base64_url, initialize, verify_initial_files, write_connection_profile};
+
+    #[test]
+    fn fresh_work_stage_has_only_pinned_schema_and_empty_lifetime() {
+        super::fresh_work_stage::tests::fresh_work_stage_has_only_pinned_schema_and_empty_lifetime(
+        );
+    }
+
+    #[test]
+    fn fresh_work_stage_refuses_orphan_and_racing_creator() {
+        super::fresh_work_stage::tests::fresh_work_stage_refuses_orphan_and_racing_creator();
+    }
 
     #[test]
     fn publishes_private_sibling_files_without_replacing_them() {

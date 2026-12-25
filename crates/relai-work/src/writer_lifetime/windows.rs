@@ -16,6 +16,9 @@ use std::{
 
 const SLOT: &str = "work-writer-lifetime-v1.sqlite";
 const DATABASE: &str = "durable-state.sqlite";
+/// Two fixed leaves for the private Windows first-run staging owner.
+pub const WINDOWS_FRESH_WORK_SLOT_NAME: &str = SLOT;
+pub const WINDOWS_FRESH_WORK_DATABASE_NAME: &str = fresh_schema::STAGE;
 const UNAVAILABLE: &str = "WORK_WRITER_COHORT_UNAVAILABLE";
 const BUSY: &str = "WORK_WRITER_COHORT_BUSY";
 
@@ -276,6 +279,67 @@ fn with_existing<T>(
         Ok(effect())
     })
     .map_err(|_| UNAVAILABLE)?
+}
+
+/// Initialize the exact unpublished files created by the Windows first-run
+/// owner. A pathname alone never admits this operation; the original creation
+/// handles must still match the held directory, lifetime, and actual VFS main.
+/// No config, epoch, readiness, membership or final path is ever published.
+pub fn prepare_fresh_work_schema_from_created_files(
+    state: &Path,
+    directory: &File,
+    lifetime: &File,
+    stage: &File,
+) -> Result<()> {
+    for file in [directory, lifetime, stage] {
+        PinnedWindowsDirectory::check_owned_file(file).map_err(|_| UNAVAILABLE)?;
+    }
+    let root_id = identity(directory.as_raw_handle(), true).map_err(|_| UNAVAILABLE)?;
+    let lifetime_id = identity(lifetime.as_raw_handle(), false).map_err(|_| UNAVAILABLE)?;
+    let stage_id = identity(stage.as_raw_handle(), false).map_err(|_| UNAVAILABLE)?;
+    if lifetime_id.0 != root_id.0 || stage_id.0 != root_id.0 || lifetime_id == stage_id {
+        return Err(UNAVAILABLE);
+    }
+    with_existing_exclusion(state, |held| {
+        if held.directory_id != root_id || held.slot.identity != lifetime_id {
+            return Err(UNAVAILABLE);
+        }
+        fresh_schema::exact_stage_names(held.state)?;
+        let named =
+            Slot::open(held.state, fresh_schema::STAGE, root_id.0).map_err(|_| UNAVAILABLE)?;
+        if named.identity != stage_id || named.file.metadata().map_err(|_| UNAVAILABLE)?.len() != 0
+        {
+            return Err(UNAVAILABLE);
+        }
+        let mut db = Connection::open_with_flags_and_vfs(
+            held.state.join(fresh_schema::STAGE),
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            "win32-longpath",
+        )
+        .map_err(sql_error)?;
+        if sqlite_main_identity(&db).map_err(|_| UNAVAILABLE)? != stage_id {
+            return Err(UNAVAILABLE);
+        }
+        held.initialize_fresh_stage_schema(&mut db)?;
+        if sqlite_main_identity(&db).map_err(|_| UNAVAILABLE)? != stage_id {
+            return Err(UNAVAILABLE);
+        }
+        db.close().map_err(|(_, error)| sql_error(error))?;
+        for file in [directory, lifetime, stage] {
+            PinnedWindowsDirectory::check_owned_file(file).map_err(|_| UNAVAILABLE)?;
+        }
+        if identity(directory.as_raw_handle(), true).map_err(|_| UNAVAILABLE)? != root_id
+            || identity(lifetime.as_raw_handle(), false).map_err(|_| UNAVAILABLE)? != lifetime_id
+            || identity(stage.as_raw_handle(), false).map_err(|_| UNAVAILABLE)? != stage_id
+            || Slot::open(held.state, fresh_schema::STAGE, root_id.0)
+                .map_err(|_| UNAVAILABLE)?
+                .identity
+                != stage_id
+        {
+            return Err(UNAVAILABLE);
+        }
+        held.verify()
+    })
 }
 
 #[path = "windows/fresh_schema.rs"]

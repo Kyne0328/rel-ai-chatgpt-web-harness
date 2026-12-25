@@ -20,6 +20,8 @@ windows-primary-credential = ["relai-mcp/desktop-credential-owner", "dep:windows
 # Native Windows first-run local-service setup. Kept separate so package jobs
 # can opt into setup without changing the primary-credential backend feature.
 windows-local-setup = ["dep:windows-sys", "dep:zeroize"]
+# Unpublished prepare-only Work state; never enabled by default or packaging.
+windows-unpublished-work-stage = ["windows-local-setup", "dep:relai-work"]
 
 [dependencies]
 relai-window-placement = { path = "../relai-window-placement" }
@@ -43,12 +45,16 @@ glib = { version = "=0.22.11", default-features = false }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+relai-work = { path = "../relai-work", optional = true }
 windows-sys = { version = "=0.61.2", optional = true, features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
+    "Win32_System_IO",
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
     "Win32_UI_WindowsAndMessaging",
@@ -63,3 +69,6 @@ tauri-build = "=2.8.0"
 [dev-dependencies]
 serde_json = "1"
 tempfile = "3.27"
+
+[target.'cfg(windows)'.dev-dependencies]
+relai-work = { path = "../relai-work" }

@@ -18,7 +18,7 @@ fn sql(value: &Value) -> Result<String> {
         .map(|lines| lines.join("\n"))
 }
 
-fn exact_stage_names(state: &Path) -> Result<()> {
+pub(super) fn exact_stage_names(state: &Path) -> Result<()> {
     let mut lock = false;
     let mut stage = false;
     for entry in fs::read_dir(state).map_err(|_| UNAVAILABLE)? {
