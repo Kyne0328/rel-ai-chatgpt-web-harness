@@ -449,6 +449,7 @@ fn uia(target: &OwnedTarget<'_>, max: usize, deadline: Instant, canceled: &impl 
 
 mod capture;
 pub(crate) mod input;
+pub(crate) mod keyboard;
 pub(crate) mod pointer;
 mod visual;
 mod visual_wait;
