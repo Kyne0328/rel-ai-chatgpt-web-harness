@@ -41,6 +41,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.95.0 test --locked --color never --manifest-path crates/relai-mcp/Cargo.toml --features desktop-computer-observe --lib desktop_clipboard::tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Exercise the real Win32 clipboard on this disposable hosted runner,
+          # not on any developer's desktop. Failure must block verification.
+          $clipboardCase = 'desktop_clipboard::tests::native_windows_clipboard_roundtrip_and_denied_write'
+          $nativeClipboardOutput = @(cargo +1.95.0 test --locked --color never --manifest-path crates/relai-mcp/Cargo.toml --features desktop-computer-observe --lib $clipboardCase -- --ignored --exact)
+          $nativeClipboardExit = $LASTEXITCODE
+          $nativeClipboardOutput | ForEach-Object { Write-Host $_ }
+          if ($nativeClipboardExit -ne 0) { exit $nativeClipboardExit }
+          if (@($nativeClipboardOutput | Where-Object { $_ -ceq "test $clipboardCase ... ok" }).Count -ne 1) {
+            throw 'The actual Windows clipboard roundtrip did not pass exactly once.'
+          }
           cargo +1.95.0 test --locked --color never --manifest-path crates/relai-mcp/Cargo.toml --features desktop-computer-observe --lib desktop_native_effect::tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.95.0 test --locked --color never --manifest-path crates/relai-mcp/Cargo.toml --features desktop-computer-observe --lib desktop_effect_pipe::tests
