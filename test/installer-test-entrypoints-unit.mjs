@@ -498,7 +498,7 @@ assert.match(logoutVerifier, /Assert-PortClosed 'old installed Logout owner drai
 assert.match(logoutVerifier, /Assert-PortClosed 'new installed Logout setup has no listener'/);
 assert.match(logoutVerifier, /Assert-SameFile \$sentinel \$sentinelInput/);
 // This single JSON document access is not a desktop-wide UI Automation root.
-const clipboardReceiptJsonRoot = /^    \$json = \[Text\.Json\.JsonDocument\]::Parse\(\$Line\.Substring\(\$prefix\.Length\)\)\r?\n    try \{\r?\n        \$frame = \$json\.RootElement$/m;
+const clipboardReceiptJsonRoot = /^ {4}\$json = \[Text\.Json\.JsonDocument\]::Parse\(\$Line\.Substring\(\$prefix\.Length\)\)\r?\n {4}try \{\r?\n {8}\$frame = \$json\.RootElement$/m;
 assert.match(logoutVerifier, clipboardReceiptJsonRoot);
 assert.doesNotMatch(logoutVerifier.replace(clipboardReceiptJsonRoot, ''), /SendKeys|SendInput|RootElement|remote-debugging|desktop:logout/);
 
