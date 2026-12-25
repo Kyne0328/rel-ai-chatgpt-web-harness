@@ -1722,7 +1722,15 @@ timeout() {
         relative = PACKAGE["DESKTOP_DISPATCH"]
         module = self.stage / relative
         stock = module.read_bytes()
-        selected = PACKAGE["desktop_dispatch_release_module"]()
+        dispatch = PACKAGE["desktop_dispatch_release_module"]
+        selected = dispatch()
+        # The stock Clipboard cancellation changes must not change the selected
+        # Debian dispatcher, including its existing Clipboard refusal.
+        self.assertEqual(hashlib.sha256(selected).hexdigest(),
+                         "815509988f9bae4ba51b563bdb8c6e187fea420f8c791ddebff80bcb0acd1c53")
+        with mock.patch.object(Path, "read_bytes", return_value=stock + b"\n"):
+            with self.assertRaisesRegex(SystemExit, "changed its verified stock inputs"):
+                dispatch()
         for marker in (b"configureDesktopNativeBridge", b"nativeDesktopBridge", b"native.text",
                        b"normalizeClipboardText", b"assertDesktopClipboardSize"):
             self.assertIn(marker, stock)

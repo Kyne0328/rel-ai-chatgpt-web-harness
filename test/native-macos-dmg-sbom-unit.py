@@ -1122,6 +1122,9 @@ def exercise_desktop_bridges():
         assert not adapter.exists()
         assert (ROOT / driver.DESKTOP_DISPATCH).read_bytes() == original
         native = dispatcher.read_bytes()
+        # The stock Clipboard cancellation changes do not change the bytes
+        # pinned by the signed release-input verifier.
+        assert digest(dispatcher) == driver.NATIVE_DISPATCH_SHA256
         for marker in (b"configureDesktopNativeBridge", b"nativeDesktopBridge", b"clipboard_read",
                        b"clipboard_write", b"normalizeClipboardText", b"assertDesktopClipboardSize"):
             assert marker in original and marker not in native
