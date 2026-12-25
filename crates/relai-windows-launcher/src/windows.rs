@@ -114,6 +114,9 @@ fn run_measured_main(
     root: &std::path::Path,
     directory: &std::path::Path,
 ) -> io::Result<u32> {
+    use process::ClipboardRefusalStage;
+    use std::cell::Cell;
+
     let profile = profile_digest().ok();
     let process = process::owned_current_process()?;
     let (mut child, keys, claimed) =
@@ -149,6 +152,10 @@ fn run_measured_main(
     let mut previous = None;
     if claimed {
         while let Ok(true) = child.wait_main_input() {
+            // Only the first turn is observed. A later expected withhold
+            // must not be logged, or be mistaken for the first write.
+            let first_turn = previous.is_none();
+            let stage = Cell::new(ClipboardRefusalStage::TurnPackage);
             let turn = PinnedWindowsDirectory::with_named_directory(directory, || {
                 registry::require_role(root, expected.version)?;
                 let electron = PinnedImage::open(&root.join(ELECTRON), expected)?;
@@ -164,11 +171,17 @@ fn run_measured_main(
                         && own.reconcile(&process).is_ok()
                         && profile_digest().ok() == profile
                 };
-                child.relay_main_clipboard(root, &worker, &current, &mut previous)
+                child.relay_main_clipboard(root, &worker, &current, &mut previous, &stage)
             });
             let Ok(Ok(retired)) = turn else {
+                if first_turn {
+                    stage.get().record();
+                }
                 break;
             };
+            if first_turn && !retired.has_dispatch() {
+                stage.get().record();
+            }
             // The verified closure dropped all per-turn PE pins, and its
             // directory postcheck recovered the same installed slot. Do
             // not publish the private observation until that slot is free.

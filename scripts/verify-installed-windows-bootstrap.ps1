@@ -1088,6 +1088,18 @@ function Get-StockClipboardWriteFailureStep($Reply) {
     return 'tool code=UNKNOWN'
 }
 
+function Get-StockClipboardLauncherRefusal([string] $Line) {
+    $prefix = 'REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL='
+    foreach ($stage in @(
+        'claim-startup', 'claim-frame', 'claim-profile', 'claim-ack', 'turn-package', 'turn-frame',
+        'worker-launch', 'worker-custody', 'worker-resume', 'worker-first-frame', 'owner-recheck',
+        'owner-started', 'worker-precheck', 'worker-effect', 'worker-drain', 'main-delivery'
+    )) {
+        if ([string]::Equals($Line, ($prefix + $stage), [StringComparison]::Ordinal)) { return $stage }
+    }
+    return 'not-observed'
+}
+
 function Assert-StockClipboardValue($Reply, [string] $Action, [string] $Expected) {
     $body = $Reply['structuredContent']
     if (($Reply.Contains('isError') -and ($Reply['isError'] -isnot [bool] -or $Reply['isError'])) -or
@@ -1277,6 +1289,17 @@ function Assert-StockInstalledClipboard([Diagnostics.Process] $Launcher, [Diagno
         if ($stage -ceq 'write') {
             if ($writeStep -ceq 'reply') { $writeStep = Get-StockClipboardWriteFailureStep $writeReply }
             $detail = " step=$writeStep"
+            if ($writeStep -ceq 'tool code=NATIVE_DESKTOP_TURN_UNAVAILABLE') {
+                # The first failure only; never retry an ambiguous or refused write.
+                $launcherPhase = 'not-observed'
+                try {
+                    # Match the existing 30-second Rust claim deadline, plus
+                    # a bounded margin for the launcher diagnostic to arrive.
+                    $line = [RelaiStockInstalledClipboard]::ReadLauncherLine($pipe, 32000)
+                    $launcherPhase = Get-StockClipboardLauncherRefusal $line
+                } catch { }
+                $detail += " launcher_phase=$launcherPhase"
+            }
         }
         throw "Installed stock Clipboard proof failed (phase=$stage$detail cleanup=$cleanup)."
     }

@@ -279,6 +279,17 @@ assert.match(stockClipboard, /\$writeReply = Get-StockClipboardReply 4701 'clipb
 assert.match(stockClipboard, /\$writeStep = 'receipt-read'\s+\$writeLine = \[RelaiStockInstalledClipboard\]::ReadLauncherLine\(\$pipe, 5000\)\s+\$writeStep = 'receipt-verify'\s+Assert-StockClipboardDispatch \$writeLine 'clipboard_write' \$correlations \$excluded\s+\$writeStep = 'os-value'/);
 assert.match(stockClipboard, /if \(\$stage -ceq 'write'\) \{\s+if \(\$writeStep -ceq 'reply'\) \{ \$writeStep = Get-StockClipboardWriteFailureStep \$writeReply \}/);
 assert.match(stockClipboard, /throw "Installed stock Clipboard proof failed \(phase=\$stage\$detail cleanup=\$cleanup\)\."/);
+const clipboardRefusalMarker = stockClipboard.slice(stockClipboard.indexOf('function Get-StockClipboardLauncherRefusal'),
+  stockClipboard.indexOf('function Assert-StockClipboardValue'));
+const measuredLauncher = read('crates/relai-windows-launcher/src/windows/process/main_broker.rs');
+assert.match(measuredLauncher, /REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL=/);
+assert.match(clipboardRefusalMarker, /\[StringComparison\]::Ordinal/);
+assert.match(stockClipboard, /ReadLauncherLine\(\$pipe, 32000\)[\s\S]+?Get-StockClipboardLauncherRefusal/);
+assert.match(stockClipboard, /launcher_phase=\$launcherPhase/);
+assert.doesNotMatch(clipboardRefusalMarker, /return \$(?:Line|Matches)/i);
+assert.deepEqual([...measuredLauncher.matchAll(/Self::\w+ => "([a-z-]+)",/g)].map(match => match[1]).sort(),
+  [...clipboardRefusalMarker.matchAll(/'((?:claim|turn|worker|owner|main)-[a-z-]+)'/g)].map(match => match[1]).sort(),
+  'the installer may project only the Rust launcher’s finite refusal vocabulary');
 assert.match(read('test/fixtures/stock-installed-windows-clipboard.cs'), /NextFormat\(0\) != 0/);
 const portableSha = '3'.repeat(64);
 const portableLine = 'RELAI_WINDOWS_PORTABLE_CLIPBOARD=rust portable=' + portableSha + ' backend=' + backendSha
@@ -743,6 +754,25 @@ ${replacementVerdict}
     assert.equal(result.stdout.trim(), expected);
   };
   runStrictControl(control, 'RELAI_WINDOWS_SETUP_MARKER_STRICT_MODE=verified');
+
+  runStrictControl(`
+${clipboardRefusalMarker}
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$prefix = 'REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL='
+foreach ($stage in @('claim-frame', 'claim-profile', 'worker-launch', 'owner-recheck', 'worker-precheck', 'worker-drain')) {
+    if ((Get-StockClipboardLauncherRefusal ($prefix + $stage)) -cne $stage) {
+        throw 'Exact private Clipboard phase not admitted.'
+    }
+}
+foreach ($line in @($null, '', ($prefix + 'CLAIM-FRAME'), ($prefix + 'claim-frame extra'), ('text ' + $prefix + 'claim-frame'),
+    ($prefix + 'claim-frame' + [char]10 + $prefix + 'claim-profile'), ($prefix + 'opaque'), 'not a private witness')) {
+    if ((Get-StockClipboardLauncherRefusal $line) -cne 'not-observed') {
+        throw 'An untrusted Clipboard diagnostic was admitted.'
+    }
+}
+Write-Output 'RELAI_WINDOWS_CLIPBOARD_REFUSAL_PHASES=verified'
+`, 'RELAI_WINDOWS_CLIPBOARD_REFUSAL_PHASES=verified');
 
   // Admit only fresh, current-user-owned directories and primary files.
   // Exercise the same Set-Content rewrite as the isolated installer does.

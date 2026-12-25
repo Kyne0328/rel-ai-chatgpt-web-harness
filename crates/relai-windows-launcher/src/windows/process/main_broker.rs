@@ -32,6 +32,62 @@ const CLAIM_TIME: Duration = Duration::from_secs(30);
 const INPUT_TIME: Duration = Duration::from_secs(3);
 const DELIVERY_TIME: Duration = Duration::from_secs(2);
 
+// Diagnostic stages carry no request, identity, payload, OS error or path.
+#[derive(Clone, Copy)]
+pub(in crate::windows) enum ClipboardRefusalStage {
+    ClaimStartup,
+    ClaimFrame,
+    ClaimProfile,
+    ClaimAck,
+    #[cfg(not(feature = "portable-clipboard-turn"))]
+    TurnPackage,
+    TurnFrame,
+    WorkerLaunch,
+    WorkerCustody,
+    WorkerResume,
+    WorkerFirstFrame,
+    OwnerRecheck,
+    OwnerStarted,
+    WorkerPrecheck,
+    WorkerEffect,
+    WorkerDrain,
+    MainDelivery,
+}
+
+impl ClipboardRefusalStage {
+    pub(in crate::windows) fn record(self) {
+        #[cfg(feature = "portable-clipboard-turn")]
+        let _ = self;
+        #[cfg(not(feature = "portable-clipboard-turn"))]
+        if std::env::var_os("REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+        {
+            let phase = match self {
+                Self::ClaimStartup => "claim-startup",
+                Self::ClaimFrame => "claim-frame",
+                Self::ClaimProfile => "claim-profile",
+                Self::ClaimAck => "claim-ack",
+                Self::TurnPackage => "turn-package",
+                Self::TurnFrame => "turn-frame",
+                Self::WorkerLaunch => "worker-launch",
+                Self::WorkerCustody => "worker-custody",
+                Self::WorkerResume => "worker-resume",
+                Self::WorkerFirstFrame => "worker-first-frame",
+                Self::OwnerRecheck => "owner-recheck",
+                Self::OwnerStarted => "owner-started",
+                Self::WorkerPrecheck => "worker-precheck",
+                Self::WorkerEffect => "worker-effect",
+                Self::WorkerDrain => "worker-drain",
+                Self::MainDelivery => "main-delivery",
+            };
+            let _ = writeln!(
+                io::stderr().lock(),
+                "REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL={phase}"
+            );
+        }
+    }
+}
+
 pub(super) struct MainGeneration {
     input: OwnedHandle,
     output: OwnedHandle,
@@ -82,6 +138,11 @@ pub(in crate::windows) struct RetiredMainTurn {
 }
 
 impl RetiredMainTurn {
+    #[cfg(not(feature = "portable-clipboard-turn"))]
+    pub(in crate::windows) fn has_dispatch(&self) -> bool {
+        self.observation.is_some()
+    }
+
     pub(in crate::windows) fn publish_after_unpin(
         self,
         #[cfg(feature = "portable-clipboard-turn")]
@@ -206,18 +267,25 @@ impl Child {
             "{{\"version\":1,\"installedBootstrap\":{{\"role\":\"{role}\",\"electronPid\":{}}}}}\n",
             self.child_id,
         );
-        overlapped::write(&self.stdin, startup.as_bytes(), &check)?;
-        let profile_sha = profile_sha.ok_or_else(refused)?;
-        let claim = read_frame(self.main_output()?, CONTROL_BYTES, &check)?;
+        overlapped::write(&self.stdin, startup.as_bytes(), &check)
+            .inspect_err(|_| ClipboardRefusalStage::ClaimStartup.record())?;
+        let profile_sha = profile_sha.ok_or_else(|| {
+            ClipboardRefusalStage::ClaimProfile.record();
+            refused()
+        })?;
+        let claim = read_frame(self.main_output()?, CONTROL_BYTES, &check)
+            .inspect_err(|_| ClipboardRefusalStage::ClaimFrame.record())?;
         if !matches_claim(&claim, profile_sha) {
+            ClipboardRefusalStage::ClaimProfile.record();
             return Err(refused());
         }
-        check()?;
+        check().inspect_err(|_| ClipboardRefusalStage::ClaimAck.record())?;
         overlapped::write(
             &self.stdin,
             b"{\"phase\":\"claimed\",\"version\":1}\n",
             &check,
         )
+        .inspect_err(|_| ClipboardRefusalStage::ClaimAck.record())
     }
 
     pub(in crate::windows) fn wait_main_input(&self) -> io::Result<bool> {
@@ -241,8 +309,12 @@ impl Child {
         image: &PinnedImage,
         current_package: &dyn Fn() -> bool,
         previous_request: &mut Option<String>,
+        #[cfg(not(feature = "portable-clipboard-turn"))] stage: &Cell<ClipboardRefusalStage>,
         #[cfg(feature = "portable-clipboard-turn")] closing: &mut Option<crate::portable::Intent>,
     ) -> io::Result<RetiredMainTurn> {
+        #[cfg(feature = "portable-clipboard-turn")]
+        let stage = &Cell::new(ClipboardRefusalStage::TurnFrame);
+        stage.set(ClipboardRefusalStage::TurnFrame);
         let initial_deadline = Instant::now() + INPUT_TIME;
         let input = self.main_output()?;
         let check = || {
@@ -326,7 +398,7 @@ impl Child {
             responded?;
             check_challenge()
         };
-        let turn = run_clipboard(image, root, &initial, &current, &mut challenge)?;
+        let turn = run_clipboard(image, root, &initial, &current, &mut challenge, stage)?;
         if !current() {
             // Never disclose output after original lease/endpoint loss. Job
             // stop/retirement already ran; Main observes irreversible EOF.
@@ -366,6 +438,9 @@ impl Child {
         }
         output.extend_from_slice(b"}\n");
 
+        if turn.retired && status.as_ref().is_some_and(|status| status.ok) {
+            stage.set(ClipboardRefusalStage::MainDelivery);
+        }
         let deadline = Instant::now() + DELIVERY_TIME;
         // Main can acknowledge after reading the last byte even before the
         // final WriteFile completion reaches us. Only the exact fixed ACK

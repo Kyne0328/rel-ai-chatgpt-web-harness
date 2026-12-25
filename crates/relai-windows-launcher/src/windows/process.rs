@@ -55,6 +55,11 @@ mod clipboard;
 mod main_broker;
 #[cfg(feature = "clipboard-launcher-turn")]
 mod overlapped;
+#[cfg(all(
+    feature = "clipboard-launcher-turn",
+    not(feature = "portable-clipboard-turn")
+))]
+pub(super) use main_broker::ClipboardRefusalStage;
 #[cfg(feature = "clipboard-launcher-turn")]
 use main_broker::MainGeneration;
 

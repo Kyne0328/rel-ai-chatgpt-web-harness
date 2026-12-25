@@ -1,10 +1,12 @@
 //! One backend process for one already-admitted Clipboard effect. Neither
 //! this carrier nor its terminal ACK supplies application/Work authority.
+use super::main_broker::ClipboardRefusalStage;
 use super::{Child, PinnedImage, overlapped, owned, refused};
 mod protocol;
 pub(super) use protocol::{REQUEST_BYTES, checked_request};
 use protocol::{Request, WorkerFrame, known_error, successful_result};
 use std::{
+    cell::Cell,
     fs::File,
     io,
     mem::size_of_val,
@@ -232,14 +234,19 @@ fn exchange(
     deadline: Instant,
     check: &dyn Fn() -> io::Result<()>,
     challenge: &mut dyn FnMut(ClipboardChallenge, &str, Instant) -> io::Result<()>,
+    stage: &Cell<ClipboardRefusalStage>,
 ) -> io::Result<Zeroizing<Vec<u8>>> {
     let input = &child.stdin;
     let output = child.stdout.as_ref().ok_or_else(refused)?;
     let request_id = &request.request_id;
     let mut rechecked = false;
     let mut started = false;
+    stage.set(ClipboardRefusalStage::WorkerFirstFrame);
     overlapped::write(input, raw, check)?;
     for _ in 0..=MAX_CHALLENGES {
+        if rechecked {
+            stage.set(ClipboardRefusalStage::WorkerEffect);
+        }
         let bytes = read_frame(output, TERMINAL_BYTES, check)?;
         let frame: WorkerFrame = serde_json::from_slice(&bytes).map_err(|_| refused())?;
         let (kind, phase) = match frame {
@@ -268,6 +275,15 @@ fn exchange(
                 }) {
                     return Err(refused());
                 }
+                // A clean denial before the first request recheck is
+                // distinct from a broken worker or a refusal by Utility.
+                stage.set(if ok {
+                    ClipboardRefusalStage::WorkerDrain
+                } else if !rechecked {
+                    ClipboardRefusalStage::WorkerPrecheck
+                } else {
+                    ClipboardRefusalStage::WorkerEffect
+                });
                 let ack = format!("{{\"phase\":\"received\",\"requestId\":\"{request_id}\"}}\n");
                 overlapped::write(input, ack.as_bytes(), check)?;
                 return Ok(bytes);
@@ -277,6 +293,10 @@ fn exchange(
         // The caller must forward the phase to the original live queue
         // owner, bounded by this same absolute deadline. Never answer a
         // queued challenge from a cached or inferred approval.
+        stage.set(match kind {
+            ClipboardChallenge::Recheck => ClipboardRefusalStage::OwnerRecheck,
+            ClipboardChallenge::Started => ClipboardRefusalStage::OwnerStarted,
+        });
         check()?;
         challenge(kind, request_id, deadline)?;
         check()?;
@@ -293,6 +313,7 @@ pub(super) fn run_clipboard(
     raw: &[u8],
     current: &dyn Fn() -> bool,
     challenge: &mut dyn FnMut(ClipboardChallenge, &str, Instant) -> io::Result<()>,
+    stage: &Cell<ClipboardRefusalStage>,
 ) -> io::Result<ClipboardTurn> {
     let request = Request::parse(raw)?;
     let deadline = Instant::now() + Duration::from_millis(request.timeout_ms.unwrap_or(8_000));
@@ -307,8 +328,10 @@ pub(super) fn run_clipboard(
         Ok(())
     };
     check()?;
+    stage.set(ClipboardRefusalStage::WorkerLaunch);
     let job = ClipboardJob::new()?;
     let mut child = Child::suspended_worker(image, root, WORKER, &job.0)?;
+    stage.set(ClipboardRefusalStage::WorkerCustody);
     if child
         .verify_image(image)
         .and_then(|()| job.require_member(&child))
@@ -328,6 +351,7 @@ pub(super) fn run_clipboard(
             worker_pid: None,
         });
     };
+    stage.set(ClipboardRefusalStage::WorkerResume);
     let mut child = match child.resume() {
         Ok(child) => child,
         // Drop kills/waits the exact root and the Job closes, but neither is
@@ -340,7 +364,7 @@ pub(super) fn run_clipboard(
             });
         }
     };
-    let terminal = exchange(&child, &request, raw, deadline, &check, challenge);
+    let terminal = exchange(&child, &request, raw, deadline, &check, challenge, stage);
     if let Ok(terminal) = terminal {
         if let Ok(status) = job.join(&mut child, &check) {
             let output = child.stdout.as_ref().ok_or_else(refused)?;
