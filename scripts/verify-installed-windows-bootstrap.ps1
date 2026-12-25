@@ -579,6 +579,7 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
     $nextRuntime = $null
     $nextRuntimeHandle = $null
     $phase = 'uia'
+    $replacementStep = 'launcher-query'
     $invokedAt = $null
     $failed = $false
     $cleanupFailed = $false
@@ -593,18 +594,36 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
         $phase = 'replacement'
         $deadline = [Diagnostics.Stopwatch]::StartNew()
         do {
+            $replacementStep = 'launcher-query'
             $rows = @(Get-CimInstance Win32_Process -Filter $launcherFilter | Where-Object ExecutablePath -ieq $launcher)
+            $replacementStep = 'launcher-count'
             if ($rows.Count -gt 1) { throw 'Logout produced more than one installed launcher.' }
+            $replacementMissing = 'launcher-missing'
             if ($rows.Count -eq 1) {
                 $row = $rows[0]
+                $replacementStep = 'launcher-pin'
                 if (-not $next) { $next = Pin-InstalledLogoutLauncher $row $Primary $invokedAt }
+                $replacementStep = 'launcher-continuity'
                 if ($next.Id -ne $row.ProcessId -or $next.HasExited) { throw 'The replacement installed launcher changed.' }
+                $replacementStep = 'electron-query'
                 $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($next.Id)" | Where-Object ExecutablePath -ieq $electron)
+                $replacementStep = 'electron-count'
                 if ($children.Count -gt 1) { throw 'Logout produced more than one replacement Electron host.' }
+                $replacementMissing = 'electron-missing'
                 if ($children.Count -eq 1) {
-                    if ([string]$children[0].CommandLine -ine ('"' + $electron + '"')) {
+                    $replacementStep = 'foreground-command-read'
+                    $commandLine = [string]$children[0].CommandLine
+                    $expectedCommand = '"' + $electron + '"'
+                    if ($commandLine -ine $expectedCommand) {
+                        # Classify without reporting any image spelling, command line,
+                        # argument, or untrusted message.
+                        $replacementStep = if (-not $commandLine) { 'foreground-command-missing' }
+                        elseif ($commandLine.StartsWith($expectedCommand, [StringComparison]::OrdinalIgnoreCase)) { 'foreground-command-suffix' }
+                        elseif ($commandLine -cmatch '\A"[^"]+"\z') { 'foreground-command-spelling' }
+                        else { 'foreground-command-shape' }
                         throw 'The replacement Electron host was not started with the foreground role.'
                     }
+                    $replacementStep = 'electron-pin'
                     if (-not $nextRuntime) {
                         $nextRuntime = [Diagnostics.Process]::GetProcessById($children[0].ProcessId)
                         $nextRuntimeHandle = $nextRuntime.SafeHandle
@@ -612,18 +631,25 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
                             throw 'The replacement Electron process handle could not be retained.'
                         }
                     }
+                    $replacementStep = 'electron-continuity'
                     $nextRuntime.Refresh()
                     if ($nextRuntime.Id -ne $children[0].ProcessId -or $nextRuntime.HasExited -or
                         $nextRuntime.MainModule.FileName -ine $electron) {
                         throw 'The exact replacement Electron host changed.'
                     }
+                    $replacementStep = 'setup-window-read'
                     if ($nextRuntime.MainWindowHandle -ne [IntPtr]::Zero -and $nextRuntime.MainWindowTitle -ceq 'Rel.AI MCP Setup') { break }
                 }
             }
             Start-Sleep -Milliseconds 150
         } while ($deadline.Elapsed.TotalSeconds -lt 40)
-        if (-not $nextRuntime -or $nextRuntime.HasExited -or $nextRuntime.MainWindowHandle -eq [IntPtr]::Zero -or
-            $nextRuntime.MainWindowTitle -cne 'Rel.AI MCP Setup') {
+        $replacementStep = 'setup-window-read'
+        $replacementFailure = if (-not $nextRuntime) { $replacementMissing }
+        elseif ($nextRuntime.HasExited) { 'setup-process-exited' }
+        elseif ($nextRuntime.MainWindowHandle -eq [IntPtr]::Zero) { 'setup-window-missing' }
+        elseif ($nextRuntime.MainWindowTitle -cne 'Rel.AI MCP Setup') { 'setup-title-mismatch' }
+        if ($replacementFailure) {
+            $replacementStep = $replacementFailure
             throw 'The installed Logout replacement did not open the foreground setup window.'
         }
         $phase = 'preservation'
@@ -679,7 +705,18 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
     }
     if ($failed -or $cleanupFailed) {
         $cleanup = if ($cleanupFailed) { 'failed' } elseif ($next) { 'verified' } else { 'not-acquired' }
-        throw "The installed keep-data Logout proof failed (phase=$phase cleanup=$cleanup)."
+        $detail = if ($phase -ceq 'replacement') {
+            $allowed = @(
+                'launcher-query', 'launcher-count', 'launcher-pin', 'launcher-continuity', 'launcher-missing',
+                'electron-query', 'electron-count', 'electron-pin', 'electron-continuity', 'electron-missing',
+                'foreground-command-read', 'foreground-command-missing', 'foreground-command-suffix',
+                'foreground-command-spelling', 'foreground-command-shape',
+                'setup-window-read', 'setup-process-exited', 'setup-window-missing', 'setup-title-mismatch'
+            )
+            if ($replacementStep -cnotin $allowed) { $replacementStep = 'unknown' }
+            " step=$replacementStep"
+        } else { '' }
+        throw "The installed keep-data Logout proof failed (phase=$phase$detail cleanup=$cleanup)."
     }
     Write-Host "RELAI_WINDOWS_INSTALLED_LOGOUT=keep-data installer=$ArtifactSha old-owner-drained foreground-setup data-preserved"
 }
