@@ -7,7 +7,7 @@ use std::{
     fs::OpenOptions,
     io::{self, Read, Seek, SeekFrom},
     mem::{offset_of, size_of},
-    os::windows::{fs::OpenOptionsExt, io::FromRawHandle},
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::FromRawHandle},
     ptr::copy_nonoverlapping,
 };
 use windows_sys::Wdk::Storage::FileSystem::{
@@ -259,22 +259,32 @@ fn ntfs_write_through(file: &File) -> bool {
     }
 }
 
-// Test-only Win32 twin of the stock FileRenameInfo/no-replace operation.
-// The existing config-domain pin supplies the exact root directory instead
-// of accepting a mutable absolute path, and the destination is a fixed leaf.
-fn rename_inert_same_directory(directory: &File, candidate: &File) -> io::Result<()> {
-    let mut name: Vec<u16> = COLLISION.encode_utf16().collect();
+// Match the stock Win32 no-replace buffer, including the fully qualified
+// target and null RootDirectory. The held config-domain profile supplies
+// the physical Volume-GUID path, and its directory pins remain live.
+fn rename_inert_same_directory(held: &WorkWriterLifetime<'_>, candidate: &File) -> io::Result<()> {
+    held.verify().map_err(io::Error::other)?;
+    let target = held.state.join(COLLISION);
+    let mut name: Vec<u16> = target.as_os_str().encode_wide().collect();
+    if !target.is_absolute() || name.is_empty() || name.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid inert target",
+        ));
+    }
     let name_bytes = name.len() * size_of::<u16>();
     name.push(0);
     let offset = offset_of!(FILE_RENAME_INFO, FileName);
     let bytes = offset + name_bytes + size_of::<u16>();
+    let api_bytes = u32::try_from(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid inert target length"))?;
     let mut storage = vec![0_u64; bytes.div_ceil(size_of::<u64>())];
     let rename = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-    // SAFETY: the allocation is aligned and includes this exact fixed
-    // length and terminator; both retained handles are live for the call.
+    // SAFETY: the aligned allocation contains the complete UTF-16 tail;
+    // FileNameLength excludes the terminator. The source handle stays live.
     let ok = unsafe {
         (*rename).Anonymous.ReplaceIfExists = false;
-        (*rename).RootDirectory = directory.as_raw_handle();
+        (*rename).RootDirectory = null_mut();
         (*rename).FileNameLength = name_bytes as u32;
         copy_nonoverlapping(
             name.as_ptr(),
@@ -285,7 +295,7 @@ fn rename_inert_same_directory(directory: &File, candidate: &File) -> io::Result
             candidate.as_raw_handle(),
             FileRenameInfo,
             storage.as_ptr().cast(),
-            bytes as u32,
+            api_bytes,
         )
     };
     if ok == 0 {
@@ -310,7 +320,7 @@ fn checked_inert_rename(
             "unsafe inert stage",
         ));
     }
-    rename_inert_same_directory(held.directory, candidate)
+    rename_inert_same_directory(held, candidate)
 }
 
 #[test]
@@ -422,11 +432,12 @@ fn finalized_fixture_renames_same_object_no_replace_without_readiness() {
             if name == COLLISION {
                 // Confirm the real same-handle no-replace syscall also
                 // refuses the existing name independent of the guard.
+                let collision = rename_inert_same_directory(held, &candidate).unwrap_err();
                 assert_eq!(
-                    rename_inert_same_directory(held.directory, &candidate)
-                        .unwrap_err()
-                        .kind(),
-                    io::ErrorKind::AlreadyExists
+                    collision.kind(),
+                    io::ErrorKind::AlreadyExists,
+                    "unexpected no-replace collision status: {:?}",
+                    collision.raw_os_error()
                 );
             }
             assert_eq!(fs::read(&extra).unwrap(), b"inert negative");
