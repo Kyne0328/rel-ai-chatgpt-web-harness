@@ -43,7 +43,7 @@ export async function verifyNativeInstalledComputer({scratch,port,token,workspac
   assert(process.platform==='win32'&&env.GITHUB_ACTIONS==='true'
     &&env.RUNNER_ENVIRONMENT==='github-hosted'
     &&env.GITHUB_REF==='refs/heads/rust-port'
-    &&env.RELAI_RELEASE_INSTALL_TEST==='1'
+    &&env.REL_AI_RELEASE_INSTALL_TEST==='1'
     &&env.REL_AI_INSTALLER_TEST_ISOLATED==='1'
     &&env.REL_AI_ALLOW_PRODUCTION_INSTALLER_TEST==='1');
   assert(scratch.startsWith(path.join(env.RUNNER_TEMP,'relai-release-install-'))
