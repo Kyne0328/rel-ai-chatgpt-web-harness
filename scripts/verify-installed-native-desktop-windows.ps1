@@ -411,7 +411,8 @@ function Get-InstalledServiceChild([int] $ParentId, [string] $NodePath, [string]
     return $children[0]
 }
 
-function Invoke-LocalServiceRequest([string] $Method, [string] $Route, [string] $Token = $null, [string] $Body = $null) {
+function Invoke-LocalServiceRequest([string] $Method, [string] $Route, [string] $Token = $null, [string] $Body = $null,
+    [string] $ProtocolMethod = 'server/discover', [string] $ToolName = '') {
     $headers = @{ Accept = 'application/json, text/event-stream' }
     if ($null -ne $Token -and $Token.Length -gt 0) { $headers.Authorization = "Bearer $Token" }
     $parameters = @{
@@ -425,8 +426,9 @@ function Invoke-LocalServiceRequest([string] $Method, [string] $Route, [string] 
     if (-not [string]::IsNullOrEmpty($Body)) {
         $parameters.Body = $Body
         $parameters.ContentType = 'application/json'
-        $headers['MCP-Method'] = 'server/discover'
+        $headers['MCP-Method'] = $ProtocolMethod
         $headers['MCP-Protocol-Version'] = '2026-07-28'
+        if ($ToolName) { $headers['MCP-Name'] = $ToolName }
     }
     try {
         $response = Invoke-WebRequest @parameters
@@ -530,6 +532,49 @@ function Assert-InstalledNativeService([int] $ParentId, [string] $NodePath, [str
         throw 'The installed service did not complete the authorized server/discover request.'
     }
     Write-Host "RELAI_WINDOWS_INSTALLED_NATIVE_SERVICE=owned-node child=$($child.ProcessId) bearer-required mcp-discover"
+}
+
+function Assert-InstalledNativeClipboard([string] $Token, [string] $Workspace) {
+    $metadata = @{
+        'io.modelcontextprotocol/protocolVersion' = '2026-07-28'
+        'io.modelcontextprotocol/clientInfo' = @{ name = 'installed-native-effect-proof'; version = '1.0.0' }
+        'io.modelcontextprotocol/clientCapabilities' = @{}
+    }
+    function Invoke-Clipboard([int] $Id, [string] $Action, [string] $Text = '') {
+        $arguments = @{ workspace = $Workspace; action = $Action }
+        if ($Action -eq 'clipboard_write') { $arguments.text = $Text }
+        $request = @{
+            jsonrpc = '2.0'
+            id = $Id
+            method = 'tools/call'
+            params = @{ name = 'relai_desktop'; arguments = $arguments; _meta = $metadata }
+        } | ConvertTo-Json -Depth 10 -Compress
+        $http = Invoke-LocalServiceRequest 'POST' '/mcp' $Token $request 'tools/call' 'relai_desktop'
+        if ($http.Status -ne 200) { throw "The installed native Clipboard $Action call failed HTTP authentication or routing." }
+        $response = Convert-McpResponse $http.Body
+        if ($response.id -ne $Id -or $null -ne $response.PSObject.Properties['error'] -or $response.result.isError -eq $true) {
+            throw "The installed native Clipboard $Action call was not admitted."
+        }
+        $result = $response.result.structuredContent
+        if ($null -eq $result -or $result.ok -ne $true -or $result.platform -cne 'win32' -or
+            $result.workspace -cne $Workspace -or $result.action -cne $Action) {
+            throw "The installed native Clipboard $Action result did not prove a Rust-owned Windows effect."
+        }
+        return $result
+    }
+    $expected = 'installed-native-clipboard-' + [Guid]::NewGuid().ToString('N')
+    try {
+        $write = Invoke-Clipboard 901 'clipboard_write' $expected
+        if ($write.textLength -ne $expected.Length) { throw 'The installed native Clipboard write length was incorrect.' }
+        $read = Invoke-Clipboard 902 'clipboard_read'
+        if ($read.text -cne $expected -or $read.textLength -ne $expected.Length) {
+            throw 'The installed native Clipboard write/read did not round-trip on the interactive Windows runner.'
+        }
+        Write-Host 'RELAI_WINDOWS_INSTALLED_NATIVE_EFFECT=clipboard_read+clipboard_write rust-owned child-bound pipe'
+    } finally {
+        # This is a disposable, interactive GitHub runner, never a user desktop.
+        [void](Invoke-Clipboard 903 'clipboard_write' '')
+    }
 }
 
 function Wait-InstalledSetupButton($Process) {
@@ -1079,7 +1124,12 @@ try {
     $workspaceAlias = 'RelaiWindowsProjectsProof'
     $workspaceEntries = @{}
     $workspaceEntries[$workspaceAlias] = @{ path = $project }
-    $fixture = @{ version = 7; workspaces = $workspaceEntries } | ConvertTo-Json -Depth 5 -Compress
+    $fixtureData = @{ version = 7; workspaces = $workspaceEntries }
+    if ($Mode -eq 'InstalledSmoke') {
+        # Disposable CI-only owner consent; the installed product remains off by default.
+        $fixtureData.computerControl = @{ enabled = $true; approvedApps = @() }
+    }
+    $fixture = $fixtureData | ConvertTo-Json -Depth 5 -Compress
     [IO.File]::WriteAllText($config, $fixture, [Text.UTF8Encoding]::new($false))
     $tokenBytes = New-Object byte[] 32
     $random = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -2051,6 +2101,9 @@ try {
         }
         Write-Host 'RELAI_WINDOWS_INSTALLED_UI_LABELS_VERIFIED=healthy projects=1'
         Assert-InstalledNativeService $process.Id $exactNode $exactEntry $token
+        if ($Mode -eq 'InstalledSmoke') {
+            Assert-InstalledNativeClipboard $token $workspaceAlias
+        }
         Assert-InstalledDuplicateActivation $process $verifiedHandle $launch $homeDir $labels
         if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(15000) -or $process.ExitCode -ne 0) {
             throw 'Installed app did not close normally through its Windows window.'
