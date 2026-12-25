@@ -481,8 +481,18 @@ async function executeNativeVisualAction(
     });
   }
   const image = validateAppImage(native.image, app, displayId, requestedAt);
+  // Bind native pixels to the same admitted window, not just an app label.
+  // Only a matching retained target can become host-visible provenance.
+  if (!target || image.provenance.windowId !== target.windowId
+      || image.provenance.processId !== target.processId
+      || image.provenance.processStartedAt !== target.processStartedAt) {
+    throw appInputTargetUnverified();
+  }
+  const ownedImage: ComputerAppImage = {
+    ...image, provenance: { ...image.provenance, targetIdentity: target }
+  };
   const observation = await prepareObservationResult(
-    image, sessionId, app, displayId, args.profile, args.forceImage === true,
+    ownedImage, sessionId, app, displayId, args.profile, args.forceImage === true,
     previous?.id && observationById(previous.id) ? previous.id : args.previousObservationId,
     control.signal
   );
