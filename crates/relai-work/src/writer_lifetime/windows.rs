@@ -281,17 +281,56 @@ fn with_existing<T>(
     .map_err(|_| UNAVAILABLE)?
 }
 
+/// A still-held, inactive Work stage. It conveys no writer permission and
+/// exposes neither the underlying files nor the staged generation. The
+/// original exclusive slot lease remains borrowed for the entire visit.
+pub struct WindowsPreparedWorkStage<'stage> {
+    held: &'stage WorkWriterLifetime<'stage>,
+    directory: &'stage File,
+    lifetime: &'stage File,
+    stage: &'stage File,
+    stage_id: Identity,
+}
+
+impl WindowsPreparedWorkStage<'_> {
+    /// Recheck the original identities, exact namespace and live exclusion.
+    pub fn verify(&self) -> Result<()> {
+        if !matches!(self.held.mode, Mode::Exclusion) {
+            return Err(UNAVAILABLE);
+        }
+        for file in [self.directory, self.lifetime, self.stage] {
+            PinnedWindowsDirectory::check_owned_file(file).map_err(|_| UNAVAILABLE)?;
+        }
+        let root_id = &self.held.directory_id;
+        if &identity(self.directory.as_raw_handle(), true).map_err(|_| UNAVAILABLE)? != root_id
+            || identity(self.lifetime.as_raw_handle(), false).map_err(|_| UNAVAILABLE)?
+                != self.held.slot.identity
+            || identity(self.stage.as_raw_handle(), false).map_err(|_| UNAVAILABLE)?
+                != self.stage_id
+            || Slot::open(self.held.state, fresh_schema::STAGE, root_id.0)
+                .map_err(|_| UNAVAILABLE)?
+                .identity
+                != self.stage_id
+        {
+            return Err(UNAVAILABLE);
+        }
+        fresh_schema::exact_stage_names(self.held.state)?;
+        self.held.verify()
+    }
+}
+
 /// Initialize the exact unpublished files created by the Windows first-run
-/// owner. A pathname alone never admits this operation; the original creation
-/// handles must still match the held directory, lifetime, and actual VFS main.
-/// The sealed epoch remains only in this private file. No config, readiness,
-/// membership or final path is ever published.
-pub fn prepare_fresh_work_schema_from_created_files(
+/// owner. A pathname alone never admits this operation. After both SQLite
+/// main connections close, visit only under the same original exclusion.
+/// The opaque witness cannot escape the visit. No config, readiness,
+/// membership or final path is published.
+pub fn with_prepared_fresh_work_stage<T>(
     state: &Path,
     directory: &File,
     lifetime: &File,
     stage: &File,
-) -> Result<()> {
+    visit: impl for<'hold> FnOnce(&'hold WindowsPreparedWorkStage<'hold>) -> T,
+) -> Result<T> {
     for file in [directory, lifetime, stage] {
         PinnedWindowsDirectory::check_owned_file(file).map_err(|_| UNAVAILABLE)?;
     }
@@ -338,21 +377,19 @@ pub fn prepare_fresh_work_schema_from_created_files(
         fresh_schema::configure_connection(&reopened)?;
         held.verify_fresh_stage_reopen(&reopened, &sealed)?;
         reopened.close().map_err(|(_, error)| sql_error(error))?;
-        for file in [directory, lifetime, stage] {
-            PinnedWindowsDirectory::check_owned_file(file).map_err(|_| UNAVAILABLE)?;
-        }
-        if identity(directory.as_raw_handle(), true).map_err(|_| UNAVAILABLE)? != root_id
-            || identity(lifetime.as_raw_handle(), false).map_err(|_| UNAVAILABLE)? != lifetime_id
-            || identity(stage.as_raw_handle(), false).map_err(|_| UNAVAILABLE)? != stage_id
-            || Slot::open(held.state, fresh_schema::STAGE, root_id.0)
-                .map_err(|_| UNAVAILABLE)?
-                .identity
-                != stage_id
-        {
-            return Err(UNAVAILABLE);
-        }
-        fresh_schema::exact_stage_names(held.state)?;
-        held.verify()
+        let prepared = WindowsPreparedWorkStage {
+            held,
+            directory,
+            lifetime,
+            stage,
+            stage_id,
+        };
+        prepared.verify()?;
+        // A visitor may return its own error as T. Always recheck the
+        // still-held proof before returning that value from the exclusion.
+        let result = visit(&prepared);
+        prepared.verify()?;
+        Ok(result)
     })
 }
 

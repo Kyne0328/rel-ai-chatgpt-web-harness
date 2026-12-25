@@ -8,8 +8,8 @@
 use super::*;
 use relai_config_domain::PinnedWindowsDirectory;
 use relai_work::writer_lifetime::{
-    WINDOWS_FRESH_WORK_DATABASE_NAME, WINDOWS_FRESH_WORK_SLOT_NAME,
-    prepare_fresh_work_schema_from_created_files,
+    WINDOWS_FRESH_WORK_DATABASE_NAME, WINDOWS_FRESH_WORK_SLOT_NAME, WindowsPreparedWorkStage,
+    with_prepared_fresh_work_stage,
 };
 use std::{fs, io, ptr::null};
 use windows_sys::{
@@ -119,9 +119,10 @@ fn create_leaf(parent: &File, leaf: &str, descriptor: &SecurityDescriptor) -> io
 
 pub(super) struct UnpublishedStage<'a> {
     physical: &'a Path,
-    database: File,
-    slot: File,
-    directory: File,
+    database: &'a File,
+    slot: &'a File,
+    directory: &'a File,
+    exclusion: &'a WindowsPreparedWorkStage<'a>,
 }
 
 fn verify_regular_name(file: &File) -> io::Result<()> {
@@ -146,11 +147,12 @@ fn verify_regular_name(file: &File) -> io::Result<()> {
 
 impl UnpublishedStage<'_> {
     pub(super) fn verify(&self) -> io::Result<()> {
-        verify_private_acl(&self.directory).map_err(refuse)?;
-        let directory = file_identity(&self.directory).map_err(refuse)?;
+        self.exclusion.verify().map_err(refuse)?;
+        verify_private_acl(self.directory).map_err(refuse)?;
+        let directory = file_identity(self.directory).map_err(refuse)?;
         for (leaf, file) in [
-            (WINDOWS_FRESH_WORK_SLOT_NAME, &self.slot),
-            (WINDOWS_FRESH_WORK_DATABASE_NAME, &self.database),
+            (WINDOWS_FRESH_WORK_SLOT_NAME, self.slot),
+            (WINDOWS_FRESH_WORK_DATABASE_NAME, self.database),
         ] {
             let named = open_existing(&self.physical.join(leaf)).map_err(refuse)?;
             verify_private_acl(file).map_err(refuse)?;
@@ -188,7 +190,7 @@ impl UnpublishedStage<'_> {
 
 pub(super) fn with_prepared_work_stage<T>(
     parent: &Path,
-    visit: impl FnOnce(&UnpublishedStage<'_>) -> io::Result<T>,
+    visit: impl for<'hold> FnOnce(&UnpublishedStage<'hold>) -> io::Result<T>,
 ) -> io::Result<T> {
     validate_local_setup_root(parent).map_err(refuse)?;
     let descriptor = SecurityDescriptor::current_user_private().map_err(refuse)?;
@@ -204,18 +206,20 @@ pub(super) fn with_prepared_work_stage<T>(
             }
             let slot = create_leaf(&directory, WINDOWS_FRESH_WORK_SLOT_NAME, &descriptor)?;
             let database = create_leaf(&directory, WINDOWS_FRESH_WORK_DATABASE_NAME, &descriptor)?;
-            prepare_fresh_work_schema_from_created_files(&state, &directory, &slot, &database)
-                .map_err(refuse)?;
-            let prepared = UnpublishedStage {
-                physical,
-                database,
-                slot,
-                directory,
-            };
-            prepared.verify()?;
-            let value = visit(&prepared)?;
-            prepared.verify()?;
-            Ok(value)
+            with_prepared_fresh_work_stage(&state, &directory, &slot, &database, |exclusion| {
+                let prepared = UnpublishedStage {
+                    physical,
+                    database: &database,
+                    slot: &slot,
+                    directory: &directory,
+                    exclusion,
+                };
+                prepared.verify()?;
+                let result = visit(&prepared);
+                prepared.verify()?;
+                result
+            })
+            .map_err(refuse)?
         })
     })
     // Any partial private stage is deliberately left unpublished. The
@@ -225,7 +229,15 @@ pub(super) fn with_prepared_work_stage<T>(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use relai_work::writer_lifetime::{with_existing_exclusion, with_existing_producer};
     use std::sync::{Arc, Barrier};
+
+    fn assert_producer_excluded(state: &Path) {
+        assert_eq!(
+            with_existing_producer(state, |_| panic!("prepared stage must exclude a producer")),
+            Err::<(), _>("WORK_WRITER_COHORT_BUSY"),
+        );
+    }
 
     fn private_parent(fixture: &tempfile::TempDir) -> PathBuf {
         let parent = fixture.path().join("controlled");
@@ -239,6 +251,7 @@ pub(super) mod tests {
         let parent = private_parent(&fixture);
         let state = parent.join(DIRECTORY);
         with_prepared_work_stage(&parent, |stage| {
+            assert_producer_excluded(&state);
             let stage_name = state.join(WINDOWS_FRESH_WORK_DATABASE_NAME);
             let slot_name = state.join(WINDOWS_FRESH_WORK_SLOT_NAME);
             assert!(fs::rename(&state, parent.join("moved")).is_err());
@@ -249,7 +262,7 @@ pub(super) mod tests {
                 WINDOWS_FRESH_WORK_SLOT_NAME,
                 WINDOWS_FRESH_WORK_DATABASE_NAME,
             ] {
-                assert!(create_leaf(&stage.directory, leaf, &descriptor).is_err());
+                assert!(create_leaf(stage.directory, leaf, &descriptor).is_err());
             }
             assert!(!state.join("durable-state.sqlite").exists());
             assert!(!state.join("config.json").exists());
@@ -258,6 +271,7 @@ pub(super) mod tests {
             stage.verify()
         })
         .unwrap();
+        with_existing_exclusion(&state, |held| held.verify()).unwrap();
         assert!(
             with_prepared_work_stage::<()>(&parent, |_| panic!("cannot reuse completed stage"))
                 .is_err()
@@ -287,7 +301,13 @@ pub(super) mod tests {
                 let barrier = Arc::clone(&barrier);
                 std::thread::spawn(move || {
                     barrier.wait();
-                    with_prepared_work_stage(&parent, |_| Ok(())).is_ok()
+                    let state = parent.join(DIRECTORY);
+                    let result = with_prepared_work_stage::<()>(&parent, |stage| {
+                        assert_producer_excluded(&state);
+                        stage.verify()?;
+                        Err(io::Error::from(io::ErrorKind::Interrupted))
+                    });
+                    result.unwrap_err().kind()
                 })
             })
             .collect();
@@ -295,9 +315,13 @@ pub(super) mod tests {
             calls
                 .into_iter()
                 .map(|thread| thread.join().unwrap())
-                .filter(|ok| *ok)
+                .filter(|kind| *kind == io::ErrorKind::Interrupted)
                 .count(),
-            1
+            1,
+            "exactly one creator reaches the rejecting visit"
         );
+        // A visitor error is returned only after its original exclusion is
+        // rechecked and dropped. The exact same empty slot is usable again.
+        with_existing_exclusion(&state, |held| held.verify()).unwrap();
     }
 }
