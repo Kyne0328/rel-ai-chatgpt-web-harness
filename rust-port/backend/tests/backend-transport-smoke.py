@@ -8,6 +8,7 @@ from pathlib import Path
 import queue
 import runpy
 import select
+import shutil
 import socket
 import subprocess
 import sys
@@ -233,11 +234,16 @@ def windows_discovery_stderr(stream):
 
 def windows_discovery_smoke(service, assets, helper):
     fixed_assets(assets)
-    # The installed gate sets TMPDIR in the isolated fixture-owner wrapper.
-    # Use that directory directly rather than selecting a fallback if unusable.
-    with tempfile.TemporaryDirectory(prefix="relai-native-windows-discovery-",
-                                      dir=os.environ.get("TMPDIR")) as directory:
-        root = Path(directory).resolve()
+    # The installed gate's fixture-owner wrapper supplies a fresh TMPDIR with
+    # an inheritable TokenUser ACL. CPython TemporaryDirectory uses mkdir(0700)
+    # on Windows, replacing that inheritance with OWNER RIGHTS. Config custody
+    # deliberately refuses that writable SID, so use a normal inheriting child.
+    fixture_temp = os.environ.get("TMPDIR")
+    check(fixture_temp and Path(fixture_temp).is_absolute(),
+          "Windows discovery requires the fixture-owner wrapper's temporary directory")
+    root = Path(fixture_temp).resolve(strict=True) / "relai-native-windows-discovery"
+    root.mkdir()  # Exclusive creation; never use or remove a pre-existing child.
+    try:
         home = root / "home"
         profile = home / ".rel-ai-mcp"
         profile.mkdir(parents=True)
@@ -352,6 +358,8 @@ def windows_discovery_smoke(service, assets, helper):
         exercise(candidate=False)
         exercise(candidate=True)
         check(helper["snapshot"](root) == before, "Windows discovery modified fixture state")
+    finally:
+        shutil.rmtree(root)
     return {"status": "pass", "loopback_discovery_only": True, "clean_eof": True,
             "authenticated": True, "fixture_unchanged": True, "writer_started": False}
 
