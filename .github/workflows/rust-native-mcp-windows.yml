@@ -65,3 +65,18 @@ jobs:
           if ($passed.Count -ne $expected.Count -or $missing.Count -ne 0) {
             throw 'The four exact Windows v2 producer lifetime fixtures did not all pass.'
           }
+      - name: Verify same-object NTFS handle preflight without publication
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'relai-windows-mcp-target'
+          $preflightCase = 'writer_lifetime::publication_preflight::same_object_delete_preflight_needs_a_closed_vfs_and_never_publishes'
+          $preflightOutput = @(pwsh -NoLogo -NoProfile -NonInteractive -File scripts/with-windows-fixture-owner.ps1 cargo +1.95.0 test --locked --color never --manifest-path crates/relai-work/Cargo.toml --lib $preflightCase)
+          $preflightExit = $LASTEXITCODE
+          $preflightOutput | ForEach-Object { Write-Host $_ }
+          if ($preflightExit -ne 0) { exit $preflightExit }
+          $passed = @($preflightOutput | ForEach-Object {
+            if ($_ -cmatch '^test ([a-zA-Z0-9_:]+) \.\.\. ok$') { $Matches[1] }
+          })
+          if ($passed.Count -ne 1 -or $passed[0] -cne $preflightCase) {
+            throw 'The exact Windows NTFS handle preflight fixture did not pass.'
+          }

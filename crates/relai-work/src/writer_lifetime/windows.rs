@@ -281,3 +281,7 @@ fn with_existing<T>(
 #[cfg(test)]
 #[path = "windows/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "windows/publication_preflight.rs"]
+mod publication_preflight;
