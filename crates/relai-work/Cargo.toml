@@ -20,11 +20,10 @@ relai-config-domain = { path = "../relai-config-domain" }
 
 [target.'cfg(windows)'.dependencies]
 relai-config-domain = { path = "../relai-config-domain" }
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 rusqlite = { version = "0.37", features = ["functions"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-getrandom = "0.4"
 tempfile = "3.27"

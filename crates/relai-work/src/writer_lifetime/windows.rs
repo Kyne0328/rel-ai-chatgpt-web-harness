@@ -284,7 +284,8 @@ fn with_existing<T>(
 /// Initialize the exact unpublished files created by the Windows first-run
 /// owner. A pathname alone never admits this operation; the original creation
 /// handles must still match the held directory, lifetime, and actual VFS main.
-/// No config, epoch, readiness, membership or final path is ever published.
+/// The sealed epoch remains only in this private file. No config, readiness,
+/// membership or final path is ever published.
 pub fn prepare_fresh_work_schema_from_created_files(
     state: &Path,
     directory: &File,
@@ -311,8 +312,9 @@ pub fn prepare_fresh_work_schema_from_created_files(
         {
             return Err(UNAVAILABLE);
         }
+        let path = held.state.join(fresh_schema::STAGE);
         let mut db = Connection::open_with_flags_and_vfs(
-            held.state.join(fresh_schema::STAGE),
+            &path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
             "win32-longpath",
         )
@@ -320,11 +322,22 @@ pub fn prepare_fresh_work_schema_from_created_files(
         if sqlite_main_identity(&db).map_err(|_| UNAVAILABLE)? != stage_id {
             return Err(UNAVAILABLE);
         }
-        held.initialize_fresh_stage_schema(&mut db)?;
+        let sealed = held.initialize_fresh_stage_schema(&mut db)?;
         if sqlite_main_identity(&db).map_err(|_| UNAVAILABLE)? != stage_id {
             return Err(UNAVAILABLE);
         }
         db.close().map_err(|(_, error)| sql_error(error))?;
+        held.verify()?;
+        fresh_schema::exact_stage_names(held.state)?;
+        let reopened = Connection::open_with_flags_and_vfs(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            "win32-longpath",
+        )
+        .map_err(sql_error)?;
+        fresh_schema::configure_connection(&reopened)?;
+        held.verify_fresh_stage_reopen(&reopened, &sealed)?;
+        reopened.close().map_err(|(_, error)| sql_error(error))?;
         for file in [directory, lifetime, stage] {
             PinnedWindowsDirectory::check_owned_file(file).map_err(|_| UNAVAILABLE)?;
         }
@@ -338,6 +351,7 @@ pub fn prepare_fresh_work_schema_from_created_files(
         {
             return Err(UNAVAILABLE);
         }
+        fresh_schema::exact_stage_names(held.state)?;
         held.verify()
     })
 }
