@@ -2,8 +2,7 @@
 // desktop service. Does not launch a standalone Node owner or test user apps.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runOwnedDispatchAcceptance, installedWindowFailureLine } from './fixtures/app-capture-dispatch-probe.mjs';
-import { verifyNativeInstalledComputer } from './fixtures/native-owned-all-effects.mjs';
+import { runOwnedDispatchAcceptance, installedWindowFailureLine, verifyNativeInstalledComputer } from './fixtures/app-capture-dispatch-probe.mjs';
 
 if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true'
     || process.env.RELAI_NATIVE_INSTALLED_COMPUTER_TEST !== '1') {
@@ -34,8 +33,5 @@ try {
   process.stdout.write('RELAI_WINDOWS_INSTALLED_NATIVE_COMPUTER=all-15-verified actual-native-effects\n');
 } catch (error) {
   console.error(installedWindowFailureLine(error));
-  // The native result and token are never logged; keep a bounded failure
-  // label so GitHub Actions identifies the first failed assertion.
-  console.error('Native installed effect failure: ' + String(error?.message || 'unknown').slice(0, 220));
   process.exitCode = 1;
 }

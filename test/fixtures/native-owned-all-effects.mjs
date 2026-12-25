@@ -88,7 +88,7 @@ export function assertNativeEffectReply(result,workspace,action,expectedError=''
   return body;
 }
 
-export async function verifyNativeInstalledComputer({scratch,port,token,workspace,built}) {
+export async function verifyNativeInstalledComputer({scratch,port,token,workspace,built},probe) {
   const env=process.env;
   assert(process.platform==='win32'&&env.GITHUB_ACTIONS==='true'
     &&env.RUNNER_ENVIRONMENT==='github-hosted'
@@ -104,36 +104,56 @@ export async function verifyNativeInstalledComputer({scratch,port,token,workspac
   const ready=path.join(scratch,'owned-form-ready.txt');
   const trigger=path.join(scratch,'owned-form-change.txt');
   const statePath=path.join(scratch,'owned-form-state.txt');
+  probe.phase='effects-identity'; probe.category='identity';
   assert.deepEqual(fixtureImage(exe), built, 'Both installed phases must run the same executable built for this fixture.');
   const safeEnv=fixtureEnvironment(env);
+  probe.phase='effects-spawn'; probe.category='start';
   const child=spawn(exe,[ready,trigger,statePath],{cwd:scratch,windowsHide:false,env:safeEnv,stdio:'ignore'});
   const exit=new Promise(resolve=>{
     child.once('exit',(code,signal)=>resolve({code,signal}));
-    child.once('error',error=>resolve({error:error.message}));
+    child.once('error',()=>resolve({error:true}));
   });
   let id=5400;
   const proof=new Set();
   const name='RelAI owned native effect fixture';
   const base={windowTitle:name};
-  async function call(action,args={},expectedError='') {
-    assert.equal(child.exitCode,null,'Owned fixture exited unexpectedly');
-    const response=await fetch('http://127.0.0.1:'+port+'/mcp',{
-      method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),
-      headers:mcpHeaders('tools/call',{token,name:'relai_computer'}),
-      body:mcpBody(++id,'tools/call',{name:'relai_computer',
-        arguments:{workspace,action,app:exe,
-          ...(['approve_app','revoke_app'].includes(action) ? {} : base),...args}})
-    });
-    assert.equal(response.status,200,'Installed '+action+' HTTP authentication or routing');
-    const rpc=await readMcpResponse(response);
+  async function call(action,args={},expectedError='',phase=action) {
+    probe.phase='effects-'+phase;
+    probe.category='child-exit';
+    // Revoke is a policy change for the fixture identity, not an input.
+    // A child exiting during the effect must not prevent that one cleanup call.
+    if(action!=='revoke_app') assert(child.pid && child.exitCode===null && child.signalCode===null && !child.killed);
+    probe.category='request';
+    const signal=AbortSignal.timeout(20000);
+    let rpc;
+    try {
+      const response=await fetch('http://127.0.0.1:'+port+'/mcp',{
+        method:'POST',redirect:'error',signal,
+        headers:mcpHeaders('tools/call',{token,name:'relai_computer'}),
+        body:mcpBody(++id,'tools/call',{name:'relai_computer',
+          arguments:{workspace,action,app:exe,
+            ...(['approve_app','revoke_app'].includes(action) ? {} : base),...args}})
+      });
+      probe.category=[401,403].includes(response.status)?'http-auth':'http-status';
+      assert.equal(response.status,200,'Installed '+action+' HTTP authentication or routing');
+      probe.category='rpc';
+      rpc=await readMcpResponse(response);
+    } catch (error) {
+      if(signal.aborted) probe.category=probe.category==='rpc'?'reply-deadline':'deadline';
+      throw error;
+    }
     assert(rpc?.jsonrpc==='2.0'&&rpc.id===id&&!Object.hasOwn(rpc,'error'));
     const result=rpc.result;
+    probe.category=result?.isError!==Boolean(expectedError) ? probe.toolFailure(result?.structuredContent)
+      : expectedError?'denial-payload':'reply-shape';
     const body=assertNativeEffectReply(result,workspace,action,expectedError);
     if(expectedError) return {body,result};
     if(EFFECTS.includes(action)) proof.add(action);
     return {body,result};
   }
   try {
+    assert(child.pid,'Owned fixture could not be started.');
+    probe.phase='effects-ready'; probe.category='ready-record';
     const windowId=await until(()=>{
       try {
         const x=fs.readFileSync(ready,'utf8').replace(/^\uFEFF/,'').trim();
@@ -141,20 +161,23 @@ export async function verifyNativeInstalledComputer({scratch,port,token,workspac
       } catch{return null;}
     },8000);
     const scoped={windowId};
+    probe.phase='effects-state'; probe.category='state';
     await until(()=>state(statePath));
-    await call('screenshot',scoped,'COMPUTER_APP_APPROVAL_REQUIRED');
-    const {body:approval}=await call('approve_app');
-    assert.equal(approval.approved,true);
+    await call('screenshot',scoped,'COMPUTER_APP_APPROVAL_REQUIRED','unapproved');
     try {
+      const {body:approval}=await call('approve_app');
+      assert.equal(approval.approved,true);
       let {body:observed}=await call('observe',{
         ...scoped,perception:'semantic',maxElements:160
       });
+      probe.category='observation';
       const button=field(observed,'NativeEffectButton');
       let editor=field(observed,'NativeEffectEditor');
       assert.equal(observed.window?.title,name);
       const {body:photo,result:photoWire}=await call('screenshot',{
         ...scoped,profile:'detail',forceImage:true
       });
+      probe.category='geometry';
       const capture=photo.capture;
       assert.equal(capture?.targetIdentity?.executablePath?.toLowerCase(),exe.toLowerCase());
       assert.equal(capture?.targetIdentity?.title,name);
@@ -167,19 +190,26 @@ export async function verifyNativeInstalledComputer({scratch,port,token,workspac
       });
       assert.equal(stable.stable,true);
       const last=photo.observationId;
-      const timer=setTimeout(()=>fs.writeFileSync(trigger,'owned change'),500);
+      let triggerFailed=false;
+      const timer=setTimeout(()=>{
+        try { fs.writeFileSync(trigger,'owned change'); }
+        catch { triggerFailed=true; probe.category='state'; probe.remember(); }
+      },500);
       try {
         const {body:changed}=await call('wait_for_change',{
           ...scoped,previousObservationId:last,timeoutMs:5000,pollMs:125
         });
         assert(changed.observationId&&changed.observationId!==last);
       } finally {clearTimeout(timer);}
+      probe.category='state';
+      assert(!triggerFailed);
       await until(()=>state(statePath)?.changes>=1);
       const before=state(statePath)?.clicks||0;
       const {body:activated}=await call('activate',{
         ...scoped,semanticObservationId:observed.semanticObservationId,targetId:button
       });
       assert.equal(activated.executed,true);
+      probe.category='state';
       await until(()=>state(statePath)?.clicks>before);
       const back={x:capture.originX+270,y:capture.originY+145};
       const editorPoint={x:capture.originX+90,y:capture.originY+58};
@@ -190,7 +220,7 @@ export async function verifyNativeInstalledComputer({scratch,port,token,workspac
         ['click',editorPoint]
       ];
       for (const [action,points] of pointer) {
-        const {body}=await call(action,{...scoped,...points});
+        const {body}=await call(action,{...scoped,...points},'',points===editorPoint?'editor-click':action);
         assert.equal(body.executed,true,'Installed native '+action+' acknowledged');
       }
       const {body:typed}=await call('type',{...scoped,text:' Rust-type'});
@@ -199,29 +229,47 @@ export async function verifyNativeInstalledComputer({scratch,port,token,workspac
       assert.equal(keyed.executed,true);
       const {body:hotkey}=await call('hotkey',{...scoped,keys:['Control','a']});
       assert.equal(hotkey.executed,true);
+      probe.category='state';
       await until(()=>state(statePath)?.text.includes('Rust-type'));
       // Refresh UIA identity after changed text; no stale target reuse.
       ({body:observed}=await call('observe',{
         ...scoped,perception:'semantic',maxElements:160
-      }));
+      },'','refresh'));
+      probe.category='observation';
       editor=field(observed,'NativeEffectEditor');
       const {body:set}=await call('set_value',{
         ...scoped,semanticObservationId:observed.semanticObservationId,
         targetId:editor,value:'Rust-owned ValuePattern'
       });
       assert.equal(set.executed,true);
+      probe.category='state';
       await until(()=>state(statePath)?.text.includes('Rust-owned ValuePattern'));
+    } catch (error) {
+      probe.remember();
+      throw error;
     } finally {
+      probe.revoke='failed';
       const {body:revoked}=await call('revoke_app');
       assert.equal(revoked.approved,false);
+      probe.revoke='verified';
     }
-    await call('observe',scoped,'COMPUTER_APP_APPROVAL_REQUIRED');
+    await call('observe',scoped,'COMPUTER_APP_APPROVAL_REQUIRED','revoked');
+    probe.phase='effects-proof'; probe.category='reply-shape';
     assert.equal(proof.size,EFFECTS.length,
       'All 15 effects must use the actual installed Rust production route');
     return {verified:[...proof].sort(),osInput:true};
+  } catch (error) {
+    probe.remember();
+    throw error;
   } finally {
-    if(child.pid&&child.exitCode===null) child.kill();
-    await Promise.race([exit,delay(2500)]);
-    if(child.pid&&child.exitCode===null) child.kill('SIGKILL');
+    probe.phase='effects-cleanup'; probe.category='cleanup'; probe.cleanup='failed';
+    if(child.pid&&child.exitCode===null&&child.signalCode===null) child.kill();
+    const ended=await Promise.race([exit,delay(2500).then(()=>null)]);
+    if(!ended) {
+      probe.cleanup='timeout';
+      if(child.pid&&child.exitCode===null&&child.signalCode===null) child.kill('SIGKILL');
+    }
+    assert(ended && !ended.error && (ended.code!==null || ended.signal!==null),'Owned fixture exit not confirmed.');
+    probe.cleanup='verified';
   }
 }

@@ -349,6 +349,81 @@ assert.equal(installedWindowToolCategory(undefined,true),'reply-shape');
 const ownedTargetPreparation = read('test/fixtures/app-capture-probe.ps1');
 const ownedDispatchHarness = read('test/fixtures/app-capture-dispatch-probe.mjs');
 const nativeInstalledComputer = read('test/verify-native-installed-computer.mjs');
+// Execute the actual native verifier with inert process and network edges.
+// A second deadline in revoke or a stalled child must not replace the first
+// failure or leak the private error text from a malformed MCP response.
+assert.doesNotMatch(nativeInstalledComputer,/error\?\.message|error\.stack|Native installed effect failure/);
+{
+  const effects = read('test/fixtures/native-owned-all-effects.mjs');
+  const runner = effects.slice(effects.indexOf('const EFFECTS ='),effects.indexOf('async function until'))
+    + effects.slice(effects.indexOf('export async function verifyNativeInstalledComputer'))
+    .replace('export async function verifyNativeInstalledComputer','async function runEffects');
+  const diagnostics = ownedDispatchHarness.slice(ownedDispatchHarness.indexOf('const phases ='),
+    ownedDispatchHarness.indexOf('function hostedRustPortFixture')).replace(/^export /gm,'');
+  const wrapper = ownedDispatchHarness.match(/^export (async function verifyNativeInstalledComputer[\s\S]*?^\})/m)?.[1];
+  assert(wrapper);
+  async function probeEffect({failure, revoke=false, cleanup=false}) {
+    const actions=[], deadlines=[];
+    const privateFailure=Error('private sample must not reach CI');
+    const dummy = {pid:42,exitCode:null,signalCode:null,
+      once(kind,callback) { if(kind==='exit') this.exited=callback; },
+      kill() { if (!cleanup) this.exited(null,'SIGTERM'); }};
+    const program=diagnostics+'\n'+runner+'\n'+wrapper+
+      '\n verifyNativeInstalledComputer({scratch:"runner/relai-release-install-test",port:3333,workspace:"demo",token:"a".repeat(32)})'+
+      '.catch(error=>installedWindowFailureLine(error))';
+    const marker=await runInNewContext(program,{
+      assert, path:path.posix, assertNativeEffectReply, requireInstalledFixture(){},
+      process:{platform:'win32',env:{GITHUB_ACTIONS:'true',RUNNER_ENVIRONMENT:'github-hosted',GITHUB_REF:'refs/heads/rust-port',
+        REL_AI_RELEASE_INSTALL_TEST:'1', REL_AI_INSTALLER_TEST_ISOLATED:'1', REL_AI_ALLOW_PRODUCTION_INSTALLER_TEST:'1',
+        RUNNER_TEMP:'runner'}},
+      fixtureImage:()=>undefined, fixtureEnvironment:()=>({}), spawn:()=>dummy,
+      until:async()=>{ if(failure==='ready') throw privateFailure; return '42'; },
+      delay:async()=>{},setTimeout:()=>1,clearTimeout(){},state:()=>({clicks:0}),field:()=> 'owned',
+      mcpHeaders:()=>({}),mcpBody:(id,_method,params)=>({id,...params.arguments}),
+      AbortSignal:{timeout(ms){ deadlines.push(ms); return {aborted:false}; }},
+      async fetch(_url,{body,signal}) {
+        actions.push(body.action);
+        if(failure==='child' && body.action==='observe') {
+          dummy.exitCode=1; dummy.exited(1,null);
+          throw privateFailure;
+        }
+        if(body.action===failure || (revoke && body.action==='revoke_app')) {
+          signal.aborted=true;
+          throw privateFailure;
+        }
+        return {status:200,body,signal};
+      },
+      async readMcpResponse({body:{id,action},signal}) {
+        if(action==='observe' && failure==='response') { signal.aborted=true; throw privateFailure; }
+        const denied = id===5401 || actions.includes('revoke_app') && action==='observe';
+        const title='RelAI owned native effect fixture';
+        return {jsonrpc:'2.0',id,result:{isError:denied,content:[{type:!denied&&action==='screenshot'?'image':'text'}],
+          structuredContent: denied ? {ok:false,errorCode:'COMPUTER_APP_APPROVAL_REQUIRED'}
+            : {ok:true,workspace:'demo',platform:'win32',action,approved:action==='approve_app',executed:true,
+              stable:true,observationId:'id-'+id,window:{title},capture:{originX:0,originY:0,windowWidth:420,windowHeight:260,
+                targetIdentity:{title,executablePath:'runner/relai-release-install-test/RelaiNativeOwnedFixture.exe'}}}}};
+      }
+    });
+    assert.deepEqual(deadlines,actions.map(()=>20000));
+    return {marker,actions};
+  }
+  const verify = async (options,phase,category,revoke,cleanup,actions) => {
+    assert.deepEqual(await probeEffect(options),{
+      marker:'owned-window-check-failed phase=effects-'+phase+' category='+category+' native=none revoke='+revoke+' cleanup='+cleanup,
+      actions});
+  };
+  const attempted=['screenshot','approve_app','observe','revoke_app'];
+  await verify({failure:'ready'},'ready','ready-record','not-run','verified',[]);
+  await verify({failure:'screenshot'},'unapproved','deadline','not-run','verified',['screenshot']);
+  await verify({failure:'approve_app'},'approve_app','deadline','verified','verified',['screenshot','approve_app','revoke_app']);
+  await verify({failure:'observe',revoke:true,cleanup:true},'observe','deadline','failed','timeout',attempted);
+  await verify({failure:'response'},'observe','reply-deadline','verified','verified',attempted);
+  await verify({failure:'child'},'observe','request','verified','verified',attempted);
+  const completed=[...attempted.slice(0,3),'screenshot','wait_for_stable','wait_for_change','activate',
+    'move','click','double_click','right_click','drag','scroll','click','type','key','hotkey','observe','set_value','revoke_app'];
+  await verify({revoke:true},'revoke_app','deadline','failed','verified',completed);
+  await verify({cleanup:true},'cleanup','cleanup','verified','timeout',[...completed,'observe']);
+}
 const startupPrefix = 'RELAI_OWNED_WINDOW_STARTUP_STAGE=';
 const startupFrame = (stage, newline = '\r\n') => startupPrefix + stage + newline;
 const fixtureStartupStages = [...ownedTargetPreparation.matchAll(/^\s*Write-NativeFixtureStartupStage '([a-z-]+)'$/gm)]

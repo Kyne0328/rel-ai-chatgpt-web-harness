@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { buildNativeOwnedForm } from './native-owned-all-effects.mjs';
+import { buildNativeOwnedForm, verifyNativeInstalledComputer as runEffects } from './native-owned-all-effects.mjs';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import sharp from 'sharp';
@@ -13,7 +13,12 @@ import { mcpBody, mcpHeaders, readMcpResponse } from '../helpers/http-mcp.mjs';
 // The installed harness carries only these private fixture stage labels across
 // PowerShell. No exception text, native output, requests or response data leave it.
 const phases = new Set(['entry','admission','spawn','ready','identity','unapproved','approve',
-  'screenshot','observe','wrong-window','wrong-title','revoke','revoked','cleanup']);
+  'screenshot','observe','wrong-window','wrong-title','revoke','revoked','cleanup',
+  'effects-admission','effects-identity','effects-spawn','effects-ready','effects-state','effects-unapproved',
+  'effects-approve_app','effects-observe','effects-screenshot','effects-wait_for_change','effects-wait_for_stable',
+  'effects-activate','effects-move','effects-click','effects-double_click','effects-right_click','effects-drag',
+  'effects-scroll','effects-editor-click','effects-type','effects-key','effects-hotkey','effects-refresh',
+  'effects-set_value','effects-revoke_app','effects-revoked','effects-proof','effects-cleanup']);
 // The exact synthetic Win32 BUTTON is exposed as Pane by this hosted stock
 // PowerShell provider (job 159614103634: raw/adapter/manager/public/installed).
 // This is an Observe-only fixture expectation, never an activation contract.
@@ -51,7 +56,7 @@ export function installedWindowToolCategory(body, nativeTargetsOnly = false) {
 }
 const categories = new Set([
   ...nativeToolFailures.values(), 'unexpected-success','uncoded-error','helper-exit','unexpected','guard','start','build','deadline','child-exit','ready-record','identity','request',
-  'http-auth','http-status','rpc','tool-error','disabled','authorization','approval','stale','capture-unavailable',
+  'http-auth','http-status','rpc','reply-deadline','state','tool-error','disabled','authorization','approval','stale','capture-unavailable',
   'denial-payload','reply-shape','geometry','pixels','observation','descendant-missing','descendant-source','descendant-duplicate',
   ...roleFailures.map(role => 'descendant-role-' + role),
   'descendant-identity','descendant-display','descendant-bounds','ocr','cleanup']);
@@ -309,6 +314,20 @@ async function assertOwnedPixels(bytes) {
   assert.deepEqual(rgb(160,90), [210,20,30]);
   assert.deepEqual(rgb(310,170), [25,40,220]);
   return {width:pixels.info.width,height:pixels.info.height,centerRgb:rgb(160,90),markerRgb:rgb(310,170)};
+}
+
+// Keep the second fixture's first failure separate from revoke/teardown.
+// No response text, native exception, target or request value enters CI.
+export async function verifyNativeInstalledComputer(installation) {
+  const probe = {phase:'effects-admission',category:'guard',native:'none',revoke:'not-run',cleanup:'not-run',
+    remember: () => rememberFailure(probe),
+    toolFailure: body => installedWindowToolCategory(body, true)};
+  try {
+    requireInstalledFixture(installation.scratch,installation);
+    return await runEffects(installation,probe);
+  } catch {
+    throw new InstalledWindowProbeFailure(probe);
+  }
 }
 
 export async function runOwnedDispatchAcceptance(root, scratch, installed) {
