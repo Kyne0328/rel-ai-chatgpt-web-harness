@@ -394,6 +394,79 @@ assert.equal(uncleanStopForks, 2);
 await uncleanStopClient.dispose({ stop: false });
 
 
+async function verifyClipboardAdmissionAndRetirement() {
+  const child = new FakeUtilityProcess();
+  let paused = false;
+  let reads = 0;
+  let writes = 0;
+  let nativeRead = Promise.withResolvers();
+  let activeSignal;
+  const client = createServiceProcessClient({
+    utilityProcess: { fork: () => child },
+    modulePath: '/app/electron/service-process.js',
+    isAdmissionPaused: () => paused,
+    nativeHandlers: {
+      desktopOperation: async (payload, { signal }) => {
+        if (payload.action === 'clipboard_write') {
+          writes++;
+          return { ok: true };
+        }
+        reads++;
+        activeSignal = signal;
+        return nativeRead.promise;
+      }
+    }
+  });
+  const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
+  const phase = (id, action = 'clipboard_read') => child.emit('message', {
+    type: 'native-request', id, method: 'desktopOperation', payload: { action }
+  });
+  const reply = id => child.sent.find(message => message.type === 'native-response' && message.id === id);
+  try {
+    await client.start();
+    paused = true;
+    phase('paused-read');
+    phase('normalized-paused-read', ' clipboard_read ');
+    phase('unchanged-write', 'clipboard_write');
+    await yieldTurn();
+    assert.equal(reads, 0, 'a queued inbound read cannot enter after split pause');
+    assert.equal(writes, 1, 'the Clipboard Read gate must not change writes');
+    assert.equal(reply('paused-read')?.ok, false);
+    assert.equal(reply('normalized-paused-read')?.ok, false);
+    assert.equal(reply('unchanged-write')?.ok, true);
+
+    paused = false;
+    phase('accepted-before-pause');
+    assert.equal(reads, 1);
+    paused = true;
+    nativeRead.resolve({ ok: true, text: 'inert late observation' });
+    await yieldTurn();
+    assert.equal(reply('accepted-before-pause')?.ok, false);
+    assert(!JSON.stringify(reply('accepted-before-pause')).includes('inert late observation'));
+
+    paused = false;
+    nativeRead = Promise.withResolvers();
+    phase('unjoined-on-retirement');
+    assert.equal(reads, 2);
+    paused = true;
+    const firstStop = await client.stop(); // Fake utility wrongly reports clean.
+    assert.equal(firstStop.cleanup.clean, false);
+    assert(firstStop.cleanup.errors.some(item => item.step === 'clipboardRead'));
+    assert.equal(child.killed, true);
+    assert.equal(activeSignal.aborted, true);
+    assert.equal((await client.stop()).cleanup.clean, false,
+      'retiring the utility cannot clear an unconfirmed clipboard terminal');
+    nativeRead.resolve({ ok: true, text: 'inert retired owner' });
+    await yieldTurn();
+    assert.equal(reply('unjoined-on-retirement'), undefined);
+    assert.equal((await client.stop()).cleanup.clean, false,
+      'completion after retirement cannot certify the original stop');
+  } finally {
+    nativeRead.resolve({ ok: true });
+    await client.dispose({ stop: false });
+  }
+}
+
 async function verifyServiceNativeRequestLifecycle() {
   const { registerHooks } = await import('node:module');
   const { mock } = await import('node:test');
@@ -403,6 +476,7 @@ async function verifyServiceNativeRequestLifecycle() {
   parentPort.postMessage = message => messages.push(message);
   let serverOptions;
   let browserOperation;
+  let desktopOperation;
   let goalOperation;
   let projectBridgeConfigPath = '';
   const resumedAccounts = [];
@@ -428,7 +502,7 @@ async function verifyServiceNativeRequestLifecycle() {
       }
     },
     'src/toolActivity.js': { getToolActivity: () => ({}), onToolActivity: () => () => {} },
-    'src/desktopManager.ts': { configureDesktopNativeBridge() {} },
+    'src/desktopManager.ts': { configureDesktopNativeBridge: operation => { desktopOperation = operation; } },
     'src/browser/nativeBridge.ts': { configureBrowserNativeBridge: operation => { browserOperation = operation; } },
     'src/browser/browserDriver.ts': { dispatchBrowserNativeEvent() {} },
     'src/chatgptGoalProtocol.js': { configureGoalBrowserTransport: transport => { goalOperation = transport; } },
@@ -444,13 +518,22 @@ async function verifyServiceNativeRequestLifecycle() {
         return { url: resourceStub, shortCircuit: true };
       }
       return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      const loaded = nextLoad(url, context);
+      if (url !== serviceUrl) return loaded;
+      // Inspect the real utility module without giving the application a test API.
+      return {
+        ...loaded,
+        source: String(loaded.source) + '\nexport const pendingNativeRequestForTest = id => pendingNativeRequests.get(id);'
+      };
     }
   });
   const send = (method, id) => parentPort.emit('message', { data: { type: 'request', method, id, payload: { token: 'fixture' } } });
   const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
   try {
     process.parentPort = parentPort;
-    await import(serviceUrl);
+    const { pendingNativeRequestForTest } = await import(serviceUrl);
     send('start', 'start-native-test');
     await yieldTurn();
     assert.ok(serverOptions, 'the production service must install its native callbacks on HTTP startup');
@@ -490,6 +573,55 @@ async function verifyServiceNativeRequestLifecycle() {
     parentPort.emit('message', { data: { type: 'native-response', id: pickerRequest.id, ok: true, result: '/chosen-folder' } });
     assert.equal(await picker, '/chosen-folder', 'a delayed selection must still reach the requesting route');
 
+    const clipboard = new AbortController();
+    const readClipboard = desktopOperation({ action: 'clipboard_read' }, { signal: clipboard.signal });
+    const clipboardRequest = messages.at(-1);
+    assert.equal(clipboardRequest.method, 'desktopOperation');
+    assert.deepEqual(clipboardRequest.payload, { action: 'clipboard_read' });
+    let clipboardSettled = false;
+    void readClipboard.then(() => { clipboardSettled = true; }, () => { clipboardSettled = true; });
+    const deniedClipboard = assert.rejects(readClipboard, error => error === clipboard.signal.reason);
+    clipboard.abort();
+    assert.deepEqual(messages.at(-1), { type: 'native-cancel', id: clipboardRequest.id });
+    parentPort.emit('message', { data: { type: 'native-response', id: 'unrelated', ok: true } });
+    await yieldTurn();
+    assert.equal(clipboardSettled, false, 'revocation or an unrelated reply must not end the original read wait');
+    parentPort.emit('message', { data: { type: 'native-response', id: clipboardRequest.id,
+      ok: true, result: { ok: true, text: 'inert observation' } } });
+    await deniedClipboard;
+    const sentBefore = messages.length;
+    await assert.rejects(desktopOperation({ action: 'clipboard_read' }, { signal: clipboard.signal }),
+      error => error === clipboard.signal.reason);
+    assert.equal(messages.length, sentBefore, 'an already revoked read cannot dispatch');
+    const waitingClipboard = new AbortController();
+    const unconfirmedRead = desktopOperation({ action: 'clipboard_read' }, { signal: waitingClipboard.signal });
+    const unconfirmedId = messages.at(-1).id;
+    const clipboardTimeout = assert.rejects(unconfirmedRead, /Native desktop request timed out: desktopOperation/);
+    waitingClipboard.abort();
+    mock.timers.tick(30_000);
+    await clipboardTimeout;
+    const timedOutEntry = pendingNativeRequestForTest(unconfirmedId);
+    assert.ok(timedOutEntry?.clipboardRead.timedOut, 'the original native terminal remains pending');
+    for (const field of ['timer', 'resolve', 'reject', 'signal', 'onAbort', 'cancel']) {
+      assert.equal(timedOutEntry[field], null, 'a terminal wait must not retain any original caller state');
+    }
+    assert.equal(timedOutEntry.clipboardRead.notifyCancel, null,
+      'the terminal wait must not retain the notifier that closes over the original signal');
+    assert.equal(messages.filter(message => message.type === 'native-cancel' && message.id === unconfirmedId).length, 1);
+    const beforeUnknown = messages.length;
+    await assert.rejects(desktopOperation({ action: 'clipboard_read' }), /previous read completes/);
+    assert.equal(messages.length, beforeUnknown, 'an unconfirmed native ID cannot accumulate newer reads');
+    // Only the real terminal for that original hard-timed-out request can
+    // remove the retirement obligation; no caller receives late data.
+    parentPort.emit('message', { data: { type: 'native-response', id: unconfirmedId,
+      ok: true, result: { ok: true, text: 'inert late timeout' } } });
+    const writeClipboard = desktopOperation({ action: 'clipboard_write', text: 'inert' });
+    const clipboardWriteRequest = messages.at(-1);
+    assert.deepEqual(clipboardWriteRequest.payload, { action: 'clipboard_write', text: 'inert' });
+    parentPort.emit('message', { data: { type: 'native-response', id: clipboardWriteRequest.id,
+      ok: true, result: { ok: true, platform: 'win32' } } });
+    assert.deepEqual(await writeClipboard, { ok: true, platform: 'win32' });
+
     const machineRequest = serverOptions.getBrowserPreview();
     const machineTimeout = assert.rejects(machineRequest, /Native desktop request timed out: browserPreview/);
     mock.timers.tick(30_000);
@@ -524,20 +656,59 @@ async function verifyServiceNativeRequestLifecycle() {
     controller.abort();
     await abortResult;
 
+    const ownerAbort = new AbortController();
+    const firstRead = desktopOperation({ action: 'clipboard_read' }, { signal: ownerAbort.signal });
+    const firstId = messages.at(-1).id;
+    const firstRefusal = assert.rejects(firstRead, error => error === ownerAbort.signal.reason);
+    const secondRead = desktopOperation({ action: 'clipboard_read' });
+    const secondId = messages.at(-1).id;
+    const secondRefusal = assert.rejects(secondRead, /service is stopping/);
+    ownerAbort.abort();
     const abandoned = serverOptions.pickFolder();
     const stopped = assert.rejects(abandoned, /service is stopping/);
     send('stop', 'stop-native-test');
     await stopped;
     await yieldTurn();
-    assert.equal(messages.find(message => message.id === 'stop-native-test')?.ok, true, 'shutdown must settle pending user-driven requests');
+    assert(!messages.some(message => message.id === 'stop-native-test'), 'stop must await original read terminals');
+    const afterStopStarted = messages.length;
+    await assert.rejects(desktopOperation({ action: 'clipboard_read' }), /previous read completes/);
+    assert.equal(messages.length, afterStopStarted, 'stop must close the Clipboard IPC admission itself');
+    parentPort.emit('message', { data: { type: 'native-response', id: firstId,
+      ok: true, result: { text: 'inert revoked observation' } } });
+    await firstRefusal;
+    await yieldTurn();
+    assert(!messages.some(message => message.id === 'stop-native-test'), 'one read cannot retire another');
+    assert.equal(messages.filter(message => message.type === 'native-cancel' && message.id === firstId).length, 1);
+    parentPort.emit('message', { data: { type: 'native-response', id: secondId, ok: false } });
+    await secondRefusal;
+    await yieldTurn();
+    assert.equal(messages.find(message => message.id === 'stop-native-test')?.result.cleanup.clean, true,
+      'only matched native terminal replies complete a clean stop');
     send('start', 'restart-native-test');
     await yieldTurn();
     const cancelledPicker = serverOptions.pickFolder();
     const finalPicker = messages.at(-1);
     parentPort.emit('message', { data: { type: 'native-response', id: finalPicker.id, ok: true, result: null } });
     assert.equal(await cancelledPicker, null, 'the next service generation must still support user cancellation');
+    const unknownRead = desktopOperation({ action: 'clipboard_read' });
+    const unknownId = messages.at(-1).id;
+    const unknownTimeout = assert.rejects(unknownRead, /Native desktop request timed out/);
+    mock.timers.tick(30_000);
+    await unknownTimeout;
     send('stop', 'cleanup-native-test');
     await yieldTurn();
+    parentPort.emit('message', { data: { type: 'native-response', id: 'wrong-terminal', ok: true } });
+    parentPort.emit('message', { data: { type: 'native-response', id: unknownId } });
+    parentPort.emit('message', { data: { type: 'native-response', id: [unknownId], ok: true } });
+    mock.timers.tick(4_999);
+    await yieldTurn();
+    assert(!messages.some(message => message.id === 'cleanup-native-test'));
+    mock.timers.tick(1);
+    await yieldTurn();
+    const cleanup = messages.find(message => message.id === 'cleanup-native-test')?.result.cleanup;
+    assert.equal(cleanup?.clean, false, 'caller timeout/malformed or unrelated reply is not native completion');
+    assert(cleanup.errors.some(item => item.step === 'clipboardRead'));
+    assert.equal(messages.filter(message => message.type === 'native-cancel' && message.id === unknownId).length, 1);
   } finally {
     hooks.deregister();
     mock.timers.reset();
@@ -549,6 +720,7 @@ async function verifyServiceNativeRequestLifecycle() {
   }
 }
 
+await verifyClipboardAdmissionAndRetirement();
 await verifyServiceNativeRequestLifecycle();
 
 console.log('Electron utility-process service bridge contracts passed.');

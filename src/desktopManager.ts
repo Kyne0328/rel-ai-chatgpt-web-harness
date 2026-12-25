@@ -27,7 +27,9 @@ type DesktopActionContext = {
 };
 
 type NativeDesktopResult = Record<string, unknown> | void;
-type NativeDesktopBridge = (payload: Record<string, unknown>) => NativeDesktopResult | Promise<NativeDesktopResult>;
+type NativeDesktopBridge = (
+  payload: Record<string, unknown>, options?: { signal?: AbortSignal }
+) => NativeDesktopResult | Promise<NativeDesktopResult>;
 
 let nativeDesktopBridge: NativeDesktopBridge | null = null;
 
@@ -71,14 +73,19 @@ async function runDesktopAction(
       throw new Error(`Unsupported structured desktop action: ${action || '(missing)'}.`);
   }
 
-  const native = objectValue(await bridge(request));
-  // Native desktop operations are not cancellable once dispatched. Do not report
-  // cancellation for a bridge side effect that may already have completed.
+  let native: Record<string, unknown>;
+  try {
+    // Only a read can pass its original cancellation to the native owner
+    // without treating a committed write as an ordinary refusal.
+    native = objectValue(await (action === 'clipboard_read' && context.signal
+      ? bridge(request, { signal: context.signal })
+      : bridge(request)));
+  } finally {
+    if (action === 'clipboard_read') context.signal?.throwIfAborted?.();
+  }
   const platform = String(native.platform || '').trim();
 
   if (action === 'clipboard_read') {
-    // Do not disclose a read observation after the request was cancelled.
-    context.signal?.throwIfAborted?.();
     const text = String(native.text ?? '');
     assertDesktopClipboardSize(text);
     return { ...base, ...(platform ? { platform } : {}), text, textLength: text.length };

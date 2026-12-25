@@ -150,13 +150,27 @@ try {
     },
     platform: 'linux'
   });
-  configureDesktopNativeBridge(payload => delayedClipboard.run(payload));
   const inFlight = new AbortController();
+  let nativeRead;
+  configureDesktopNativeBridge((payload, options) => {
+    assert.equal(options.signal, inFlight.signal, 'the bridge receives the original queue signal');
+    nativeRead = delayedClipboard.run(payload, options);
+    return nativeRead;
+  });
   const pendingRead = runDesktopAction(workspace, enabled, readArgs, { signal: inFlight.signal });
   await entered.promise;
   inFlight.abort();
   observation.resolve('Synthetic clipboard observation after cancellation.');
-  await assert.rejects(pendingRead, { name: 'AbortError' });
+  await assert.rejects(nativeRead, error => error === inFlight.signal.reason);
+  await assert.rejects(pendingRead, error => error === inFlight.signal.reason);
+  let readsAfterCancellation = 0;
+  const cancelledHost = createDesktopOsOperations({
+    shell,
+    clipboard: { ...clipboard, readText() { readsAfterCancellation++; return 'inert'; } },
+    platform: 'win32'
+  });
+  await assert.rejects(cancelledHost.run(readArgs, { signal: inFlight.signal }), { name: 'AbortError' });
+  assert.equal(readsAfterCancellation, 0, 'native cancellation before the effect must not read');
 
   const linuxMissingLauncher = createDesktopOsOperations({
     shell,

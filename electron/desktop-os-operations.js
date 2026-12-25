@@ -22,7 +22,7 @@ function createDesktopOsOperations(options = {}) {
   }
   if (typeof spawn !== 'function') throw new TypeError('Structured desktop operations require a process spawn function.');
 
-  async function run(payload = {}) {
+  async function run(payload = {}, { signal } = {}) {
     const action = String(payload.action || '').trim();
     switch (action) {
       case 'open_path': {
@@ -47,7 +47,9 @@ function createDesktopOsOperations(options = {}) {
         return { ok: true, platform };
       }
       case 'clipboard_read': {
+        signal?.throwIfAborted();
         const text = String((await clipboard.readText()) || '');
+        signal?.throwIfAborted();
         assertClipboardSize(text);
         return { ok: true, platform, text };
       }

@@ -8,6 +8,7 @@ if (!parentPort) throw new Error('Rel.AI service process requires an Electron ut
 
 const LISTEN_TIMEOUT_MS = 10_000;
 const SHUTDOWN_CLEANUP_TIMEOUT_MS = 5_000;
+const MAX_PENDING_CLIPBOARD_READS = 64;
 
 let httpModulePromise = null;
 let toolActivityPromise = null;
@@ -21,6 +22,7 @@ let loadedToolActivity = null;
 let unsubscribeActivity = null;
 
 let httpServer = null;
+let clipboardReadsOpen = false;
 let activeToken = '';
 let activePort = 0;
 let lifecycleQueue = Promise.resolve();
@@ -157,6 +159,7 @@ async function startService(payload = {}) {
     });
     const actualPort = await waitForListening(server);
     httpServer = server;
+    clipboardReadsOpen = true;
     activeToken = token;
     activePort = actualPort;
     publishActivitySnapshot();
@@ -177,7 +180,20 @@ async function closeHttpServer(server) {
 }
 
 async function stopService() {
-  for (const request of pendingNativeRequests.values()) request.cancel('Rel.AI service is stopping.');
+  clipboardReadsOpen = false;
+  const clipboardTerminals = [];
+  for (const request of pendingNativeRequests.values()) {
+    if (request.clipboardRead) {
+      request.clipboardRead.stopping = true;
+      request.clipboardRead.notifyCancel?.();
+      clipboardTerminals.push(request.clipboardRead.terminal);
+    } else {
+      request.cancel('Rel.AI service is stopping.');
+    }
+  }
+  // Join concurrently with HTTP and core cleanup. Neither an abort nor the
+  // caller's hard timeout is a terminal reply from the native owner.
+  const clipboardDrain = waitForClipboardTerminals(clipboardTerminals);
   const ownedServer = httpServer;
   httpServer = null;
   activeToken = '';
@@ -192,7 +208,12 @@ async function stopService() {
     dashboardSessions?.clearDashboardSessions?.();
   }
   publishActivitySnapshot();
-  const clean = localService.closed !== false && runtimeCleanup.clean !== false;
+  const clipboardClean = await clipboardDrain;
+  const clean = localService.closed !== false && runtimeCleanup.clean !== false && clipboardClean;
+  const errors = clipboardClean ? runtimeCleanup.errors : [
+    ...runtimeCleanup.errors,
+    { step: 'clipboardRead', error: 'Native Clipboard Read completion was not confirmed.' }
+  ];
   return {
     ok: clean,
     cleanup: {
@@ -200,10 +221,23 @@ async function stopService() {
       managedProcesses: runtimeCleanup.managedProcesses,
       localService,
       repositoryIntelligence: runtimeCleanup.repositoryIntelligence,
-      ...(runtimeCleanup.errors.length ? { errors: runtimeCleanup.errors } : {}),
+      ...(errors.length ? { errors } : {}),
       ...(runtimeCleanup.reported ? {} : { runtimeCleanupReported: false })
     }
   };
+}
+
+async function waitForClipboardTerminals(terminals) {
+  if (terminals.length === 0) return true;
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.all(terminals).then(() => true),
+      new Promise(resolve => { timer = setTimeout(() => resolve(false), SHUTDOWN_CLEANUP_TIMEOUT_MS); })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function waitForShutdownCleanup(server) {
@@ -294,7 +328,18 @@ function runtimeLogSnapshot(options = {}) {
 function callNative(method, payload = {}, options = {}) {
   const id = `native-${++nativeRequestSequence}`;
   const signal = options.signal;
-  if (signal?.aborted) return Promise.reject(nativeCancelledError(signal.reason));
+  const clipboardRead = method === 'desktopOperation' && String(payload.action || '').trim() === 'clipboard_read';
+  if (signal?.aborted) return Promise.reject(clipboardRead ? signal.reason : nativeCancelledError(signal.reason));
+  if (clipboardRead) {
+    const unavailable = () => new Error('Native Clipboard Read is unavailable until the previous read completes.');
+    if (!clipboardReadsOpen) return Promise.reject(unavailable());
+    let active = 0;
+    for (const { clipboardRead: prior } of pendingNativeRequests.values()) {
+      if (prior && (++active >= MAX_PENDING_CLIPBOARD_READS || prior.timedOut || prior.stopping)) {
+        return Promise.reject(unavailable());
+      }
+    }
+  }
   return new Promise((resolve, reject) => {
     const timeoutMs = nativeRequestTimeoutMs(method, payload);
     const finish = () => {
@@ -305,19 +350,43 @@ function callNative(method, payload = {}, options = {}) {
       if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort);
       return true;
     };
+    let cancellationSent = false;
+    const notifyCancel = () => {
+      if (cancellationSent) return;
+      cancellationSent = true;
+      post({ type: 'native-cancel', id });
+    };
     const cancel = reason => {
       if (!finish()) return;
-      post({ type: 'native-cancel', id });
+      notifyCancel();
       reject(nativeCancelledError(reason));
     };
-    const onAbort = () => cancel(signal?.reason);
+    const onAbort = clipboardRead ? notifyCancel : () => cancel(signal?.reason);
+    let clipboardState = null;
+    if (clipboardRead) {
+      const terminal = Promise.withResolvers();
+      clipboardState = {
+        terminal: terminal.promise, settled: terminal.resolve, notifyCancel, timedOut: false, stopping: false
+      };
+    }
     const timer = timeoutMs > 0 ? setTimeout(() => {
-      if (!finish()) return;
-      post({ type: 'native-cancel', id });
+      if (clipboardState) {
+        const entry = pendingNativeRequests.get(id);
+        if (!entry) return;
+        // The caller is done, but retirement still needs this exact native
+        // terminal. Retain no clipboard data, caller promise, or signal here.
+        clipboardState.timedOut = true;
+        clipboardState.notifyCancel = null;
+        if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort);
+        Object.assign(entry, { timer: null, resolve: null, reject: null, signal: null, onAbort: null });
+      } else if (!finish()) return;
+      notifyCancel();
       reject(new Error(`Native desktop request timed out: ${method}`));
     }, timeoutMs) : null;
     timer?.unref?.();
-    pendingNativeRequests.set(id, { resolve, reject, timer, signal, onAbort, cancel });
+    pendingNativeRequests.set(id, {
+      resolve, reject, timer, signal, onAbort, cancel: clipboardRead ? null : cancel, clipboardRead: clipboardState
+    });
     signal?.addEventListener('abort', onAbort, { once: true });
     post({ type: 'native-request', id, method, payload });
   });
@@ -326,10 +395,18 @@ function callNative(method, payload = {}, options = {}) {
 function settleNativeRequest(message) {
   const id = String(message.id || '');
   const entry = pendingNativeRequests.get(id);
-  if (!entry) return;
+  if (!entry || (entry.clipboardRead && (message.id !== id || typeof message.ok !== 'boolean'))) return;
   pendingNativeRequests.delete(id);
   clearTimeout(entry.timer);
   if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort);
+  if (entry.clipboardRead) {
+    entry.clipboardRead.settled();
+    if (entry.clipboardRead.timedOut) return;
+    if (entry.signal?.aborted || entry.clipboardRead.stopping) {
+      entry.reject(entry.signal?.aborted ? entry.signal.reason : nativeCancelledError('Rel.AI service is stopping.'));
+      return;
+    }
+  }
   if (message.ok) entry.resolve(message.result);
   else {
     const error = new Error(String(message.error?.message || 'Native desktop request failed.'));
@@ -409,7 +486,7 @@ function loadDesktopProjectBridge() {
 function loadDesktopManager() {
   if (!desktopManagerPromise) {
     desktopManagerPromise = importResourceModule('src/desktopManager.ts').then(desktopManager => {
-      desktopManager.configureDesktopNativeBridge(payload => callNative('desktopOperation', payload));
+      desktopManager.configureDesktopNativeBridge((payload, options) => callNative('desktopOperation', payload, options));
       return desktopManager;
     });
   }

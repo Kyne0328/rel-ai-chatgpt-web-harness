@@ -3,6 +3,20 @@ import { applyRuntimeLogChange } from './runtime-log-snapshot.js';
 const SPAWN_TIMEOUT_MS = 10_000;
 const admissionPaused = () => new Error('Rel.AI service admission is paused until the previous runtime drains.');
 
+function unconfirmedClipboardStop(result) {
+  const cleanup = result?.cleanup || {};
+  const errors = Array.isArray(cleanup.errors) ? cleanup.errors : [];
+  return {
+    ...result, ok: false,
+    cleanup: {
+      ...cleanup, clean: false,
+      errors: errors.some(item => item?.step === 'clipboardRead') ? errors : [
+        ...errors, { step: 'clipboardRead', error: 'Native Clipboard Read completion was not confirmed.' }
+      ]
+    }
+  };
+}
+
 function createServiceProcessClient(options = {}) {
   const {
     utilityProcess,
@@ -30,6 +44,8 @@ function createServiceProcessClient(options = {}) {
   let currentActivity = emptyActivity();
   const pending = new Map();
   const activeNativeRequests = new Map();
+  const activeClipboardReads = new Set();
+  let clipboardRetirementUnconfirmed = false;
   const activityListeners = new Set();
   const failedActivityListeners = new WeakSet();
 
@@ -60,11 +76,19 @@ function createServiceProcessClient(options = {}) {
   }
 
   async function stop() {
-    if (!child) return { ok: true, cleanup: { clean: true, managedProcesses: { attempted: 0, stopped: 0, orphaned: 0 }, localService: { closed: true, forced: false } } };
+    if (!child) {
+      const absent = { ok: true, cleanup: { clean: true, managedProcesses: { attempted: 0, stopped: 0, orphaned: 0 }, localService: { closed: true, forced: false } } };
+      return clipboardRetirementUnconfirmed ? unconfirmedClipboardStop(absent) : absent;
+    }
     stopGeneration++;
     activePort = 0;
     const owned = child;
-    const result = await request('stop', {}, stopTimeoutMs);
+    const reported = await request('stop', {}, stopTimeoutMs);
+    const errors = reported?.cleanup?.errors;
+    if (activeClipboardReads.size || (Array.isArray(errors) && errors.some(item => item?.step === 'clipboardRead'))) {
+      clipboardRetirementUnconfirmed = true;
+    }
+    const result = clipboardRetirementUnconfirmed ? unconfirmedClipboardStop(reported) : reported;
     if (result?.ok === false || result?.cleanup?.clean === false) {
       invalidateChild(owned, new Error('Rel.AI service process could not confirm a clean stop.'));
     }
@@ -296,11 +320,23 @@ function createServiceProcessClient(options = {}) {
     const id = String(message.id || '');
     const method = String(message.method || '');
     const handler = nativeHandlers[method];
+    let clipboardRead = false;
     const controller = new AbortController();
     activeNativeRequests.set(id, controller);
     try {
       if (typeof handler !== 'function') throw new Error(`Unsupported native desktop request: ${method}`);
+      // Match the actual adapter's action normalization so the pause gate
+      // covers every payload it would treat as a clipboard observation.
+      clipboardRead = method === 'desktopOperation' && String(message.payload?.action || '').trim() === 'clipboard_read';
+      if (clipboardRead) {
+        if (isAdmissionPaused() || clipboardRetirementUnconfirmed) throw admissionPaused();
+        activeClipboardReads.add(controller);
+      }
       const result = await handler(message.payload || {}, { signal: controller.signal });
+      if (clipboardRead) {
+        controller.signal.throwIfAborted();
+        if (isAdmissionPaused() || clipboardRetirementUnconfirmed) throw admissionPaused();
+      }
       if (utility === child) utility.postMessage({ type: 'native-response', id: message.id, ok: true, result });
     } catch (error) {
       if (utility === child) utility.postMessage({
@@ -311,11 +347,15 @@ function createServiceProcessClient(options = {}) {
         }
       });
     } finally {
+      if (clipboardRead) activeClipboardReads.delete(controller);
       if (activeNativeRequests.get(id) === controller) activeNativeRequests.delete(id);
     }
   }
 
   function abortNativeRequests(reason) {
+    // Losing the utility/response path is not a terminal from the clipboard
+    // handler. Preserve the uncertainty through ordinary no-child retirement.
+    if (activeClipboardReads.size) clipboardRetirementUnconfirmed = true;
     for (const controller of activeNativeRequests.values()) controller.abort(reason);
     activeNativeRequests.clear();
   }

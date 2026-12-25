@@ -277,7 +277,7 @@ async function createDesktopHost(options = {}) {
     nativeHandlers: {
       pickFolder: () => dashboardWindowManager.pickFolder(),
       clearRuntimeLogs: () => runtimeLogs.clear(),
-      desktopOperation: payload => desktopOsOperations.run(payload),
+      desktopOperation: (payload, options) => desktopOsOperations.run(payload, options),
       browserPreview: async (_payload, operationOptions) => {
         const state = browserSurfaceHost.getState();
         if (!state.active || !state.nativeSessionId || !state.nativePageId) {
