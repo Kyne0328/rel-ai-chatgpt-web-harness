@@ -110,12 +110,17 @@ impl PinnedImage {
         })
     }
 
-    // Hold the package ancestry and this no-write/no-delete image through
-    // process creation, and reconcile the still-held kernel process object.
-    pub(super) fn reconcile(&self, process: &OwnedHandle) -> io::Result<()> {
+    pub(super) fn verify_named(&self) -> io::Result<()> {
         if file_key(&self.file)? != self.key || file_key(&file(&self.path)?)? != self.key {
             return Err(refused());
         }
+        Ok(())
+    }
+
+    // Hold the package ancestry and this no-write/no-delete image through
+    // process creation, and reconcile the still-held kernel process object.
+    pub(super) fn reconcile(&self, process: &OwnedHandle) -> io::Result<()> {
+        self.verify_named()?;
         let mut name = vec![0; PATH_LIMIT];
         let mut length = name.len() as u32;
         // SAFETY: live kernel process handle and bounded output storage.

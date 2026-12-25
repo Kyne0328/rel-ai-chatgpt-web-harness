@@ -200,4 +200,5 @@ export function verifyWindowsBootstrapArchive({ zip, installer, directory, boots
     zip, type: '7z', archive: path.join(outer, member), directory: inner, members: [STABLE, ELECTRON, BACKEND, SEAL]
   });
   bootstrap.verifyExtracted(inner);
+  return inner;
 }

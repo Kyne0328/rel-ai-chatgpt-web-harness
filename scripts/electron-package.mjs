@@ -238,15 +238,17 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
     const bootstrapTarget = path.join(targetRoot, 'bootstrap-target');
     // The completed --dir pass has applied fuses, PE edits, and any signing.
     // The portable clone is already independent. Only the NSIS input changes.
+    let launcherEnv;
     const bootstrap = options.windowsInstalledBootstrap ? stageWindowsBootstrap({
       directory: prepackaged, version,
       peLibrary: await loadWindowsPeLibrary(electronRoot, electronLockfile),
       build(pins) {
+        launcherEnv = { ...artifactEnvironment, ...pins };
         runExecutable('Rust Windows installed bootstrap', 'cargo', [
           '+1.95.0', 'build', '--release', '--locked', '--offline',
           '--manifest-path', path.join(root, 'crates', 'relai-windows-launcher', 'Cargo.toml'),
           '--target', 'x86_64-pc-windows-msvc', '--target-dir', bootstrapTarget
-        ], { env: { ...artifactEnvironment, ...pins } });
+        ], { env: launcherEnv });
         return path.join(bootstrapTarget, 'x86_64-pc-windows-msvc', 'release', 'relai-windows-launcher.exe');
       }
     }) : null;
@@ -260,12 +262,29 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
     const requiredArtifacts = [canonical.installer, canonical.portable, canonical.blockmap, canonical.metadata];
     if (bootstrap) {
       if (!path.isAbsolute(process.env.ProgramFiles || '')) throw new Error('Windows ProgramFiles is unavailable.');
-      verifyWindowsBootstrapArchive({
+      if (!launcherEnv) throw new Error('Windows bootstrap did not compile the measured pins.');
+      const verifiedPayload = verifyWindowsBootstrapArchive({
         zip: path.join(process.env.ProgramFiles, '7-Zip', '7z.exe'),
         installer: path.join(stagingRoot, canonical.installer),
         directory: targetRoot,
         bootstrap
       });
+      const proof = spawnSync('cargo', [
+        '+1.95.0', 'test', '--release', '--locked', '--offline',
+        '--manifest-path', path.join(root, 'crates', 'relai-windows-launcher', 'Cargo.toml'),
+        '--target', 'x86_64-pc-windows-msvc', '--target-dir', bootstrapTarget,
+        '--', '--ignored', '--color', 'never', '--exact',
+        'windows::process::tests::pins_measured_inert_backend_through_process_and_pipe_drain'
+      ], {
+        cwd: root, env: { ...launcherEnv, RELAI_WINDOWS_BOOTSTRAP_TEST_ROOT: verifiedPayload },
+        stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true,
+        encoding: 'utf8', maxBuffer: 64 * 1024
+      });
+      if (proof.error || proof.signal || proof.status !== 0
+          || !/^test result: ok\. 1 passed; 0 failed; 0 ignored;/m.test(proof.stdout || '')) {
+        throw new Error('The measured inert Windows backend process proof was not confirmed.');
+      }
+      console.log('RELAI_WINDOWS_INERT_BACKEND_PIN=archive-image-matched-exit-and-pipe-drained');
       // Installed and standalone-unpacked roles have intentionally different
       // entry points. The existing direct unpacked checks must test Electron.
       bootstrap.restoreUnpacked();

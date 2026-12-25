@@ -398,6 +398,100 @@ impl Drop for Child {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ExpectedImage;
+    use relai_config_domain::PinnedWindowsDirectory;
+    use std::{fs::OpenOptions, io::Read, os::windows::fs::OpenOptionsExt, path::PathBuf};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_BROKEN_PIPE, ERROR_SHARING_VIOLATION},
+        Storage::FileSystem::{DELETE, FILE_SHARE_DELETE, FILE_WRITE_DATA},
+        System::Pipes::PeekNamedPipe,
+    };
+
+    // With the exact inert root already signalled, fail if another writer
+    // still owns stdout. Peek bounds every read and does not wait for EOF.
+    fn drained_help_pipe(stdout: &mut File) -> io::Result<Vec<u8>> {
+        let mut output = Vec::new();
+        loop {
+            let mut n = 0;
+            // SAFETY: stdout is owned by this sole reader; only a byte count is requested.
+            let ok = unsafe {
+                PeekNamedPipe(
+                    stdout.as_raw_handle(),
+                    null_mut(),
+                    0,
+                    null_mut(),
+                    &mut n,
+                    null_mut(),
+                )
+            };
+            if ok == 0 {
+                return match io::Error::last_os_error().raw_os_error() {
+                    Some(code) if code == ERROR_BROKEN_PIPE as i32 => Ok(output),
+                    _ => Err(refused()),
+                };
+            }
+            let end = output.len() + n as usize;
+            if n == 0 || end > PIPE_BYTES as usize {
+                return Err(refused());
+            }
+            let start = output.len();
+            output.resize(end, 0);
+            stdout.read_exact(&mut output[start..])?;
+        }
+    }
+
+    // Driven only by the existing private NSIS package stage. It supplies
+    // the same independently measured pins compiled into the launcher.
+    #[test]
+    #[ignore = "requires the measured backend from the private Windows package stage"]
+    fn pins_measured_inert_backend_through_process_and_pipe_drain() {
+        let root = PathBuf::from(
+            std::env::var_os("RELAI_WINDOWS_BOOTSTRAP_TEST_ROOT").expect("private package root"),
+        );
+        let directory = root.join(super::super::BACKEND_DIR);
+        let backend = directory.join(super::super::BACKEND);
+        let expected = ExpectedImage::compiled_backend().expect("packager-measured backend");
+        PinnedWindowsDirectory::with_named_directory(&directory, || {
+            let wrong = ExpectedImage {
+                version: expected.version,
+                bytes: expected.bytes,
+                sha256: "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            };
+            assert!(PinnedImage::open(&backend, &wrong).is_err());
+            let image = PinnedImage::open(&backend, &expected).unwrap();
+            let mut child = Child::suspended(&image, &root, StartMode::InertBackendHelp).unwrap();
+            child.verify_image(&image).unwrap();
+            for denied in [FILE_WRITE_DATA, DELETE] {
+                let result = OpenOptions::new()
+                    .access_mode(denied)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                    .open(&backend);
+                assert_eq!(
+                    result.unwrap_err().raw_os_error(),
+                    Some(ERROR_SHARING_VIOLATION as i32)
+                );
+            }
+            child = child.resume().unwrap();
+            let mut status = u32::MAX;
+            // SAFETY: both calls use the still-owned, independently reconciled child handle.
+            unsafe {
+                assert_eq!(
+                    WaitForSingleObject(child.process.as_raw_handle(), 5000),
+                    WAIT_OBJECT_0
+                );
+                assert_ne!(
+                    GetExitCodeProcess(child.process.as_raw_handle(), &mut status),
+                    0
+                );
+            }
+            assert_eq!(status, 0);
+            let output = drained_help_pipe(child.stdout.as_mut().unwrap()).unwrap();
+            assert!(output.starts_with(b"relai-mcp --stdio --config <absolute-config>"));
+            image.verify_named().unwrap();
+            child.complete = true;
+        })
+        .unwrap();
+    }
 
     #[test]
     fn peer_proof_compares_kernel_pipe_endpoints_not_handle_numbers() {

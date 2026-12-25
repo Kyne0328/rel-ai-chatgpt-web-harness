@@ -12,6 +12,8 @@ enum StartMode {
     Foreground,
     Background,
     Updated,
+    #[cfg(all(windows, test))]
+    InertBackendHelp,
 }
 
 impl StartMode {
@@ -33,6 +35,8 @@ impl StartMode {
             Self::Foreground => "",
             Self::Background => "--background",
             Self::Updated => "--updated",
+            #[cfg(all(windows, test))]
+            Self::InertBackendHelp => "--help",
         }
     }
 }
@@ -139,6 +143,7 @@ mod tests {
             "--hidden",
             "--updated=true",
             "--installed-mcp-action",
+            "--help",
             "program.exe",
         ] {
             assert_eq!(StartMode::parse([OsStr::new(value)].into_iter()), None);
