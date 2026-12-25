@@ -58,7 +58,15 @@ jobs:
           # Host-owned policy + Win32 clipboard + private pipe, without Node,
           # an installed app, or any customer desktop interaction.
           $pipeCase = 'desktop_effect_pipe::tests::authorized_pipe_rechecks_and_roundtrips_native_clipboard'
-          $pipeOutput = @(pwsh -NoLogo -NoProfile -NonInteractive -File scripts/with-windows-fixture-owner.ps1 cargo +1.95.0 test --locked --color never --manifest-path crates/relai-mcp/Cargo.toml --features desktop-computer-observe --lib $pipeCase -- --ignored --exact)
+          # Explicit argv prevents pwsh -File from treating Cargo's `--`
+          # test-argument separator as a new PowerShell named parameter.
+          $pipeArgs = @(
+            '+1.95.0', 'test', '--locked', '--color', 'never',
+            '--manifest-path', 'crates/relai-mcp/Cargo.toml',
+            '--features', 'desktop-computer-observe', '--lib', $pipeCase,
+            '--', '--ignored', '--exact'
+          )
+          $pipeOutput = @(& scripts/with-windows-fixture-owner.ps1 -FixtureProgram cargo -FixtureArguments $pipeArgs)
           $pipeExit = $LASTEXITCODE
           $pipeOutput | ForEach-Object { Write-Host $_ }
           if ($pipeExit -ne 0) { exit $pipeExit }

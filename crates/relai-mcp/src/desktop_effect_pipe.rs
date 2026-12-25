@@ -27,7 +27,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE},
     Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom},
-    Storage::FileSystem::PIPE_ACCESS_DUPLEX,
+    Storage::FileSystem::{FlushFileBuffers, PIPE_ACCESS_DUPLEX},
     System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
         PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
@@ -288,8 +288,13 @@ fn run_pipe(
         let trusted = unsafe { GetNamedPipeClientProcessId(handle,&mut remote_pid) != 0 }
             && remote_pid != 0 && remote_pid == pid.load(Ordering::Acquire)
             && alive.load(Ordering::Acquire);
-        if trusted {
-            let _ = dispatch(&mut reader,profile,alive);
+        if trusted && dispatch(&mut reader,profile,alive).is_ok() {
+            // A synchronous pipe write/Flush only queues the final result.
+            // DisconnectNamedPipe discards unread reply bytes; wait until the
+            // child has actually read them before closing this instance.
+            // The supervised child is terminated on owner shutdown, which
+            // also releases an unresponsive pending pipe drain.
+            let _ = unsafe { FlushFileBuffers(handle) };
         }
         // A previous client must not leave any buffered content for the next.
         reader = BufReader::new(reader.into_inner());
