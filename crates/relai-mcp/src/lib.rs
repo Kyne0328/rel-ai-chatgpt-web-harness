@@ -32,6 +32,8 @@ pub(crate) mod desktop_clipboard;
 mod desktop_action_turn;
 #[cfg(all(windows, feature = "desktop-computer-observe"))]
 mod desktop_native_effect;
+#[cfg(all(windows, feature = "desktop-computer-observe"))]
+mod desktop_effect_pipe;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod owner;
 pub mod protocol;

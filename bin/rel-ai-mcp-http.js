@@ -101,6 +101,20 @@ async function stop(signal) {
 
 try {
   const { startStandaloneHttpServer } = await import('../src/httpServer.ts');
+  if (parentControlled && process.platform === 'win32' && process.env.REL_AI_MCP_NATIVE_DESKTOP_PIPE) {
+    const [desktop, native] = await Promise.all([
+      import('../src/desktopManager.ts'), import('../src/desktop/nativeEffectChannel.ts')
+    ]);
+    if (!native.hasNativeWindowsEffectOwner()) throw new Error('Native desktop effect owner is unavailable.');
+    desktop.configureDesktopNativeBridge((payload, options, owner) => {
+      if (!owner?.workspace || typeof owner.check !== 'function') {
+        throw new Error('The admitted desktop owner is unavailable.');
+      }
+      return native.invokeNativeWindowsEffect({
+        workspace: owner.workspace, action: payload.action, arguments: payload
+      }, { check: owner.check, signal: options?.signal });
+    });
+  }
   if (parentControlled) {
     // The desktop starts its health and MCP probes at the listening receipt.
     // Finish the same cold transport import before opening the listener; a

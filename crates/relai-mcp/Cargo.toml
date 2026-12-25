@@ -6,11 +6,14 @@ rust-version = "1.95"
 publish = false
 
 [features]
-# The private Windows Observe effect. No ordinary route or release enables it.
+# The Windows native desktop effects and their private, child-bound IPC.
+# This is never an ordinary public MCP or CLI capability.
 desktop-computer-observe = [
     "dep:windows", "dep:windows-sys", "dep:sha2", "dep:zeroize",
     "windows-sys/Win32_System_DataExchange", "windows-sys/Win32_System_Memory",
     "windows-sys/Win32_UI_WindowsAndMessaging",
+    "windows-sys/Win32_System_Pipes", "windows-sys/Win32_Storage_FileSystem",
+    "windows-sys/Win32_System_IO",
 ]
 # No-argument saved project file-access read in the private Electron payload.
 desktop-project-status = []

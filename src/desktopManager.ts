@@ -28,7 +28,8 @@ type DesktopActionContext = {
 
 type NativeDesktopResult = Record<string, unknown> | void;
 type NativeDesktopBridge = (
-  payload: Record<string, unknown>, options?: { signal?: AbortSignal }
+  payload: Record<string, unknown>, options?: { signal?: AbortSignal },
+  owner?: { workspace: string; check: () => void }
 ) => NativeDesktopResult | Promise<NativeDesktopResult>;
 
 let nativeDesktopBridge: NativeDesktopBridge | null = null;
@@ -75,11 +76,19 @@ async function runDesktopAction(
 
   let native: Record<string, unknown>;
   try {
-    // Only a read can pass its original cancellation to the native owner
-    // without treating a committed write as an ordinary refusal.
-    native = objectValue(await (action === 'clipboard_read' && context.signal
-      ? bridge(request, { signal: context.signal })
-      : bridge(request)));
+    // The native Rust receiver re-admits the exact live owner at every
+    // effect boundary. Electron's existing two-argument bridge ignores the
+    // third in-process owner callback and retains its original behavior.
+    const owner = {
+      workspace: String(workspace.alias || ''),
+      check: () => {
+        context.signal?.throwIfAborted();
+        assertComputerControlEnabled(config);
+      }
+    };
+    native = objectValue(await bridge(request,
+      action === 'clipboard_read' && context.signal ? { signal: context.signal } : undefined,
+      owner));
   } finally {
     if (action === 'clipboard_read') context.signal?.throwIfAborted?.();
   }

@@ -227,6 +227,8 @@ pub struct ServiceSupervisor {
     stdin: Option<ChildStdin>,
     stderr_reader: Option<JoinHandle<()>>,
     last_stop: Option<ServiceStopResult>,
+    #[cfg(all(windows, feature = "desktop-computer-observe"))]
+    effect_pipe: Option<crate::desktop_effect_pipe::ChildEffectPipe>,
 }
 
 impl ServiceSupervisor {
@@ -254,6 +256,16 @@ impl ServiceSupervisor {
         if !config_path.is_absolute() || !state_dir.is_absolute() {
             return Err("HTTP service configuration and state paths must be absolute".into());
         }
+        #[cfg(all(windows, feature = "desktop-computer-observe"))]
+        let effect_pipe = {
+            let source = relai_config_domain::ConfigLocation::from_parts(
+                std::env::home_dir().ok_or("Native desktop profile home is unavailable")?,
+                std::env::current_dir().map_err(|_| "Native desktop profile working directory is unavailable")?,
+                Some(config_path.as_os_str().to_owned()),
+                Some(state_dir.as_os_str().to_owned()),
+            ).map_err(|_| "Native desktop profile is unavailable")?;
+            crate::desktop_effect_pipe::ChildEffectPipe::start(source)?
+        };
         let token = read_saved_auth(state_dir)?;
         let status = Arc::new(Mutex::new(ServiceStatus {
             state: ServiceState::Starting,
@@ -292,6 +304,8 @@ impl ServiceSupervisor {
             // token nor auth-bypass state is ever placed on argv.
             .env("REL_AI_MCP_CONFIG", config_path)
             .env("REL_AI_MCP_STATE_DIR", state_dir);
+        #[cfg(all(windows, feature = "desktop-computer-observe"))]
+        launch.env("REL_AI_MCP_NATIVE_DESKTOP_PIPE", effect_pipe.name());
         #[cfg(target_os = "macos")]
         if let Some(profile) = &command.mac_profile {
             profile.bind(&mut launch, state_dir)?;
@@ -303,6 +317,8 @@ impl ServiceSupervisor {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|_| "HTTP service could not start".to_owned())?;
+        #[cfg(all(windows, feature = "desktop-computer-observe"))]
+        effect_pipe.bind_child(child.id());
         let stderr = match child.stderr.take() {
             Some(stderr) => stderr,
             None => {
@@ -329,6 +345,8 @@ impl ServiceSupervisor {
                     stdin,
                     stderr_reader: Some(stderr_reader),
                     last_stop: None,
+                    #[cfg(all(windows, feature = "desktop-computer-observe"))]
+                    effect_pipe: Some(effect_pipe),
                 };
                 let _ = supervisor.stop();
                 return Err("HTTP service did not become ready".into());
@@ -344,6 +362,8 @@ impl ServiceSupervisor {
                             stdin,
                             stderr_reader: Some(stderr_reader),
                             last_stop: None,
+                            #[cfg(all(windows, feature = "desktop-computer-observe"))]
+                            effect_pipe: Some(effect_pipe),
                         };
                         let _ = supervisor.stop();
                         return Err("HTTP service exited before becoming ready".into());
@@ -357,6 +377,8 @@ impl ServiceSupervisor {
                         stdin,
                         stderr_reader: Some(stderr_reader),
                         last_stop: None,
+                        #[cfg(all(windows, feature = "desktop-computer-observe"))]
+                        effect_pipe: Some(effect_pipe),
                     };
                     let _ = supervisor.stop();
                     return Err("HTTP service readiness monitor stopped".into());
@@ -374,6 +396,8 @@ impl ServiceSupervisor {
                 stdin,
                 stderr_reader: Some(stderr_reader),
                 last_stop: None,
+                #[cfg(all(windows, feature = "desktop-computer-observe"))]
+                effect_pipe: Some(effect_pipe),
             };
             let _ = supervisor.stop();
             #[cfg(target_os = "macos")]
@@ -396,6 +420,8 @@ impl ServiceSupervisor {
             stdin,
             stderr_reader: Some(stderr_reader),
             last_stop: None,
+            #[cfg(all(windows, feature = "desktop-computer-observe"))]
+            effect_pipe: Some(effect_pipe),
         })
     }
 
@@ -411,6 +437,10 @@ impl ServiceSupervisor {
             None => false,
         };
         if child_unavailable {
+            #[cfg(all(windows, feature = "desktop-computer-observe"))]
+            if let Some(pipe) = self.effect_pipe.as_ref() {
+                pipe.begin_stop();
+            }
             if let Ok(mut current) = self.status.lock() {
                 current.state = ServiceState::Unavailable;
                 current.port = None;
@@ -431,6 +461,10 @@ impl ServiceSupervisor {
     pub fn stop(&mut self) -> ServiceStopResult {
         if self.child.is_none() {
             return self.last_stop.unwrap_or_else(ServiceStopResult::clean);
+        }
+        #[cfg(all(windows, feature = "desktop-computer-observe"))]
+        if let Some(pipe) = self.effect_pipe.as_ref() {
+            pipe.begin_stop();
         }
         let mut forced = false;
         let mut orphaned = false;
@@ -461,6 +495,10 @@ impl ServiceSupervisor {
             }
         }
         if !self.join_stderr_reader() {
+            orphaned = true;
+        }
+        #[cfg(all(windows, feature = "desktop-computer-observe"))]
+        if self.effect_pipe.take().is_some_and(|mut pipe| !pipe.stop()) {
             orphaned = true;
         }
         if let Ok(mut current) = self.status.lock() {
