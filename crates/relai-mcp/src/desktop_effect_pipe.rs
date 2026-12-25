@@ -391,6 +391,87 @@ mod tests {
         assert!(pipe.stop());
     }
 
+    // Isolated hosted Windows runner only: exercises actual owner policy,
+    // pipe attestation, per-effect acknowledgements and native clipboard.
+    // Never run on a developer or customer desktop.
+    #[test]
+    #[ignore = "changes only the disposable hosted Windows CI clipboard"]
+    fn authorized_pipe_rechecks_and_roundtrips_native_clipboard() {
+        use std::{fs, io::{BufRead as _, Write as _}};
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let directory = root.join(".rel-ai-mcp");
+        fs::create_dir(&directory).unwrap();
+        fs::write(
+            directory.join("config.json"),
+            serde_json::to_vec(&json!({
+                "version":7,
+                "workspaces":{"repo":{"path":root}},
+                "computerControl":{"enabled":true}
+            })).unwrap()
+        ).unwrap();
+        let source = ConfigLocation::from_parts(root.clone(), root.clone(), None, None).unwrap();
+        source.with_verified_computer_control("repo", |verify| {
+            verify().expect("the private positive owner must stay live");
+        }).expect("the temporary native owner config must be admitted");
+
+        let mut pipe = ChildEffectPipe::start(source).unwrap();
+        // A native test process deliberately occupies both ends; only the
+        // private listener's kernel PID check permits this fixture.
+        pipe.bind_child(std::process::id());
+        fn request(pipe: &ChildEffectPipe, action: &str, text: Option<&str>) -> Value {
+            let id = "3ab46879-3f92-4f13-8d34-0ed851c644ad";
+            let file = OpenOptions::new().read(true).write(true).open(pipe.name()).unwrap();
+            let mut client = BufReader::new(file);
+            let mut args = json!({"action":action});
+            if let Some(text) = text { args["text"] = json!(text); }
+            let frame = json!({
+                "version":1, "requestId":id, "workspace":"repo",
+                "action":action, "arguments":args, "timeoutMs":8_000,
+            });
+            writeln!(client.get_mut(), "{}", frame).unwrap();
+            client.get_mut().flush().unwrap();
+            let mut saw_started = false;
+            let mut rechecks = 0;
+            loop {
+                let mut line = String::new();
+                assert_ne!(client.read_line(&mut line).unwrap(), 0, "native pipe disconnected without result");
+                let msg: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(msg["requestId"], id);
+                match msg["phase"].as_str().unwrap() {
+                    "recheck" | "started" => {
+                        if msg["phase"] == "started" {
+                            assert!(!saw_started, "effect lease must be single-use");
+                            saw_started = true;
+                        } else { rechecks += 1; }
+                        writeln!(client.get_mut(), "{}", json!({
+                            "phase":msg["phase"],"requestId":id,"ok":true
+                        })).unwrap();
+                        client.get_mut().flush().unwrap();
+                    }
+                    "result" => {
+                        assert_eq!(msg["ok"], true, "the retained native owner must succeed; result code: {:?}", msg["error"]);
+                        assert!(saw_started);
+                        assert!(rechecks >= 2, "every effect must recheck the live owner");
+                        return msg["result"].clone();
+                    }
+                    other => panic!("unexpected native owner phase {other}"),
+                }
+            }
+        }
+        struct Clear<'a>(&'a ChildEffectPipe);
+        impl Drop for Clear<'_> {
+            fn drop(&mut self) { let _ = request(self.0, "clipboard_write", Some("")); }
+        }
+        let _clear = Clear(&pipe);
+        let expected = "Rust native pipe clipboard";
+        assert_eq!(request(&pipe, "clipboard_write", Some(expected))["ok"], true);
+        let read = request(&pipe, "clipboard_read", None);
+        assert_eq!(read["text"], expected);
+        drop(_clear);
+        assert!(pipe.stop());
+    }
+
     #[test]
     fn raw_request_cannot_select_an_action_owner_by_json_flag() {
         let attack = json!({"version":1,"requestId":"a","workspace":"repo",
