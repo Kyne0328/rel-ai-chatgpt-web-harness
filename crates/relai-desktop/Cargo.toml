@@ -8,7 +8,7 @@ publish = false
 description = "Rel.AI MCP native desktop application"
 
 [features]
-default = ["custom-protocol", "windows-primary-credential", "windows-local-setup"]
+default = ["custom-protocol", "windows-primary-credential", "windows-local-setup", "windows-native-effects"]
 custom-protocol = ["tauri/custom-protocol"]
 # Compiled only into the mounted portable Linux distribution.
 linux-appimage = []
@@ -20,6 +20,8 @@ windows-primary-credential = ["relai-mcp/desktop-credential-owner", "dep:windows
 # Native Windows first-run local-service setup. Kept separate so package jobs
 # can opt into setup without changing the primary-credential backend feature.
 windows-local-setup = ["dep:windows-sys", "dep:zeroize"]
+# Child-bound native Windows effects: never exposed through the public MCP CLI.
+windows-native-effects = ["relai-mcp/desktop-computer-observe"]
 # Unpublished prepare-only Work state; never enabled by default or packaging.
 windows-unpublished-work-stage = ["windows-local-setup", "dep:relai-work"]
 

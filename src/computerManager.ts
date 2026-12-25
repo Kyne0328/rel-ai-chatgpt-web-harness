@@ -40,6 +40,7 @@ import { computerApp, computerStatus, computerStop, renderComputerStatus } from 
 import { computerBatch } from './computer/batchOwner.js';
 import { computerDisplays } from './computer/displaysOwner.js';
 import { principalFingerprint } from './mcp/principal.ts';
+import { hasNativeWindowsEffectOwner, invokeNativeWindowsEffect } from './desktop/nativeEffectChannel.ts';
 
 const COMPUTER_ACTIONS = new Set([
   'status', 'displays', 'observe', 'activate', 'set_value', 'screenshot', 'wait_for_change', 'wait_for_stable', 'move', 'click', 'double_click', 'right_click',
@@ -346,11 +347,171 @@ async function runComputerAction(
   }
 }
 
+type NativeComputerOptions = Readonly<{
+  member?: SemanticTarget;
+  max?: number;
+  displayId?: string;
+  observation?: ComputerObservationRecord;
+  previous?: string;
+  timeoutMs?: number;
+  pollMs?: number;
+  stableMs?: number;
+}>;
+
+function nativeWindowIdentity(target: ResolvedAppTarget) {
+  const identity = (value: Pick<ResolvedAppTarget, 'windowId' | 'processId' | 'processStartedAt' | 'executablePath' | 'packageFamily' | 'applicationId'>) => ({
+    windowId: value.windowId,
+    process: {
+      processId: value.processId,
+      processStartedAt: value.processStartedAt,
+      executablePath: value.executablePath,
+      packageFamily: value.packageFamily || '',
+      applicationId: value.applicationId || ''
+    }
+  });
+  return {
+    ...identity(target),
+    ...(target.content ? { content: identity({
+      ...target.content, packageFamily: target.content.packageFamily, applicationId: target.content.applicationId
+    } as ResolvedAppTarget) } : {})
+  };
+}
+
+function requiresNativeInputLock(action: ComputerAction): boolean {
+  return !['observe', 'screenshot'].includes(action);
+}
+
+/** Only the already authorized Computer owner may supply this held target.
+ * Live Node admission and the OS-side Rust lease are both required.
+ */
+async function executeNativeComputerEffect(
+  workspace: ComputerWorkspace,
+  config: ComputerControlConfig | null | undefined,
+  action: ComputerAction,
+  app: string,
+  target: ResolvedAppTarget | undefined,
+  args: Record<string, unknown>,
+  sessionId: string,
+  control: ComputerRunControl,
+  options: NativeComputerOptions = {}
+): Promise<Record<string, unknown>> {
+  if (!target) throw Object.assign(new Error('Native application target is unavailable.'), {
+    code: 'COMPUTER_INPUT_TARGET_UNVERIFIED', retryable: false
+  });
+  const verify = () => {
+    control.signal.throwIfAborted();
+    assertComputerControlEnabled(config);
+    const approved = listComputerApprovedApps(config, sessionId);
+    if (!approved.includes(app) && !isResolvedAppApproved(target, approved)) {
+      assertComputerAppApproved(app, config, sessionId);
+    }
+    assertComputerTierAllowed(app, action);
+    for (const name of target.policyNames) assertComputerTierAllowed(name, action);
+    if (requiresNativeInputLock(action) && currentComputerLock()?.holder !== sessionId) {
+      throw new Error('The authorized computer session lock has changed.');
+    }
+  };
+  verify();
+  return invokeNativeWindowsEffect({
+    workspace: workspace.alias, action, arguments: args, app,
+    target: nativeWindowIdentity(target), ...options
+  }, { check: verify, signal: control.signal });
+}
+
+async function executeNativeVisualAction(
+  workspace: ComputerWorkspace,
+  semanticAdapter: ComputerSemanticAdapter,
+  config: ComputerControlConfig | null | undefined,
+  action: 'observe' | 'screenshot' | 'wait_for_change' | 'wait_for_stable',
+  args: ComputerArgs,
+  sessionId: string,
+  control: ComputerRunControl
+): Promise<ComputerControlResultDto> {
+  const app = requiredComputerApp(args.app);
+  const displayId = optionalDisplayId(args.displayId);
+  const target = await authorizeResolvedApp(semanticAdapter, app, config, args, sessionId, action, control);
+  const requestedAt = Date.now();
+  const wait = action === 'wait_for_change' || action === 'wait_for_stable';
+  const timeoutMs = wait
+    ? boundedInteger(args.timeoutMs, 100, 30_000, DEFAULT_CHANGE_TIMEOUT_MS, 'timeoutMs') : 8_000;
+  const pollMs = wait ? boundedInteger(args.pollMs, 50, 1_000, DEFAULT_CHANGE_POLL_MS, 'pollMs') : undefined;
+  const stableMs = action === 'wait_for_stable'
+    ? Math.min(timeoutMs, boundedInteger(args.stableMs, 100, 5_000, DEFAULT_STABLE_MS, 'stableMs'))
+    : undefined;
+  const max = action === 'observe'
+    ? boundedInteger(args.maxElements, 1, 300, DEFAULT_SEMANTIC_ELEMENTS, 'maxElements') : undefined;
+  const perception = action === 'observe' ? normalizeSemanticPerception(args.perception) : undefined;
+  let previous: ComputerObservationRecord | undefined;
+  if (wait) {
+    acquireComputerLock(sessionId, app);
+    const scope = observationScopeKey(sessionId, app, displayId);
+    const previousId = optionalObservationId(args.previousObservationId);
+    previous = previousId
+      ? requireComputerObservation(previousId, sessionId, app, displayId)
+      : observationById(lastObservationByScope.get(scope)) || undefined;
+  }
+  const native = await executeNativeComputerEffect(workspace, config, action, app, target,
+    { action, ...(perception ? { perception } : {}) },
+    sessionId, control, {
+      ...(displayId ? { displayId } : {}),
+      ...(max !== undefined ? { max } : {}),
+      ...(wait ? { timeoutMs, pollMs:pollMs! } : {}),
+      ...(stableMs !== undefined ? { stableMs } : {}),
+      ...(action === 'wait_for_change' && previous ? { previous: previous.sourceSha256 } : {})
+    });
+  control.signal.throwIfAborted();
+  const tier = resolvedAppTier(app, target);
+  if (action === 'observe' && native.semanticAvailable === true
+      && Array.isArray(native.elements) && native.elements.length > 0) {
+    const elements = native.elements as SemanticTarget[];
+    const capture = elements.some(element => element.source === 'ocr')
+      ? validateAppPixelProvenance(native.capture, app, displayId, requestedAt)
+      : null;
+    const remembered = rememberSemanticObservation(sessionId, app, max!, perception!, elements, target);
+    return baseResult(workspace, action, {
+      app, tier, perception: native.perception || perception, semanticAvailable:true,
+      semanticObservationId: remembered.id, ...(capture ? { capture } : {}),
+      changed: remembered.changed, count: elements.length,
+      ...(native.ocrAvailable !== undefined ? { ocrAvailable:native.ocrAvailable } : {}),
+      ...(native.ocrReason ? { ocrReason:native.ocrReason } : {}),
+      ...(remembered.changed ? {
+        window:native.window, elements, truncated:native.truncated === true
+      } : {}),
+      engine: String(native.engine || 'windows-uia')
+    });
+  }
+  const image = validateAppImage(native.image, app, displayId, requestedAt);
+  const observation = await prepareObservationResult(
+    image, sessionId, app, displayId, args.profile, args.forceImage === true,
+    previous?.id && observationById(previous.id) ? previous.id : args.previousObservationId,
+    control.signal
+  );
+  if (wait) touchComputerLock(sessionId, control.signal);
+  return baseResult(workspace, action, {
+    ...(displayId ? { displayId } : {}), app, tier,
+    ...(action === 'observe' ? {
+      perception, semanticAvailable:false,
+      semanticReason: 'Structured desktop controls were unavailable; returned a visual observation instead.',
+      ...(native.ocrAvailable !== undefined ? { ocrAvailable:native.ocrAvailable } : {}),
+      ...(native.ocrReason ? { ocrReason:native.ocrReason } : {})
+    } : {}),
+    ...(wait ? { durationMs: native.durationMs } : {}),
+    ...(action === 'wait_for_stable' ? { stable:true, stableMs:native.stableMs } : {}),
+    ...observation, engine:String(native.engine || observation.captureEngine || 'windows-graphics-capture')
+  });
+}
+
 async function dispatchComputerOperation(
   adapter: ComputerAdapter, semanticAdapter: ComputerSemanticAdapter, workspace: ComputerWorkspace,
   config: ComputerControlConfig | null | undefined, action: ComputerAction, args: ComputerArgs,
   sessionId: string, control: ComputerRunControl, context: ComputerContext, displays: OwnedDisplays
 ): Promise<ComputerControlResultDto> {
+  if (hasNativeWindowsEffectOwner() && (action === 'observe' || action === 'screenshot'
+      || action === 'wait_for_change' || action === 'wait_for_stable')) {
+    const operation = () => executeNativeVisualAction(workspace, semanticAdapter, config, action, args, sessionId, control);
+    return action.startsWith('wait_for_')
+      ? queueInput(operation, control.signal, sessionId) : operation();
+  }
   if (action === 'observe') {
     return executeObserve(adapter, semanticAdapter, workspace, config, args, sessionId, control);
   }
@@ -413,6 +574,18 @@ async function executeInputAction(
     const original = stored.targets.find(target => target.targetId === targetId);
     if (!original) throw new Error(`Semantic target '${targetId}' is not part of observation '${semanticObservationId}'.`);
     signal?.throwIfAborted?.();
+    if (hasNativeWindowsEffectOwner()) {
+      const native = await executeNativeComputerEffect(workspace, config, action, app, appTarget,
+        { action, semanticObservationId, targetId }, sessionId, control,
+        { member:original, max:stored.maxElements });
+      adapter.invalidateScreenshot?.(String(native.displayId || original.displayId));
+      touchComputerLock(sessionId, signal);
+      return baseResult(workspace, action, {
+        executed:true, app, tier:resolvedAppTier(app, appTarget), semanticObservationId,
+        targetId, ...(native.displayId ? { displayId:native.displayId } : {}),
+        x:native.x, y:native.y, method:native.method
+      });
+    }
     let current: SemanticTarget | null = null;
     let semanticMethod = '';
     let handled = false;
@@ -496,6 +669,19 @@ async function executeInputAction(
     const stored = requireSemanticObservation(semanticObservationId, sessionId, app);
     const original = stored.targets.find(target => target.targetId === targetId);
     if (!original) throw new Error(`Semantic target '${targetId}' is not part of observation '${semanticObservationId}'.`);
+    if (hasNativeWindowsEffectOwner()) {
+      signal?.throwIfAborted?.();
+      const native = await executeNativeComputerEffect(workspace, config, action, app, appTarget,
+        { action, semanticObservationId, targetId, value:text }, sessionId, control,
+        { member:original, max:stored.maxElements });
+      adapter.invalidateScreenshot?.(String(native.displayId || original.displayId));
+      touchComputerLock(sessionId, signal);
+      return baseResult(workspace, action, {
+        executed:true, app, tier:resolvedAppTier(app, appTarget), semanticObservationId,
+        targetId, displayId:native.displayId || original.displayId,
+        x:native.x, y:native.y, textLength:native.textLength, method:native.method
+      });
+    }
     if (typeof semanticAdapter.setValue !== 'function') {
       throw new Error('Native semantic value setting is unavailable; use click/type for this application instead.');
     }
@@ -534,7 +720,13 @@ async function executeInputAction(
     const point = await resolveDisplayPoint(adapter, displayId, args.x, args.y, 'x/y', sessionId, args.observationId, app);
     await assertObservationInputTarget(adapter, sessionId, app, displayId, args.observationId, [point], false, signal);
     signal.throwIfAborted();
-    if (action === 'move') await adapter.move(displayId, point);
+    if (hasNativeWindowsEffectOwner()) {
+      const observation = optionalObservationId(args.observationId)
+        ? requireComputerObservation(args.observationId, sessionId, app, displayId) : undefined;
+      await executeNativeComputerEffect(workspace, config, action, app, appTarget, {
+        ...args, action, ...(displayId ? { displayId } : {}), x: point.x, y: point.y
+      }, sessionId, control, { ...(observation ? { observation } : {}) });
+    } else if (action === 'move') await adapter.move(displayId, point);
     else if (action === 'click') await adapter.click(displayId, point);
     else if (action === 'double_click') await adapter.doubleClick(displayId, point);
     else await adapter.rightClick(displayId, point);
@@ -547,7 +739,14 @@ async function executeInputAction(
     const to = await resolveDisplayPoint(adapter, displayId, args.toX, args.toY, 'toX/toY', sessionId, args.observationId, app);
     await assertObservationInputTarget(adapter, sessionId, app, displayId, args.observationId, [from, to], false, signal);
     signal.throwIfAborted();
-    await adapter.drag(displayId, from, to);
+    if (hasNativeWindowsEffectOwner()) {
+      const observation = optionalObservationId(args.observationId)
+        ? requireComputerObservation(args.observationId, sessionId, app, displayId) : undefined;
+      await executeNativeComputerEffect(workspace, config, action, app, appTarget, {
+        ...args, action, ...(displayId ? { displayId } : {}),
+        x:from.x, y:from.y, toX:to.x, toY:to.y
+      }, sessionId, control, { ...(observation ? { observation } : {}) });
+    } else await adapter.drag(displayId, from, to);
     touchComputerLock(sessionId, signal);
     return baseResult(workspace, action, {
       x: from.x, y: from.y, toX: to.x, toY: to.y,
@@ -565,7 +764,15 @@ async function executeInputAction(
     }
     await assertObservationInputTarget(adapter, sessionId, app, displayId, args.observationId, point ? [point] : [], false, signal);
     signal.throwIfAborted();
-    await adapter.scroll(displayId, { direction, distance, ...(point ? { point } : {}) });
+    if (hasNativeWindowsEffectOwner()) {
+      const observation = optionalObservationId(args.observationId)
+        ? requireComputerObservation(args.observationId, sessionId, app, displayId) : undefined;
+      await executeNativeComputerEffect(workspace, config, action, app, appTarget, {
+        ...args, action, direction, distance,
+        ...(displayId ? { displayId } : {}),
+        ...(point ? { x:point.x, y:point.y } : {})
+      }, sessionId, control, { ...(observation ? { observation } : {}) });
+    } else await adapter.scroll(displayId, { direction, distance, ...(point ? { point } : {}) });
     touchComputerLock(sessionId, signal);
     return baseResult(workspace, action, {
       direction,
@@ -583,7 +790,10 @@ async function executeInputAction(
     if (textBytes > MAX_TYPE_TEXT_BYTES) throw new Error(`type text exceeds the ${MAX_TYPE_TEXT_BYTES}-byte limit.`);
     await assertObservationInputTarget(adapter, sessionId, app, displayId, args.observationId, [], true, signal);
     signal.throwIfAborted();
-    await adapter.typeText(text);
+    if (hasNativeWindowsEffectOwner()) {
+      await executeNativeComputerEffect(workspace, config, action, app, appTarget,
+        { action, text }, sessionId, control);
+    } else await adapter.typeText(text);
     touchComputerLock(sessionId, signal);
     return baseResult(workspace, action, { executed: true, textLength: text.length, ...appFields });
   }
@@ -592,7 +802,10 @@ async function executeInputAction(
     const key = normalizeKey(args.key);
     await assertObservationInputTarget(adapter, sessionId, app, displayId, args.observationId, [], true, signal);
     signal.throwIfAborted();
-    await adapter.pressKey(key);
+    if (hasNativeWindowsEffectOwner()) {
+      await executeNativeComputerEffect(workspace, config, action, app, appTarget,
+        { action, key }, sessionId, control);
+    } else await adapter.pressKey(key);
     touchComputerLock(sessionId, signal);
     return baseResult(workspace, action, { executed: true, key, ...appFields });
   }
@@ -601,7 +814,10 @@ async function executeInputAction(
     const chord = normalizeHotkey(args.keys);
     await assertObservationInputTarget(adapter, sessionId, app, displayId, args.observationId, [], true, signal);
     signal.throwIfAborted();
-    await adapter.pressKey(chord.keyName);
+    if (hasNativeWindowsEffectOwner()) {
+      await executeNativeComputerEffect(workspace, config, action, app, appTarget,
+        { action, keys:chord.keys }, sessionId, control);
+    } else await adapter.pressKey(chord.keyName);
     touchComputerLock(sessionId, signal);
     return baseResult(workspace, action, { executed: true, key: chord.key, keys: chord.keys, ...appFields });
   }
@@ -648,7 +864,11 @@ async function executeBatchAction(
       // acquire the input queue. Each selected step uses its normal owner.
       if (stepAction !== normalizeAction(stepArgs.action)) throw new Error('Computer batch step changed.');
       let result;
-      if (stepAction === 'observe') {
+      if (hasNativeWindowsEffectOwner() && (stepAction === 'observe' || stepAction === 'screenshot'
+          || stepAction === 'wait_for_change' || stepAction === 'wait_for_stable')) {
+        result = await executeNativeVisualAction(workspace, semanticAdapter, config,
+          stepAction, stepArgs, sessionId, control);
+      } else if (stepAction === 'observe') {
         result = await executeObserve(adapter, semanticAdapter, workspace, config, stepArgs, sessionId, control);
       } else if (stepAction === 'screenshot' || stepAction === 'displays' || stepAction === 'wait_for_change' || stepAction === 'wait_for_stable') {
         const displayId = optionalDisplayId(stepArgs.displayId);

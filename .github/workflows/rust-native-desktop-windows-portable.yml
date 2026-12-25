@@ -84,7 +84,7 @@ jobs:
           npm run build:desktop-runtime
           export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-windows-portable-target"
           cargo +1.95.0 build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
-            --no-default-features --features custom-protocol,windows-local-setup
+            --no-default-features --features custom-protocol,windows-local-setup,windows-native-effects
           cargo +1.95.0 build --locked --release --target x86_64-pc-windows-msvc \
             --manifest-path crates/relai-mcp/Cargo.toml
           cargo +1.95.0 test --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
