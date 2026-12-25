@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { installDeterministicHostMemory } from './helpers/deterministic-host-memory.mjs';
+import { checkCancellationWorkerAdmission } from './helpers/terminal-goal-worker-admission.mjs';
 import { flushAuditWrites } from '../src/audit.js';
 import { flushLocalAnalytics } from '../src/localAnalytics.js';
 import { clearCancelledSessionPolicy, clearSessionPolicy } from '../src/policyResolver.js';
@@ -135,6 +136,7 @@ async function checkCancellationMarkerContention() {
 
 try {
   await checkCancellationMarkerContention();
+  checkCancellationWorkerAdmission(path.join(temp, 'policy-worker-admission'));
   const { callTool: rawCallTool } = await import('../src/tools.js');
   const callTool = (name, args, context = {}) => rawCallTool(name, args, { principal: 'local:trusted', ...context });
   const { readTaskHistorySession } = await import('../src/taskHistoryStore.ts');

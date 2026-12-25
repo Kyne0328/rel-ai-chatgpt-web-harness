@@ -12,6 +12,7 @@ import {
   withStateDatabase,
 } from './stateDatabase.ts';
 import { DEFAULT_TASK_STALE_MS } from './taskTiming.js';
+import { withIdleTaskHistoryWorker } from './taskHistoryStorage.ts';
 
 const SESSION_IDLE_TTL_MS = DEFAULT_TASK_STALE_MS;
 const SESSION_TOUCH_PERSIST_INTERVAL_MS = 60 * 1000;
@@ -273,14 +274,19 @@ async function ensureSessionStarted(config, alias, workspaceRoot, options = {}) 
   return true;
 }
 
-// Cancellation has already aborted its task signal. Bound only the first
+// Cancellation has already aborted its task signal. Retry only the first
 // read of the legacy marker; never replay a migration, DELETE or cancellation.
 async function clearCancelledSessionPolicy(config, alias, taskId) {
-  if (!migratedSessionDatabases.has(stateDatabasePath(config))) {
-    const migrated = await retryStateDatabaseBusy(() => sessionPolicyMigrationComplete(config));
+  const deadlineAtMs = Date.now() + 1000;
+  const migrated = migratedSessionDatabases.has(stateDatabasePath(config))
+    || await retryStateDatabaseBusy(() => sessionPolicyMigrationComplete(config));
+  // A readable WAL marker does not establish that this profile's background
+  // writer is idle. Keep the migration and policy deletion in one synchronous
+  // admission after the last same-profile worker acknowledgement.
+  return withIdleTaskHistoryWorker(config, () => {
     migrateLegacySessionPolicies(config, migrated);
-  }
-  return clearSessionPolicy(config, alias, taskId);
+    return clearSessionPolicy(config, alias, taskId);
+  }, deadlineAtMs);
 }
 
 function clearSessionPolicy(config, alias, taskId = '') {

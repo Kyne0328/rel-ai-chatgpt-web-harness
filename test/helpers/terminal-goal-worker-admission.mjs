@@ -11,8 +11,16 @@ import {getEnvironmentData,isMainThread,setEnvironmentData} from 'node:worker_th
 const file = fileURLToPath(import.meta.url);
 const key = 'relai-test-terminal-goal-work-writer';
 
+function runHeldWorkerFixture(stateDir, action) {
+  execFileSync(process.execPath, ['--import', file, file, stateDir, action], {timeout: 15_000, stdio: 'inherit'});
+}
+
 export function checkTerminalGoalWorkerAdmission(stateDir) {
-  execFileSync(process.execPath, ['--import', file, file, stateDir], {timeout: 15_000, stdio: 'inherit'});
+  runHeldWorkerFixture(stateDir, 'goal');
+}
+
+export function checkCancellationWorkerAdmission(stateDir) {
+  runHeldWorkerFixture(stateDir, 'cancellation');
 }
 
 const control = getEnvironmentData(key);
@@ -34,12 +42,12 @@ if (!isMainThread && control) {
   };
 }
 
-if (isMainThread && process.argv[1] === file) {
+async function prepareHeldWorker(stateDir) {
+  assert.ok(path.isAbsolute(stateDir), 'the held writer needs an explicit disposable state directory');
+  delete process.env.REL_AI_MCP_STATE_DIR;
   const {stateDatabasePath} = await import('../../src/stateDatabase.ts');
   const {getTaskHistoryDir,writeSessionAsync} = await import('../../src/taskHistoryStorage.ts');
-  const {saveGoal,loadGoal} = await import('../../src/chatgptGoalState.js');
-  const {finishGoalMonitor} = await import('../../src/chatgptGoalMode.js');
-  const config = {stateDir:process.argv[2]};
+  const config = {stateDir};
   const database = path.resolve(stateDatabasePath(config));
   const flags = new Int32Array(new SharedArrayBuffer(8));
   setEnvironmentData(key,{flags:flags.buffer,database});
@@ -55,6 +63,13 @@ if (isMainThread && process.argv[1] === file) {
   const queue = id => writeSessionAsync(getTaskHistoryDir(config),{
     id,status:'running',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()
   });
+  return {config,database,waitForStage,release,queue};
+}
+
+if (isMainThread && process.argv[1] === file && process.argv[3] === 'goal') {
+  const {config,database,waitForStage,release,queue} = await prepareHeldWorker(process.argv[2]);
+  const {saveGoal,loadGoal} = await import('../../src/chatgptGoalState.js');
+  const {finishGoalMonitor} = await import('../../src/chatgptGoalMode.js');
   const goal = saveGoal(config,{workId:'fixture-goal',owner:'fixture',mode:'loop',strategy:'fixed',
     active:false,state:'stopped',objective:'Complete one isolated Goal.'});
   const current = () => loadGoal(config,goal.workId);
@@ -100,5 +115,71 @@ if (isMainThread && process.argv[1] === file) {
     assert.equal(current().revision,goal.revision + 1);
   } finally {
     external.close();
+  }
+}
+
+if (isMainThread && process.argv[1] === file && process.argv[3] === 'cancellation') {
+  const {config,database,waitForStage,release,queue} = await prepareHeldWorker(process.argv[2]);
+  const {withStateDatabase} = await import('../../src/stateDatabase.ts');
+  const {clearCancelledSessionPolicy: clear} = await import('../../src/policyResolver.js');
+  const markerKey = 'session_policies_legacy_migrated_v1';
+  const seed = config => withStateDatabase(config, db => {
+    const add = db.prepare('INSERT INTO session_policies(workspace,task_id,updated_at_ms,payload) VALUES(?,?,?,?)');
+    for (const id of ['cancelled','other']) add.run('app', id, Date.now(), '{}');
+  }, {transaction:true});
+  const snapshot = config => withStateDatabase(config, db => ({
+    migrated: db.prepare('SELECT value FROM state_meta WHERE key=?').get(markerKey)?.value,
+    ids: db.prepare('SELECT task_id FROM session_policies ORDER BY task_id').all().map(row => row.task_id)
+  }), {readonly:true});
+  const before = {migrated:undefined, ids:['cancelled','other']};
+  const after = {migrated:'1', ids:['other']};
+  seed(config);
+
+  // An untracked contending writer is not a worker acknowledgement. Even
+  // with a readable policy marker query, refuse the real BEGIN, once.
+  const external = new DatabaseSync(database,{timeout:0});
+  try {
+    external.exec('BEGIN IMMEDIATE');
+    await assert.rejects(clear(config, 'app', 'cancelled'),
+      error => error.errcode === 5 && error.stack.includes('migrateLegacySessionPolicies'));
+    assert.deepEqual(snapshot(config),before);
+  } finally {
+    external.close();
+  }
+
+  const other = {stateDir:path.join(config.stateDir, 'another-profile')};
+  seed(other);
+  const writes = [queue('fixture-policy-first')];
+  let pending;
+  try {
+    await waitForStage(1);
+    assert.deepEqual(snapshot(config),before,'the same-profile worker holds WAL with a readable, absent marker');
+    pending = clear(config, 'app', 'cancelled');
+    let outcome;
+    void pending.then(result => {outcome = result;}, error => {outcome = error;});
+    await nextTurn();
+    assert.equal(outcome,undefined,'Cancellation must not attempt the migration transaction until the real worker acknowledges.');
+    assert.deepEqual(await clear(other, 'app', 'cancelled'),{cleared:true},'a different profile must not await the held worker');
+    assert.deepEqual(snapshot(other),after);
+    writes.push(queue('fixture-policy-follower'));
+    release(1);
+    await waitForStage(2);
+    await writes[0];
+    assert.deepEqual(snapshot(config),before,'the first acknowledgement must not overtake a queued same-profile write');
+    release(2);
+    assert.deepEqual(await pending,{cleared:true});
+    assert.deepEqual(snapshot(config),after);
+
+    writes.push(queue('fixture-policy-withheld-ack'));
+    await waitForStage(3);
+    await assert.rejects(clear(config, 'app', 'other'), {name:'TimeoutError'});
+    assert.deepEqual(snapshot(config),after,'a withheld acknowledgement must not clear or replay the policy deletion');
+    release(3);
+    await writes[2];
+    await nextTurn();
+    assert.deepEqual(snapshot(config),after,'the rejected request cannot clear the policy after release');
+  } finally {
+    release(3);
+    await Promise.allSettled([...writes,...(pending ? [pending] : [])]);
   }
 }
