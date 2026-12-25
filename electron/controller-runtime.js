@@ -38,13 +38,16 @@ async function writeControllerRuntimeMarker(app, { initialViewDiagnostics = fals
   try {
     await fs.promises.writeFile(temporary, `${JSON.stringify(marker, null, 2)}\n`, { mode: 0o600 });
     await fs.promises.rename(temporary, markerPath);
-    if (initialViewDiagnostics && marker.packaged && epoch === initialViewEpoch) {
-      activeInitialView = { markerPath, marker: Object.freeze(marker), revision: 0 };
-    }
-    return marker;
-  } finally {
+  } catch (error) {
     await fs.promises.rm(temporary, { force: true }).catch(() => {});
+    throw error;
   }
+  // The temporary name no longer exists after rename. Startup can use the
+  // committed marker without waiting on another filesystem operation.
+  if (initialViewDiagnostics && marker.packaged && epoch === initialViewEpoch) {
+    activeInitialView = { markerPath, marker: Object.freeze(marker), revision: 0 };
+  }
+  return marker;
 }
 
 // Local diagnostics for the ordinary split launch only. Prepare its small

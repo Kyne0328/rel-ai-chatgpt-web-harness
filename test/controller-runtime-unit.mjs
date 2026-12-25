@@ -84,6 +84,41 @@ try {
   assert.equal(JSON.parse(fs.readFileSync(markerPath, 'utf8')).pid, process.pid);
   assert.equal(fs.existsSync(temporaryPath), false, 'successful marker writes must not leave temporary files behind');
 
+  const removeFile = fs.promises.rm;
+  const renameFile = fs.promises.rename;
+  let releaseCleanup;
+  let enterCleanup;
+  const cleanupBlocked = new Promise(resolve => { releaseCleanup = resolve; });
+  const cleanupEntered = new Promise(resolve => { enterCleanup = resolve; });
+  let startupMarker;
+  try {
+    fs.promises.rm = async (...args) => {
+      if (args[0] === temporaryPath) {
+        enterCleanup('cleanup');
+        await cleanupBlocked;
+      }
+      return removeFile(...args);
+    };
+    startupMarker = writeControllerRuntimeMarker({ ...app, isPackaged: true }, { initialViewDiagnostics: true });
+    assert.equal(await Promise.race([startupMarker.then(() => 'ready'), cleanupEntered]), 'ready',
+      'the committed startup marker must not wait for redundant temporary cleanup');
+    assert.equal(fs.existsSync(temporaryPath), false);
+  } finally {
+    releaseCleanup();
+    fs.promises.rm = removeFile;
+    await startupMarker;
+  }
+
+  const published = fs.readFileSync(markerPath, 'utf8');
+  try {
+    fs.promises.rename = async () => { throw new Error('Inert marker rename failure'); };
+    await assert.rejects(writeControllerRuntimeMarker(app), /Inert marker rename failure/);
+    assert.equal(fs.existsSync(temporaryPath), false, 'failed publication must still clean its temporary file');
+    assert.equal(fs.readFileSync(markerPath, 'utf8'), published, 'failed publication must leave the prior marker intact');
+  } finally {
+    fs.promises.rename = renameFile;
+  }
+
   await writeControllerRuntimeMarker(app);
   assert.equal(JSON.parse(fs.readFileSync(markerPath, 'utf8')).pid, process.pid,
     'rewriting the active marker must replace it without a delete-before-rename gap');
