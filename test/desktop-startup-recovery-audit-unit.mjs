@@ -120,10 +120,10 @@ assert.match(
 );
 
 // A first-ever launch must surface the UI even if the process was invoked by a background/login path.
-const routeSource = desktopHostSource.slice(
-  desktopHostSource.indexOf('  function routeInitialWindow(lifecycleStatus = {}) {'),
-  desktopHostSource.indexOf('  async function launchConfiguredDesktop(launchOptions = {}) {')
-);
+const routeStart = desktopHostSource.indexOf('  function routeInitialWindow(');
+const routeEnd = desktopHostSource.indexOf('  function cancelStartupRetry()', routeStart);
+assert.ok(routeStart >= 0 && routeEnd > routeStart, 'the desktop initial route implementation must be present');
+const routeSource = desktopHostSource.slice(routeStart, routeEnd);
 const configuredLaunches = [];
 const routeInitialWindow = runInNewContext(`${routeSource}\nrouteInitialWindow`, {
   hasConfiguredDesktop: () => true,
@@ -137,6 +137,10 @@ routeInitialWindow({ firstLaunch: true, openedAtLogin: true });
 routeInitialWindow({ firstLaunch: false, openedAtLogin: true });
 assert.equal(configuredLaunches[0]?.background, false, 'the first-ever configured launch must open the dashboard instead of staying hidden');
 assert.equal(configuredLaunches[1]?.background, true, 'later launch-at-login starts must continue running in the background');
+const initialViews = [];
+routeInitialWindow({ firstLaunch: false, openedAtLogin: false }, view => initialViews.push(view));
+assert.equal(configuredLaunches[2]?.background, false, 'recording the initial view must not change a foreground launch');
+assert.deepEqual(initialViews, ['configured']);
 
 // A foreground startup shows progress, while login/background starts stay silent.
 const launchSource = desktopHostSource.slice(
