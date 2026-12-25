@@ -83,6 +83,7 @@ impl Drop for NativeRequest {
 fn parse_action(action: &str) -> Option<DesktopAction> {
     use DesktopAction::*;
     Some(match action {
+        "app_targets" => AppTargets,
         "clipboard_read" => ClipboardRead,
         "clipboard_write" => ClipboardWrite,
         "observe" => Observe,
@@ -110,6 +111,19 @@ fn select_effect<'a>(
     canceled: &'a dyn Fn() -> bool,
 ) -> Result<(DesktopAction, NativeEffect<'a>), &'static str> {
     let action = parse_action(&wire.action).ok_or(INVALID)?;
+    if action == DesktopAction::AppTargets {
+        let args = wire.arguments.as_object().ok_or(INVALID)?;
+        if args.keys().any(|key| key != "windowId") || wire.app.is_some()
+            || wire.member.is_some() || wire.observation.is_some() || wire.max.is_some()
+            || wire.display_id.is_some() || wire.previous.is_some()
+            || wire.poll_ms.is_some() || wire.stable_ms.is_some()
+        { return Err(INVALID); }
+        let window_id = args.get("windowId").map(|value| value.as_str().ok_or(INVALID)).transpose()?;
+        return Ok((action, NativeEffect::AppTargets {
+            window_id, binding:wire.target.as_ref(),
+            deadline:deadline.min(Instant::now() + Duration::from_secs(5)), canceled,
+        }));
+    }
     if matches!(action, DesktopAction::ClipboardRead | DesktopAction::ClipboardWrite) {
         return Ok((action, NativeEffect::Clipboard(wire.arguments.as_object().ok_or(INVALID)?)));
     }
@@ -440,6 +454,25 @@ mod tests {
         for action in ["","batch","approve_app","clipboard_read_more","OpenURL"] {
             assert!(parse_action(action).is_none(), "{action}");
         }
+    }
+
+    #[test]
+    fn private_discovery_cannot_inject_approval_or_an_effect() {
+        let frame = json!({"version":1,"requestId":"inert","workspace":"repo",
+            "action":"app_targets","arguments":{"windowId":"41"}});
+        let now = Instant::now();
+        let canceled = || false;
+        let parse = |value| serde_json::from_value::<NativeRequest>(value).unwrap();
+        assert!(matches!(select_effect(&parse(frame.clone()), now, &canceled),
+            Ok((DesktopAction::AppTargets, NativeEffect::AppTargets { window_id:Some("41"), .. }))));
+        for key in ["approved","app","title","target","action","executablePath","observation"] {
+            let mut invalid = frame.clone();
+            invalid["arguments"][key] = json!("not authority");
+            assert!(matches!(select_effect(&parse(invalid), now, &canceled), Err(INVALID)));
+        }
+        let mut altered = frame;
+        altered["action"] = json!("screenshot");
+        assert!(matches!(select_effect(&parse(altered), now, &canceled), Err(INVALID)));
     }
 
     #[test]

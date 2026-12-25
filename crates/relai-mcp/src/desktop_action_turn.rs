@@ -18,6 +18,7 @@ type Check<'a> = &'a mut dyn FnMut() -> Result<()>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DesktopAction {
+    AppTargets, // private metadata only; cannot issue a visual or input turn
     ClipboardRead,
     ClipboardWrite,
     Observe,
@@ -45,7 +46,8 @@ impl DesktopAction {
             return reason;
         }
         match self {
-            Self::ClipboardRead
+            Self::AppTargets
+            | Self::ClipboardRead
             | Self::Observe
             | Self::Screenshot
             | Self::WaitForChange

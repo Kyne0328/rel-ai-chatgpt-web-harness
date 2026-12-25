@@ -170,14 +170,7 @@ impl Drop for Captured {
     fn drop(&mut self) { let _ = self.bitmap.Close(); }
 }
 
-// For split-screen windows, the explicitly selected display must intersect
-// the window. Mapping is reliable for input only if the whole rect fits.
-fn capture_geometry(rect: RECT, display: Option<&str>) -> Result<Geometry, &'static str> {
-    let Some(display) = display else {
-        // SAFETY: this asks for monitor geometry only, not a device context or pixels.
-        let monitor = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) };
-        return geometry_on(rect, monitor).ok_or(DENIED);
-    };
+pub(super) fn intersecting_monitors(rect: RECT) -> Result<Vec<HMONITOR>, &'static str> {
     unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
         // SAFETY: the synchronous call below retains the vector for this callback.
         let monitors = unsafe { &mut *(data.0 as *mut Vec<HMONITOR>) };
@@ -189,6 +182,18 @@ fn capture_geometry(rect: RECT, display: Option<&str>) -> Result<Geometry, &'sta
     if !unsafe { EnumDisplayMonitors(None, Some(&rect), Some(collect),
         LPARAM(&mut monitors as *mut Vec<HMONITOR> as isize)) }.as_bool() || monitors.len() >= 128
     { return Err(DENIED); }
+    Ok(monitors)
+}
+
+// For split-screen windows, the explicitly selected display must intersect
+// the window. Mapping is reliable for input only if the whole rect fits.
+fn capture_geometry(rect: RECT, display: Option<&str>) -> Result<Geometry, &'static str> {
+    let Some(display) = display else {
+        // SAFETY: this asks for monitor geometry only, not a device context or pixels.
+        let monitor = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) };
+        return geometry_on(rect, monitor).ok_or(DENIED);
+    };
+    let monitors = intersecting_monitors(rect)?;
     let mut matches = monitors.into_iter().filter_map(|m| geometry_on(rect, m)).filter(|g| g.display_id == display);
     let selected = matches.next().ok_or(DENIED)?;
     if matches.next().is_some() { return Err(DENIED); }

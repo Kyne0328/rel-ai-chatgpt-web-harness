@@ -79,7 +79,7 @@ export function invokeNativeWindowsEffect(
     let finished = false;
     let started = false;
     const mutation = !new Set([
-      'clipboard_read', 'observe', 'screenshot', 'wait_for_change', 'wait_for_stable'
+      'clipboard_read', 'app_targets', 'observe', 'screenshot', 'wait_for_change', 'wait_for_stable'
     ]).has(request.action);
     const lostOutcome = () => nativeError(started && mutation
       ? request.action === 'clipboard_write' ? 'CLIPBOARD_WRITE_OUTCOME_UNKNOWN'

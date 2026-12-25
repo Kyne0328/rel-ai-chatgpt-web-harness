@@ -35,7 +35,7 @@ import {
   type SemanticTarget
 } from './computer/windowsUiaAdapter.ts';
 import { appCaptureUnavailable, appInputTargetUnverified, validateAppImage, validateAppPixelProvenance } from './computer/appCapture.ts';
-import { isResolvedAppApproved, type ResolvedAppTarget } from './computer/appTarget.ts';
+import { isResolvedAppApproved, selectAppTarget, type AppTargetOptions, type AppWindowCandidate, type ResolvedAppTarget } from './computer/appTarget.ts';
 import { computerApp, computerStatus, computerStop, renderComputerStatus } from './computer/statusOwner.js';
 import { computerBatch } from './computer/batchOwner.js';
 import { computerDisplays } from './computer/displaysOwner.js';
@@ -151,9 +151,14 @@ type ComputerContext = Readonly<{
 // A logical stop closes only this conversation's already-admitted work. Native
 // requests already sent keep their own caller signal: interrupting the shared
 // Windows helper here could also terminate another conversation's read.
-type ComputerRunControl = { signal: AbortSignal; nativeSignal: AbortSignal | undefined };
+type ComputerRunControl = {
+  signal: AbortSignal;
+  nativeSignal: AbortSignal | undefined;
+  workspaceAlias: string;
+  checkNativeTurn: () => void;
+};
 type OwnedDisplays = (displayArgs: ComputerArgs, signal: AbortSignal, recheckBatch: () => void) => Promise<ComputerControlResultDto>;
-const activeComputerSessions = new Map<string, { stop: AbortController; calls: number }>();
+const activeComputerSessions = new Map<string, { stop: AbortController; calls: number; authority: object }>();
 const appTargetBindings = new Map<string, ResolvedAppTarget>();
 
 // Stop and app membership changes serialize against the same session's
@@ -202,28 +207,70 @@ function observeStopSlot(sessionId: string, context: ComputerContext) {
   });
 }
 
+async function nativeAppTarget(
+  app: string, options: AppTargetOptions, control: ComputerRunControl
+): Promise<ResolvedAppTarget> {
+  // Metadata only. No app name, title, approval or effect arguments come back
+  // from the public caller as authority. The existing selector applies the
+  // exact same alias, title, display, ambiguity and bound-identity rules.
+  control.checkNativeTurn();
+  // Keep the existing five-second discovery budget even across IPC setup,
+  // repeated challenges and retirement of the private turn.
+  const signal = AbortSignal.any([control.signal, AbortSignal.timeout(5_000)]);
+  const result = await invokeNativeWindowsEffect({
+    workspace: control.workspaceAlias, action: 'app_targets', timeoutMs: 5_000,
+    arguments: options.windowId ? { windowId: options.windowId } : {},
+    ...(options.binding ? { target: nativeWindowIdentity(options.binding) } : {})
+  }, { check: control.checkNativeTurn, signal });
+  signal.throwIfAborted();
+  control.checkNativeTurn();
+  if (result.truncated !== false || !Array.isArray(result.candidates) || result.candidates.length > 256) {
+    throw Object.assign(new Error('Application discovery is incomplete.'), { code: 'COMPUTER_APP_TARGET_AMBIGUOUS' });
+  }
+  return selectAppTarget(app, result.candidates as AppWindowCandidate[], options);
+}
+
 async function authorizeResolvedApp(
   semanticAdapter: ComputerSemanticAdapter, app: string, config: ComputerControlConfig | null | undefined,
   args: ComputerArgs, sessionId: string, action: string, control: ComputerRunControl
 ): Promise<ResolvedAppTarget | undefined> {
   const { signal } = control;
   signal.throwIfAborted();
-  if (typeof semanticAdapter.resolveAppTarget !== 'function' || !semanticAdapter.supported()) {
+  const native = hasNativeWindowsEffectOwner();
+  if (!native && (typeof semanticAdapter.resolveAppTarget !== 'function' || !semanticAdapter.supported())) {
     assertComputerAppApproved(app, config, sessionId);
     assertComputerTierAllowed(app, action);
     return undefined;
   }
-  const bindingKey = [sessionId, app, String(args.windowId || ''), String(args.windowTitle || '')].join('\u0000');
+  const bindingKey = [sessionId, app, ...(native ? [control.workspaceAlias] : []),
+    String(args.windowId || ''), String(args.windowTitle || '')].join('\u0000');
   const observed = args.observationId ? requireComputerObservation(args.observationId, sessionId, app).capture.targetIdentity : undefined;
   const semantic = args.semanticObservationId ? requireSemanticObservation(args.semanticObservationId, sessionId, app).appTarget : undefined;
-  const target = observed || semantic || await semanticAdapter.resolveAppTarget(app, {
+  const options = {
     ...(appTargetBindings.has(bindingKey) ? { binding: appTargetBindings.get(bindingKey)! } : {}),
     ...(args.windowId ? { windowId: String(args.windowId) } : {}),
     ...(args.windowTitle ? { windowTitle: String(args.windowTitle) } : {}),
     ...(args.displayId ? { displayId: String(args.displayId) } : {}),
     approvedApps: listComputerApprovedApps(config, sessionId)
-  }, control.nativeSignal);
+  };
+  // Empty approval sets cannot possibly match any identity. Do not start
+  // discovery in that case. With approvals, aliases and title selectors
+  // still require the original identity-aware check, not a raw string test.
+  if (native && options.approvedApps.length === 0) assertComputerAppApproved(app, config, sessionId);
+  const target = observed || semantic || (native
+    ? await nativeAppTarget(app, options, control)
+    : await semanticAdapter.resolveAppTarget!(app, options, control.nativeSignal));
   signal.throwIfAborted();
+  assertResolvedApproval(app, target, config, sessionId, action);
+  appTargetBindings.set(bindingKey, target);
+  if (appTargetBindings.size > MAX_OBSERVATIONS) appTargetBindings.delete(appTargetBindings.keys().next().value!);
+  return target;
+}
+
+function assertResolvedApproval(
+  app: string, target: ResolvedAppTarget, config: ComputerControlConfig | null | undefined,
+  sessionId: string, action: string
+): void {
   const approved = listComputerApprovedApps(config, sessionId);
   if (target.approvalBasis === 'title') {
     // Captions select an already approved identity; they never grant one.
@@ -233,9 +280,6 @@ async function authorizeResolvedApp(
   }
   assertComputerTierAllowed(app, action);
   for (const name of target.policyNames) assertComputerTierAllowed(name, action);
-  appTargetBindings.set(bindingKey, target);
-  if (appTargetBindings.size > MAX_OBSERVATIONS) appTargetBindings.delete(appTargetBindings.keys().next().value!);
-  return target;
 }
 
 function resolvedAppTier(app: string, target?: ResolvedAppTarget): ReturnType<typeof tierForComputerApp> {
@@ -315,6 +359,9 @@ async function runComputerAction(
             }
             const apps = slot.apply(change);
             if (evict) {
+              // A later re-grant cannot revive an in-flight native turn.
+              const active = activeComputerSessions.get(sessionId);
+              if (active) active.authority = {};
               const prefix = `${sessionId}\u0000${slot.app}\u0000`;
               for (const key of appTargetBindings.keys()) if (key.startsWith(prefix)) appTargetBindings.delete(key);
             }
@@ -334,10 +381,24 @@ async function runComputerAction(
   if (action === 'displays') {
     return computerDisplays(workspace,config,{...args,action},context,adapter);
   }
-  const active = activeComputerSessions.get(sessionId) || { stop: new AbortController(), calls: 0 };
+  const active = activeComputerSessions.get(sessionId) || { stop: new AbortController(), calls: 0, authority: {} };
   activeComputerSessions.set(sessionId, active);
   active.calls++;
-  const control = { signal: context.signal ? AbortSignal.any([context.signal, active.stop.signal]) : active.stop.signal, nativeSignal: context.signal };
+  const { authority } = active;
+  const workspaceAlias = workspace.alias;
+  const signal = context.signal ? AbortSignal.any([context.signal, active.stop.signal]) : active.stop.signal;
+  const control = {
+    signal, nativeSignal: context.signal, workspaceAlias,
+    checkNativeTurn() {
+      // context.signal includes this call's request, Work and deadline signals.
+      signal.throwIfAborted();
+      assertComputerControlEnabled(config);
+      if (activeComputerSessions.get(sessionId) !== active || active.authority !== authority
+          || computerControlSessionId(context) !== sessionId || workspace.alias !== workspaceAlias) {
+        throw Object.assign(new Error('Computer session changed.'), { code: 'NATIVE_DESKTOP_TURN_UNAVAILABLE' });
+      }
+    }
+  };
   try {
     return await dispatchComputerOperation(adapter, semanticAdapter, workspace, config, action, args, sessionId, control, context,
       (displayArgs, signal, recheckBatch) => computerDisplays(workspace,config,{...displayArgs,action:'displays'},
@@ -399,14 +460,8 @@ async function executeNativeComputerEffect(
     code: 'COMPUTER_INPUT_TARGET_UNVERIFIED', retryable: false
   });
   const verify = () => {
-    control.signal.throwIfAborted();
-    assertComputerControlEnabled(config);
-    const approved = listComputerApprovedApps(config, sessionId);
-    if (!approved.includes(app) && !isResolvedAppApproved(target, approved)) {
-      assertComputerAppApproved(app, config, sessionId);
-    }
-    assertComputerTierAllowed(app, action);
-    for (const name of target.policyNames) assertComputerTierAllowed(name, action);
+    control.checkNativeTurn();
+    assertResolvedApproval(app, target, config, sessionId, action);
     if (requiresNativeInputLock(action) && currentComputerLock()?.holder !== sessionId) {
       throw new Error('The authorized computer session lock has changed.');
     }
@@ -459,13 +514,18 @@ async function executeNativeVisualAction(
       ...(stableMs !== undefined ? { stableMs } : {}),
       ...(action === 'wait_for_change' && previous ? { previous: previous.sourceSha256 } : {})
     });
-  control.signal.throwIfAborted();
+  control.checkNativeTurn();
   const tier = resolvedAppTier(app, target);
+  const admittedCapture = (capture: ComputerPixelProvenance): ComputerPixelProvenance => {
+    if (!target || capture.windowId !== target.windowId || capture.processId !== target.processId
+        || capture.processStartedAt !== target.processStartedAt) throw appInputTargetUnverified();
+    return { ...capture, targetIdentity: target };
+  };
   if (action === 'observe' && native.semanticAvailable === true
       && Array.isArray(native.elements) && native.elements.length > 0) {
     const elements = native.elements as SemanticTarget[];
     const capture = elements.some(element => element.source === 'ocr')
-      ? validateAppPixelProvenance(native.capture, app, displayId, requestedAt)
+      ? admittedCapture(validateAppPixelProvenance(native.capture, app, displayId, requestedAt))
       : null;
     const remembered = rememberSemanticObservation(sessionId, app, max!, perception!, elements, target);
     return baseResult(workspace, action, {
@@ -481,21 +541,13 @@ async function executeNativeVisualAction(
     });
   }
   const image = validateAppImage(native.image, app, displayId, requestedAt);
-  // Bind native pixels to the same admitted window, not just an app label.
-  // Only a matching retained target can become host-visible provenance.
-  if (!target || image.provenance.windowId !== target.windowId
-      || image.provenance.processId !== target.processId
-      || image.provenance.processStartedAt !== target.processStartedAt) {
-    throw appInputTargetUnverified();
-  }
-  const ownedImage: ComputerAppImage = {
-    ...image, provenance: { ...image.provenance, targetIdentity: target }
-  };
+  const ownedImage: ComputerAppImage = { ...image, provenance: admittedCapture(image.provenance) };
   const observation = await prepareObservationResult(
     ownedImage, sessionId, app, displayId, args.profile, args.forceImage === true,
     previous?.id && observationById(previous.id) ? previous.id : args.previousObservationId,
     control.signal
   );
+  control.checkNativeTurn();
   if (wait) touchComputerLock(sessionId, control.signal);
   return baseResult(workspace, action, {
     ...(displayId ? { displayId } : {}), app, tier,
@@ -1562,6 +1614,7 @@ function resolveSemanticAdapter(context: ComputerContext): ComputerSemanticAdapt
 }
 
 function startSemanticWarmup(context: ComputerContext): void {
+  if (hasNativeWindowsEffectOwner()) return;
   if (context.computerAdapter && !context.semanticAdapter) return;
   const semanticAdapter = resolveSemanticAdapter(context);
   if (!semanticAdapter.supported() || typeof semanticAdapter.warmup !== 'function') return;

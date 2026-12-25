@@ -307,6 +307,16 @@ fn geometry(rect: RECT) -> Option<Geometry> {
 fn geometry_on(rect: RECT, monitor: HMONITOR) -> Option<Geometry> {
     let (width, height) = dimensions(rect)?;
     let center = POINT { x: rect.left.checked_add(width / 2)?, y: rect.top.checked_add(height / 2)? };
+    let (display_id, monitor) = monitor_info(monitor)?;
+    let (display_width, display_height) = dimensions(monitor)?;
+    Some(Geometry { display_id, x: rect.left.checked_sub(monitor.left)?, y: rect.top.checked_sub(monitor.top)?,
+        width, height, center_x: center.x.checked_sub(monitor.left)?.clamp(0, display_width - 1),
+        center_y: center.y.checked_sub(monitor.top)?.clamp(0, display_height - 1),
+        fully_on_display: rect.left >= monitor.left && rect.right <= monitor.right
+            && rect.top >= monitor.top && rect.bottom <= monitor.bottom })
+}
+
+fn monitor_info(monitor: HMONITOR) -> Option<(String, RECT)> {
     if monitor.0.is_null() { return None; }
     let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
     info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
@@ -315,13 +325,7 @@ fn geometry_on(rect: RECT, monitor: HMONITOR) -> Option<Geometry> {
     if !unsafe { GetMonitorInfoW(monitor, (&mut info as *mut MONITORINFOEXW).cast::<MONITORINFO>()) }.as_bool() { return None; }
     let length = info.szDevice.iter().position(|&c| c == 0)?;
     let display_id = String::from_utf16(&info.szDevice[..length]).ok()?;
-    let monitor = info.monitorInfo.rcMonitor;
-    let (display_width, display_height) = dimensions(monitor)?;
-    Some(Geometry { display_id, x: rect.left.checked_sub(monitor.left)?, y: rect.top.checked_sub(monitor.top)?,
-        width, height, center_x: center.x.checked_sub(monitor.left)?.clamp(0, display_width - 1),
-        center_y: center.y.checked_sub(monitor.top)?.clamp(0, display_height - 1),
-        fully_on_display: rect.left >= monitor.left && rect.right <= monitor.right
-            && rect.top >= monitor.top && rect.bottom <= monitor.bottom })
+    Some((display_id, info.monitorInfo.rcMonitor))
 }
 
 fn clean(value: String, max: usize) -> String {
@@ -392,12 +396,7 @@ fn before_deadline(deadline: Instant, canceled: &impl Fn() -> bool) -> Result<()
     Ok(())
 }
 
-fn uia(target: &OwnedTarget<'_>, max: usize, deadline: Instant, canceled: &impl Fn() -> bool)
-    -> Result<(WindowSummary, Vec<Element>, bool), &'static str>
-{
-    if !(1..=ELEMENT_LIMIT).contains(&max) { return Err("INVALID_TOOL_ARGUMENTS"); }
-    before_deadline(deadline, canceled)?;
-    target.verify()?;
+fn bounded_automation() -> Result<IUIAutomation, &'static str> {
     // SAFETY: Microsoft CUIAutomation8, same-thread initialized apartment.
     let automation: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }
         .map_err(|_| UNAVAILABLE)?;
@@ -409,6 +408,16 @@ fn uia(target: &OwnedTarget<'_>, max: usize, deadline: Instant, canceled: &impl 
         bounded.SetTransactionTimeout(500).map_err(|_| UNAVAILABLE)?;
         bounded.SetAutoSetFocus(false).map_err(|_| UNAVAILABLE)?;
     }
+    Ok(automation)
+}
+
+fn uia(target: &OwnedTarget<'_>, max: usize, deadline: Instant, canceled: &impl Fn() -> bool)
+    -> Result<(WindowSummary, Vec<Element>, bool), &'static str>
+{
+    if !(1..=ELEMENT_LIMIT).contains(&max) { return Err("INVALID_TOOL_ARGUMENTS"); }
+    before_deadline(deadline, canceled)?;
+    target.verify()?;
+    let automation = bounded_automation()?;
     // No GetRootElement / desktop tree: only the admitted root window.
     let root = unsafe { automation.ElementFromHandle(target.hwnd) }.map_err(|_| STALE)?;
     if !target.element_belongs(&root) { return Err(STALE); }
@@ -448,6 +457,7 @@ fn uia(target: &OwnedTarget<'_>, max: usize, deadline: Instant, canceled: &impl 
 }
 
 mod capture;
+pub(crate) mod targets;
 pub(crate) mod input;
 pub(crate) mod keyboard;
 pub(crate) mod pointer;
@@ -843,6 +853,20 @@ mod tests {
             process_id: pid, process_started_at: creation_ticks(&process).expect("fixture creation time").to_string(),
             executable_path: image_path(&process).expect("fixture image"), package_family: family, application_id: id,
         }};
+        // Exercise real metadata and stale binding against only the already
+        // owned fixture. A stale explicit HWND cannot broaden to other apps.
+        let discover = |binding: Option<&WindowIdentity>| targets::list(
+            Some(&pin.window_id), binding, Instant::now() + Duration::from_secs(5),
+            &|| false, &mut || Ok(())).expect("owned target metadata");
+        let listed = discover(None);
+        assert_eq!(listed["truncated"], false);
+        let candidates = listed["candidates"].as_array().expect("candidate rows");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0]["windowId"], pin.window_id);
+        assert_eq!(candidates[0]["processId"], pid);
+        assert_eq!(candidates[0]["processStartedAt"], pin.process.process_started_at);
+        assert_eq!(candidates[0]["executablePath"], pin.process.executable_path);
+        assert!(candidates[0].get("image").is_none());
         let observed = observe("relai-test", &pin, None, Perception::Uia, 30,
             Instant::now() + Duration::from_secs(7), || false).expect("native ControlView");
         assert!(observed.png.is_none(), "real UIA result, not a pixel substitute");
@@ -851,6 +875,7 @@ mod tests {
         assert!(!elements.iter().any(|row| row["name"] == "OTHERONLY"));
         let mut stale = pin.clone();
         stale.process.process_started_at = "1".into();
+        assert!(discover(Some(&stale))["candidates"].as_array().unwrap().is_empty());
         assert!(matches!(observe("relai-test", &stale, None, Perception::Uia, 30,
             Instant::now() + Duration::from_secs(1), || false), Err(STALE)));
 

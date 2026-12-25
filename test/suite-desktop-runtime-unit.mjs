@@ -601,6 +601,7 @@ async function case_native_desktop_effect_frames() {
   const { default: assert } = await import('node:assert/strict');
   const { EventEmitter } = await import('node:events');
   const { default: net } = await import('node:net');
+  const { runComputerAction } = await import('../src/computerManager.ts');
   const { invokeNativeWindowsEffect } = await import('../src/desktop/nativeEffectChannel.ts');
 
   // The socket is inert: this exercises the real client codec without a
@@ -679,6 +680,106 @@ async function case_native_desktop_effect_frames() {
       return [reply.subarray(0, reply.indexOf(0xf0) + 1)];
     };
     await exercise('clipboard_read', incomplete, 'NATIVE_DESKTOP_TURN_UNAVAILABLE', true);
+
+    // Exercise the actual manager and private client, never the live desktop.
+    // An unapproved name cannot start even discovery if the set is empty;
+    // configured aliases still require the existing identity-aware selector.
+    const workspace = { alias: 'inert' };
+    const config = { computerControl: { enabled: true } };
+    const candidate = {
+      windowId:'41',processId:123,processStartedAt:'100000',
+      executablePath:'C:\\Fixture\\notes.exe',processName:'notes',title:'Owned form'
+    };
+    const context = {
+      conversationId:'private-native-fixture',
+      semanticAdapter:{
+        supported:() => true, warmup:() => assert.fail('PowerShell warmup'),
+        resolveAppTarget:() => assert.fail('PowerShell discovery'), observe:() => assert.fail('legacy observation')
+      }
+    };
+    const app = candidate.executablePath;
+    const args = { action:'observe', app, windowId:'41', windowTitle:candidate.title, perception:'hybrid' };
+    const call = (params, ctx = context) => runComputerAction(workspace, config, params, ctx);
+    const approve = () => call({action:'approve_app',app});
+    const revoke = () => call({action:'revoke_app',app});
+    const phases = [];
+    let captureId = '41', failTargets = false, regrant = false;
+    net.createConnection = name => {
+      assert.equal(name, ownerVariables.REL_AI_MCP_NATIVE_DESKTOP_PIPE);
+      const peer = new InertEffectSocket();
+      const send = value => peer.emit('data',frame(value));
+      const write = peer.write.bind(peer);
+      peer.write = (line, cb) => {
+        write(line,cb);
+        const [{ requestId, action, arguments: input, target, workspace: alias }] = peer.messages;
+        const last = peer.messages.at(-1);
+        if (last.phase === 'received') return true;
+        assert.equal(alias,workspace.alias);
+        if (last.version === 1) {
+          phases.push(action);
+          send({requestId,phase:'recheck'});
+        } else if (last.phase === 'recheck') {
+          assert.equal(last.ok,true);
+          send({requestId,phase:'started'});
+        } else {
+          assert.deepEqual(last,{requestId,phase:'started',ok:true});
+          if (action === 'app_targets') {
+            assert.deepEqual(input,{windowId:'41'});
+            assert.equal(peer.messages[0].timeoutMs,5000);
+            if (failTargets) send({requestId,phase:'result',ok:false,error:'NATIVE_DESKTOP_TURN_UNAVAILABLE'});
+            else if (regrant) revoke().then(approve).then(() => {
+              send({requestId,phase:'result',ok:true,result:{candidates:[candidate],truncated:false}});
+            }).catch(error => peer.emit('error',error));
+            else send({requestId,phase:'result',ok:true,result:{candidates:[candidate],truncated:false}});
+          } else {
+            assert.equal(action,'observe');
+            assert.deepEqual(target,{windowId:'41',process:{
+              processId:123,processStartedAt:'100000',executablePath:app,packageFamily:'',applicationId:''
+            }});
+            const capture = {scope:'app-window',method:'win32-print-window',app,
+              windowId:captureId,processId:123,processStartedAt:'100000',displayId:'SCREEN',
+              coordinateSpace:'window-local-pixels',originX:0,originY:0,capturedAt:Date.now()};
+            send({requestId,phase:'result',ok:true,result:{
+              semanticAvailable:true,elements:[{targetId:'e1',source:'ocr',name:'fixture'}],capture
+            }});
+          }
+        }
+        return true;
+      };
+      queueMicrotask(() => peer.emit('connect'));
+      return peer;
+    };
+    const approvalRequired = {code:'COMPUTER_APP_APPROVAL_REQUIRED'};
+    await assert.rejects(call(args),approvalRequired);
+    await approve();
+    try {
+      await assert.rejects(call(args,{...context,conversationId:'other-native-fixture'}),approvalRequired);
+      assert.deepEqual(phases,[]);
+      const observed = await call(args);
+      assert.equal(observed.capture.targetIdentity.executablePath,app);
+      assert.equal(observed.capture.targetIdentity.title,candidate.title);
+      assert.deepEqual(phases.splice(0),['app_targets','observe']);
+      await assert.rejects(call({...args,windowTitle:'wrong title'}),{code:'COMPUTER_APP_TARGET_STALE'});
+      assert.deepEqual(phases.splice(0),['app_targets']);
+      captureId = '42';
+      await assert.rejects(call(args),{code:'COMPUTER_INPUT_TARGET_UNVERIFIED'});
+      assert.deepEqual(phases.splice(0),['app_targets','observe']);
+      failTargets = true;
+      await assert.rejects(call(args),{code:'NATIVE_DESKTOP_TURN_UNAVAILABLE'});
+      assert.deepEqual(phases.splice(0),['app_targets']);
+      failTargets = false;
+      regrant = true;
+      await assert.rejects(call(args),{code:'NATIVE_DESKTOP_TURN_UNAVAILABLE'});
+      assert.deepEqual(phases.splice(0),['app_targets']);
+      regrant = false;
+      captureId = '41';
+      assert.equal((await call(args)).capture.targetIdentity.executablePath,app);
+      assert.deepEqual(phases.splice(0),['app_targets','observe']);
+    } finally {
+      await revoke();
+    }
+    await assert.rejects(call(args),approvalRequired);
+    assert.deepEqual(phases,[]);
   } finally {
     net.createConnection = connection;
     Object.defineProperty(process, 'platform', platform);

@@ -13,6 +13,12 @@ type Check<'a> = &'a mut dyn FnMut() -> Result<(), &'static str>;
 const INVALID: &str = "INVALID_TOOL_ARGUMENTS";
 
 pub(crate) enum NativeEffect<'a> {
+    AppTargets {
+        window_id: Option<&'a str>,
+        binding: Option<&'a WindowIdentity>,
+        deadline: Instant,
+        canceled: &'a dyn Fn() -> bool,
+    },
     Clipboard(&'a Map<String, Value>),
     Visual {
         app: &'a str,
@@ -88,6 +94,8 @@ fn apply(
 ) -> Result<Value, &'static str> {
     use DesktopAction::*;
     match (action, effect) {
+        (AppTargets, NativeEffect::AppTargets { window_id, binding, deadline, canceled }) =>
+            computer::targets::list(*window_id, *binding, *deadline, *canceled, before),
         (ClipboardRead | ClipboardWrite, NativeEffect::Clipboard(args))
             if args.get("action").and_then(Value::as_str) == Some(
                 if action == ClipboardRead { "clipboard_read" } else { "clipboard_write" }
