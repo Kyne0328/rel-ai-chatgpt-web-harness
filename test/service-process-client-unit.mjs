@@ -509,19 +509,21 @@ async function verifyServiceNativeRequestLifecycle() {
     'src/core/desktop-operations.ts': { resumeDesktopGoalsForAccount: tunnelId => { resumedAccounts.push(tunnelId); return { ok: true }; } }
   };
   const serviceUrl = new URL('../electron/service-process.js?native-request-lifecycle', import.meta.url).href;
+  const installedUrl = new URL('../electron/service-process.js?installed-clipboard-lease', import.meta.url).href;
+  const fixtureServices = new Set([serviceUrl, installedUrl]);
   const resourceStub = 'data:text/javascript,' + encodeURIComponent(
     'export function resolveResourcePath(path) { return path; } export async function importResourceModule(path) { return globalThis.__relaiNativeRequestModules[path]; }'
   );
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (context.parentURL === serviceUrl && specifier === './resource-path.js') {
+      if (fixtureServices.has(context.parentURL) && specifier === './resource-path.js') {
         return { url: resourceStub, shortCircuit: true };
       }
       return nextResolve(specifier, context);
     },
     load(url, context, nextLoad) {
       const loaded = nextLoad(url, context);
-      if (url !== serviceUrl) return loaded;
+      if (!fixtureServices.has(url)) return loaded;
       // Inspect the real utility module without giving the application a test API.
       return {
         ...loaded,
@@ -709,6 +711,129 @@ async function verifyServiceNativeRequestLifecycle() {
     assert.equal(cleanup?.clean, false, 'caller timeout/malformed or unrelated reply is not native completion');
     assert(cleanup.errors.some(item => item.step === 'clipboardRead'));
     assert.equal(messages.filter(message => message.type === 'native-cancel' && message.id === unknownId).length, 1);
+
+    mock.timers.reset();
+    const measuredPort = new EventEmitter();
+    const measuredMessages = [];
+    let measuredUtility;
+    let holdCheck = false;
+    let heldCheck;
+    measuredPort.postMessage = message => {
+      measuredMessages.push(message);
+      if (holdCheck && message.type === 'native-clipboard-checked') heldCheck = message;
+      else queueMicrotask(() => measuredUtility.emit('message', message));
+    };
+    process.parentPort = measuredPort;
+    const measuredState = await import(installedUrl);
+    const received = [];
+    const ownerStarted = Promise.withResolvers();
+    const continueRead = Promise.withResolvers();
+    let mode = 'normal';
+    let effectCount = 0;
+    let legacyClipboardCalls = 0;
+    const nativeValue = { ok: true, platform: 'win32', text: 'inert é📎' };
+    const measuredClient = createServiceProcessClient({
+      utilityProcess: { fork() {
+        measuredUtility = new FakeUtilityProcess();
+        measuredUtility.postMessage = message => {
+          measuredUtility.sent.push(message);
+          queueMicrotask(() => measuredPort.emit('message', { data: message }));
+        };
+        return measuredUtility;
+      } },
+      modulePath: '/fixture/installed-service.js',
+      nativeHandlers: {
+        desktopOperation: () => { legacyClipboardCalls++; throw new Error('Unexpected fallback'); },
+        browserPreview: () => ({ active: false })
+      },
+      installedClipboard: { async execute(request, { recheck, started }) {
+        received.push(request);
+        await recheck();
+        await started();
+        effectCount++;
+        if (mode === 'late-revocation') {
+          ownerStarted.resolve();
+          await continueRead.promise;
+          await assert.rejects(recheck(), { code: 'NATIVE_DESKTOP_TURN_UNAVAILABLE' });
+          // Even a result from a defective provider must not disclose.
+          return { retired: true, outcome: { ok: true, result: nativeValue } };
+        }
+        if (mode === 'unknown') return { retired: true, outcome: null };
+        if (mode === 'unretired') return { retired: false, outcome: null };
+        await recheck();
+        return { retired: true, outcome: { ok: true, result: nativeValue } };
+      } }
+    });
+    const available = { workspace: 'fixture', check: () => {} };
+    await measuredClient.start({ token: 'inert' });
+    assert.equal(measuredUtility.sent.find(message => message.type === 'context').installedClipboard, true);
+    assert.deepEqual(await serverOptions.getBrowserPreview(), { active: false },
+      'the installed Clipboard continuation must not reroute unrelated adjuncts');
+    await assert.rejects(desktopOperation({ action: 'clipboard_read' }), { code: 'NATIVE_DESKTOP_TURN_UNAVAILABLE' });
+    assert.equal(received.length, 0, 'an installed Clipboard request cannot synthesize its own queue admission');
+
+    holdCheck = true;
+    let leaseChecks = 0;
+    const read = desktopOperation({ action: 'clipboard_read' }, {}, {
+      ...available, check: () => { leaseChecks++; }
+    });
+    await yieldTurn();
+    assert.ok(heldCheck?.ok, 'the original Utility closure replied to the first Rust challenge');
+    measuredUtility.emit('message', { ...heldCheck, id: 'native-9000' });
+    measuredUtility.emit('message', { ...heldCheck, sequence: heldCheck.sequence + 1 });
+    measuredUtility.emit('message', { ...heldCheck, phase: 'started' });
+    await yieldTurn();
+    assert.equal(effectCount, 0, 'wrong request, sequence, and phase cannot start an effect');
+    holdCheck = false;
+    measuredUtility.emit('message', heldCheck);
+    assert.deepEqual(await read, nativeValue);
+    assert.equal(leaseChecks, 4, 'check at admission, Started, post-effect, and actual disclosure');
+    const readRequest = measuredMessages.find(message => message.clipboardTurn);
+    assert.deepEqual(readRequest.clipboardTurn, { version: 1, workspace: 'fixture' });
+    assert.deepEqual(received[0], { action: 'clipboard_read', workspace: 'fixture' });
+    assert.deepEqual(measuredMessages.filter(message =>
+      message.type === 'native-clipboard-checked' && message.id === readRequest.id
+    ).map(({ sequence, phase, ok }) => [sequence, phase, ok]),
+    [[1, 'recheck', true], [2, 'started', true], [3, 'recheck', true]]);
+
+    const written = await desktopOperation({ action: 'clipboard_write', text: 'owned value' }, {}, available);
+    assert.deepEqual(written, { ok: true, platform: 'win32' }, 'never echo write input or native text');
+    assert.deepEqual(received[1], { action: 'clipboard_write', workspace: 'fixture', text: 'owned value' });
+
+    mode = 'late-revocation';
+    const measuredAbort = new AbortController();
+    const revoked = assert.rejects(
+      desktopOperation({ action: 'clipboard_read' }, {}, { ...available, signal: measuredAbort.signal }),
+      error => error === measuredAbort.signal.reason
+    );
+    await ownerStarted.promise;
+    measuredAbort.abort();
+    continueRead.resolve();
+    await revoked;
+
+    mode = 'unknown';
+    await assert.rejects(desktopOperation({ action: 'clipboard_write', text: 'inert' }, {}, available),
+      { code: 'CLIPBOARD_WRITE_OUTCOME_UNKNOWN' });
+    const retiredUnknown = measuredMessages.filter(message => message.clipboardTurn).at(-1);
+    assert.equal(measuredState.pendingNativeRequestForTest(retiredUnknown.id), undefined,
+      'unknown outcome does not invent a missing actor retirement');
+    mode = 'normal';
+    assert.deepEqual(await desktopOperation({ action: 'clipboard_read' }, {}, available), nativeValue);
+
+    mode = 'unretired';
+    await assert.rejects(desktopOperation({ action: 'clipboard_write', text: 'inert' }, {}, available),
+      { code: 'CLIPBOARD_WRITE_OUTCOME_UNKNOWN' });
+    const unretired = measuredMessages.filter(message => message.clipboardTurn).at(-1);
+    assert.equal(measuredState.pendingNativeRequestForTest(unretired.id)?.clipboardRead?.installed?.unretired, true);
+    await assert.rejects(desktopOperation({ action: 'clipboard_read' }, {}, available),
+      { code: 'NATIVE_DESKTOP_TURN_UNAVAILABLE' });
+    assert.equal(legacyClipboardCalls, 0, 'a selected but unavailable Clipboard owner never enters Electron');
+    assert.deepEqual(await serverOptions.getBrowserPreview(), { active: false });
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const measuredStop = measuredClient.stop();
+    await yieldTurn();
+    mock.timers.tick(5_000);
+    assert.equal((await measuredStop).cleanup.clean, false, 'missing actor retirement survives Utility stop');
   } finally {
     hooks.deregister();
     mock.timers.reset();
@@ -720,7 +845,37 @@ async function verifyServiceNativeRequestLifecycle() {
   }
 }
 
+
+async function verifyWithheldInstalledClipboard() {
+  const blockedPeer = new FakeUtilityProcess();
+  let fallback = 0;
+  const installed = createServiceProcessClient({
+    utilityProcess: { fork: () => blockedPeer },
+    modulePath: '/fixture/installed-service.js',
+    installedClipboard: {},
+    nativeHandlers: { desktopOperation: () => { fallback++; } }
+  });
+  await installed.start();
+  for (const [id, payload, clipboardTurn] of [
+    ['native-1', { action: 'clipboard_read' }, { version: 1, workspace: 'fixture' }],
+    ['native-2', { action: 'clipboard_write', text: 'inert' }, undefined],
+    ['native-3', { action: { toString: 'not callable' } }, { version: 1, workspace: 'fixture' }]
+  ]) {
+    blockedPeer.emit('message', { type: 'native-request', id, method: 'desktopOperation', payload, clipboardTurn });
+    assert.deepEqual(blockedPeer.sent.at(-1), {
+      type: 'native-response', id, ok: false, clipboardRetired: true,
+      error: { message: 'NATIVE_DESKTOP_TURN_UNAVAILABLE', code: 'NATIVE_DESKTOP_TURN_UNAVAILABLE' }
+    });
+  }
+  assert.equal(fallback, 0, 'neither a withheld actor nor a legacy-shaped installed request can fall back');
+  await installed.dispose();
+}
+
 await verifyClipboardAdmissionAndRetirement();
+await verifyWithheldInstalledClipboard();
 await verifyServiceNativeRequestLifecycle();
+
+const { verifyInstalledClipboardLauncherClaim } = await import('./fixtures/installed-clipboard-launcher-claim.mjs');
+await verifyInstalledClipboardLauncherClaim();
 
 console.log('Electron utility-process service bridge contracts passed.');

@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import { PassThrough, Writable } from 'node:stream';
+import { createInstalledClipboardOwner } from '../../electron/installed-clipboard-actor.js';
+
+const sha256 = 'a'.repeat(64);
+const pin = { size: 19, sha256 };
+const encoded = val => Buffer.from(JSON.stringify(val) + '\n');
+
+function fixture({ mode = 'ok', pinBytes = encoded(pin), active = true, attested = true } = {}) {
+  const records = [];
+  let claims = 0;
+  let disposed = false;
+  let request;
+  const input = new PassThrough();
+  function reply(message) {
+    const wire = encoded(message);
+    queueMicrotask(() => {
+      const accent = wire.indexOf(0xf0);
+      const split = accent < 0 ? 9 : accent + 1;
+      input.write(wire.subarray(0, split));
+      input.write(wire.subarray(split));
+    });
+  }
+  function result() {
+    const write = request.action === 'clipboard_write';
+    const known = {
+      phase: 'result', requestId: request.requestId, ok: true,
+      result: { ok: true, platform: 'win32', ...(!write ? {text: 'synthetic é漢 🖇'} : {}) }
+    };
+    return {
+      phase: 'retired', requestId: request.requestId, retired: mode !== 'unretired',
+      terminal: ['unretired', 'unknown'].includes(mode) ? null : known,
+      ...(!['unretired', 'unknown'].includes(mode) ? {
+        worker: { pid: 42, sha256: mode === 'bad-worker' ? 'b'.repeat(64) : sha256 }
+      } : {})
+    };
+  }
+  let checks = 0;
+  const output = new Writable({
+    write(bytes, _encoding, done) {
+      const msg = JSON.parse(bytes);
+      records.push(msg);
+      if (msg.version === 1) {
+        request = msg;
+        if (mode === 'bad-frame') {
+          queueMicrotask(() => input.write(Buffer.from([0xff, 0x0a])));
+        } else reply({ phase: mode === 'wrong-phase' ? 'started' : 'recheck', requestId: msg.requestId });
+      } else if (msg.phase === 'recheck' && msg.ok) {
+        checks++;
+        if (checks % 2 === 1) reply({ phase: 'started', requestId: request.requestId });
+        else reply(result());
+      } else if (msg.phase === 'started' && msg.ok) {
+        if (mode === 'eof') queueMicrotask(() => input.end());
+        else if (mode !== 'revoked') reply({ phase: 'recheck', requestId: request.requestId });
+      } else if (msg.phase === 'cancel' || (msg.phase === 'recheck' && !msg.ok)) {
+        if (mode === 'revoked') reply({ phase: 'retired', requestId: request.requestId, retired: true, terminal: null });
+      }
+      done();
+    }
+  });
+  const owner = createInstalledClipboardOwner({
+    app: { getAppPath: () => '/owned/test/app.asar' },
+    activationExecPath: active ? 'verified-installed-layout' : null,
+    utilityConfigPath: 'C:\\RelaiTest\\config.json',
+    files: { statSync: () => ({ isFile: () => true, size: pinBytes.length }), readFileSync: () => pinBytes },
+    claim: async received => {
+      claims++;
+      assert.deepEqual(received.packagedPin, pin);
+      assert.equal(received.utilityConfigPath, 'C:\\RelaiTest\\config.json');
+      return attested ? {
+        required: true, endpoint: {
+          input, output, isLive: () => !disposed, dispose() { disposed = true; input.pause(); }
+        }
+      } : { required: true };
+    }
+  });
+  return { owner, records, input, output, claims: () => claims, disposed: () => disposed };
+}
+
+async function verifyInstalledClipboardExecutor() {
+  const read = { action: 'clipboard_read', workspace: 'fixture' };
+  const write = { action: 'clipboard_write', workspace: 'fixture', text: 'owned value' };
+  const grant = { recheck: async () => {}, started: async () => {} };
+  assert.equal(fixture({ active: false, pinBytes: Buffer.from('broken') }).owner, null);
+  assert.equal(fixture({ pinBytes: Buffer.from('null\n') }).owner, null, 'intentional packaged inactive role is unchanged');
+  assert.deepEqual(fixture({ pinBytes: Buffer.from('false\n') }).owner, {},
+    'invalid pin in an installed split selects fail-closed, not the Electron bridge');
+  const notAttested = fixture({ attested: false });
+  const unavailable = await notAttested.owner.execute(read, grant);
+  assert.deepEqual(unavailable, { retired: true, outcome: { ok: false, errorCode: 'NATIVE_DESKTOP_TURN_UNAVAILABLE' } });
+  assert.equal(notAttested.records.length, 0, 'a rejected provenance cannot submit any request');
+
+  const f = fixture();
+  const phases = [];
+  const turn = { recheck: async () => phases.push('recheck'), started: async () => phases.push('started') };
+  assert.deepEqual(await f.owner.execute(read, turn), {
+    retired: true, outcome: { ok: true, result: { ok: true, platform: 'win32', text: 'synthetic é漢 🖇' } }
+  });
+  const first = f.records[0];
+  assert.match(first.requestId, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(first, {
+    version: 1, requestId: first.requestId, workspace: 'fixture', action: 'clipboard_read',
+    arguments: { action: 'clipboard_read' }, timeoutMs: 8_000
+  });
+  assert.deepEqual(phases, ['recheck', 'started', 'recheck']);
+  assert.deepEqual(f.records.slice(1).map(msg => [msg.phase, msg.requestId]), [
+    ['recheck', first.requestId], ['started', first.requestId], ['recheck', first.requestId], ['received', first.requestId]
+  ]);
+  assert.deepEqual(await f.owner.execute(write, grant), { retired: true, outcome: {
+    ok: true, result: { ok: true, platform: 'win32' }
+  } });
+  assert.equal(f.claims(), 1, 'two completed ownership transfers used the same verified endpoint');
+  assert.notEqual(f.records.find(msg => msg.action === 'clipboard_write').requestId, first.requestId);
+  assert.equal(f.disposed(), false);
+
+  for (const mode of ['bad-worker', 'bad-frame', 'eof', 'wrong-phase', 'unknown', 'unretired']) {
+    const lost = fixture({ mode });
+    const outcome = await lost.owner.execute(write, grant);
+    assert.deepEqual(outcome, { retired: mode === 'unknown', outcome: null }, mode);
+    assert.equal(lost.disposed(), true, mode);
+    const completed = lost.records.length;
+    assert.deepEqual(await lost.owner.execute(read, grant), unavailable);
+    assert.equal(lost.records.length, completed, 'an ambiguous turn cannot launch a new or fallback effect');
+    assert.equal(lost.records.filter(msg => msg.phase === 'received').length,
+      ['unknown', 'unretired'].includes(mode) ? 1 : 0, 'only a valid retirement envelope is acknowledged');
+  }
+
+  const revoked = fixture({ mode: 'revoked' });
+  const owner = new AbortController();
+  const nativeStarted = Promise.withResolvers();
+  const turnInProgress = revoked.owner.execute(write, {
+    signal: owner.signal, recheck: async () => {}, started: async () => nativeStarted.resolve()
+  });
+  await nativeStarted.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  owner.abort();
+  assert.deepEqual(await turnInProgress, { retired: true, outcome: null }, 'cancellation does not invent a write outcome');
+  assert.deepEqual(revoked.records.slice(-2).map(msg => msg.phase), ['cancel', 'received']);
+  assert.equal(revoked.disposed(), true);
+}
+
+export { verifyInstalledClipboardExecutor };

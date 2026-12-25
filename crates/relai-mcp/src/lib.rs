@@ -34,6 +34,8 @@ mod desktop_action_turn;
 mod desktop_native_effect;
 #[cfg(all(windows, feature = "desktop-computer-observe"))]
 mod desktop_effect_pipe;
+#[cfg(all(windows, feature = "desktop-clipboard-launcher-worker"))]
+pub use desktop_effect_pipe::{serve_launcher_clipboard_worker, verify_clipboard_launcher};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod owner;
 pub mod protocol;

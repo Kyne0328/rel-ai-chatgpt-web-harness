@@ -23,6 +23,7 @@ import { createRuntimeLogBuffer } from './runtime-log-buffer.js';
 import { createSecureTunnelRuntime } from './secure-tunnel-runtime.js';
 import { createDesktopServiceRuntime } from './service-runtime.js';
 import { createServiceProcessClient } from './service-process-client.js';
+import { createInstalledClipboardOwner } from './installed-clipboard-actor.js';
 import { createSetupWindowManager } from './setup-window.js';
 import { createStartupSplashManager } from './startup-splash.js';
 import { createShutdownCoordinator } from './shutdown-coordinator.js';
@@ -265,6 +266,8 @@ async function createDesktopHost(options = {}) {
     isApplicationOpen: () => BrowserWindow.getAllWindows().some(win => !win.isDestroyed() && win.isVisible() && win.isFocused())
   });
   const serviceCwd = path.dirname(electronRoot);
+  const utilityConfigPath = path.resolve(serviceCwd, configModule.getConfigPath());
+  const installedClipboard = createInstalledClipboardOwner({ app, activationExecPath, utilityConfigPath });
   serviceProcessClient = createServiceProcessClient({
     utilityProcess,
     modulePath: path.join(electronRoot, 'service-process.js'),
@@ -272,8 +275,9 @@ async function createDesktopHost(options = {}) {
     cwd: serviceCwd,
     env: makeServiceProcessEnvironment({
       REL_AI_OFFICIAL_BUILD: app.isPackaged === true ? '1' : '0',
-      REL_AI_MCP_CONFIG: path.resolve(serviceCwd, configModule.getConfigPath())
+      REL_AI_MCP_CONFIG: utilityConfigPath
     }, { allow: configuredProcessEnvironmentAllow() }),
+    installedClipboard,
     nativeHandlers: {
       pickFolder: () => dashboardWindowManager.pickFolder(),
       clearRuntimeLogs: () => runtimeLogs.clear(),

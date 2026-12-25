@@ -29,7 +29,7 @@ type DesktopActionContext = {
 type NativeDesktopResult = Record<string, unknown> | void;
 type NativeDesktopBridge = (
   payload: Record<string, unknown>, options?: { signal?: AbortSignal },
-  owner?: { workspace: string; check: () => void }
+  owner?: { workspace: string; check: () => void; signal?: AbortSignal }
 ) => NativeDesktopResult | Promise<NativeDesktopResult>;
 
 let nativeDesktopBridge: NativeDesktopBridge | null = null;
@@ -76,11 +76,11 @@ async function runDesktopAction(
 
   let native: Record<string, unknown>;
   try {
-    // The native Rust receiver re-admits the exact live owner at every
-    // effect boundary. Electron's existing two-argument bridge ignores the
-    // third in-process owner callback and retains its original behavior.
+    // Keep the live owner check in the process with the queued request.
+    // The installed effect bridge may ask it to re-admit, not serialize it.
     const owner = {
       workspace: String(workspace.alias || ''),
+      ...(context.signal ? { signal: context.signal } : {}),
       check: () => {
         context.signal?.throwIfAborted();
         assertComputerControlEnabled(config);

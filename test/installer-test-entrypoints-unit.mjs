@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createPackage } from '@electron/asar';
 import { assertNativeButtonDestroyed, createOwnedWindowStartupTrace, installedDescendantFailure, installedWindowFailureLine, runOwnedDispatchAcceptance } from './fixtures/app-capture-dispatch-probe.mjs';
 
-import { isSecureLinuxSandboxConfiguration, requireInstalledComputerWindowProof, requireInstalledWindowsLogoutProof, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
+import { isSecureLinuxSandboxConfiguration, requireInstalledComputerWindowProof, requireInstalledWindowsClipboardProof, requireInstalledWindowsLogoutProof, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
 import { assertElectronRuntimeCoverage } from '../scripts/packaged-runtime-parity.mjs';
 import { verifyPackagedWindowsUpdaterVersion } from '../scripts/packaged-windows-updater-version.mjs';
 import { omittedPackageResource, sevenZipRuntimeDirectory } from '../scripts/node-runtime-utils.mjs';
@@ -243,6 +243,22 @@ assert.match(installedReleaseValidation, /resources[',\s]+['"]package-type/,
 const installerSha = '1'.repeat(64);
 const backendSha = '2'.repeat(64);
 const timingReceipt = `RELAI_WINDOWS_INSTALLED_UPDATE_TIMING=rust installer=${installerSha} backend=${backendSha} updated-launch ordered-phases normal-close`;
+const clipboard = 'RELAI_WINDOWS_INSTALLED_CLIPBOARD=rust installer=' + installerSha + ' backend=' + backendSha
+  + ' app-owned-http exact-unicode private-dispatch-two owner-withheld no-fallback live-service';
+const clipboardProof = output => requireInstalledWindowsClipboardProof(output, installerSha, backendSha);
+assert.equal(clipboardProof('unrelated safe line\r\n' + clipboard + '\n'), clipboard);
+for (const invalid of ['', clipboard + '\n' + clipboard, clipboard + ' private-text', ' ' + clipboard,
+  clipboard.replace(installerSha,backendSha), clipboard.replace(backendSha,installerSha),
+  clipboard.replace(' private-dispatch-two',''), clipboard.replace(' owner-withheld',''),
+  clipboard.replace(' no-fallback',''), clipboard.replace(' live-service','')]) {
+  assert.throws(() => clipboardProof(invalid), /installed Windows Clipboard ownership proof/);
+}
+const stockClipboard = read('scripts/verify-installed-windows-bootstrap.ps1');
+assert.match(stockClipboard, /Invoke-InstalledTurn \$launcher -ClipboardProof\s+Invoke-InstalledTurn \$menu/);
+assert.match(stockClipboard, /\[IO\.File\]::Move\(\$backendPath, \$backup\)[\s\S]+?Assert-StockClipboardUnavailable \(Get-StockClipboardReply 4703 'clipboard_read'\)/);
+assert.match(stockClipboard, /\[IO\.File\]::Move\(\$backup, \$backendPath\)\s+Assert-StockClipboardBackendIdentity \$held \$backendPath/);
+assert.match(stockClipboard, /\[RelaiStockInstalledClipboard\]::ReadLauncherLine\(\$primary\.StandardError\.BaseStream, 2500\)/);
+assert.match(read('test/fixtures/stock-installed-windows-clipboard.cs'), /NextFormat\(0\) != 0/);
 const unrelatedChildLine = 'Private diagnostic fixture sentinel';
 const windows = 'RELAI_WINDOWS_INSTALLED_COMPUTER_WINDOWS=app-owned-http installer=' + installerSha
   + ' tools-call screenshot observe exact-target child-bounds stale-refused revoked both-destroyed';

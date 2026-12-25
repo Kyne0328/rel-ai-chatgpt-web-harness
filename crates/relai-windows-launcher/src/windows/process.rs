@@ -5,10 +5,12 @@ use super::{
     refused,
 };
 use crate::StartMode;
+#[cfg(not(feature = "clipboard-launcher-turn"))]
+use std::io::Write;
 use std::{
     ffi::OsStr,
     fs::File,
-    io::{self, Write},
+    io,
     mem::{size_of, size_of_val, zeroed},
     os::windows::{
         ffi::OsStrExt,
@@ -28,8 +30,8 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::{
         CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
-        PIPE_ACCESS_OUTBOUND,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND,
     },
     System::{
         Pipes::{
@@ -37,7 +39,7 @@ use windows_sys::Win32::{
             PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
         },
         Threading::{
-            CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList,
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList,
             EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, GetProcessId,
             INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread,
@@ -46,6 +48,15 @@ use windows_sys::Win32::{
         },
     },
 };
+#[cfg(feature = "clipboard-launcher-turn")]
+mod clipboard;
+#[cfg(feature = "clipboard-launcher-turn")]
+mod main_broker;
+#[cfg(feature = "clipboard-launcher-turn")]
+mod overlapped;
+#[cfg(feature = "clipboard-launcher-turn")]
+use main_broker::MainGeneration;
+
 const PATH_LIMIT: usize = 32_768;
 const PIPE_BYTES: u32 = 4096;
 
@@ -75,6 +86,27 @@ fn duplicate_peer_handle(peer: &OwnedHandle, source: HANDLE) -> io::Result<Owned
         return Err(refused());
     }
     owned(observed)
+}
+
+#[cfg(feature = "clipboard-launcher-turn")]
+pub(super) fn owned_current_process() -> io::Result<OwnedHandle> {
+    let mut process = null_mut();
+    if unsafe {
+        let current = GetCurrentProcess();
+        DuplicateHandle(
+            current,
+            current,
+            current,
+            &mut process,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    } == 0
+    {
+        return Err(refused());
+    }
+    owned(process)
 }
 
 fn verify_pipe_endpoint(
@@ -136,7 +168,7 @@ fn inherited() -> SECURITY_ATTRIBUTES {
     }
 }
 
-fn pipe(name: &str, parent_reads: bool) -> io::Result<(File, OwnedHandle)> {
+fn pipe(name: &str, parent_reads: bool, asynchronous: bool) -> io::Result<(File, OwnedHandle)> {
     let name = wide(OsStr::new(name))?;
     let dir = if parent_reads {
         PIPE_ACCESS_INBOUND
@@ -144,16 +176,28 @@ fn pipe(name: &str, parent_reads: bool) -> io::Result<(File, OwnedHandle)> {
         PIPE_ACCESS_OUTBOUND
     };
     let access = if parent_reads {
+        // A worker must attest its write-only client pipe with GetNamedPipeInfo.
+        // The extra bit grants metadata access, never read-data access.
         FILE_GENERIC_WRITE
+            | if asynchronous {
+                FILE_READ_ATTRIBUTES
+            } else {
+                0
+            }
     } else {
         FILE_GENERIC_READ
     };
-    // SAFETY: both endpoints are opened here in Tauri; only the listed child
+    let mode = if asynchronous {
+        windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED
+    } else {
+        0
+    };
+    // SAFETY: both endpoints are opened here by the launcher; only the listed child
     // endpoint is inheritable. First-instance and remote denial are explicit.
     unsafe {
         let server = owned(CreateNamedPipeW(
             name.as_ptr(),
-            dir | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            dir | FILE_FLAG_FIRST_PIPE_INSTANCE | mode,
             PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1,
             PIPE_BYTES,
@@ -170,8 +214,14 @@ fn pipe(name: &str, parent_reads: bool) -> io::Result<(File, OwnedHandle)> {
             0,
             null_mut(),
         ))?;
-        if ConnectNamedPipe(server.as_raw_handle(), null_mut()) == 0
-            && io::Error::last_os_error().raw_os_error() != Some(ERROR_PIPE_CONNECTED as i32)
+        #[cfg(feature = "clipboard-launcher-turn")]
+        if asynchronous {
+            overlapped::connect_opened_client(&server)?;
+            return Ok((File::from(server), client));
+        }
+        if asynchronous
+            || ConnectNamedPipe(server.as_raw_handle(), null_mut()) == 0
+                && io::Error::last_os_error().raw_os_error() != Some(ERROR_PIPE_CONNECTED as i32)
         {
             return Err(refused());
         }
@@ -184,16 +234,16 @@ struct Attributes {
     _storage: Vec<usize>,
 }
 impl Attributes {
-    fn new() -> io::Result<Self> {
+    fn new(count: u32) -> io::Result<Self> {
         let mut size = 0;
         // SAFETY: first call asks Win32 how much aligned storage it needs.
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size) };
+        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
         if size == 0 || size > 4096 {
             return Err(refused());
         }
         let mut storage = vec![0_usize; size.div_ceil(size_of::<usize>())];
         let ptr: LPPROC_THREAD_ATTRIBUTE_LIST = storage.as_mut_ptr().cast();
-        if unsafe { InitializeProcThreadAttributeList(ptr, 1, 0, &mut size) } == 0 {
+        if unsafe { InitializeProcThreadAttributeList(ptr, count, 0, &mut size) } == 0 {
             return Err(refused());
         }
         Ok(Self {
@@ -249,14 +299,54 @@ pub(super) struct Child {
     stdin: File,
     stdout: Option<File>,
     complete: bool,
+    #[cfg(feature = "clipboard-launcher-turn")]
+    main_generation: Option<MainGeneration>,
 }
 
 impl Child {
+    #[cfg(any(test, not(feature = "clipboard-launcher-turn")))]
     pub(super) fn suspended(image: &PinnedImage, root: &Path, mode: StartMode) -> io::Result<Self> {
-        let arguments = mode.argument();
+        Self::suspended_role(image, root, mode.argument(), None, false)
+    }
+
+    #[cfg(feature = "clipboard-launcher-turn")]
+    pub(super) fn suspended_main(
+        image: &PinnedImage,
+        root: &Path,
+        mode: StartMode,
+    ) -> io::Result<Self> {
+        Self::suspended_role(image, root, mode.argument(), None, true)
+    }
+
+    #[cfg(feature = "clipboard-launcher-turn")]
+    fn suspended_worker(
+        image: &PinnedImage,
+        root: &Path,
+        argument: &'static str,
+        job: &OwnedHandle,
+    ) -> io::Result<Self> {
+        Self::suspended_role(image, root, argument, Some(job), false)
+    }
+
+    fn suspended_role(
+        image: &PinnedImage,
+        root: &Path,
+        arguments: &'static str,
+        job: Option<&OwnedHandle>,
+        retain_main: bool,
+    ) -> io::Result<Self> {
         let nonce = private_nonce()?;
-        let (write, child_in) = pipe(&format!(r"\\.\pipe\RelAiDesktop-{nonce}-in"), false)?;
-        let (read, child_out) = pipe(&format!(r"\\.\pipe\RelAiDesktop-{nonce}-out"), true)?;
+        let asynchronous = retain_main || job.is_some();
+        let (write, child_in) = pipe(
+            &format!(r"\\.\pipe\RelAiDesktop-{nonce}-in"),
+            false,
+            asynchronous,
+        )?;
+        let (read, child_out) = pipe(
+            &format!(r"\\.\pipe\RelAiDesktop-{nonce}-out"),
+            true,
+            asynchronous,
+        )?;
         let nul = wide(OsStr::new(r"\\.\NUL"))?;
         let app = wide(image.launch_path()?.as_os_str())?;
         let cwd = wide(root.as_os_str())?;
@@ -285,13 +375,22 @@ impl Child {
                 0,
                 null_mut(),
             ))?;
-            let attrs = Attributes::new()?;
             let handles = [
                 child_in.as_raw_handle(),
                 child_out.as_raw_handle(),
                 ignored.as_raw_handle(),
             ];
+            let jobs = job.map(|handle| [handle.as_raw_handle()]);
+            // The attribute list is declared last and destroyed before its
+            // borrowed payload arrays or any of the live handles.
+            let attrs = Attributes::new(if jobs.is_some() { 2 } else { 1 })?;
             attrs.put(PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, &handles)?;
+            if let Some(jobs) = &jobs {
+                attrs.put(
+                    windows_sys::Win32::System::Threading::PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+                    jobs,
+                )?;
+            }
             let mut si: STARTUPINFOEXW = zeroed();
             si.lpAttributeList = attrs.ptr;
             si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -300,13 +399,16 @@ impl Child {
             si.StartupInfo.hStdOutput = handles[1];
             si.StartupInfo.hStdError = handles[2];
             let mut pi: PROCESS_INFORMATION = zeroed();
+            let creation = CREATE_SUSPENDED
+                | EXTENDED_STARTUPINFO_PRESENT
+                | if job.is_some() { CREATE_NO_WINDOW } else { 0 };
             if CreateProcessW(
                 app.as_ptr(),
                 command.as_mut_ptr(),
                 null(),
                 null(),
                 1,
-                CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+                creation,
                 null(),
                 cwd.as_ptr(),
                 &si.StartupInfo,
@@ -330,6 +432,8 @@ impl Child {
                 stdin: write,
                 stdout: Some(read),
                 complete: false,
+                #[cfg(feature = "clipboard-launcher-turn")]
+                main_generation: None,
             };
             // Each child handle was inherited by the still-suspended exact
             // process at the same handle value. Reopen it from that process's
@@ -340,6 +444,12 @@ impl Child {
             }
             verify_pipe_endpoint(&child.process, handles[0], &child_in)?;
             verify_pipe_endpoint(&child.process, handles[1], &child_out)?;
+            #[cfg(feature = "clipboard-launcher-turn")]
+            if retain_main {
+                let mut child = child;
+                child.main_generation = Some(MainGeneration::retain(child_in, child_out)?);
+                return Ok(child);
+            }
             Ok(child)
         }
     }
@@ -370,6 +480,7 @@ impl Child {
         Ok(self)
     }
 
+    #[cfg(not(feature = "clipboard-launcher-turn"))]
     pub(super) fn offer_startup_custody(&mut self) -> io::Result<()> {
         // A single bounded diagnostic, not authorization. No additional
         // stdout is trusted and the Observe carrier is deliberately inactive.
@@ -380,6 +491,7 @@ impl Child {
         )
     }
 
+    #[cfg(not(feature = "clipboard-launcher-turn"))]
     pub(super) fn discard_inactive_stdout(&mut self) -> io::Result<()> {
         let mut stdout = self.stdout.take().ok_or_else(refused)?;
         std::thread::Builder::new()
@@ -733,9 +845,18 @@ mod tests {
     #[test]
     fn peer_proof_compares_kernel_pipe_endpoints_not_handle_numbers() {
         let nonce = private_nonce().unwrap();
-        let (_read, first) = pipe(&format!(r"\\.\pipe\RelAiPeerTest-{nonce}-first"), true).unwrap();
-        let (_write, second) =
-            pipe(&format!(r"\\.\pipe\RelAiPeerTest-{nonce}-second"), false).unwrap();
+        let (_read, first) = pipe(
+            &format!(r"\\.\pipe\RelAiPeerTest-{nonce}-first"),
+            true,
+            false,
+        )
+        .unwrap();
+        let (_write, second) = pipe(
+            &format!(r"\\.\pipe\RelAiPeerTest-{nonce}-second"),
+            false,
+            false,
+        )
+        .unwrap();
         let me = current_process().unwrap();
         let duplicate = duplicate_peer_handle(&me, first.as_raw_handle()).unwrap();
         assert_ne!(duplicate.as_raw_handle(), first.as_raw_handle());

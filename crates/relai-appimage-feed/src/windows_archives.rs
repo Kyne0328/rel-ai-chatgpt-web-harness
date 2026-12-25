@@ -252,7 +252,7 @@ pub(super) fn compile_backend(cargo: &Path, manifest: &Path, target: &Path) -> R
         OsStr::new("--features"),
         OsStr::new(concat!(
             "desktop-project-folder,desktop-window-session,desktop-project-status,",
-            "desktop-tunnel-vault,desktop-update-handoff"
+            "desktop-tunnel-vault,desktop-update-handoff,desktop-clipboard-launcher-worker"
         )),
         OsStr::new("--target"),
         OsStr::new(super::windows_backend::TRIPLE),

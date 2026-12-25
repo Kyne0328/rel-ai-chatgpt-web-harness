@@ -35,8 +35,8 @@ fn file(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-#[derive(PartialEq, Eq)]
-struct FileKey(u64, [u8; 16]);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct FileKey(u64, [u8; 16]);
 fn file_key(file: &File) -> io::Result<FileKey> {
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -151,6 +151,8 @@ pub(super) struct PinnedImage {
     file: File,
     key: FileKey,
     native: String,
+    #[cfg(feature = "clipboard-launcher-turn")]
+    measured_sha256: Option<String>,
 }
 impl PinnedImage {
     pub(super) fn open(path: &Path, expected: &ExpectedImage) -> io::Result<Self> {
@@ -162,7 +164,8 @@ impl PinnedImage {
         }
         let mut digest = Sha256::new();
         let count = io::copy(&mut (&mut file).take(length + 1), &mut digest)?;
-        if count != length || format!("{:x}", digest.finalize()) != expected.sha256 {
+        let measured_sha256 = format!("{:x}", digest.finalize());
+        if count != length || measured_sha256 != expected.sha256 {
             return Err(refused());
         }
         let native = native_file_path(&file, FILE_NAME_NORMALIZED)?;
@@ -173,7 +176,39 @@ impl PinnedImage {
             file,
             key,
             native,
+            #[cfg(feature = "clipboard-launcher-turn")]
+            measured_sha256: Some(measured_sha256),
         })
+    }
+
+    // A broker generation pins only its own fixed installed launcher name.
+    // Never call this with a peer/report/request path.
+    #[cfg(feature = "clipboard-launcher-turn")]
+    pub(super) fn own_launcher(path: &Path) -> io::Result<Self> {
+        let file = file(path)?;
+        let key = file_key(&file)?;
+        let native = native_file_path(&file, FILE_NAME_NORMALIZED)?;
+        let launch = launch_file_path(&file, path)?;
+        Ok(Self {
+            path: path.to_owned(),
+            launch,
+            file,
+            key,
+            native,
+            measured_sha256: None,
+        })
+    }
+
+    #[cfg(feature = "clipboard-launcher-turn")]
+    pub(super) fn identity(&self) -> io::Result<FileKey> {
+        self.verify_named()?;
+        Ok(self.key)
+    }
+
+    #[cfg(feature = "clipboard-launcher-turn")]
+    pub(super) fn measured_sha256(&self) -> io::Result<&str> {
+        self.verify_named()?;
+        self.measured_sha256.as_deref().ok_or_else(refused)
     }
 
     pub(super) fn launch_path(&self) -> io::Result<&Path> {

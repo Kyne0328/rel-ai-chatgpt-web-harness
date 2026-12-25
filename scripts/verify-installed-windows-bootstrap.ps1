@@ -984,16 +984,240 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
     Write-Host "RELAI_WINDOWS_INSTALLED_LOGOUT=keep-data installer=$ArtifactSha old-owner-drained foreground-setup data-preserved"
 }
 
-function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $IsBackground, [switch] $KeepDataLogout) {
+function Get-StockClipboardReply([int] $Id, [string] $Action, [string] $Value = '') {
+    $arguments = @{ workspace = 'installed-bootstrap-fixture'; action = $Action }
+    if ($Action -ceq 'clipboard_write') { $arguments.text = $Value }
+    $protocol = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\release-manifest.json') -Raw |
+        ConvertFrom-Json).protocolVersion
+    $headers = @{ Authorization = "Bearer $token"; Accept = 'application/json, text/event-stream';
+        'MCP-Protocol-Version' = $protocol; 'MCP-Method' = 'tools/call'; 'MCP-Name' = 'relai_desktop' }
+    $payload = @{ jsonrpc = '2.0'; id = $Id; method = 'tools/call'; params = @{
+        name = 'relai_desktop'; arguments = $arguments; _meta = @{
+            'io.modelcontextprotocol/protocolVersion' = $protocol
+            'io.modelcontextprotocol/clientInfo' = @{ name = 'windows-installed-clipboard-fixture'; version = '1.0.0' }
+            'io.modelcontextprotocol/clientCapabilities' = @{}
+        }
+    } } | ConvertTo-Json -Compress -Depth 8
+    $http = @{ Uri = $mcp; Method = 'Post'; NoProxy = $true; SkipHttpErrorCheck = $true; TimeoutSec = 12
+        ContentType = 'application/json; charset=utf-8'; Headers = $headers; Body = [Text.Encoding]::UTF8.GetBytes($payload) }
+    $response = Invoke-WebRequest @http
+    if ($response.StatusCode -ne 200 -or [Text.Encoding]::UTF8.GetByteCount($response.Content) -gt 16384) {
+        throw 'Installed Clipboard HTTP response refused.'
+    }
+    $lines = @($response.Content -split '\r?\n' | Where-Object { $_.StartsWith('data:', [StringComparison]::Ordinal) })
+    if ($lines.Count -gt 1) { throw 'Installed Clipboard RPC returned extra frames.' }
+    $body = if ($lines.Count -eq 1) { $lines[0].Substring(5) } else { $response.Content }
+    $reply = ConvertFrom-Json -InputObject $body -AsHashtable
+    if ($reply -isnot [Collections.IDictionary] -or $reply['jsonrpc'] -cne '2.0' -or
+        ($reply['id'] -isnot [int] -and $reply['id'] -isnot [long]) -or $reply['id'] -ne $Id -or
+        $reply.Contains('error') -or $reply['result'] -isnot [Collections.IDictionary] -or
+        $reply['result']['structuredContent'] -isnot [Collections.IDictionary]) {
+        throw 'Installed Clipboard RPC shape mismatch.'
+    }
+    return $reply['result']
+}
+
+function Assert-StockClipboardValue($Reply, [string] $Action, [string] $Expected) {
+    $body = $Reply['structuredContent']
+    if (($Reply.Contains('isError') -and ($Reply['isError'] -isnot [bool] -or $Reply['isError'])) -or
+        $body['ok'] -isnot [bool] -or -not $body['ok'] -or
+        $body['workspace'] -cne 'installed-bootstrap-fixture' -or
+        $body['action'] -cne $Action -or $body['platform'] -cne 'win32' -or
+        ($body['textLength'] -isnot [int] -and $body['textLength'] -isnot [long]) -or
+        $body['textLength'] -ne $Expected.Length) { throw 'Installed Clipboard result shape mismatch.' }
+    if ($Action -ceq 'clipboard_read') {
+        if ($body['text'] -isnot [string] -or
+            -not [string]::Equals($body['text'], $Expected, [StringComparison]::Ordinal)) {
+            throw 'Installed Clipboard Unicode value mismatch.'
+        }
+    } elseif ($body.Contains('text')) { throw 'Installed Clipboard Write exposed its payload.' }
+}
+
+function Assert-StockClipboardUnavailable($Reply) {
+    $body = $Reply['structuredContent']
+    if ($Reply['isError'] -isnot [bool] -or -not $Reply['isError'] -or
+        $body['ok'] -isnot [bool] -or $body['ok'] -or
+        $body['errorCode'] -cne 'NATIVE_DESKTOP_TURN_UNAVAILABLE' -or
+        $body.Contains('text') -or $body.Contains('textLength')) {
+        throw 'The withheld Clipboard owner did not return its exact pre-effect refusal.'
+    }
+}
+
+function Assert-StockClipboardJsonKeys($Object, [string[]] $Keys) {
+    if ($Object.ValueKind -ne [Text.Json.JsonValueKind]::Object) { throw 'Invalid launcher receipt object.' }
+    $actual = @($Object.EnumerateObject() | ForEach-Object { $_.Name })
+    if ($actual.Count -ne $Keys.Count) { throw 'Invalid launcher receipt size.' }
+    foreach ($key in $Keys) {
+        if (@($actual | Where-Object { $_ -ceq $key }).Count -ne 1) { throw 'Invalid launcher receipt field.' }
+    }
+}
+
+function Assert-StockClipboardDispatch([string] $Line, [string] $Action, $Correlations, [int[]] $ExcludedPids) {
+    $prefix = 'REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH='
+    if (-not $Line.StartsWith($prefix, [StringComparison]::Ordinal)) { throw 'Missing private launcher dispatch.' }
+    $json = [Text.Json.JsonDocument]::Parse($Line.Substring($prefix.Length))
+    try {
+        $frame = $json.RootElement
+        Assert-StockClipboardJsonKeys $frame @('productionDispatch', 'childPid')
+        $pidSeen = [uint32]0
+        if (-not $frame.GetProperty('childPid').TryGetUInt32([ref]$pidSeen) -or $pidSeen -eq 0 -or $ExcludedPids -contains $pidSeen) {
+            throw 'Invalid launcher worker identity.'
+        }
+        $dispatch = $frame.GetProperty('productionDispatch')
+        $fixed = @{
+            entrypoint = 'installed-production-default'; method = 'tools/call'; transport = 'streamable-http';
+            routedBinding = "relai_desktop:$Action"; handler = 'rust'; implementationCrate = 'relai-mcp'
+        }
+        Assert-StockClipboardJsonKeys $dispatch (@($fixed.Keys) + @('usedLegacyFallback', 'correlation'))
+        foreach ($key in $fixed.Keys) {
+            if ($dispatch.GetProperty($key).GetString() -cne $fixed[$key]) { throw 'Wrong launcher dispatch binding.' }
+        }
+        $correlation = $dispatch.GetProperty('correlation').GetString()
+        if ($dispatch.GetProperty('usedLegacyFallback').ValueKind -ne [Text.Json.JsonValueKind]::False -or
+            $correlation -cnotmatch '\A[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\z' -or
+            -not $Correlations.Add($correlation)) { throw 'Invalid or reused launcher dispatch correlation.' }
+    } finally { $json.Dispose() }
+}
+
+function Assert-StockClipboardService([Diagnostics.Process] $ServiceProcess) {
+    $bound = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction Stop)
+    if ($ServiceProcess.HasExited -or $bound.Count -ne 1 -or $bound[0].OwningProcess -ne $ServiceProcess.Id) {
+        throw 'The original installed Clipboard service no longer owns its listener.'
+    }
+    Assert-McpStatus $token 405
+    Assert-McpStatus '' 401
+    $null = Assert-OwnedPublicToolCatalog
+    if ($ServiceProcess.HasExited) { throw 'The original installed Clipboard service exited during discovery.' }
+}
+
+function Assert-StockClipboardBackendIdentity([IO.FileStream] $Held, [string] $Candidate) {
+    Assert-SameFile $Candidate $backendInput
+    $reopened = [IO.File]::Open($Candidate, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        if (-not [RelaiStockInstalledClipboard]::SameFile($Held, $reopened)) {
+            throw 'The disposable Clipboard worker file identity changed.'
+        }
+    } finally { $reopened.Dispose() }
+}
+
+function Assert-StockClipboardOwnerWithheld([Diagnostics.Process] $ServiceProcess, [string] $Expected) {
+    # The positive receipts already joined the measured worker's ACK and physical
+    # retirement. Rename its same verified PE out of the fixed at-rest slot.
+    $backup = Join-Path (Split-Path -Parent $backendPath) ".relai-clipboard-held-$RunId.exe"
+    if (Test-Path -LiteralPath $backup) { throw 'Unexpected Clipboard worker backup.' }
+    Assert-SameFile $backendPath $backendInput
+    $share = [IO.FileShare]::Read -bor [IO.FileShare]::Delete
+    $held = [IO.File]::Open($backendPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+    $moved = $false
+    try {
+        Assert-StockClipboardBackendIdentity $held $backendPath
+        [IO.File]::Move($backendPath, $backup)
+        $moved = $true
+        Assert-StockClipboardBackendIdentity $held $backup
+        if (Test-Path -LiteralPath $backendPath) { throw 'The Clipboard worker slot was not withheld.' }
+        Assert-StockClipboardService $ServiceProcess
+        Assert-StockClipboardUnavailable (Get-StockClipboardReply 4703 'clipboard_read')
+        if (-not [RelaiStockInstalledClipboard]::ContainsOwnedValue($Expected)) {
+            throw 'The withheld Clipboard owner did not preserve the owned value.'
+        }
+        Assert-StockClipboardService $ServiceProcess
+    } finally {
+        try {
+            if ($moved) {
+                Assert-StockClipboardBackendIdentity $held $backup
+                # Move is deliberately no-overwrite. Never remove a new file if
+                # an unrelated operation repopulated the fixed slot.
+                [IO.File]::Move($backup, $backendPath)
+                Assert-StockClipboardBackendIdentity $held $backendPath
+            }
+        } finally { $held.Dispose() }
+    }
+}
+
+function Assert-StockInstalledClipboard([Diagnostics.Process] $Launcher, [Diagnostics.Process] $Runtime, [Diagnostics.Process] $ServiceProcess) {
+    $stage = 'guard'
+    $failed = $false
+    $seedAttempted = $false
+    $seeded = $false
+    $cleanup = 'not-seeded'
+    $nonce = [Guid]::NewGuid().ToString('N')
+    $seed = "relai-stock-clipboard-$nonce-seed"
+    # BMP and non-BMP, plus a decomposed scalar sequence. Compare ordinal text
+    # and UTF-16 public length, not normalized or replacement-character text.
+    $expected = "relai-stock-clipboard-$nonce-value-" + [char]0x03C0 + [char]0x4E2D +
+        'e' + [char]0x0301 + [char]::ConvertFromUtf32(0x1F642)
+    try {
+        if ($env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_REPOSITORY -cne 'Kyne0328/rel-ai-chatgpt-web-harness') {
+            throw 'Clipboard fixture must run on the exact disposable Windows installer job.'
+        }
+        # Hold the exact listener process across the positive and withheld turns.
+        $serviceHandle = $ServiceProcess.SafeHandle
+        if ($serviceHandle.IsInvalid -or $serviceHandle.IsClosed -or $ServiceProcess.HasExited) {
+            throw 'The measured installed Clipboard service handle was not retained.'
+        }
+        Add-Type -Path (Join-Path $PSScriptRoot '..\test\fixtures\stock-installed-windows-clipboard.cs')
+        $pipe = $Launcher.StandardError.BaseStream
+        $correlations = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $excluded = @($Launcher.Id, $Runtime.Id, $ServiceProcess.Id)
+        $stage = 'launcher'
+        if ([RelaiStockInstalledClipboard]::ReadLauncherLine($pipe, 5000) -cne 'RELAI_WINDOWS_INSTALLED_BOOTSTRAP=electron-image-pinned') {
+            throw 'Unexpected stock launcher witness.'
+        }
+        $stage = 'seed'
+        $seedAttempted = $true
+        [RelaiStockInstalledClipboard]::Seed($seed)
+        $seeded = $true
+        if (-not [RelaiStockInstalledClipboard]::ContainsOwnedValue($seed)) {
+            throw 'The disposable Clipboard did not retain the seed.'
+        }
+        # One write only. An ambiguous effect never authorizes a retry.
+        $stage = 'write'
+        Assert-StockClipboardValue (Get-StockClipboardReply 4701 'clipboard_write' $expected) 'clipboard_write' $expected
+        Assert-StockClipboardDispatch ([RelaiStockInstalledClipboard]::ReadLauncherLine($pipe, 5000)) 'clipboard_write' $correlations $excluded
+        if (-not [RelaiStockInstalledClipboard]::ContainsOwnedValue($expected)) {
+            throw 'The installed write did not commit the owned Unicode value.'
+        }
+        $stage = 'read'
+        Assert-StockClipboardValue (Get-StockClipboardReply 4702 'clipboard_read') 'clipboard_read' $expected
+        Assert-StockClipboardDispatch ([RelaiStockInstalledClipboard]::ReadLauncherLine($pipe, 5000)) 'clipboard_read' $correlations $excluded
+        $stage = 'withheld'
+        Assert-StockClipboardOwnerWithheld $ServiceProcess $expected
+    } catch {
+        $failed = $true
+    } finally {
+        if ($seedAttempted) {
+            if ($seeded) { $cleanup = 'failed' }
+            try {
+                # A seed call that throws after publishing must still retire
+                # only our exact value. Nonfixture data is never cleared.
+                if ([RelaiStockInstalledClipboard]::ClearOwnedValue($seed, $expected)) { $cleanup = 'verified' }
+            } catch { }
+        }
+    }
+    if ($failed -or $cleanup -cne 'verified') {
+        throw "Installed stock Clipboard proof failed (phase=$stage cleanup=$cleanup)."
+    }
+}
+
+function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $IsBackground, [switch] $KeepDataLogout, [switch] $ClipboardProof) {
+    if ($ClipboardProof -and ($Entry -ine $launcher -or $Role -or $IsBackground -or $KeepDataLogout)) {
+        throw 'Clipboard proof requires the ordinary installed launcher with no role arguments.'
+    }
     if ($KeepDataLogout -and ($Entry -ine $launcher -or $Role -or $IsBackground)) {
         throw 'Keep-data Logout must start with the ordinary installed foreground launcher.'
     }
-    $turn = if ($KeepDataLogout) { 'keep-data-logout' } elseif ($IsBackground) { 'background-reopen' } elseif ($Role -ceq '--updated') { 'updated' } else { 'foreground-shortcut' }
+    $turn = if ($ClipboardProof) { 'clipboard-foreground' } elseif ($KeepDataLogout) { 'keep-data-logout' } elseif ($IsBackground) { 'background-reopen' } elseif ($Role -ceq '--updated') { 'updated' } else { 'foreground-shortcut' }
     Assert-PortClosed "$turn before launch"
     $updateSeeded = if ($turn -ceq 'updated') { New-UpdateTimingFixture } else { $null }
     $start = [Diagnostics.ProcessStartInfo]::new($Entry, $Role)
     $start.WorkingDirectory = $TestRoot
     $start.UseShellExecute = $Entry.EndsWith('.lnk', [StringComparison]::OrdinalIgnoreCase)
+    if ($ClipboardProof) {
+        # Observer only: the exact launcher still receives no role or selector.
+        # Electron's fd2 is NUL, not this launcher-owned stream.
+        $start.RedirectStandardError = $true
+        $start.Environment['REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH'] = '1'
+    }
     $primary = [Diagnostics.Process]::Start($start)
     $runtime = $null
     $show = $null
@@ -1050,7 +1274,7 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
             $last = if ($token.EndsWith('0', [StringComparison]::Ordinal)) { '1' } else { '0' }
             Assert-McpStatus ($token.Substring(0, $token.Length - 1) + $last) 401
             Assert-McpStatus $fixtureCredentials[0] 405
-            $expectedPeerB = if ($turn -ceq 'foreground-shortcut') { 405 } else { 401 }
+            $expectedPeerB = if ($turn -ceq 'foreground-shortcut' -or $ClipboardProof) { 405 } else { 401 }
             Assert-McpStatus $fixtureCredentials[1] $expectedPeerB
             Assert-McpStatus $fixtureCredentials[2] 401
             if ($turn -ceq 'foreground-shortcut') {
@@ -1059,6 +1283,7 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
                 Write-Host (Assert-OwnedRuntimeBuildIdentity)
                 Write-Host (Assert-OwnedComputerWindows)
             }
+            if ($ClipboardProof) { Assert-StockInstalledClipboard $primary $runtime $serviceProcess }
             $verifiedListener = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction Stop)
             if ($runtime.HasExited -or $serviceProcess.HasExited -or $verifiedListener.Count -ne 1 -or
                 $verifiedListener[0].OwningProcess -ne $serviceProcess.Id) {
@@ -1113,10 +1338,19 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
             if ($primary.ExitCode -ne 0) { throw "Installed $turn launcher exited uncleanly (exit $($primary.ExitCode))." }
             if (-not $serviceProcess.WaitForExit(5000)) { throw "Installed $turn local service did not drain." }
             Assert-PortClosed "$turn after normal close"
+            if ($ClipboardProof -and $null -ne [RelaiStockInstalledClipboard]::ReadLauncherLine($primary.StandardError.BaseStream, 2500)) {
+                throw 'Unexpected extra private launcher output after the two Clipboard dispatches.'
+            }
             $saved = Get-Content -LiteralPath $lifecycleFile -Raw | ConvertFrom-Json
             if ($saved.running -ne $false -or $saved.launchId -cne $before.launchId -or
                 -not $saved.lastCleanExitAt -or $saved.lastCleanExitAt -ceq $before.lastCleanExitAt) {
                 throw "Installed $turn lifecycle did not acknowledge this clean shutdown."
+            }
+            if ($ClipboardProof) {
+                Assert-SameFile $Artifact $artifactInput
+                Assert-SameFile $backendPath $backendInput
+                Assert-SameFile (Join-Path $Unpacked $desktopBackendRelative) $backendInput
+                Write-Host "RELAI_WINDOWS_INSTALLED_CLIPBOARD=rust installer=$ArtifactSha backend=$($backendInput.Sha) app-owned-http exact-unicode private-dispatch-two owner-withheld no-fallback live-service"
             }
         } finally { $serviceProcess.Dispose() }
     } finally {
@@ -1195,6 +1429,7 @@ try {
     $fixtureConfig = [Text.Encoding]::UTF8.GetString($baseConfig) | ConvertFrom-Json -AsHashtable
     $fixtureConfig['computerControl'] = @{ enabled = $true }
     $fixtureConfig | ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath $env:REL_AI_MCP_CONFIG -Encoding utf8NoBOM
+    Invoke-InstalledTurn $launcher -ClipboardProof
     Invoke-InstalledTurn $menu
 } finally {
     [IO.File]::WriteAllBytes($env:REL_AI_MCP_CONFIG, $baseConfig)

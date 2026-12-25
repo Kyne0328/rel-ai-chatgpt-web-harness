@@ -2270,7 +2270,7 @@ def verify_released_dashboard_bootstrap_payload(resources):
 
 
 DESKTOP_DISPATCH = "src/desktopManager.ts"
-DESKTOP_STOCK_DISPATCH_SHA = "e5425febd5a81c13102a4287037badb805ddf53dd53239af5d21e69124989ad2"
+DESKTOP_STOCK_DISPATCH_SHA = "11191649582951b72f76bc12ac38edbde587886b19d8f03c2bab09a25c78e9fd"
 DESKTOP_UNAVAILABLE = b"  if (!bridge) throw new Error('Structured desktop operations require the Rel.AI desktop launcher.');\n"
 
 

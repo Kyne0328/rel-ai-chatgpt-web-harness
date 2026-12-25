@@ -23,6 +23,7 @@ let unsubscribeActivity = null;
 
 let httpServer = null;
 let clipboardReadsOpen = false;
+let installedClipboardRequired = false;
 let activeToken = '';
 let activePort = 0;
 let lifecycleQueue = Promise.resolve();
@@ -44,6 +45,9 @@ parentPort.on('message', event => {
     return;
   }
   if (message.type === 'context') {
+    // This comes only from the existing owning Main message port. A
+    // subsequent context update cannot downgrade the selected generation.
+    if (message.installedClipboard === true) installedClipboardRequired = true;
     updateDesktopContext(message.context);
     return;
   }
@@ -59,6 +63,10 @@ parentPort.on('message', event => {
     void loadBrowserDriver()
       .then(browserDriver => browserDriver.dispatchBrowserNativeEvent(message.event || {}))
       .catch(error => post({ type: 'log', level: 'warning', message: `Browser event bridge failed: ${errorMessage(error)}` }));
+    return;
+  }
+  if (message.type === 'native-clipboard-check') {
+    checkInstalledClipboard(message);
     return;
   }
   if (message.type === 'native-response') settleNativeRequest(message);
@@ -325,17 +333,23 @@ function runtimeLogSnapshot(options = {}) {
   return { ...snapshot, entries: entries.slice(-limit) };
 }
 
-function callNative(method, payload = {}, options = {}) {
+function callNative(method, payload = {}, options = {}, owner) {
   const id = `native-${++nativeRequestSequence}`;
-  const signal = options.signal;
-  const clipboardRead = method === 'desktopOperation' && String(payload.action || '').trim() === 'clipboard_read';
-  if (signal?.aborted) return Promise.reject(clipboardRead ? signal.reason : nativeCancelledError(signal.reason));
-  if (clipboardRead) {
-    const unavailable = () => new Error('Native Clipboard Read is unavailable until the previous read completes.');
+  const action = method === 'desktopOperation' ? String(payload.action || '').trim() : '';
+  const clipboardRead = action === 'clipboard_read';
+  const installedClipboard = installedClipboardRequired && (clipboardRead || action === 'clipboard_write');
+  const clipboardRetirement = clipboardRead || installedClipboard;
+  const signal = installedClipboard ? owner?.signal : options.signal;
+  if (signal?.aborted) return Promise.reject(clipboardRetirement ? signal.reason : nativeCancelledError(signal.reason));
+  if (clipboardRetirement) {
+    const unavailable = () => installedClipboard ? installedClipboardError()
+      : new Error('Native Clipboard Read is unavailable until the previous read completes.');
+    if (installedClipboard && (typeof owner?.workspace !== 'string' || !owner.workspace
+      || typeof owner.check !== 'function')) return Promise.reject(unavailable());
     if (!clipboardReadsOpen) return Promise.reject(unavailable());
     let active = 0;
     for (const { clipboardRead: prior } of pendingNativeRequests.values()) {
-      if (prior && (++active >= MAX_PENDING_CLIPBOARD_READS || prior.timedOut || prior.stopping)) {
+      if (prior && (++active >= MAX_PENDING_CLIPBOARD_READS || prior.timedOut || prior.stopping || prior.installed?.unretired)) {
         return Promise.reject(unavailable());
       }
     }
@@ -361,12 +375,15 @@ function callNative(method, payload = {}, options = {}) {
       notifyCancel();
       reject(nativeCancelledError(reason));
     };
-    const onAbort = clipboardRead ? notifyCancel : () => cancel(signal?.reason);
+    const onAbort = clipboardRetirement ? notifyCancel : () => cancel(signal?.reason);
     let clipboardState = null;
-    if (clipboardRead) {
+    if (clipboardRetirement) {
       const terminal = Promise.withResolvers();
       clipboardState = {
-        terminal: terminal.promise, settled: terminal.resolve, notifyCancel, timedOut: false, stopping: false
+        terminal: terminal.promise, settled: terminal.resolve, notifyCancel, timedOut: false, stopping: false,
+        ...(installedClipboard ? {
+          installed: { action, check: owner.check, sequence: 0, rechecked: false, started: false, unretired: false }
+        } : {})
       };
     }
     const timer = timeoutMs > 0 ? setTimeout(() => {
@@ -376,39 +393,100 @@ function callNative(method, payload = {}, options = {}) {
         // The caller is done, but retirement still needs this exact native
         // terminal. Retain no clipboard data, caller promise, or signal here.
         clipboardState.timedOut = true;
-        clipboardState.notifyCancel = null;
-        if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort);
-        Object.assign(entry, { timer: null, resolve: null, reject: null, signal: null, onAbort: null });
+        clearClipboardCaller(entry);
       } else if (!finish()) return;
       notifyCancel();
-      reject(new Error(`Native desktop request timed out: ${method}`));
+      reject(installedClipboard ? installedClipboardError(clipboardState.installed)
+        : new Error(`Native desktop request timed out: ${method}`));
     }, timeoutMs) : null;
     timer?.unref?.();
     pendingNativeRequests.set(id, {
-      resolve, reject, timer, signal, onAbort, cancel: clipboardRead ? null : cancel, clipboardRead: clipboardState
+      resolve, reject, timer, signal, onAbort, cancel: clipboardRetirement ? null : cancel, clipboardRead: clipboardState
     });
     signal?.addEventListener('abort', onAbort, { once: true });
-    post({ type: 'native-request', id, method, payload });
+    post({
+      type: 'native-request', id, method, payload,
+      ...(installedClipboard ? { clipboardTurn: { version: 1, workspace: owner.workspace } } : {})
+    });
   });
+}
+
+function clearClipboardCaller(entry) {
+  entry.clipboardRead.notifyCancel = null;
+  if (entry.clipboardRead.installed) entry.clipboardRead.installed.check = null;
+  clearTimeout(entry.timer);
+  if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort);
+  Object.assign(entry, { timer: null, resolve: null, reject: null, signal: null, onAbort: null });
+}
+
+function installedClipboardError(turn) {
+  const code = turn?.action === 'clipboard_write' && turn.started
+    ? 'CLIPBOARD_WRITE_OUTCOME_UNKNOWN' : 'NATIVE_DESKTOP_TURN_UNAVAILABLE';
+  return Object.assign(new Error(code), { code });
+}
+
+function checkInstalledClipboard(message) {
+  const { id, sequence, phase } = message;
+  const entry = typeof id === 'string' ? pendingNativeRequests.get(id) : null;
+  const clipboard = entry?.clipboardRead;
+  const turn = clipboard?.installed;
+  if (!turn || !Number.isSafeInteger(sequence) || sequence !== turn.sequence + 1
+    || (phase !== 'recheck' && phase !== 'started')) return;
+  turn.sequence = sequence;
+  let ok = false;
+  if (!clipboard.timedOut && !clipboard.stopping && !turn.unretired && !entry.signal?.aborted
+    && !turn.denied && typeof turn.check === 'function' && (phase !== 'started' || (turn.rechecked && !turn.started))) {
+    try {
+      // Re-enter the actual pending handler's live policy/abort fence. No
+      // scope from Main or Rust is used to construct another admission.
+      turn.check();
+      entry.signal?.throwIfAborted();
+      if (phase === 'started') turn.started = true;
+      else turn.rechecked = true;
+      ok = true;
+    } catch {}
+  }
+  if (!ok) turn.denied = true;
+  post({ type: 'native-clipboard-checked', id, sequence, phase, ok });
 }
 
 function settleNativeRequest(message) {
   const id = String(message.id || '');
   const entry = pendingNativeRequests.get(id);
   if (!entry || (entry.clipboardRead && (message.id !== id || typeof message.ok !== 'boolean'))) return;
+  const turn = entry.clipboardRead?.installed;
+  if (turn) {
+    if (turn.unretired || typeof message.clipboardRetired !== 'boolean') return;
+    if (!message.clipboardRetired || (message.ok && !turn.started)) {
+      // An unconfirmed owner may still affect the clipboard. Report loss
+      // once, but leave the existing retirement/writer barrier in place.
+      turn.unretired = true;
+      entry.reject?.(turn.action === 'clipboard_read' && entry.signal?.aborted
+        ? entry.signal.reason : installedClipboardError(turn));
+      clearClipboardCaller(entry);
+      return;
+    }
+  }
   pendingNativeRequests.delete(id);
   clearTimeout(entry.timer);
   if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort);
   if (entry.clipboardRead) {
     entry.clipboardRead.settled();
     if (entry.clipboardRead.timedOut) return;
-    if (entry.signal?.aborted || entry.clipboardRead.stopping) {
-      entry.reject(entry.signal?.aborted ? entry.signal.reason : nativeCancelledError('Rel.AI service is stopping.'));
+    if (turn?.action !== 'clipboard_write'
+      && (entry.signal?.aborted || entry.clipboardRead.stopping || (message.ok && turn?.denied))) {
+      entry.reject(entry.signal?.aborted ? entry.signal.reason
+        : turn ? installedClipboardError(turn) : nativeCancelledError('Rel.AI service is stopping.'));
       return;
     }
   }
-  if (message.ok) entry.resolve(message.result);
-  else {
+  if (message.ok) {
+    if (turn?.action === 'clipboard_read') {
+      try { turn.check(); }
+      catch { entry.reject(installedClipboardError(turn)); return; }
+    }
+    entry.resolve(message.result);
+  } else {
     const error = new Error(String(message.error?.message || 'Native desktop request failed.'));
     if (message.error?.code) error.code = String(message.error.code);
     entry.reject(error);
@@ -486,7 +564,7 @@ function loadDesktopProjectBridge() {
 function loadDesktopManager() {
   if (!desktopManagerPromise) {
     desktopManagerPromise = importResourceModule('src/desktopManager.ts').then(desktopManager => {
-      desktopManager.configureDesktopNativeBridge((payload, options) => callNative('desktopOperation', payload, options));
+      desktopManager.configureDesktopNativeBridge((payload, options, owner) => callNative('desktopOperation', payload, options, owner));
       return desktopManager;
     });
   }

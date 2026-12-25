@@ -171,7 +171,7 @@ fn select_effect<'a>(
     Ok((action,effect))
 }
 
-fn read_line(reader: &mut BufReader<File>, limit: u64) -> Result<Vec<u8>, &'static str> {
+fn read_line<R: Read>(reader: &mut BufReader<R>, limit: u64) -> Result<Vec<u8>, &'static str> {
     let mut raw = Vec::new();
     let read = (&mut *reader).take(limit + 1).read_until(b'\n',&mut raw).map_err(|_| UNAVAILABLE)?;
     if read == 0 || read as u64 > limit || raw.last() != Some(&b'\n') { return Err(UNAVAILABLE); }
@@ -180,11 +180,11 @@ fn read_line(reader: &mut BufReader<File>, limit: u64) -> Result<Vec<u8>, &'stat
     Ok(raw)
 }
 
-struct Exchange<'a> {
-    pipe: &'a mut BufReader<File>,
+struct Exchange<'a, T> {
+    pipe: &'a mut BufReader<T>,
     request_id: &'a str,
 }
-impl Exchange<'_> {
+impl<T: Read + Write + AsRawHandle> Exchange<'_, T> {
     fn write_value(&mut self, mut frame: Value) -> Result<(), &'static str> {
         let output = Zeroizing::new(serde_json::to_vec(&frame).map_err(|_| UNAVAILABLE)?);
         erase_json(&mut frame);
@@ -192,7 +192,7 @@ impl Exchange<'_> {
         self.pipe.get_mut().write_all(&output).map_err(|_| UNAVAILABLE)?;
         self.pipe.get_mut().write_all(b"\n").map_err(|_| UNAVAILABLE)
     }
-    fn wait_for_terminal_delivery(&mut self, alive: &AtomicBool) -> bool {
+    fn wait_for_terminal_delivery(&mut self, current: &dyn Fn() -> bool) -> bool {
         // DisconnectNamedPipe discards unread bytes; std File::flush cannot
         // drain a pipe, and FlushFileBuffers can wait forever for a hung peer.
         // The terminal-only delivery receipt is neither effect admission nor
@@ -205,7 +205,7 @@ impl Exchange<'_> {
         }
         let deadline = Instant::now() + TERMINAL_DELIVERY_LIMIT;
         let handle = self.pipe.get_ref().as_raw_handle();
-        while received < expected.len() && alive.load(Ordering::Acquire)
+        while received < expected.len() && current()
             && Instant::now() < deadline
         {
             let mut available = 0u32;
@@ -234,7 +234,7 @@ impl Exchange<'_> {
             }
             received += read;
         }
-        received == expected.len()
+        received == expected.len() && current()
     }
     fn challenge(&mut self, phase: &'static str) -> Result<(), &'static str> {
         self.write_value(json!({"phase":phase,"requestId":self.request_id}))?;
@@ -248,23 +248,28 @@ impl Exchange<'_> {
     }
 }
 
-fn dispatch(
-    reader: &mut BufReader<File>,
+fn dispatch<T: Read + Write + AsRawHandle>(
+    reader: &mut BufReader<T>,
     source: &ConfigLocation,
-    alive: &AtomicBool,
-) -> Result<(), &'static str> {
-    let raw = Zeroizing::new(read_line(reader,REQUEST_LIMIT)?);
+    current: &dyn Fn() -> bool,
+    request_limit: u64,
+    admitted: impl FnOnce(&NativeRequest) -> bool,
+) -> Result<bool, &'static str> {
+    if !current() { return Err(UNAVAILABLE); }
+    let raw = Zeroizing::new(read_line(reader,request_limit)?);
     let frame: NativeRequest = serde_json::from_slice(&raw).map_err(|_| INVALID)?;
     if frame.version != 1 || frame.request_id.len() != 36
         || !frame.request_id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
         || frame.workspace.trim().is_empty() || frame.workspace.len() > 1_000
-        || frame.action.len() > 64 {
+        || frame.action.len() > 64
+        || !admitted(&frame)
+        || !current() {
         return Err(INVALID);
     }
     let deadline = Instant::now() + Duration::from_millis(
         frame.timeout_ms.unwrap_or(8_000).clamp(1,MAX_MS)
     );
-    let canceled = || !alive.load(Ordering::Acquire);
+    let canceled = || !current();
     let (action,effect) = select_effect(&frame,deadline,&canceled)?;
     let request = Request::new(action,&frame.workspace,effect,deadline);
     let rpc = RefCell::new(Exchange {pipe:reader,request_id:&frame.request_id});
@@ -283,9 +288,9 @@ fn dispatch(
         Err(error) => json!({"phase":"result","requestId":&frame.request_id,"ok":false,"error":error}),
     };
     let mut terminal = rpc.borrow_mut();
+    if !current() { return Err(UNAVAILABLE); }
     terminal.write_value(reply)?;
-    let _ = terminal.wait_for_terminal_delivery(alive);
-    Ok(())
+    Ok(terminal.wait_for_terminal_delivery(current))
 }
 
 fn native_pipe_name() -> Result<String,String> {
@@ -343,7 +348,7 @@ fn run_pipe(
             && remote_pid != 0 && remote_pid == pid.load(Ordering::Acquire)
             && alive.load(Ordering::Acquire);
         if trusted {
-            let _ = dispatch(&mut reader,profile,alive);
+            let _ = dispatch(&mut reader,profile,&|| alive.load(Ordering::Acquire), REQUEST_LIMIT, |_| true);
         }
         // A previous client must not leave any buffered content for the next.
         reader = BufReader::new(reader.into_inner());
@@ -413,6 +418,13 @@ impl Drop for ChildEffectPipe {
     fn drop(&mut self) { let _ = self.stop(); }
 }
 
+#[cfg(feature = "desktop-clipboard-launcher-worker")]
+mod launcher_worker;
+#[cfg(feature = "desktop-clipboard-launcher-worker")]
+pub use launcher_worker::{
+    serve as serve_launcher_clipboard_worker, verify_launcher as verify_clipboard_launcher,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,7 +486,7 @@ mod tests {
         let worker = thread::spawn(move || {
             let mut reader = BufReader::new(server);
             let mut exchange = Exchange { pipe: &mut reader, request_id: ID };
-            exchange.wait_for_terminal_delivery(&AtomicBool::new(true))
+            exchange.wait_for_terminal_delivery(&|| true)
         });
         writeln!(peer, "{{\"phase\":\"received\",\"requestId\":\"{ID}\"}}").unwrap();
         assert!(worker.join().unwrap(), "matching receipt cannot be reported as timeout");

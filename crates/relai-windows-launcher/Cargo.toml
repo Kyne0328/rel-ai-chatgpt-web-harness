@@ -4,6 +4,15 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+# Internal only. No CLI or release selection is granted by enabling this feature.
+[features]
+clipboard-launcher-turn = ["dep:serde", "dep:serde_json", "dep:zeroize"]
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"], optional = true }
+serde_json = { version = "=1.0.157", optional = true }
+zeroize = { version = "=1.9.2", optional = true }
+
 [target.'cfg(windows)'.dependencies]
 relai-config-domain = { path = "../relai-config-domain" }
 sha2 = "=0.10.9"
@@ -14,6 +23,7 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
+    "Win32_System_JobObjects",
     "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_Threading",

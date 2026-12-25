@@ -95,8 +95,8 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
         '-Install', installedRoot, '-Unpacked', bootstrapInput,
         '-Artifact', currentArtifact, '-ArtifactSha', bootstrapInstallerSha,
         '-TestRoot', context.testRoot, '-RunId', context.runId],
-      // Five refusals, bearer-owner loss, three close turns, and an installed keep-data Logout.
-      { timeoutMs: 690_000 });
+      // Five refusals, bearer-owner loss, four close turns (including the stock Clipboard handoff), and keep-data Logout.
+      { timeoutMs: 840_000 });
       const matches = result.stdout.split(/\r?\n/).filter(line =>
         /^RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=[0-9a-f]{64} launcher=[0-9a-f]{64} electron=[0-9a-f]{64} shortcuts foreground background reopen drained refused=5$/.test(line));
       assert.equal(matches.length, 1, 'Expected one complete installed Windows bootstrap proof.');
@@ -115,12 +115,14 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
         'Installed Windows desktop resource proof names a different installer.');
       const backendSha = / backend=([0-9a-f]{64}) /.exec(desktopResources[0])[1];
       const computer = requireInstalledComputerWindowProof(result.stdout, bootstrapInstallerSha);
+      const clipboard = requireInstalledWindowsClipboardProof(result.stdout, bootstrapInstallerSha, backendSha);
       const updateTiming = requireWindowsUpdateTimingProof(result.stdout, bootstrapInstallerSha, backendSha);
       const logout = requireInstalledWindowsLogoutProof(result.stdout, bootstrapInstallerSha);
       console.log(catalogs[0]);
       console.log(bearers[0]);
       console.log(desktopResources[0]);
       console.log(computer);
+      console.log(clipboard);
       console.log(updateTiming);
       console.log(logout);
       console.log(matches[0]);
@@ -128,6 +130,15 @@ async function validateWindowsLifecycle({ currentArtifact, currentVersion, previ
   } finally {
     if (fs.existsSync(context.testRoot)) removeOwnedTestRoot(context.testRoot, context.runId);
   }
+}
+
+function requireInstalledWindowsClipboardProof(stdout, installerSha, backendSha) {
+  const receipts = stdout.split(/\r?\n/).filter(line => /^\s*RELAI_WINDOWS_INSTALLED_CLIPBOARD\b/i.test(line));
+  assert.equal(receipts.length, 1, 'Expected one installed Windows Clipboard ownership proof.');
+  assert.equal(receipts[0], 'RELAI_WINDOWS_INSTALLED_CLIPBOARD=rust installer=' + installerSha + ' backend=' + backendSha
+    + ' app-owned-http exact-unicode private-dispatch-two owner-withheld no-fallback live-service',
+  'Invalid installed Windows Clipboard ownership proof or different installer/backend.');
+  return receipts[0];
 }
 
 function requireInstalledComputerWindowProof(stdout, installerSha) {
@@ -456,6 +467,7 @@ export {
   isSecureLinuxSandboxConfiguration,
   parseStableVersion,
   requireInstalledComputerWindowProof,
+  requireInstalledWindowsClipboardProof,
   requireInstalledWindowsLogoutProof,
   requireWindowsUpdateTimingProof,
   verifyDownloadedAssetBytes

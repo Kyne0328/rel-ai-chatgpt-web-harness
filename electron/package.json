@@ -49,6 +49,8 @@
     "files": [
       "main.js",
       "desktop-host.js",
+      "installed-clipboard-launcher.js",
+      "installed-clipboard-actor.js",
       "desktop-os-operations.js",
       "pulse-window.js",
       "pulse-state.js",
@@ -434,6 +436,7 @@
         "portable"
       ],
       "files": [
+        "build/installed-clipboard-backend-pin.json",
         "build/relai-windows-updater-version/src/bridge/windowsUpdaterVersion.js",
         "build/relai-windows-updater-version/src/bridge/packagedProjection.js",
         "build/relai-windows-updater-version/bin/relai-native/windows-updater-version/project.wasm"

@@ -1,6 +1,14 @@
 import { applyRuntimeLogChange } from './runtime-log-snapshot.js';
 
 const SPAWN_TIMEOUT_MS = 10_000;
+const MAX_CLIPBOARD_CHECKS = 16;
+const CLIPBOARD_UNAVAILABLE = 'NATIVE_DESKTOP_TURN_UNAVAILABLE';
+const CLIPBOARD_WRITE_UNKNOWN = 'CLIPBOARD_WRITE_OUTCOME_UNKNOWN';
+const CLIPBOARD_ERRORS = new Set([
+  CLIPBOARD_UNAVAILABLE, CLIPBOARD_WRITE_UNKNOWN, 'NATIVE_DESKTOP_TURN_EXPIRED',
+  'CLIPBOARD_UNAVAILABLE', 'AUTHORIZATION_DENIED', 'COMPUTER_CONTROL_DISABLED',
+  'INVALID_TOOL_ARGUMENTS'
+]);
 const admissionPaused = () => new Error('Rel.AI service admission is paused until the previous runtime drains.');
 
 function unconfirmedClipboardStop(result) {
@@ -24,6 +32,9 @@ function createServiceProcessClient(options = {}) {
     cwd,
     env,
     nativeHandlers = {},
+    // Supplied only by the held installed launcher integration. An object
+    // with no executor still selects fail-closed Clipboard, not Electron.
+    installedClipboard = null,
     isAdmissionPaused = () => false,
     onLog = () => {},
     onExit = () => {},
@@ -45,6 +56,7 @@ function createServiceProcessClient(options = {}) {
   const pending = new Map();
   const activeNativeRequests = new Map();
   const activeClipboardReads = new Set();
+  const clipboardChecks = new Map();
   let clipboardRetirementUnconfirmed = false;
   const activityListeners = new Set();
   const failedActivityListeners = new WeakSet();
@@ -267,6 +279,12 @@ function createServiceProcessClient(options = {}) {
       activeNativeRequests.get(String(message.id || ''))?.abort(new Error('Native browser operation cancelled by the service process.'));
       return;
     }
+    if (message.type === 'native-clipboard-checked') {
+      if (typeof message.id !== 'string' || typeof message.ok !== 'boolean') return;
+      const pending = clipboardChecks.get(message.id);
+      if (pending && pending.sequence === message.sequence && pending.phase === message.phase) pending.finish(message.ok);
+      return;
+    }
     if (message.type === 'native-request') void handleNativeRequest(utility, message);
   }
 
@@ -319,15 +337,19 @@ function createServiceProcessClient(options = {}) {
   async function handleNativeRequest(utility, message) {
     const id = String(message.id || '');
     const method = String(message.method || '');
+    if (activeNativeRequests.has(id)) return;
+    const action = method === 'desktopOperation' && typeof message.payload?.action === 'string'
+      ? message.payload.action.trim() : '';
+    if (installedClipboard !== null && method === 'desktopOperation'
+      && (!action || action === 'clipboard_read' || action === 'clipboard_write')) {
+      return handleInstalledClipboard(utility, message, action);
+    }
     const handler = nativeHandlers[method];
-    let clipboardRead = false;
+    const clipboardRead = action === 'clipboard_read';
     const controller = new AbortController();
     activeNativeRequests.set(id, controller);
     try {
       if (typeof handler !== 'function') throw new Error(`Unsupported native desktop request: ${method}`);
-      // Match the actual adapter's action normalization so the pause gate
-      // covers every payload it would treat as a clipboard observation.
-      clipboardRead = method === 'desktopOperation' && String(message.payload?.action || '').trim() === 'clipboard_read';
       if (clipboardRead) {
         if (isAdmissionPaused() || clipboardRetirementUnconfirmed) throw admissionPaused();
         activeClipboardReads.add(controller);
@@ -349,6 +371,95 @@ function createServiceProcessClient(options = {}) {
     } finally {
       if (clipboardRead) activeClipboardReads.delete(controller);
       if (activeNativeRequests.get(id) === controller) activeNativeRequests.delete(id);
+    }
+  }
+
+  async function handleInstalledClipboard(utility, message, action) {
+    const { id, clipboardTurn, payload } = message;
+    if (typeof id !== 'string' || !/^native-[1-9]\d{0,15}$/.test(id) || activeNativeRequests.has(id)) return;
+    const controller = new AbortController();
+    const generation = stopGeneration;
+    const isLive = () => utility === child && generation === stopGeneration
+      && !controller.signal.aborted && !isAdmissionPaused() && !clipboardRetirementUnconfirmed;
+    const write = action === 'clipboard_write';
+    let dispatched = false;
+    let retired = true;
+    let rechecked = false;
+    let started = false;
+    let denied = false;
+    let sequence = 0;
+    let result;
+    const lostCode = () => write && started ? CLIPBOARD_WRITE_UNKNOWN : CLIPBOARD_UNAVAILABLE;
+    let errorCode = CLIPBOARD_UNAVAILABLE;
+    const check = phase => new Promise((resolve, reject) => {
+      const refusal = () => reject(Object.assign(new Error(CLIPBOARD_UNAVAILABLE), { code: CLIPBOARD_UNAVAILABLE }));
+      if (!isLive() || denied || clipboardChecks.has(id) || sequence >= MAX_CLIPBOARD_CHECKS
+        || (phase === 'started' && (started || !rechecked))) {
+        denied = true;
+        refusal();
+        return;
+      }
+      const current = ++sequence;
+      const finish = allowed => {
+        if (clipboardChecks.get(id)?.sequence !== current) return;
+        clipboardChecks.delete(id);
+        controller.signal.removeEventListener('abort', abort);
+        if (!allowed || !isLive()) {
+          denied = true;
+          refusal();
+          return;
+        }
+        if (phase === 'started') started = true;
+        else rechecked = true;
+        resolve();
+      };
+      const abort = () => finish(false);
+      clipboardChecks.set(id, { sequence: current, phase, finish });
+      controller.signal.addEventListener('abort', abort, { once: true });
+      try { utility.postMessage({ type: 'native-clipboard-check', id, sequence: current, phase }); }
+      catch { abort(); }
+    });
+    try {
+      if ((!write && action !== 'clipboard_read') || !isLive()
+        || clipboardTurn?.version !== 1 || typeof clipboardTurn.workspace !== 'string'
+        || !clipboardTurn.workspace.trim() || clipboardTurn.workspace.length > 1_000
+        || payload?.action !== action || (write && typeof payload.text !== 'string')
+        || typeof installedClipboard.execute !== 'function') return;
+      activeNativeRequests.set(id, controller);
+      activeClipboardReads.add(controller);
+      dispatched = true;
+      const terminal = await installedClipboard.execute(
+        { action, workspace: clipboardTurn.workspace, ...(write ? { text: payload.text } : {}) },
+        { signal: controller.signal, recheck: () => check('recheck'), started: () => check('started') }
+      );
+      retired = terminal?.retired === true;
+      errorCode = lostCode();
+      const outcome = terminal?.outcome;
+      if (!retired) return;
+      if (outcome?.ok === true && started && outcome.result?.ok === true && outcome.result.platform === 'win32'
+        && (write || (!denied && isLive() && typeof outcome.result.text === 'string'))) {
+        result = { ok: true, platform: 'win32', ...(!write ? { text: outcome.result.text } : {}) };
+      } else if (outcome?.ok === false && CLIPBOARD_ERRORS.has(outcome.errorCode)) {
+        errorCode = outcome.errorCode;
+      }
+    } catch {
+      retired = !dispatched;
+      errorCode = lostCode();
+    } finally {
+      clipboardChecks.get(id)?.finish(false);
+      if (!retired) clipboardRetirementUnconfirmed = true;
+      activeClipboardReads.delete(controller);
+      if (activeNativeRequests.get(id) === controller) activeNativeRequests.delete(id);
+      if (utility === child) {
+        try {
+          utility.postMessage({
+            type: 'native-response', id, ok: Boolean(result), clipboardRetired: retired,
+            ...(result ? { result } : { error: { message: errorCode, code: errorCode } })
+          });
+        } catch {
+          invalidateChild(utility, new Error(CLIPBOARD_UNAVAILABLE));
+        }
+      }
     }
   }
 
@@ -388,7 +499,10 @@ function createServiceProcessClient(options = {}) {
 
   function sendContext(patch = context) {
     if (isAdmissionPaused() || !child?.pid) return;
-    child.postMessage({ type: 'context', context: patch });
+    child.postMessage({
+      type: 'context', context: patch,
+      ...(installedClipboard !== null ? { installedClipboard: true } : {})
+    });
   }
 
   function rejectPending(error) {

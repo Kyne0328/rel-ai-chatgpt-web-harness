@@ -4,12 +4,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadWindowsPeLibrary, stageWindowsBootstrap } from '../scripts/windows-bootstrap-package.mjs';
+import { createPackage, createPackageWithOptions } from '@electron/asar';
+import {
+  loadWindowsPeLibrary, stageWindowsBootstrap, verifyWindowsClipboardPin, withWindowsClipboardPin
+} from '../scripts/windows-bootstrap-package.mjs';
 
 const packager = fs.readFileSync(new URL('../scripts/electron-package.mjs', import.meta.url), 'utf8');
 const installer = fs.readFileSync(new URL('../electron/build/installer.nsh', import.meta.url), 'utf8');
 assert.match(packager, /else if \(value === '--windows-installed-bootstrap'\) windowsInstalledBootstrap = true/);
-assert.match(packager, /REL_AI_WINDOWS_INSTALLED_BOOTSTRAP: options\.windowsInstalledBootstrap \? '1' : '0'/);
+assert.match(packager, /REL_AI_WINDOWS_INSTALLED_BOOTSTRAP: '1'/);
+assert.match(packager, /const bootstrap = stageWindowsBootstrap\(\{/);
+assert.match(packager, /'--features', 'clipboard-launcher-turn'/);
+assert.match(packager, /inert_archived_image_is_created_inside_exact_worker_job/);
+assert.match(packager, /withWindowsClipboardPin\(electronRoot, mode === '--windows-release-stage' \? desktopBackend : null/);
+assert.ok(packager.indexOf("'--windows-portable-input'") < packager.indexOf('const bootstrap = stageWindowsBootstrap'));
+assert.match(packager, /if \(options\.windowsInstalledBootstrap && \(!options\.verifyWindowsArchives/);
 assert.match(installer, /!if "\$%REL_AI_WINDOWS_INSTALLED_BOOTSTRAP%" == "1"\r?\n!include "getProcessInfo\.nsh"/);
 
 const electronRoot = fileURLToPath(new URL('../electron/', import.meta.url));
@@ -45,11 +54,49 @@ try {
   const electron = fixture(), backend = fixture(false);
   fs.writeFileSync(path.join(app, stableName), electron);
   fs.writeFileSync(backendPath, backend);
+  const measuredBackend = { assetPath: backendName.slice('resources/'.length), size: backend.length,
+    sha256: createHash('sha256').update(backend).digest('hex') };
+  const input = path.join(directory, 'input');
+  const pin = path.join(input, 'build', 'installed-clipboard-backend-pin.json');
+  const asar = path.join(app, 'resources', 'app.asar');
+  fs.mkdirSync(path.dirname(pin), { recursive: true });
+  let sealed;
+  withWindowsClipboardPin(input, measuredBackend, () => {
+    sealed = fs.readFileSync(pin);
+    assert.equal(sealed.toString(), JSON.stringify({ size: backend.length, sha256: measuredBackend.sha256 }) + '\n');
+    assert.throws(() => withWindowsClipboardPin(input, measuredBackend, () => assert.fail()), /EEXIST/);
+    assert.deepEqual(fs.readFileSync(pin), sealed);
+  });
+  assert.ok(!fs.existsSync(pin));
+  assert.throws(() => withWindowsClipboardPin(input, null, () => {
+    assert.equal(fs.readFileSync(pin, 'utf8'), 'null\n');
+    throw new Error('failed inert build');
+  }), /failed inert build/);
+  assert.ok(!fs.existsSync(pin));
+  for (const invalid of [{ ...measuredBackend, size: -1 }, { ...measuredBackend, sha256: '00' },
+    { ...measuredBackend, assetPath: '../other.exe' }]) {
+    assert.throws(() => withWindowsClipboardPin(input, invalid, () => assert.fail()), /Invalid measured/);
+  }
+  const saved = path.join(input, 'replaced-pin');
+  assert.throws(() => withWindowsClipboardPin(input, measuredBackend, () => {
+    fs.renameSync(pin, saved);
+    fs.writeFileSync(pin, 'unrelated');
+  }), /pin was replaced/);
+  assert.equal(fs.readFileSync(pin, 'utf8'), 'unrelated');
+  fs.unlinkSync(saved);
+  fs.writeFileSync(pin, sealed);
+  await createPackage(input, asar);
+  verifyWindowsClipboardPin(asar, measuredBackend);
+  assert.throws(() => verifyWindowsClipboardPin(asar, null), /integrity-protected/);
+  assert.throws(() => verifyWindowsClipboardPin(asar, { ...measuredBackend, sha256: 'a'.repeat(64) }), /integrity-protected/);
+  const loose = path.join(directory, 'loose.asar');
+  await createPackageWithOptions(input, loose, { unpack: '**/*.json' });
+  assert.throws(() => verifyWindowsClipboardPin(loose, measuredBackend), /integrity-protected/);
   fs.cpSync(app, portable, { recursive: true, errorOnExist: true, force: false });
   fs.writeFileSync(rust, fixture(false));
   let builds = 0;
   const options = {
-    directory: app, version: '1.3.0', peLibrary,
+    directory: app, version: '1.3.0', peLibrary, measuredBackend,
     build(pins) {
       builds++;
       assert.deepEqual(pins, {
@@ -62,6 +109,10 @@ try {
       return rust;
     }
   };
+  assert.throws(() => stageWindowsBootstrap({ ...options, measuredBackend: null }), /locked build/);
+  assert.throws(() => stageWindowsBootstrap({ ...options,
+    measuredBackend: { ...measuredBackend, sha256: 'a'.repeat(64) } }), /locked build/);
+  assert.equal(builds, 0);
   const changedBackend = Buffer.from(backend);
   changedBackend[changedBackend.length - 1] ^= 1;
   assert.throws(() => stageWindowsBootstrap({
@@ -86,6 +137,12 @@ try {
   assert.throws(() => stageWindowsBootstrap(options), /unoccupied/);
   fs.cpSync(app, extracted, { recursive: true, errorOnExist: true, force: false });
   staged.verifyExtracted(extracted);
+  const extractedAsar = path.join(extracted, 'resources', 'app.asar');
+  const alteredAsar = fs.readFileSync(extractedAsar);
+  alteredAsar[alteredAsar.length - 2] ^= 1;
+  fs.writeFileSync(extractedAsar, alteredAsar);
+  assert.throws(() => staged.verifyExtracted(extracted), /measured package inventory/);
+  fs.copyFileSync(asar, extractedAsar);
   const altered = Buffer.from(electron);
   altered[altered.length - 1] ^= 1;
   fs.writeFileSync(path.join(extracted, childName), altered);

@@ -15,6 +15,11 @@ desktop-computer-observe = [
     "windows-sys/Win32_System_Pipes", "windows-sys/Win32_Storage_FileSystem",
     "windows-sys/Win32_System_IO",
 ]
+# Clipboard-only worker launched on two measured private handles by the Windows installer.
+desktop-clipboard-launcher-worker = [
+    "desktop-computer-observe", "windows-sys/Win32_Globalization",
+    "windows-sys/Win32_System_JobObjects", "windows-sys/Win32_System_Threading",
+]
 # No-argument saved project file-access read in the private Electron payload.
 desktop-project-status = []
 # Desktop-only OS file manager and alias-only CLI. The public stdio binary

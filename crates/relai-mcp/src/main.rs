@@ -43,6 +43,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("Installed native transport is unavailable.")?;
         return serve_installed_exec(role);
     }
+    #[cfg(all(windows, feature = "desktop-clipboard-launcher-worker"))]
+    if matches!(args.as_slice(), [verb] if verb == "--desktop-clipboard-launcher-worker") {
+        return relai_mcp::serve_launcher_clipboard_worker()
+            .map_err(|_| "Windows clipboard owner unavailable.".into());
+    }
     #[cfg(all(windows, feature = "desktop-tunnel-vault"))]
     if matches!(args.as_slice(), [verb] if verb == "--desktop-tunnel-key") {
         return relai_mcp::serve_desktop_tunnel_key()
@@ -591,6 +596,19 @@ fn installed_scope_unwraps_only_consistent_canonical_tool_bodies() {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(all(windows, feature = "desktop-clipboard-launcher-worker"))]
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args.next().is_some_and(|arg| arg == "--desktop-clipboard-verify-launcher") {
+            // Quiet failure: stderr is not authorized until the checker
+            // proves that it is separate from both borrowed control streams.
+            return if args.next().is_none() && relai_mcp::verify_clipboard_launcher().is_ok() {
+                std::process::ExitCode::SUCCESS
+            } else {
+                std::process::ExitCode::FAILURE
+            };
+        }
+    }
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,

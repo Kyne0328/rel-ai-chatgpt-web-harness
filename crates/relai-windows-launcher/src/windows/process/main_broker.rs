@@ -1,0 +1,435 @@
+//! The single measured Electron Main generation, not a public listener.
+//! Both client handles originate in this launcher. Never reconnect or use a
+//! PID, pipe name, path, or authorization callback supplied by a frame.
+use super::{
+    Child, PinnedImage,
+    clipboard::{ClipboardChallenge, REQUEST_BYTES, checked_request, read_frame, run_clipboard},
+    overlapped, refused, verify_pipe_endpoint,
+};
+use serde::Deserialize;
+use std::{
+    cell::Cell,
+    fs::File,
+    io::{self, Write},
+    os::windows::io::{AsRawHandle, OwnedHandle},
+    path::Path,
+    ptr::null_mut,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::{
+        Pipes::{DisconnectNamedPipe, PeekNamedPipe},
+        Threading::{GetProcessId, WaitForSingleObject},
+    },
+};
+use zeroize::Zeroizing;
+
+const CONTROL_BYTES: usize = 512;
+const CLAIM_TIME: Duration = Duration::from_secs(30);
+const INPUT_TIME: Duration = Duration::from_secs(3);
+const DELIVERY_TIME: Duration = Duration::from_secs(2);
+
+pub(super) struct MainGeneration {
+    input: OwnedHandle,
+    output: OwnedHandle,
+}
+
+impl MainGeneration {
+    pub(super) fn retain(input: OwnedHandle, output: OwnedHandle) -> io::Result<Self> {
+        // Preserve witnesses after CreateProcess, never as inheritable ends
+        // of the worker or any later process spawned by this launcher.
+        for handle in [&input, &output] {
+            if unsafe { SetHandleInformation(handle.as_raw_handle(), HANDLE_FLAG_INHERIT, 0) } == 0
+            {
+                return Err(refused());
+            }
+        }
+        Ok(Self { input, output })
+    }
+
+    fn verify(&self, child: &Child) -> io::Result<()> {
+        let process = child.process.as_raw_handle();
+        // Refer to the original retained process and its two exact inherited
+        // kernel object entries. A PID, role frame, or stdout alone is not
+        // issuer evidence, and the local copies cannot be used to infer EOF.
+        if child.thread.is_some()
+            || unsafe {
+                GetProcessId(process) != child.child_id
+                    || WaitForSingleObject(process, 0) != WAIT_TIMEOUT
+            }
+        {
+            return Err(refused());
+        }
+        verify_pipe_endpoint(&child.process, self.input.as_raw_handle(), &self.input)?;
+        verify_pipe_endpoint(&child.process, self.output.as_raw_handle(), &self.output)
+    }
+}
+
+struct DispatchObservation {
+    binding: &'static str,
+    request_id: String,
+    pid: u32,
+}
+
+/// Only bounded observer data crosses the per-turn pin fence. This result
+/// cannot retain a PE handle, borrowed result, or Clipboard bytes.
+pub(in crate::windows) struct RetiredMainTurn {
+    keep_generation: bool,
+    observation: Option<DispatchObservation>,
+}
+
+impl RetiredMainTurn {
+    pub(in crate::windows) fn publish_after_unpin(self) -> bool {
+        if let Some(observation) = self.observation
+            && std::env::var_os("REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+        {
+            // Observation only. The original launcher owns this stderr and
+            // the exact child/Job/ACK witness. Captured role evidence never
+            // carries paths, profile hashes, Clipboard bytes, or child text.
+            let frame = serde_json::json!({
+                "productionDispatch": {
+                    "entrypoint": "installed-production-default",
+                    "method": "tools/call",
+                    "transport": "streamable-http",
+                    "routedBinding": observation.binding,
+                    "handler": "rust",
+                    "implementationCrate": "relai-mcp",
+                    "usedLegacyFallback": false,
+                    "correlation": observation.request_id,
+                },
+                "childPid": observation.pid,
+            });
+            let _ = writeln!(
+                io::stderr().lock(),
+                "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH={frame}"
+            );
+        }
+        self.keep_generation
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Claim<'a> {
+    phase: &'a str,
+    version: u8,
+    profile_sha256: &'a str,
+}
+
+fn matches_claim(bytes: &[u8], profile: &str) -> bool {
+    serde_json::from_slice::<Claim<'_>>(bytes).is_ok_and(|claim| {
+        claim.phase == "claim" && claim.version == 1 && claim.profile_sha256 == profile
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChallengeReply<'a> {
+    phase: &'a str,
+    request_id: &'a str,
+    ok: bool,
+}
+
+fn matches_reply(bytes: &[u8], phase: &str, request_id: &str) -> bool {
+    serde_json::from_slice::<ChallengeReply<'_>>(bytes)
+        .is_ok_and(|reply| reply.phase == phase && reply.request_id == request_id && reply.ok)
+}
+
+fn available(file: &File) -> io::Result<u32> {
+    let mut bytes = 0;
+    if unsafe {
+        PeekNamedPipe(
+            file.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            &mut bytes,
+            null_mut(),
+        )
+    } == 0
+    {
+        return Err(refused());
+    }
+    Ok(bytes)
+}
+
+impl Child {
+    fn main_output(&self) -> io::Result<&File> {
+        self.stdout.as_ref().ok_or_else(refused)
+    }
+
+    fn verify_original_main(&self) -> io::Result<()> {
+        self.main_generation
+            .as_ref()
+            .ok_or_else(refused)?
+            .verify(self)
+    }
+
+    pub(in crate::windows) fn verify_running_main(&self, image: &PinnedImage) -> io::Result<()> {
+        self.verify_original_main()?;
+        image
+            .reconcile(&self.process)
+            .map_err(|error| error.into_io())
+    }
+
+    pub(in crate::windows) fn claim_main(
+        &self,
+        profile_sha: Option<&str>,
+        current_package: &dyn Fn() -> bool,
+    ) -> io::Result<()> {
+        let deadline = Instant::now() + CLAIM_TIME;
+        let check = || {
+            self.verify_original_main()?;
+            (Instant::now() < deadline && current_package())
+                .then_some(())
+                .ok_or_else(refused)
+        };
+        // This is still the existing diagnostic, not a capability offer;
+        // measured Main separately verifies its numeric stdio duplicate via
+        // the pinned backend before sending a claim. Parent pins stay held.
+        let startup = format!(
+            "{{\"version\":1,\"installedBootstrap\":{{\"role\":\"windows-installed-electron\",\"electronPid\":{}}}}}\n",
+            self.child_id,
+        );
+        overlapped::write(&self.stdin, startup.as_bytes(), &check)?;
+        let profile_sha = profile_sha.ok_or_else(refused)?;
+        let claim = read_frame(self.main_output()?, CONTROL_BYTES, &check)?;
+        if !matches_claim(&claim, profile_sha) {
+            return Err(refused());
+        }
+        check()?;
+        overlapped::write(
+            &self.stdin,
+            b"{\"phase\":\"claimed\",\"version\":1}\n",
+            &check,
+        )
+    }
+
+    pub(in crate::windows) fn wait_main_input(&self) -> io::Result<bool> {
+        let input = self.main_output()?;
+        loop {
+            match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 50) } {
+                WAIT_OBJECT_0 => return Ok(false),
+                WAIT_TIMEOUT => {}
+                _ => return Err(refused()),
+            }
+            if available(input)? != 0 {
+                self.verify_original_main()?;
+                return Ok(true);
+            }
+        }
+    }
+
+    pub(in crate::windows) fn relay_main_clipboard(
+        &self,
+        root: &Path,
+        image: &PinnedImage,
+        current_package: &dyn Fn() -> bool,
+        previous_request: &mut Option<String>,
+    ) -> io::Result<RetiredMainTurn> {
+        let initial_deadline = Instant::now() + INPUT_TIME;
+        let input = self.main_output()?;
+        let check = || {
+            self.verify_original_main()?;
+            if !current_package() {
+                return Err(refused());
+            }
+            Ok(())
+        };
+        let initial = read_frame(input, REQUEST_BYTES, &|| {
+            check()?;
+            (Instant::now() < initial_deadline)
+                .then_some(())
+                .ok_or_else(refused)
+        })?;
+        let (request_id, binding) = checked_request(&initial)?;
+        if previous_request.as_ref() == Some(&request_id) {
+            return Err(refused());
+        }
+        // The original Main owns request minting and cannot rebind or replay
+        // a Utility lease. Retain the last ID to reject immediate duplicates
+        // as well; there is no automatic rerun path in this broker.
+        *previous_request = Some(request_id.clone());
+
+        let expecting = Cell::new(false);
+        let revoked = Cell::new(false);
+        let current = || {
+            // Input is legal only for a live, outstanding challenge. Any
+            // other bytes (including cancellation) irrevocably end this turn.
+            if revoked.get()
+                || check().is_err()
+                || (!expecting.get() && !available(input).is_ok_and(|bytes| bytes == 0))
+            {
+                revoked.set(true);
+                return false;
+            }
+            true
+        };
+        let mut challenge = |kind, matched: &str, deadline| {
+            if matched != request_id || !current() {
+                return Err(refused());
+            }
+            let name = match kind {
+                ClipboardChallenge::Recheck => "recheck",
+                ClipboardChallenge::Started => "started",
+            };
+            let check_challenge = || {
+                (current() && Instant::now() < deadline)
+                    .then_some(())
+                    .ok_or_else(refused)
+            };
+            let event = format!("{{\"phase\":\"{name}\",\"requestId\":\"{request_id}\"}}\n");
+            expecting.set(true);
+            let responded = (|| {
+                overlapped::write(&self.stdin, event.as_bytes(), &check_challenge)?;
+                let bytes = read_frame(input, CONTROL_BYTES, &check_challenge)?;
+                if !matches_reply(&bytes, name, &request_id) {
+                    return Err(refused());
+                }
+                Ok(())
+            })();
+            expecting.set(false);
+            responded?;
+            check_challenge()
+        };
+        let turn = run_clipboard(image, root, &initial, &current, &mut challenge)?;
+        if !current() {
+            // Never disclose output after original lease/endpoint loss. Job
+            // stop/retirement already ran; Main observes irreversible EOF.
+            return Err(refused());
+        }
+
+        #[derive(Deserialize)]
+        struct Status<'a> {
+            ok: bool,
+            error: Option<&'a str>,
+        }
+        let status = turn
+            .terminal
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<Status<'_>>(bytes).ok());
+        let known = status
+            .as_ref()
+            .is_some_and(|status| status.error != Some("CLIPBOARD_WRITE_OUTCOME_UNKNOWN"));
+
+        let mut output = Zeroizing::new(format!(
+            "{{\"phase\":\"retired\",\"requestId\":\"{request_id}\",\"retired\":{},\"terminal\":",
+            turn.retired,
+        ).into_bytes());
+        if let Some(terminal) = &turn.terminal {
+            output.extend_from_slice(terminal.strip_suffix(b"\n").ok_or_else(refused)?);
+        } else {
+            output.extend_from_slice(b"null");
+        }
+        if turn.retired && known {
+            let pid = turn.worker_pid.ok_or_else(refused)?;
+            let sha256 = image.measured_sha256()?;
+            // The separately extracted release verifier compares this real
+            // held process/image witness to the exact packaged backend.
+            output.extend_from_slice(
+                format!(",\"worker\":{{\"pid\":{pid},\"sha256\":\"{sha256}\"}}",).as_bytes(),
+            );
+        }
+        output.extend_from_slice(b"}\n");
+
+        let deadline = Instant::now() + DELIVERY_TIME;
+        // Main can acknowledge after reading the last byte even before the
+        // final WriteFile completion reaches us. Only the exact fixed ACK
+        // is consumed; do not overread a subsequently authorized request.
+        expecting.set(true);
+        let delivering = || {
+            (current() && Instant::now() < deadline)
+                .then_some(())
+                .ok_or_else(refused)
+        };
+        overlapped::write(&self.stdin, &output, &delivering)?;
+        let receipt = format!("{{\"phase\":\"received\",\"requestId\":\"{request_id}\"}}\n");
+        let mut remaining = receipt.as_bytes();
+        let mut returned = [0; CONTROL_BYTES];
+        while !remaining.is_empty() {
+            let n = overlapped::read(input, &mut returned[..remaining.len()], &delivering)?;
+            if returned[..n] != remaining[..n] {
+                return Err(refused());
+            }
+            remaining = &remaining[n..];
+        }
+        delivering()?;
+        let observation = turn
+            .worker_pid
+            .filter(|_| turn.retired && status.is_some_and(|status| status.ok))
+            .map(|pid| DispatchObservation {
+                binding,
+                request_id,
+                pid,
+            });
+        // A retired turn with no trusted outcome closes the immutable
+        // generation. A child witness does not make a write retry safe.
+        Ok(RetiredMainTurn {
+            keep_generation: turn.retired && known,
+            observation,
+        })
+    }
+
+    pub(in crate::windows) fn close_main_carrier(&mut self) {
+        self.main_generation.take();
+        // End only launcher→Main control channel. Electron's process.stdout
+        // still has unrelated logging call sites; discard bytes until exact
+        // exit without parsing, reconnecting, or logging them ourselves.
+        unsafe { DisconnectNamedPipe(self.stdin.as_raw_handle()) };
+        if let (Some(output), Ok(process)) = (self.stdout.take(), self.process.try_clone()) {
+            let _ = std::thread::Builder::new()
+                .name("installed-electron-closed-carrier".into())
+                .spawn(move || {
+                    let check = || {
+                        (unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_TIMEOUT)
+                            .then_some(())
+                            .ok_or_else(refused)
+                    };
+                    let mut bytes = Zeroizing::new([0; 4096]);
+                    while overlapped::read(&output, &mut bytes[..], &check).is_ok() {}
+                });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn claim_and_callback_must_match_exact_profile_and_phase() {
+        assert!(matches_claim(
+            b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"match\"}",
+            "match"
+        ));
+        for bad in [
+            b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"other\"}".as_slice(),
+            b"{\"phase\":\"claimed\",\"version\":1,\"profileSha256\":\"match\"}",
+            b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"match\",\"config\":\"fixture\"}",
+            b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"match\",\"profileSha256\":\"match\"}",
+        ] {
+            assert!(!matches_claim(bad, "match"));
+        }
+        assert!(matches_reply(
+            b"{\"phase\":\"started\",\"requestId\":\"a\",\"ok\":true}",
+            "started",
+            "a"
+        ));
+        assert!(!matches_reply(
+            b"{\"phase\":\"recheck\",\"requestId\":\"a\",\"ok\":true}",
+            "started",
+            "a"
+        ));
+        assert!(!matches_reply(
+            b"{\"phase\":\"started\",\"requestId\":\"b\",\"ok\":true}",
+            "started",
+            "a"
+        ));
+        assert!(!matches_reply(
+            b"{\"phase\":\"started\",\"requestId\":\"a\",\"ok\":false}",
+            "started",
+            "a"
+        ));
+    }
+}

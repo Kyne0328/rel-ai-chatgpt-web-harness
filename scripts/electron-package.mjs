@@ -11,7 +11,10 @@ import { stageLinuxUpdaterConfig, stageWindowsUpdaterConfig } from './electron-u
 import { verifyLinuxFeedConsumer, verifyWindowsFeedConsumer } from './verify-updater-artifacts.mjs';
 import { buildRuntimeWasm } from './build-runtime-wasm.mjs';
 import { buildDesktopBackend, verifyDesktopBackend } from './build-desktop-backend.mjs';
-import { loadWindowsPeLibrary, stageWindowsBootstrap, verifyWindowsBootstrapArchive } from './windows-bootstrap-package.mjs';
+import {
+  loadWindowsPeLibrary, stageWindowsBootstrap, verifyWindowsBootstrapArchive,
+  withWindowsClipboardPin, verifyWindowsClipboardPin
+} from './windows-bootstrap-package.mjs';
 import {
   buildSystemGitProbe, SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH, verifySystemGitProbe
 } from './build-system-git-probe.mjs';
@@ -188,10 +191,11 @@ function stageWindowsApplication(mode, stage, targetDirectory, electronBuilder, 
   const archiveOwner = path.join(targetDirectory, 'release', 'relai-appimage-feed.exe');
   const archiveBytes = mode === '--windows-release-stage' ? fs.readFileSync(archiveOwner) : null;
   const output = mode === '--windows-release-stage' ? stage : target;
-  stageUpdaterVersionOwner(path.join(output, platformSpec.unpackedDirectory), platformSpec,
-    () => runExecutable('Rust Windows unpacked staging', archiveOwner, [
-      mode, stage, process.execPath, electronBuilder, ...builderArgs
-    ], { cwd: electronRoot, env: { ...env, REL_AI_WINDOWS_BUILD_TARGET: targetDirectory } }));
+  withWindowsClipboardPin(electronRoot, mode === '--windows-release-stage' ? desktopBackend : null, () =>
+    stageUpdaterVersionOwner(path.join(output, platformSpec.unpackedDirectory), platformSpec,
+      () => runExecutable('Rust Windows unpacked staging', archiveOwner, [
+        mode, stage, process.execPath, electronBuilder, ...builderArgs
+      ], { cwd: electronRoot, env: { ...env, REL_AI_WINDOWS_BUILD_TARGET: targetDirectory } })));
   return { archiveOwner, archiveBytes };
 }
 
@@ -229,7 +233,9 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
     const artifactEnvironment = {
       ...process.env,
       REL_AI_TARGET_PLATFORM: spec.platform,
-      REL_AI_WINDOWS_INSTALLED_BOOTSTRAP: options.windowsInstalledBootstrap ? '1' : '0',
+      // The ordinary NSIS and its guarded verification build use the same
+      // stable launcher. This controls only the existing NSIS close guard.
+      REL_AI_WINDOWS_INSTALLED_BOOTSTRAP: '1',
       ELECTRON_BUILDER_COMPRESSION_LEVEL: RELEASE_ARCHIVE_COMPRESSION_LEVEL
     };
     // The pinned owner drains both builders, checks the final setup/map,
@@ -239,19 +245,22 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
     // The completed --dir pass has applied fuses, PE edits, and any signing.
     // The portable clone is already independent. Only the NSIS input changes.
     let launcherEnv;
-    const bootstrap = options.windowsInstalledBootstrap ? stageWindowsBootstrap({
-      directory: prepackaged, version,
+    const launcherArgs = [
+      '--locked', '--offline', '--features', 'clipboard-launcher-turn',
+      '--manifest-path', path.join(root, 'crates', 'relai-windows-launcher', 'Cargo.toml'),
+      '--target', 'x86_64-pc-windows-msvc', '--target-dir', bootstrapTarget
+    ];
+    const bootstrap = stageWindowsBootstrap({
+      directory: prepackaged, version, measuredBackend: desktopBackend,
       peLibrary: await loadWindowsPeLibrary(electronRoot, electronLockfile),
       build(pins) {
         launcherEnv = { ...artifactEnvironment, ...pins };
         runExecutable('Rust Windows installed bootstrap', 'cargo', [
-          '+1.95.0', 'build', '--release', '--locked', '--offline',
-          '--manifest-path', path.join(root, 'crates', 'relai-windows-launcher', 'Cargo.toml'),
-          '--target', 'x86_64-pc-windows-msvc', '--target-dir', bootstrapTarget
+          '+1.95.0', 'build', '--release', ...launcherArgs
         ], { env: launcherEnv });
         return path.join(bootstrapTarget, 'x86_64-pc-windows-msvc', 'release', 'relai-windows-launcher.exe');
       }
-    }) : null;
+    });
     runExecutable('Rust Windows archive builds', archiveOwner, [
       '--windows-archives', version, stagingRoot, process.execPath, electronBuilder, ...builderArgs
     ], { cwd: electronRoot, env: artifactEnvironment });
@@ -260,7 +269,7 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
     if (readVersion() !== version) throw new Error('Release version changed during Windows archive assembly.');
     const canonical = releaseArtifactNames(version);
     const requiredArtifacts = [canonical.installer, canonical.portable, canonical.blockmap, canonical.metadata];
-    if (bootstrap) {
+    {
       if (!path.isAbsolute(process.env.ProgramFiles || '')) throw new Error('Windows ProgramFiles is unavailable.');
       if (!launcherEnv) throw new Error('Windows bootstrap did not compile the measured pins.');
       const verifiedPayload = verifyWindowsBootstrapArchive({
@@ -269,17 +278,15 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
         directory: targetRoot,
         bootstrap
       });
-      const proof = spawnSync('cargo', [
-        '+1.95.0', 'test', '--release', '--locked', '--offline',
-        '--manifest-path', path.join(root, 'crates', 'relai-windows-launcher', 'Cargo.toml'),
-        '--target', 'x86_64-pc-windows-msvc', '--target-dir', bootstrapTarget,
-        '--', '--ignored', '--color', 'never', '--exact',
-        'windows::process::tests::pins_measured_inert_backend_through_process_and_pipe_drain'
+      const runProof = name => spawnSync('cargo', [
+        '+1.95.0', 'test', '--release', ...launcherArgs,
+        '--', '--ignored', '--color', 'never', '--exact', name
       ], {
         cwd: root, env: { ...launcherEnv, RELAI_WINDOWS_BOOTSTRAP_TEST_ROOT: verifiedPayload },
         stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true,
         encoding: 'utf8', maxBuffer: 64 * 1024
       });
+      const proof = runProof('windows::process::tests::pins_measured_inert_backend_through_process_and_pipe_drain');
       const output = proof.stdout || '';
       const failurePrefix = 'RELAI_WINDOWS_INERT_BACKEND_FAILURE=';
       if (proof.error || proof.signal || proof.status !== 0
@@ -305,6 +312,11 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
         throw new Error(`The measured inert Windows backend process proof was not confirmed (stage=${stage}).`);
       }
       console.log('RELAI_WINDOWS_INERT_BACKEND_PIN=archive-image-matched-exit-and-pipe-drained');
+      const job = runProof('windows::process::clipboard::tests::inert_archived_image_is_created_inside_exact_worker_job');
+      if (job.error || job.signal || job.status !== 0
+          || !/^test result: ok\. 1 passed; 0 failed; 0 ignored;/m.test(job.stdout || '')) {
+        throw new Error('The measured Windows worker was not confirmed inside its creation Job.');
+      }
       // Installed and standalone-unpacked roles have intentionally different
       // entry points. The existing direct unpacked checks must test Electron.
       bootstrap.restoreUnpacked();
@@ -800,6 +812,9 @@ function assertPrepackagedApp(directory, spec, systemGitProbe) {
     assertSystemGitProbeAbsent(resources);
   }
   verifyDesktopBackend(resources, desktopBackend);
+  if (spec.platform === 'win32') {
+    verifyWindowsClipboardPin(path.join(resources, 'app.asar'), mode === 'release' ? desktopBackend : null);
+  }
   if (spec.platform === 'win32' || spec.platform === 'linux') {
     const record = normalizeBuildProvenance(JSON.parse(fs.readFileSync(path.join(resources, 'build-provenance.json'), 'utf8')));
     if (!record || ['version', 'sourceRevision', 'sourceFingerprint', 'dirty'].some(key => record[key] !== buildProvenance[key])) {

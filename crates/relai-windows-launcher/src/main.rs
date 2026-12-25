@@ -5,6 +5,10 @@ use std::ffi::OsStr;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(all(test, not(windows), feature = "clipboard-launcher-turn"))]
+#[path = "windows/process/clipboard/protocol.rs"]
+mod clipboard_protocol_test;
+
 const REFUSED: i32 = 78;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
