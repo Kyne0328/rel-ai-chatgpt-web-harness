@@ -206,6 +206,9 @@ assert.match(verifier, /^\$updaterReopen = \$upgrade -and \(\$StockReleaseTag -c
 assert.match(verifier, /^\$stockReopenEffects = \$updaterReopen -and \$ReleaseInput -and -not \$nativePredecessor -and \$StockReleaseTag -ceq '1\.3\.0'$/m);
 assert.match(verifier, /^\$exerciseEffects = \$Mode -eq 'InstalledSmoke' -or \$stockReopenEffects$/m);
 assert.match(verifier, /if \(\$exerciseEffects\) \{\s*# Disposable CI-only owner consent[^\n]*\s*\$fixtureData\.computerControl = @\{ enabled = \$true; approvedApps = @\(\) \}/);
+// Process-level state overrides do not pin the normalized audit path.
+assert.match(verifier, /\$state = Join-Path \$homeDir 'state'[\s\S]*?\$fixtureData = @\{ version = 7; stateDir = \$state; workspaces = \$workspaceEntries \}/);
+assert.match(verifier, /'default-connector-profile' = \(Join-Path \(\[Environment\]::GetFolderPath\('UserProfile'\)\) '\.rel-ai-mcp'\)/);
 assert.equal((verifier.match(/-or -not \$exerciseEffects\) \{/g) ?? []).length, 2,
   'both effect probes must enforce the installed-effect scope');
 const beforeEffects = verifier.indexOf('Assert-InstalledNativeService $process.Id $exactNode $exactEntry $token');
@@ -310,7 +313,7 @@ assert.match(verifier, /RELAI_WINDOWS_WINDOW_STATE_QUARANTINE_BOUNDARY=exact-doc
 assert.match(verifier, /standard\.NumberOfLinks != 1[\s\S]*?RequireOnlyDefaultStream\(source, buffer, false\)[\s\S]*?RequireWindowStateDocument\(bytes\)[\s\S]*?RequireOnlyWindowFile\(profile, buffer\)[\s\S]*?RenameNoReplace\(source, Path\.Combine\(directory\.Parent\.FullName, name\)\)[\s\S]*?MarkEmptyDirectoryForRemoval\(profile\)/);
 assert.match(verifier, /SetFileInformationByHandle\(source, FileRenameInfo, buffer/);
 assert.match(verifier, /\(Get-Sha \$quarantineFile\) -cne \$windowSha/);
-assert.match(verifier, /GetFolderPath\('ApplicationData'\)\) 'com\.relai\.mcp'\)[\s\S]*?::PreserveFreshWindowState\(\s*\$roamingProfiles\['native-roaming-profile'\], \[Guid\]::NewGuid\(\)\)[\s\S]*?Assert-GuardedInstallerEntriesAbsent \$roamingProfiles 'fresh-receipt'[\s\S]*?FileMode\]::CreateNew/);
+assert.match(verifier, /GetFolderPath\('ApplicationData'\)\) 'com\.relai\.mcp'\)[\s\S]*?::PreserveFreshWindowState\(\s*\$roamingProfiles\['native-roaming-profile'\], \[Guid\]::NewGuid\(\)\)[\s\S]*?Assert-GuardedInstallerEntriesAbsent \$guardedEntries 'fresh-receipt'[\s\S]*?FileMode\]::CreateNew/);
 assert.match(verifier, /Guarded Rel\.AI entry must be absent \[\$Phase\/\$\(\$entry\.Key\)\]/);
 assert.match(verifier, /RELAI_WINDOWS_SAME_INSTALLER_LIFECYCLE=/);
 assert.match(verifier, /stock-electron-removed no-recovery-tree authorized-mcp profile-unchanged/);

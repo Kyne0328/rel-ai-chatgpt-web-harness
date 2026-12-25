@@ -1264,7 +1264,9 @@ try {
     $workspaceAlias = 'RelaiWindowsProjectsProof'
     $workspaceEntries = @{}
     $workspaceEntries[$workspaceAlias] = @{ path = $project }
-    $fixtureData = @{ version = 7; workspaces = $workspaceEntries }
+    # The process override selects the service state, but auditLogPath is
+    # normalized from the saved config. Keep those writes inside this fixture.
+    $fixtureData = @{ version = 7; stateDir = $state; workspaces = $workspaceEntries }
     if ($exerciseEffects) {
         # Disposable CI-only owner consent; the installed product remains off by default.
         $fixtureData.computerControl = @{ enabled = $true; approvedApps = @() }
@@ -2413,7 +2415,9 @@ if ($releaseFresh) {
     }
     $quarantined = [RelaiEmptyWebviewScaffold]::PreserveFreshWindowState(
         $roamingProfiles['native-roaming-profile'], [Guid]::NewGuid())
-    Assert-GuardedInstallerEntriesAbsent $roamingProfiles 'fresh-receipt'
+    # Do not seal a fresh proof if any original guarded entry reappeared.
+    # In particular, never remove or otherwise adopt a default connector profile.
+    Assert-GuardedInstallerEntriesAbsent $guardedEntries 'fresh-receipt'
     if ($quarantined) { Write-Host 'RELAI_WINDOWS_FRESH_WINDOW_STATE_QUARANTINED=known-document-preserved' }
     if ((Get-VerifiedNativeInventorySha $Work) -cne $nativeInventorySha) {
         throw 'Fresh install or uninstall changed the verified native inventory.'
