@@ -150,11 +150,37 @@ function Assert-CleanX64Binary([string] $Path) {
     }
 }
 
-function Assert-ExecutableProductVersion([string] $Path, [string] $Expected) {
-    $item = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
-    $number = '{0}.{1}.{2}.{3}' -f $item.ProductMajorPart, $item.ProductMinorPart, $item.ProductBuildPart, $item.ProductPrivatePart
-    if ($number -cne "$Expected.0") {
-        throw "Executable PE product version does not match the analyzed source version $Expected."
+function Test-NativeReleaseInstallerResource($item) {
+    return ($item.ProductName -ceq 'Rel.AI MCP' -and
+        $item.FileDescription -ceq 'Rel.AI MCP native per-user installer (x64)')
+}
+
+function Assert-ExecutableProductVersion([string] $Path, [string] $Expected, [string] $NativeInstallerSha) {
+    $held = $null
+    try {
+        if ($PSBoundParameters.ContainsKey('NativeInstallerSha')) {
+            $file = Get-Item -LiteralPath $Path -Force
+            if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                $file.Length -le 0 -or $NativeInstallerSha -cnotmatch '^[0-9a-f]{64}$') {
+                throw 'Expected an ordinary installer with a pinned SHA-256.'
+            }
+            # Bind the OS's VERSIONINFO observation to the exact archive input.
+            # On Windows this read handle denies writes and deletion while held.
+            $held = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+            if ((Get-FileHash -InputStream $held -Algorithm SHA256).Hash.ToLowerInvariant() -cne $NativeInstallerSha) {
+                throw 'The pinned installer changed before PE identity verification.'
+            }
+        }
+        $item = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+        if ($null -ne $held -and -not (Test-NativeReleaseInstallerResource $item)) {
+            throw [IO.InvalidDataException]::new('The installer PE identifies a different Windows release role.')
+        }
+        $number = '{0}.{1}.{2}.{3}' -f $item.ProductMajorPart, $item.ProductMinorPart, $item.ProductBuildPart, $item.ProductPrivatePart
+        if ($number -cne "$Expected.0") {
+            throw "Executable PE product version does not match the analyzed source version $Expected."
+        }
+    } finally {
+        if ($null -ne $held) { $held.Dispose() }
     }
 }
 
@@ -894,7 +920,7 @@ if ($nativePredecessor) {
         (Get-Sha $priorInstaller) -cne $priorProof.installerSha256) {
         throw 'The native predecessor is not the verified same-run fixture.'
     }
-    Assert-ExecutableProductVersion $priorInstaller $priorProof.version
+    Assert-ExecutableProductVersion $priorInstaller $priorProof.version -NativeInstallerSha $priorProof.installerSha256
 }
 $currentStockInventorySha = $null
 if ($CurrentStockInventory -or $currentLifecycle) {
@@ -1056,7 +1082,6 @@ if ($Mode -eq 'Package') {
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $installer -PathType Leaf)) {
         throw 'NSIS did not produce the branch-only installer.'
     }
-    if ($CurrentStockInventory -or $nativePredecessor) { Assert-ExecutableProductVersion $installer $version }
     $zip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
     $listing = & $zip 'l' '-slt' '--' $installer
     if ($LASTEXITCODE -ne 0 -or -not ($listing -match '^Type = Nsis$')) {
@@ -1106,8 +1131,13 @@ if ($Mode -eq 'Package') {
         throw 'Temporary NSIS guard plugin differs from the pinned compiler input.'
     }
     Write-Host "RELAI_WINDOWS_ARCHIVE_COMPILER_ONLY_SYSTEM_DLL_SHA256=$engineHash"
-    [IO.File]::WriteAllLines((Join-Path $Work 'sha256.txt'), @((Get-Sha $Binary), (Get-Sha $McpBinary), (Get-Sha $installer)))
-    Write-Host "RELAI_WINDOWS_INSTALLER_ARCHIVE_VERIFIED=$((Get-Sha $installer))"
+    $archiveSha = Get-Sha $installer
+    if ($ReleaseInput) {
+        Assert-ExecutableProductVersion $installer $version -NativeInstallerSha $archiveSha
+        Write-Host "RELAI_WINDOWS_NATIVE_NSIS_IMAGE=sha256=$archiveSha native-per-user-role"
+    }
+    [IO.File]::WriteAllLines((Join-Path $Work 'sha256.txt'), @((Get-Sha $Binary), (Get-Sha $McpBinary), $archiveSha))
+    Write-Host "RELAI_WINDOWS_INSTALLER_ARCHIVE_VERIFIED=$archiveSha"
     if ($migration) {
         $uninstallerHash = Get-Sha $packagedUninstaller
         [IO.File]::WriteAllText((Join-Path $Work 'migration-archive-verified'), $uninstallerHash)
@@ -1164,6 +1194,9 @@ if ($recorded.Count -ne 3 -or ($recorded -cnotmatch '^[0-9a-f]{64}$') -or
     $recorded[0] -cne (Get-Sha $Binary) -or $recorded[1] -cne (Get-Sha $McpBinary) -or
     $recorded[2] -cne (Get-Sha $installer)) {
     throw 'Installer or input executable changed after package verification.'
+}
+if ($ReleaseInput) {
+    Assert-ExecutableProductVersion $installer $version -NativeInstallerSha $recorded[2]
 }
 if ($currentLifecycle) {
     if ($env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:GITHUB_RUN_ID -cnotmatch '^[0-9]+$' -or
@@ -1990,6 +2023,18 @@ if ($nativePredecessor) {
         (Get-Sha $stockAsset) -cne $stockSource.sha256) {
         throw 'The old Windows installer is not the audited release asset.'
     }
+    if ($StockReleaseTag -ceq '1.3.0') {
+        # This authenticated stock input has the same canonical public name
+        # template, but must never be eligible for the native installer role.
+        $differentRole = $false
+        try { Assert-ExecutableProductVersion $stockAsset $StockReleaseTag -NativeInstallerSha $stockSource.sha256 }
+        catch [IO.InvalidDataException] {
+            if ($_.Exception.Message -cne 'The installer PE identifies a different Windows release role.') { throw }
+            $differentRole = $true
+        }
+        if (-not $differentRole) { throw 'The exact historical stock installer passed native PE role admission.' }
+        Write-Host 'RELAI_WINDOWS_NATIVE_NSIS_STOCK_REFUSED=version=1.3.0 exact-image-role'
+    }
     Invoke-InstallerProcess $stockAsset 0 '/S /currentuser'
     if (@(Get-CimInstance Win32_Process -Filter "Name = 'Rel.AI MCP.exe'").Count -ne 0) {
         throw 'The stock app must not run during this upgrade proof.'
@@ -2124,7 +2169,6 @@ try {
         }
     }
     if ($currentLifecycle -or $nativePredecessor) {
-        Assert-ExecutableProductVersion $installer $version
         Assert-ExecutableProductVersion $exactExe $version
     }
     $exactNode = Join-Path $install 'resources/node-runtime/node.exe'

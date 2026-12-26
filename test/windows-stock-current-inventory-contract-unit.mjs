@@ -220,7 +220,11 @@ assert.match(effects, /\$ownerBefore\.ProcessId -ne \$ownerAfter\.ProcessId -or 
 assert.match(verifier, /function Get-InstalledEffectOwner[\s\S]*?Get-InstalledServiceChild \$Desktop\.Id \$NodePath \$EntryPath[\s\S]*?Get-NetTCPConnection -LocalAddress '127\.0\.0\.1' -LocalPort \$servicePort -State Listen[\s\S]*?\$listeners\[0\]\.OwningProcess -ne \$child\.ProcessId/);
 assert.match(verifier, /Assert-FreshReleaseProof \$freshProofPath \$freshProof\s+if \(-not \$stockReopenEffects -or -not \$effectsVerified\) \{[\s\S]*?RELAI_WINDOWS_STOCK_REOPEN_EFFECTS=installer=\$\(\$recorded\[2\]\) desktop=\$\(\$recorded\[0\]\) clipboard-2 computer-15 same-service profile-unchanged/);
 assert.match(verifier, /GITHUB_WORKFLOW_REF -cne \$proofRef/);
-assert.match(verifier, /Assert-ExecutableProductVersion \$installer \$version/);
+assert.match(verifier, /Assert-ExecutableProductVersion \$installer \$version -NativeInstallerSha \$archiveSha[\s\S]*?RELAI_WINDOWS_NATIVE_NSIS_IMAGE=sha256=\$archiveSha native-per-user-role/);
+assert.match(verifier, /\$item\.ProductName -ceq 'Rel\.AI MCP' -and\s*\$item\.FileDescription -ceq 'Rel\.AI MCP native per-user installer \(x64\)'/);
+assert.match(verifier, /\[IO\.FileShare\]::Read\)[\s\S]*?Get-FileHash -InputStream \$held -Algorithm SHA256[\s\S]*?\[Diagnostics\.FileVersionInfo\]::GetVersionInfo\(\$Path\)/);
+assert.match(verifier, /Assert-ExecutableProductVersion \$installer \$version -NativeInstallerSha \$recorded\[2\]/);
+assert.match(verifier, /Assert-ExecutableProductVersion \$stockAsset \$StockReleaseTag -NativeInstallerSha \$stockSource\.sha256[\s\S]*?RELAI_WINDOWS_NATIVE_NSIS_STOCK_REFUSED=version=1\.3\.0 exact-image-role[\s\S]*?Invoke-InstallerProcess \$stockAsset/);
 assert.match(verifier, /Assert-ExecutableProductVersion \$exactExe \$version/);
 assert.match(verifier, /\$healthJson\.version -cne \$version/);
 assert.match(verifier, /migration-current-archive-verified/);
