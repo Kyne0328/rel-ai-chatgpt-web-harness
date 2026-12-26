@@ -39,7 +39,7 @@ assert.equal(workflow.match(/scripts\/smoke-native-appimage-linux\.py/g)?.length
 assert.match(smoke, /my-desktop\.AppImage/);
 assert.match(workflow, /test\/native-appimage-readiness-unit\.py/);
 assert.match(workflow, /"\$feed_owner" "\$stage" "\$version"/);
-assert.match(workflow, /permissions:\n  contents: read\n\njobs:/);
+assert.match(workflow, /permissions:\n {2}contents: read\n\njobs:/);
 assert.doesNotMatch(workflow, /actions\/upload-artifact|attest-build-provenance/);
 
 assert.deepEqual(identity, {
