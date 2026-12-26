@@ -128,6 +128,58 @@ function updateProjectAccess(current, payload = {}) {
   };
 }
 
+function updateDeviceAccess(current, payload = {}) {
+  const next = clone(current);
+  const settings = objectOrEmpty(payload);
+  const serial = objectOrEmpty(settings.serial);
+  const ssh = objectOrEmpty(settings.ssh);
+  const machine = objectOrEmpty(settings.machineAccess);
+  const keysOnly = (value, keys, label) => {
+    if (Object.keys(value).some(key => !keys.includes(key))) throw new Error('Unexpected ' + label + ' setting.');
+  };
+  keysOnly(settings, ['serial','ssh','machineAccess'], 'device');
+  keysOnly(serial, ['enabled','allowWrite','approvedPorts'], 'serial');
+  keysOnly(ssh, ['enabled','allowInput','approvedHosts','executable'], 'SSH');
+  keysOnly(machine, ['enabled'], 'machine');
+
+  const truth = (value, fallback, label) => {
+    if (value === undefined) return fallback;
+    if (typeof value !== 'boolean') throw new Error(label + ' must be a boolean.');
+    return value;
+  };
+  const allow = (value, fallback, matcher, label) => {
+    if (value === undefined) return fallback;
+    if (!Array.isArray(value) || value.length > 32 || value.some(item =>
+      typeof item !== 'string' || item.length === 0 || item.length > 260 ||
+      !matcher.test(item) || [...item].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))) throw new Error('Invalid ' + label + ' allowlist.');
+    return [...new Set(value)];
+  };
+  const priorSerial = objectOrEmpty(current.deviceAccess?.serial);
+  const priorSsh = objectOrEmpty(current.deviceAccess?.ssh);
+  const approvedPorts = allow(serial.approvedPorts, priorSerial.approvedPorts || [], /^.+$/, 'serial ports');
+  const approvedHosts = allow(ssh.approvedHosts, priorSsh.approvedHosts || [],
+    /^(?!-)[a-zA-Z0-9.:-]+$/, 'SSH hosts');
+  const executable = ssh.executable === undefined ? String(priorSsh.executable || '') : ssh.executable;
+  if (typeof executable !== 'string' || executable.length > 1000 ||
+      (executable !== '' && !path.isAbsolute(executable))) throw new Error('SSH executable must be an absolute local path.');
+  next.machineAccess = { enabled:truth(machine.enabled, current.machineAccess?.enabled === true, 'machineAccess.enabled') };
+  next.deviceAccess = {
+    serial: {
+      enabled:truth(serial.enabled, priorSerial.enabled === true, 'serial.enabled'),
+      allowWrite:truth(serial.allowWrite, priorSerial.allowWrite === true, 'serial.allowWrite'),
+      approvedPorts
+    },
+    ssh: {
+      enabled:truth(ssh.enabled, priorSsh.enabled === true, 'ssh.enabled'),
+      allowInput:truth(ssh.allowInput, priorSsh.allowInput === true, 'ssh.allowInput'),
+      approvedHosts,
+      executable
+    }
+  };
+  const normalized = writeConfig(next);
+  return {ok:true,config:publicConfigSummary(normalized)};
+}
+
 function clone(value) {
   return structuredClone(objectOrEmpty(value));
 }
@@ -163,4 +215,4 @@ function validateAlias(alias) {
   if (!/^[A-Za-z0-9._-]{1,80}$/.test(alias)) throw new Error("Workspace alias must be 1-80 characters using letters, numbers, dot, underscore, or dash.");
 }
 
-export { updateProjectAccess, updateWorkspace };
+export { updateDeviceAccess, updateProjectAccess, updateWorkspace };

@@ -25,6 +25,7 @@ import { selectSearchHandler } from '../mcp/installedSearchOwnership.js';
 import { workflowPathEvidence } from '../workflow/searchEvidence.js';
 import { relaiCodeInspect } from '../bridge/codeIntelligence.js';
 import { relaiExec } from '../bridge/exec.js';
+import { callNativeDevice } from '../deviceNativeBridge.js';
 import { retryStateDatabaseBusy } from '../stateDatabase.ts';
 import { startTask } from './task.js';
 import { compactProjectInstructions } from '../context/repository-context.js';
@@ -129,6 +130,8 @@ const HANDLERS = Object.freeze({
   search: selectSearchHandler({ inWorkspace, withWorkflowTaskContext, scheduleIntelligenceWarmup }),
   codeInspect: inWorkspace((workspace, config, args, context) => relaiCodeInspect(workspace, config, withWorkflowTaskContext(config, workspace, args, context), context)),
   exec: inWorkspace((workspace, config, args, context) => relaiExec(workspace, config, args, context)),
+  deviceSerial: (config, args, context) => callNativeDevice('relai_serial', config, args, context),
+  deviceSsh: (config, args, context) => callNativeDevice('relai_ssh', config, args, context),
   processStart: inWorkspace((workspace, config, args, context) => publicProcessResult(startManagedProcess(workspace, config, args, context))),
   processRead: (config, args, context) => publicProcessResult(readManagedProcessAsync(config, args, context)),
   processWrite: (config, args, context) => writeManagedProcess(config, args, context),

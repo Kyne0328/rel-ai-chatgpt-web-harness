@@ -2,6 +2,8 @@
 //! grants. Projectless Work requires its own explicit closed-state copy and
 //! never enters the ordinary MCP connection. Other families stay with the host.
 mod wire;
+mod serial_mcp;
+mod ssh_mcp;
 pub use wire::*;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod connection;

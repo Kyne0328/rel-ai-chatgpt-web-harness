@@ -130,6 +130,8 @@ pub struct ReadConnection<'a> {
     #[cfg(target_os = "linux")]
     reads: Option<StdioReadSession<'a>>,
     modern_admitted: bool,
+    serial: relai_serial::Sessions,
+    ssh: crate::ssh_mcp::Sessions,
 }
 
 impl<'a> ReadConnection<'a> {
@@ -139,6 +141,8 @@ impl<'a> ReadConnection<'a> {
             #[cfg(target_os = "linux")]
             reads: grant.map(StdioReadSession::new),
             modern_admitted: false,
+            serial: relai_serial::Sessions::new(),
+            ssh: crate::ssh_mcp::Sessions::default(),
         }
     }
 
@@ -154,7 +158,13 @@ impl<'a> ReadConnection<'a> {
         cfg: &Value,
         host: impl FnOnce(&Value) -> Option<Value>,
     ) -> Option<Value> {
-        self.dispatch_routes(message, cfg, #[cfg(target_os = "linux")] None, host)
+        self.dispatch_routes(
+            message,
+            cfg,
+            #[cfg(target_os = "linux")]
+            None,
+            host,
+        )
     }
 
     /// The usual transport may lend its live profile Work authority for Read
@@ -199,14 +209,41 @@ impl<'a> ReadConnection<'a> {
             self.modern_admitted = true;
         }
         let params = &message["params"];
+        if message["method"] == "tools/call" && params["name"] == crate::serial_mcp::NAME {
+            if !valid_params(params, &["name", "arguments"]) {
+                return Some(error(id, -32602, "Invalid Serial parameters.", None));
+            }
+            let Some(args) = params["arguments"].as_object() else {
+                return Some(error(id, -32602, "Tool arguments must be an object.", None));
+            };
+            return Some(match crate::serial_mcp::call(&mut self.serial, cfg, args) {
+                Ok(value) => complete(id, value, true),
+                Err(code) => error(id, -32602, code, None),
+            });
+        }
+        if message["method"] == "tools/call" && params["name"] == crate::ssh_mcp::NAME {
+            if !valid_params(params, &["name", "arguments"]) {
+                return Some(error(id, -32602, "Invalid SSH parameters.", None));
+            }
+            let Some(args) = params["arguments"].as_object() else {
+                return Some(error(id, -32602, "Tool arguments must be an object.", None));
+            };
+            return Some(match crate::ssh_mcp::call(&mut self.ssh, cfg, args) {
+                Ok(value) => complete(id, value, true),
+                Err(code) => error(id, -32602, code, None),
+            });
+        }
         #[cfg(target_os = "linux")]
         if let Some(live) = live_route.as_deref_mut()
-            && message["method"] == "tools/call" && params["name"] == READ
+            && message["method"] == "tools/call"
+            && params["name"] == READ
         {
             let body = if !valid_params(params, &["name", "arguments"]) {
                 Err("Invalid Read parameters.")
             } else {
-                params["arguments"].as_object().ok_or("Tool arguments must be an object.")
+                params["arguments"]
+                    .as_object()
+                    .ok_or("Tool arguments must be an object.")
                     .and_then(|args| live.call(args, cfg))
             };
             return Some(match body {
@@ -217,7 +254,9 @@ impl<'a> ReadConnection<'a> {
         #[cfg(target_os = "linux")]
         if let Some(live) = live_route
             && message["method"] == "resources/read"
-            && params.get("uri").and_then(Value::as_str)
+            && params
+                .get("uri")
+                .and_then(Value::as_str)
                 .is_some_and(|uri| uri.starts_with(crate::live_read::ARTIFACT_PREFIX))
         {
             let body = if valid_params(params, &["uri"]) {
@@ -373,6 +412,24 @@ impl<'a> ReadConnection<'a> {
                 {
                     reads.decorate_file_tool(tool);
                 }
+                if crate::serial_mcp::enabled(cfg) {
+                    if let Some(tools) = previous["result"]["tools"].as_array_mut()
+                        && !tools
+                            .iter()
+                            .any(|tool| tool["name"] == crate::serial_mcp::NAME)
+                    {
+                        tools.push(crate::serial_mcp::tool());
+                    }
+                }
+                if crate::ssh_mcp::enabled(cfg) {
+                    if let Some(tools) = previous["result"]["tools"].as_array_mut()
+                        && !tools
+                            .iter()
+                            .any(|tool| tool["name"] == crate::ssh_mcp::NAME)
+                    {
+                        tools.push(crate::ssh_mcp::tool());
+                    }
+                }
                 return Some(previous);
             }
             _ => return Some(host(id).unwrap_or_else(|| self.base(message, cfg, id))),
@@ -386,8 +443,6 @@ impl<'a> ReadConnection<'a> {
         })
     }
     fn base(&self, message: &Value, cfg: &Value, id: &Value) -> Value {
-        #[cfg(any(target_os = "macos", windows))]
-        let _ = cfg;
         let body = match message["method"].as_str() {
             Some("server/discover") => {
                 let mut capabilities = json!({"resources":{"listChanged":false},
@@ -397,14 +452,17 @@ impl<'a> ReadConnection<'a> {
                     .as_object_mut()
                     .expect("capabilities object")
                     .remove("resources");
-                if self.grant.is_some() {
+                if self.grant.is_some()
+                    || crate::serial_mcp::enabled(cfg)
+                    || crate::ssh_mcp::enabled(cfg)
+                {
                     capabilities["tools"] = json!({"listChanged":false});
                 }
                 json!({"supportedVersions":[crate::protocol::VERSION],"capabilities":capabilities,
                     "instructions":"Rel.AI MCP provides access to explicitly granted workspace files. Only tools listed by this server are available."})
             }
             Some("tools/list") => {
-                let rows = self
+                let mut rows = self
                     .grant
                     .map(|grant| {
                         #[cfg(target_os = "linux")]
@@ -432,6 +490,12 @@ impl<'a> ReadConnection<'a> {
                         rows
                     })
                     .unwrap_or_default();
+                if crate::serial_mcp::enabled(cfg) {
+                    rows.push(crate::serial_mcp::tool());
+                }
+                if crate::ssh_mcp::enabled(cfg) {
+                    rows.push(crate::ssh_mcp::tool());
+                }
                 json!({"tools":rows})
             }
             #[cfg(any(target_os = "macos", windows))]
@@ -463,6 +527,96 @@ impl<'a> ReadConnection<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projectless_devices_pass_real_stdio_envelope_without_repository_or_device_grants() {
+        let mut connection = ReadConnection::new(None);
+        let cfg = json!({"workspaces":{},"deviceAccess":{
+            "serial":{"enabled":true,"allowWrite":false,"approvedPorts":[]},
+            "ssh":{"enabled":true,"allowInput":false,"approvedHosts":[]}
+        }});
+        let meta = json!({
+            crate::VERSION_KEY:crate::protocol::VERSION,
+            crate::INFO_KEY:{"name":"test-device-client","version":"1"},
+            crate::CAPS_KEY:{}
+        });
+        let frame = |id, method: &str, params: Value| {
+            json!({
+                "jsonrpc":"2.0", "id":id, "method":method, "params":params
+            })
+        };
+        let listed = connection
+            .dispatch(&frame(1, "tools/list", json!({"_meta":meta.clone()})), &cfg)
+            .unwrap();
+        let names = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec![crate::serial_mcp::NAME, crate::ssh_mcp::NAME]);
+
+        for (name, args) in [
+            (
+                crate::serial_mcp::NAME,
+                json!({"action":"open","port":"COM3"}),
+            ),
+            (
+                crate::ssh_mcp::NAME,
+                json!({"action":"open","host":"router.local","user":"admin"}),
+            ),
+        ] {
+            let reply = connection
+                .dispatch(
+                    &frame(
+                        2,
+                        "tools/call",
+                        json!({"_meta":meta.clone(),"name":name,"arguments":args}),
+                    ),
+                    &cfg,
+                )
+                .unwrap();
+            assert_eq!(reply["error"]["code"], -32602);
+            assert!(reply.get("result").is_none());
+        }
+        let no_meta = connection
+            .dispatch(&frame(3, "tools/list", json!({})), &cfg)
+            .unwrap();
+        assert_eq!(no_meta["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn ssh_is_discoverable_without_a_project_only_after_local_opt_in() {
+        let session = ReadConnection::new(None);
+        let request = json!({"method":"tools/list"});
+        let on =
+            json!({"workspaces":{},"deviceAccess":{"ssh":{"enabled":true,"approvedHosts":[]}}});
+        let off = json!({"workspaces":{},"deviceAccess":{"ssh":{"enabled":false}}});
+        assert_eq!(
+            session.base(&request, &off, &json!(1))["result"]["tools"],
+            json!([])
+        );
+        let response = session.base(&request, &on, &json!(1));
+        assert_eq!(response["result"]["tools"][0]["name"], crate::ssh_mcp::NAME);
+    }
+
+    #[test]
+    fn serial_is_discoverable_without_a_project_only_after_local_opt_in() {
+        let session = ReadConnection::new(None);
+        let request = json!({"method":"tools/list"});
+        let on =
+            json!({"workspaces":{},"deviceAccess":{"serial":{"enabled":true,"approvedPorts":[]}}});
+        let off = json!({"workspaces":{},"deviceAccess":{"serial":{"enabled":false}}});
+        assert_eq!(
+            session.base(&request, &off, &json!(1))["result"]["tools"],
+            json!([])
+        );
+        let response = session.base(&request, &on, &json!(1));
+        assert_eq!(
+            response["result"]["tools"][0]["name"],
+            crate::serial_mcp::NAME
+        );
+    }
 
     #[test]
     fn missing_envelope_refusal_is_private_pinned_stdio_only() {

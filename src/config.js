@@ -48,6 +48,11 @@ function makeDefaultConfig() {
     projectAccess: {
       directFilesystem: false
     },
+    machineAccess: { enabled: false },
+    deviceAccess: {
+      serial: { enabled: false, allowWrite: false, approvedPorts: [] },
+      ssh: { enabled: false, allowInput: false, approvedHosts: [], executable: "" }
+    },
     release: {
       minimumReadinessScore: 80,
       requireHttpToken: true
@@ -211,6 +216,20 @@ function configSchema(base) {
     })),
     projectAccess: objectSchema(z.object({
       directFilesystem: booleanSchema(base.projectAccess.directFilesystem)
+    })),
+    machineAccess: objectSchema(z.object({ enabled: booleanSchema(base.machineAccess.enabled) })),
+    deviceAccess: objectSchema(z.object({
+      serial: objectSchema(z.object({
+        enabled: booleanSchema(base.deviceAccess.serial.enabled),
+        allowWrite: booleanSchema(base.deviceAccess.serial.allowWrite),
+        approvedPorts: z.array(z.string().min(1).max(260)).max(32).default([])
+      })),
+      ssh: objectSchema(z.object({
+        enabled: booleanSchema(base.deviceAccess.ssh.enabled),
+        allowInput: booleanSchema(base.deviceAccess.ssh.allowInput),
+        approvedHosts: z.array(z.string().min(1).max(253)).max(32).default([]),
+        executable: stringSchema(base.deviceAccess.ssh.executable)
+      }))
     })),
     release: objectSchema(z.object({
       minimumReadinessScore: boundedIntegerSchema(0, 100, base.release.minimumReadinessScore),
@@ -529,6 +548,8 @@ function publicConfigSummary(config) {
     knowledge: config.knowledge,
     computerControl: config.computerControl,
     projectAccess: config.projectAccess,
+    machineAccess: config.machineAccess,
+    deviceAccess: config.deviceAccess,
     release: config.release,
     telemetry: telemetryStatus(config),
     workspaces: Object.entries(config.workspaces || {}).map(([alias, entry]) => {

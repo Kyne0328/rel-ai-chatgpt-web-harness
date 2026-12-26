@@ -155,7 +155,8 @@ async function relaiExec(workspace, config, args = {}, context = {}) {
 
     context.signal
   );
-  const trackMutation = context.mutationTrackingRequired !== false;
+  const machineScope = workspace.generalMachine === true;
+  const trackMutation = context.mutationTrackingRequired !== false && !machineScope;
   const commandSummary = redactCommandForAudit(displayCommand);
   let statusBefore = null;
   const mutationTrackingDetails = {};
@@ -243,7 +244,8 @@ async function relaiExec(workspace, config, args = {}, context = {}) {
     mutationTracking = 'not-executed';
   } else if (!trackMutation) {
     changed = { files: [], truncated: false };
-    mutationTracking = context.isolatedExecution ? 'isolated-snapshot' : 'declared-read-only';
+    mutationTracking = machineScope ? 'machine-scope-untracked' : context.isolatedExecution ? 'isolated-snapshot' : 'declared-read-only';
+    mutationUnknown = machineScope;
   } else {
     try {
       const after = await readGitStatusMap(workspace, config, signal);
@@ -268,7 +270,9 @@ async function relaiExec(workspace, config, args = {}, context = {}) {
   }
   if (changed.truncated) mutationUnknown = true;
   // Optional accounting expiry must never change the physical command outcome.
-  const receipt = projectReceipt(result, trackMutation, context.isolatedExecution);
+  // General machine commands have no Git source root to observe. The normal
+  // process exit receipt is authoritative; the read-only WASM projector is not.
+  const receipt = projectReceipt(result, trackMutation || machineScope, context.isolatedExecution);
   const physicalFacts = executionOutcome(result);
   // No alternate success classifier after the eligible Rust handoff. Preserve
   // the independently observed host evidence without inferring a result or

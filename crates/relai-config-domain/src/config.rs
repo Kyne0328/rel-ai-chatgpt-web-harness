@@ -321,6 +321,21 @@ pub fn normalize(v: &Value, home: &Path, cwd: &Path) -> Result<Value, String> {
         "knowledge": { "maxBootstrapBytes": integer(v["knowledge"].get("maxBootstrapBytes"), 1024, 16384, 4096) },
         "computerControl": { "enabled": boolean(v["computerControl"].get("enabled"), false) },
         "projectAccess": { "directFilesystem": project_file_access(v) },
+        "machineAccess": { "enabled": boolean(v["machineAccess"].get("enabled"), false) },
+        "deviceAccess": { "serial": {
+            "enabled": boolean(v["deviceAccess"]["serial"].get("enabled"), false),
+            "allowWrite": boolean(v["deviceAccess"]["serial"].get("allowWrite"), false),
+            "approvedPorts": strings(v["deviceAccess"]["serial"].get("approvedPorts"), &[])
+                .into_iter().filter(|p| p.encode_utf16().count() <= 260 && !p.chars().any(char::is_control))
+                .take(32).collect::<Vec<_>>(),
+        }, "ssh": {
+            "enabled": boolean(v["deviceAccess"]["ssh"].get("enabled"), false),
+            "allowInput": boolean(v["deviceAccess"]["ssh"].get("allowInput"), false),
+            "approvedHosts": strings(v["deviceAccess"]["ssh"].get("approvedHosts"), &[])
+                .into_iter().filter(|host| host.len() <= 253 && !host.chars().any(char::is_control))
+                .take(32).collect::<Vec<_>>(),
+            "executable": trim(&get_string(v["deviceAccess"]["ssh"].get("executable"), "")),
+        } },
         "release": {
             "minimumReadinessScore": integer(v["release"].get("minimumReadinessScore"), 0, 100, 80),
             "requireHttpToken": boolean(v["release"].get("requireHttpToken"), true),
@@ -334,6 +349,41 @@ pub fn normalize(v: &Value, home: &Path, cwd: &Path) -> Result<Value, String> {
         "extensions": { "sources": sources },
         "workspaces": workspaces,
     }))
+}
+
+#[cfg(test)]
+mod serial_config_tests {
+    use super::*;
+    #[test]
+    fn serial_access_is_off_by_default_and_requires_exact_ports() {
+        let normalized = |raw| normalize(&raw, Path::new("/home/test"), Path::new("/tmp")).unwrap();
+        let default = normalized(json!({}));
+        assert_eq!(default["deviceAccess"]["serial"]["enabled"], false);
+        assert_eq!(
+            default["deviceAccess"]["serial"]["approvedPorts"],
+            json!([])
+        );
+        assert_eq!(default["deviceAccess"]["ssh"]["enabled"], false);
+        assert_eq!(default["deviceAccess"]["ssh"]["allowInput"], false);
+        assert_eq!(default["deviceAccess"]["ssh"]["approvedHosts"], json!([]));
+        let enabled = normalized(
+            json!({"deviceAccess":{"serial":{"enabled":true,"allowWrite":false,
+            "approvedPorts":["COM12","", "bad\nport","/dev/ttyUSB0"]}}}),
+        );
+        assert_eq!(enabled["deviceAccess"]["serial"]["enabled"], true);
+        assert_eq!(
+            enabled["deviceAccess"]["serial"]["approvedPorts"],
+            json!(["COM12", "/dev/ttyUSB0"])
+        );
+        let ssh = normalized(json!({"deviceAccess":{"ssh":{"enabled":true,
+            "allowInput":false,"approvedHosts":["router.local","router\nhost"],
+            "executable":"/usr/bin/ssh"}}}));
+        assert_eq!(
+            ssh["deviceAccess"]["ssh"]["approvedHosts"],
+            json!(["router.local"])
+        );
+        assert_eq!(ssh["deviceAccess"]["ssh"]["executable"], "/usr/bin/ssh");
+    }
 }
 
 #[cfg(all(test, unix))]

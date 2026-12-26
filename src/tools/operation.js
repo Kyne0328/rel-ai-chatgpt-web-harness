@@ -81,6 +81,8 @@ function describeToolOperation(name, args = {}) {
     case OP.PROCESS_WRITE: return `Sending input to managed process ${args.processId || ''}`.trim();
     case OP.PROCESS_STOP: return `Stopping managed process ${args.processId || ''}`.trim();
     case OP.PROCESS_LIST: return workspace ? `Listing managed processes in ${workspace}` : 'Listing managed processes';
+    case OP.DEVICE_SERIAL: return `Serial console: ${cleanText(args.action, 20) || 'action'}`;
+    case OP.DEVICE_SSH: return `SSH console: ${cleanText(args.action, 20) || 'action'}`;
     case OP.UI: return `Testing local UI (${String(args.action || 'session')})${suffix}`;
     case OP.BROWSER: return `Using local browser (${String(args.action || 'session')})${suffix}`;
     case OP.DESKTOP: return `Running structured desktop action ${String(args.action || 'operation')}${suffix}`;

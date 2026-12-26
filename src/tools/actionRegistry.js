@@ -149,6 +149,10 @@ const PUBLIC_BINDINGS_BY_OPERATION = Object.freeze({
   [OP.PROCESS_WRITE]: [expose('relai_process', 'write', { capability: PROCESS, behavior: { taskScope: 'optional' } })],
   [OP.PROCESS_STOP]: [expose('relai_process', 'stop', { capability: PROCESS })],
   [OP.PROCESS_LIST]: [expose('relai_process', 'list', { capability: READ })],
+  [OP.DEVICE_SERIAL]: ['list', 'open', 'read', 'write', 'status', 'close'].map(action =>
+    expose('relai_serial', action, { capability: action === 'list' || action === 'read' || action === 'status' ? READ : PROCESS, keepAction: true, behavior: {taskScope:'optional'} })),
+  [OP.DEVICE_SSH]: ['open', 'read', 'write', 'status', 'resize', 'close'].map(action =>
+    expose('relai_ssh', action, { capability: action === 'read' || action === 'status' ? READ : PROCESS, keepAction: true, behavior: {taskScope:'optional'} })),
   [OP.BROWSER]: [
     expose('relai_browser', 'status', { capability: PROCESS, keepAction: true, behavior: { taskScope: 'optional' }, publicContract: contract({ omit: BROWSER_OMIT.status }) }),
     expose('relai_browser', 'start', { capability: PROCESS, keepAction: true, behavior: { taskScope: 'optional' }, publicContract: contract({ required: ['url'], omit: BROWSER_OMIT.start }) }),

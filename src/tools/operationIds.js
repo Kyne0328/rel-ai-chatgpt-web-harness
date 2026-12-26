@@ -26,6 +26,8 @@ const OPERATION_IDS = Object.freeze({
   PROCESS_WRITE: 'process.write',
   PROCESS_STOP: 'process.stop',
   PROCESS_LIST: 'process.list',
+  DEVICE_SERIAL: 'device.serial',
+  DEVICE_SSH: 'device.ssh',
   UI: 'ui',
   BROWSER: 'browser',
   DESKTOP: 'desktop',

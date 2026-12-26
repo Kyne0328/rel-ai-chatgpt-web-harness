@@ -1,0 +1,50 @@
+@reference "tailwindcss";
+
+@layer components {
+.device-page { display:grid; gap:16px; grid-template-columns: minmax(0,1.5fr) minmax(285px,1fr); align-items:start; }
+.device-card { min-width:0; overflow:hidden; }
+.device-head, .device-card .card-head { display:flex; align-items:center; justify-content:space-between; gap:16px; }
+.device-card .card-head h3 { margin:0; font-size:15px; }
+.device-card .card-head p { margin:5px 0 0; font-size:13px; line-height:1.55; color:var(--ui-text-secondary); }
+.device-state { flex-shrink:0; border:1px solid var(--ui-border-default); border-radius:24px; padding:4px 9px; font-size:12px; color:var(--ui-text-secondary); }
+.device-card .card-body { display:grid; gap:16px; }
+.device-tabs { display:flex; gap:8px; }
+.device-tabs button { min-width:110px; min-height:38px; }
+.device-tabs button.is-selected { border-color:var(--ui-action-primary); color:var(--ui-text-primary); background:var(--ui-selection-background); }
+.device-form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:end; gap:12px; }
+.device-field { display:grid; align-content:start; gap:5px; min-width:0; }
+.device-field label { color:var(--ui-text-secondary); font-size:13px; font-weight:600; }
+.device-field input, .device-field textarea, .device-field select { width:100%; min-width:0; min-height:38px; padding:8px 10px; background:var(--ui-surface-primary); color:var(--ui-text-primary); border:1px solid var(--ui-border-default); border-radius:var(--radius-md); font:inherit; font-size:13px; }
+.device-field textarea { resize:vertical; }
+.device-field input:focus-visible, .device-field select:focus-visible, .device-field textarea:focus-visible { outline:2px solid var(--ui-focus-ring); outline-offset:1px; }
+.device-form-actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px; grid-column:1 / -1; }
+.device-form-actions > button { min-height:40px; }
+.device-form-actions select { flex:1 1 130px; min-width:0; }
+.device-help, .device-status { margin:0; font-size:12px; line-height:1.6; color:var(--ui-text-secondary); overflow-wrap:anywhere; }
+.device-checkbox { display:inline-flex; align-items:flex-start; gap:10px; cursor:pointer; font-size:13px; line-height:1.5; min-height:28px; }
+.device-checkbox input { width:17px; height:17px; flex:0 0 auto; accent-color:var(--ui-action-primary); }
+.device-checkbox input:focus-visible { outline:2px solid var(--ui-focus-ring); outline-offset:2px; }
+.device-terminal-wrap { overflow:hidden; border-radius:var(--radius-lg); border:1px solid var(--ui-border-default); background:#111820; }
+.device-terminal-header { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:10px 12px; background:#18232e; border-bottom:1px solid #34404b; font-size:12px; color:#dce6ed; }
+.device-terminal-header > span:nth-child(2) { flex:1 1 auto; overflow-wrap:anywhere; }
+.device-terminal-hint { color:#a5b5c2; font-size:11px; }
+.device-terminal { height:330px; padding:10px 8px; overflow:hidden; }
+.device-terminal:focus-visible { outline:2px solid var(--ui-focus-ring); outline-offset:-2px; }
+.device-terminal .xterm { height:100%; }
+.device-terminal .xterm-viewport { overscroll-behavior:contain; }
+.device-settings { align-content:start; }
+.device-settings h4 { margin:6px 0 0; padding-top:12px; border-top:1px solid var(--ui-border-subtle); font-size:13px; }
+.device-settings button[type=submit] { justify-self:start; min-height:40px; }
+.device-settings .device-field { width:100%; }
+.device-error { padding:12px 14px; border:1px solid var(--ui-status-danger-border); border-radius:var(--radius-md); color:var(--ui-status-danger-foreground); background:var(--ui-status-danger-background); grid-column:1 / -1; font-size:13px; }
+.device-status { grid-column:1 / -1; }
+@media (max-width: 1000px) { .device-page { grid-template-columns:minmax(0,1fr); } }
+@media (max-width: 610px) {
+  .device-form-grid { grid-template-columns:minmax(0,1fr); }
+  .device-form-actions { gap:8px; }
+  .device-form-actions button { min-height:44px; }
+  .device-tabs button { flex:1; }
+  .device-head { align-items:flex-start !important; flex-direction:column; }
+  .device-terminal { height:280px; }
+}
+}

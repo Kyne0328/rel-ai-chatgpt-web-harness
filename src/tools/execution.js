@@ -294,7 +294,7 @@ async function executeToolCall({ config, name, executionName = name, effectiveAr
           requestTaskContext,
           backgroundStatusMode,
           fallbackOperationId: context?.fallbackOperationId || '',
-          mutationTrackingRequired: executionName !== OP.EXEC || (!readOnlyExec && !isolated),
+          mutationTrackingRequired: workspace?.generalMachine === true ? false : executionName !== OP.EXEC || (!readOnlyExec && !isolated),
           ...(preparedIsolated ? { isolatedExecution: preparedIsolated } : {}),
           resourceClass: readOnlyExec ? 'light' : 'heavy',
           ...(taskBaselineStatusOutput !== undefined ? { preExecutionGitStatus: taskBaselineStatusOutput } : {}),

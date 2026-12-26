@@ -138,6 +138,47 @@ const OPERATION_DEFINITION_VALUES = [
     behavior: {"audit":"exec","cache":"workspace","taskScope":"optional"},
   },
   {
+    name: OP.DEVICE_SERIAL,
+    title: 'Local serial console',
+    description: 'Locally approved USB-UART/CP2102 serial port, independent of registered projects. Binary I/O is base64. Capture only when explicitly requested.',
+    inputSchema: { type:'object', properties: {
+      action: {type:'string', enum:['list','open','read','write','status','close']},
+      port: {type:'string',minLength:1,maxLength:260},
+      baudRate: {type:'integer',minimum:300,maximum:4000000},
+      dataBits: {type:'integer',minimum:5,maximum:8},
+      stopBits: {type:'integer',enum:[1,2]},
+      parity: {type:'string',enum:['none','odd','even']},
+      flowControl: {type:'string',enum:['none','software','hardware']},
+      timeoutMs: {type:'integer',minimum:20,maximum:2000},
+      sessionId: {type:'string',minLength:36,maxLength:36},
+      maxBytes: {type:'integer',minimum:1,maximum:65536},
+      dataBase64: {type:'string',maxLength:87384},
+      capture: {type:'boolean'}
+    }, required:['action'], additionalProperties:false },
+    handlerName: 'deviceSerial', behavior:{taskScope:'optional'},
+    dashboard:{category:'Machine',capabilities:['execute']}
+  },
+  {
+    name: OP.DEVICE_SSH,
+    title: 'SSH router console',
+    description: 'Projectless approved-host SSH through local native OpenSSH with strict host-key checking, bounded PTY I/O and resize.',
+    inputSchema: { type:'object', properties: {
+      action:{type:'string',enum:['open','read','write','status','resize','close']},
+      host:{type:'string',minLength:1,maxLength:253},
+      user:{type:'string',minLength:1,maxLength:64},
+      port:{type:'integer',minimum:1,maximum:65535},
+      cols:{type:'integer',minimum:20,maximum:300},
+      rows:{type:'integer',minimum:5,maximum:100},
+      sessionId:{type:'string',minLength:36,maxLength:36},
+      maxBytes:{type:'integer',minimum:1,maximum:32768},
+      waitMs:{type:'integer',minimum:0,maximum:2000},
+      dataBase64:{type:'string',maxLength:5472},
+      capture:{type:'boolean'}
+    }, required:['action'], additionalProperties:false },
+    handlerName:'deviceSsh',behavior:{taskScope:'optional'},
+    dashboard:{category:'Machine',capabilities:['execute']}
+  },
+  {
     name: OP.PROCESS_READ,
     title: "Read Managed Process",
     description: "Read process state and new stdout/stderr ranges using independent byte cursors.",

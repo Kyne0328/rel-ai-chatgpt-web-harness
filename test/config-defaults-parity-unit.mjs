@@ -19,6 +19,13 @@ try {
 
   const current = makeDefaultConfig();
   assert.equal(current.projectAccess.directFilesystem, false, 'direct filesystem access must remain opt-in by default');
+  assert.equal(current.machineAccess.enabled, false, 'projectless machine execution requires explicit opt-in');
+  assert.equal(current.deviceAccess.serial.enabled, false, 'serial access must be off by default');
+  assert.equal(current.deviceAccess.serial.allowWrite, false, 'serial write must be off by default');
+  assert.deepEqual(current.deviceAccess.serial.approvedPorts, [], 'serial device allowlist starts empty');
+  assert.equal(current.deviceAccess.ssh.enabled, false, 'SSH access must be off by default');
+  assert.equal(current.deviceAccess.ssh.allowInput, false, 'SSH input must be off by default');
+  assert.deepEqual(current.deviceAccess.ssh.approvedHosts, [], 'SSH host allowlist starts empty');
   current.stateDir = path.join(root, 'state');
   updateWorkspace(current, {
     action: 'upsert',

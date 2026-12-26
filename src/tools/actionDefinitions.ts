@@ -92,7 +92,7 @@ const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
 ]);
 const DESTRUCTIVE_TOOLS: ReadonlySet<string> = new Set([
   OP.COMPOSE,
-  OP.EXEC, OP.PROCESS_START, OP.PROCESS_WRITE, OP.PROCESS_STOP, OP.UI, OP.BROWSER, OP.DESKTOP, OP.COMPUTER,
+  OP.EXEC, OP.PROCESS_START, OP.PROCESS_WRITE, OP.PROCESS_STOP, OP.DEVICE_SERIAL, OP.DEVICE_SSH, OP.UI, OP.BROWSER, OP.DESKTOP, OP.COMPUTER,
   OP.VALIDATE_DIAGNOSTICS, OP.CHANGES_TIDY_RUN, OP.VALIDATE_CHECKS, OP.CHANGES_RESTORE,
   OP.EDIT
 ]);
@@ -236,6 +236,18 @@ const PUBLIC_TOOL_VALUES = [
     description: 'Services/watchers. Start: direct executable + argv or command string. Persistent survives finish/cancel; lifecycle:task requires work_id and cleans only owned processes. Uncertain cleanup is reported. One-shot: relai_exec/relai_validate.',
     annotations: annotations(false, true, false, true),
     dashboard: { capabilities: ['execute'] }, behavior: { executionClass: 'persistent_process', taskScope: 'optional' }
+  },
+  {
+    name: 'relai_serial', title: 'Local Serial Console',
+    description: 'CP2102 and other locally approved USB serial consoles without registering a project. Binary transfer is base64; capture is opt-in.',
+    annotations: annotations(false, true, false, true),
+    dashboard: { capabilities:['execute'] }, behavior: {taskScope:'optional'}
+  },
+  {
+    name: 'relai_ssh', title: 'SSH Remote Console',
+    description: 'Locally approved SSH router/device connections through native OpenSSH, with strict host keys, PTY I/O and per-session custody.',
+    annotations: annotations(false, true, false, true),
+    dashboard: { capabilities:['execute'] }, behavior: {taskScope:'optional'}
   },
   {
     name: 'relai_ui', title: 'Test Local UI',

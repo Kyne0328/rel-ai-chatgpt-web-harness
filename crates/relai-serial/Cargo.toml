@@ -1,0 +1,11 @@
+[package]
+name = "relai-serial"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+getrandom = "0.4"
+serialport = { version = "4.10.1", default-features = false }
+serde = { version = "1", features = ["derive"] }

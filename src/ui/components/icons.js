@@ -89,6 +89,7 @@ const ICONS = Object.freeze({
   about: CircleHelp,
   connection: Link2,
   processes: Terminal,
+  devices: Cpu,
   terminal: Terminal,
   tools: Wrench,
   diagnostics: TriangleAlert,

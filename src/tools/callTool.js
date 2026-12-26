@@ -199,7 +199,7 @@ async function callToolObserved(name, args = {}, context = {}) {
         onOwnerVerified: session => { taskOwnerVerified = true; verifiedTaskSession = session; }
       }).catch(error => { throw taskAdmissionReadError(error, context); });
       taskOwnerVerified = Boolean(knownTask);
-      if (knownTask && taskAware && !String(effectiveArgs?.workspace || '').trim()) effectiveArgs = { ...effectiveArgs, workspace: knownTask.workspace };
+      if (knownTask && taskAware && String(knownTask.workspace || '').trim() && !String(effectiveArgs?.workspace || '').trim()) effectiveArgs = { ...effectiveArgs, workspace: knownTask.workspace };
     }
     assertAuthorizedToolCall({
       principal: effectivePrincipal,
@@ -210,6 +210,9 @@ async function callToolObserved(name, args = {}, context = {}) {
     if (directFilesystem) {
       effectiveArgs = directFilesystem.args;
       workspaceOverride = directFilesystem.workspace;
+    } else {
+      const { resolveGeneralMachineScope } = await import('../generalMachineScope.js');
+      workspaceOverride = resolveGeneralMachineScope(config, effectiveArgs, operationName);
     }
     const workspaceRequired = Array.isArray(definition?.inputSchema?.required)
       && definition.inputSchema.required.includes('workspace');
@@ -446,7 +449,9 @@ async function callToolObserved(name, args = {}, context = {}) {
         workspaceId: effectiveArgs?.workspace,
         conversationId: context?.conversationId
       },
-      input: publicArgs,
+      input: [OP.DEVICE_SERIAL, OP.DEVICE_SSH].includes(operationName)
+        ? {action:effectiveArgs?.action,sessionId:effectiveArgs?.sessionId,port:effectiveArgs?.port,host:effectiveArgs?.host}
+        : publicArgs,
       principalFingerprint: trustedLocalTaskControl
         ? knownTask?.principalFingerprint
         : principalFingerprint(effectivePrincipal)

@@ -6,6 +6,7 @@ const WORK_NAV_ITEMS = Object.freeze([
   route('home', 'Overview', 'home', 'Connection status, projects, and recent tasks.', 'Work'),
   route('tasks', 'Tasks', 'tasks', 'See active and completed Rel.AI tasks.', 'Work'),
   route('workspaces', 'Projects', 'workspaces', 'Choose which project folders Rel.AI can use.', 'Work'),
+  route('devices', 'Devices', 'devices', 'Use approved SSH and USB serial consoles without creating a project.', 'Work'),
   route('browser', 'Browser', 'browser', 'View and take over the live local browser session used by Rel.AI.', 'Work'),
   route('activity', 'Activity', 'activity', 'See Rel.AI actions and their results.', 'Monitor')
 ]);
@@ -44,6 +45,7 @@ export const MOBILE_PRIMARY_NAV_ITEMS = Object.freeze([
 ].filter(Boolean));
 export const MOBILE_MORE_NAV_ITEMS = Object.freeze([
   WORK_NAV_ITEMS.find(item => item.id === 'browser'),
+  WORK_NAV_ITEMS.find(item => item.id === 'devices'),
   SYSTEM_NAV_ITEMS.find(item => item.id === 'processes'),
   SYSTEM_NAV_ITEMS.find(item => item.id === 'usage'),
   SYSTEM_NAV_ITEMS.find(item => item.id === 'diagnostics'),
