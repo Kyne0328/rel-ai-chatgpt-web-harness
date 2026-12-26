@@ -16,6 +16,7 @@ on:
       - 'test/windows-stock-current-inventory-contract-unit.mjs'
       - 'crates/relai-desktop/packaging/windows/**'
       - 'scripts/verify-installed-native-desktop-windows.ps1'
+      - 'scripts/with-windows-fixture-owner.ps1'
       - 'scripts/seal-windows-native-predecessor.py'
       - 'scripts/materialize-windows-stock-inventory.mjs'
       - 'scripts/write-windows-native-inventory.mjs'
@@ -57,7 +58,7 @@ jobs:
       - name: Verify stock custody, historical handoff and verifier syntax
         shell: pwsh
         run: |
-          foreach ($path in @('scripts/verify-installed-native-desktop-windows.ps1', 'scripts/verify-installed-native-mcp-windows.ps1')) {
+          foreach ($path in @('scripts/verify-installed-native-desktop-windows.ps1', 'scripts/verify-installed-native-mcp-windows.ps1', 'scripts/with-windows-fixture-owner.ps1')) {
             $tokens = $null
             $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path, [ref]$tokens, [ref]$errors)
@@ -180,12 +181,13 @@ jobs:
           $desktop = Join-Path $target 'release/relai-desktop.exe'
           $mcp = Join-Path $target 'x86_64-pc-windows-msvc/release/relai-mcp.exe'
           $work = Join-Path $env:RUNNER_TEMP 'relai-windows-upgrade-proof'
-          # The historical 1.2.0 leg still runs its original installed proof.
-          $stagedMcp = @{}
           if ($env:RELAI_STOCK_PROOF_TAG -ceq '1.3.0') {
-            $stagedMcp.VerifyStagedMcpDiscovery = $true
+            # Model user-owned creation for this disposable hosted step.
+            & scripts/with-windows-fixture-owner.ps1 -FixtureProgram 'native-nsis-stock-upgrade'
+            exit $LASTEXITCODE
           }
-          & scripts/verify-installed-native-desktop-windows.ps1 -Mode InstalledUpgrade -ReleaseInput -Binary $desktop -McpBinary $mcp -Work $work -StockReleaseTag $env:RELAI_STOCK_PROOF_TAG @stagedMcp
+          # The historical 1.2.0 leg still runs its original installed proof.
+          & scripts/verify-installed-native-desktop-windows.ps1 -Mode InstalledUpgrade -ReleaseInput -Binary $desktop -McpBinary $mcp -Work $work -StockReleaseTag $env:RELAI_STOCK_PROOF_TAG
 
       - name: Seal all three verified native predecessor inputs together
         if: success() && matrix.stock_tag == '1.3.0'

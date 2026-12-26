@@ -335,6 +335,15 @@ function Get-InstalledNsisSettingsFailure($Process, [IntPtr] $Handle) {
     }
 }
 
+function Assert-InstalledNsisUserOwnership([string] $Observation) {
+    if ($Observation -cne 'owner-probe=objects directory-owner=match desktop-owner=match uninstaller-owner=match') {
+        if ($Observation -cmatch '\Aowner-probe=(?:process-token|token-user|other-process-user|known-folder|install-anchor|objects) directory-owner=(?:match|mismatch|unknown) desktop-owner=(?:match|mismatch|unknown) uninstaller-owner=(?:match|mismatch|unknown)\z') {
+            Write-Host "RELAI_WINDOWS_NSIS_INSTALLED_OWNER_REFUSED=$Observation"
+        }
+        throw 'The measured native NSIS root, desktop and uninstaller must all be owned by the reopened user.'
+    }
+}
+
 function Assert-InstalledNsisUpdateListing($Process, [IntPtr] $Handle, [string] $ExactExe) {
     # Observe only the installer-reopened dashboard; no WebView script, fake
     # feed, environment gate, or download/install invocation.
@@ -1325,6 +1334,14 @@ if ($upgrade -or $releaseFresh) {
         $env:GITHUB_WORKFLOW_REF -cne $proofRef -or $env:GITHUB_EVENT_NAME -cnotin @('push', 'workflow_dispatch')) {
         throw 'Release-input installation proof requires its exact first-party disposable Windows workflow.'
     }
+    if ($stockReopenEffects) {
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        try {
+            if (-not $identity.User.Equals($identity.Owner)) {
+                throw 'Stock NSIS Settings proof requires user-default object creation on the hosted fixture.'
+            }
+        } finally { $identity.Dispose() }
+    }
     $proof = Get-Item -LiteralPath (Join-Path $Work 'migration-archive-verified') -Force
     if ($proof.PSIsContainer -or ($proof.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'The migration archive proof must be a regular file.'
@@ -1885,6 +1902,9 @@ public static class RelaiEmptyWebviewScaffold {
               catch (ArgumentException) { return "owner-probe=token-user " + unknown; }
         }
         if (user == null) return "owner-probe=token-user " + unknown;
+        using (var current = WindowsIdentity.GetCurrent()) {
+            if (!user.Equals(current.User)) return "owner-probe=other-process-user " + unknown;
+        }
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (String.IsNullOrEmpty(local)) return "owner-probe=known-folder " + unknown;
         var directory = new DirectoryInfo(Path.Combine(local, "Programs", "Rel.AI MCP"));
@@ -2431,6 +2451,11 @@ try {
             $registered.DisplayName -cne $name -or $null -ne $registered.PSObject.Properties['QuietUninstallString']) {
             throw 'The fresh stock-identity package did not register its own shortcuts and native uninstaller.'
         }
+    }
+    if ($stockReopenEffects) {
+        $observedOwners = [RelaiEmptyWebviewScaffold]::ObserveInstalledNsisOwners($reopenedProcess.Handle)
+        Assert-InstalledNsisUserOwnership $observedOwners
+        Write-Host 'RELAI_WINDOWS_NSIS_INSTALLED_OWNER=measured-directory-desktop-uninstaller exact-reopened-token-user'
     }
     Write-Host "RELAI_WINDOWS_INSTALLED_PAYLOAD_VERIFIED=$((Get-Sha $exactExe))"
     Write-Host "RELAI_WINDOWS_INSTALLED_MCP_PAYLOAD_VERIFIED=$((Get-Sha $exactMcp))"

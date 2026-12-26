@@ -128,7 +128,13 @@ assert.match(stagedBuild, /\$head -cne \$env:GITHUB_SHA/);
 assert.match(stagedBuild, /cargo \+1\.95\.0 build --locked --release --target x86_64-pc-windows-msvc[^\n]+--features windows-native-mcp-discovery --bin relai-service/);
 assert.match(stagedBuild, /Join-Path \$env:RUNNER_TEMP 'relai-staged-mcp-discovery'/);
 assert.match(stagedBuild, /Get-FileHash -LiteralPath \$fixture -Algorithm SHA256[\s\S]*?staged-mcp-discovery\.sha256/);
-assert.match(upgrade, /\$stagedMcp = @\{\}[\s\S]*?if \(\$env:RELAI_STOCK_PROOF_TAG -ceq '1\.3\.0'\) \{\s*\$stagedMcp\.VerifyStagedMcpDiscovery = \$true\s*\}/);
+const fixtureOwner = await read('../scripts/with-windows-fixture-owner.ps1');
+assert.match(upgrade, /if \(\$env:RELAI_STOCK_PROOF_TAG -ceq '1\.3\.0'\) \{[\s\S]*?with-windows-fixture-owner\.ps1 -FixtureProgram 'native-nsis-stock-upgrade'\s+exit \$LASTEXITCODE/);
+assert.match(fixtureOwner, /\$PSBoundParameters\.ContainsKey\('FixtureArguments'\)[\s\S]*?RUNNER_ENVIRONMENT -cne 'github-hosted'[\s\S]*?GITHUB_WORKFLOW_REF -cne \$workflow[\s\S]*?RELAI_STOCK_PROOF_TAG -cne '1\.3\.0'[\s\S]*?throw/);
+assert.match(fixtureOwner, /BuiltinAdministratorsSid[\s\S]*?\$creationOwner = 'administrators'[\s\S]*?SetTokenInformation\(token, 4, ref owner, IntPtr\.Size\)[\s\S]*?Apply\(\$expectedUser\)/);
+assert.match(fixtureOwner, /-not \$verified\.User\.Equals\(\$expectedUser\) -or -not \$verified\.User\.Equals\(\$verified\.Owner\)/);
+assert.match(fixtureOwner, /RELAI_WINDOWS_NSIS_FIXTURE_CREATION=prior=\$creationOwner current=token-user same-user no-file-reowner[\s\S]*?verify-installed-native-desktop-windows\.ps1'\) -Mode InstalledUpgrade -ReleaseInput[\s\S]*?-Work \$work -StockReleaseTag '1\.3\.0' -VerifyStagedMcpDiscovery[\s\S]*?exit 0[\s\S]*?CreateTempSubdirectory/);
+assert.doesNotMatch(fixtureOwner, /Set-Acl|AccessControl\.FileSystemAccessRule|--updated/);
 assert.match(verifier, /\$VerifyStagedMcpDiscovery -and \(-not \$upgrade -or -not \$ReleaseInput -or\s*\$StockReleaseTag -cne '1\.3\.0' -or \$nativePredecessor\)/);
 const stockInstalledAt = verifier.indexOf('RELAI_WINDOWS_STOCK_INSTALL_PRESENT=');
 const handoffAt = verifier.indexOf('$nativeInstallArguments =');
@@ -326,8 +332,11 @@ assert.match(stdio, /serverInfo[\s\S]*?\$identity\['version'\] -cne \$ExpectedRe
 assert.match(verifier, /if \(\$stockReopenEffects\) \{ Assert-InstalledNsisUpdateListing \$process \$verifiedHandle \$exactExe \}/);
 assert.match(verifier, /'Settings' \$link[\s\S]*?'Application' \$link[\s\S]*?'Check for updates' \$button[\s\S]*?Native Windows installer updates are not available through this channel\./);
 assert.match(verifier, /RELAI_WINDOWS_NATIVE_NSIS_SETTINGS=installer-reopened official-stable-stock-denied no-download-or-install/);
+assert.match(verifier, /if \(\$stockReopenEffects\) \{\s+\$identity = \[Security\.Principal\.WindowsIdentity\]::GetCurrent\(\)[\s\S]*?-not \$identity\.User\.Equals\(\$identity\.Owner\)[\s\S]*?throw 'Stock NSIS Settings proof requires user-default object creation/);
+assert.match(verifier, /Get-VerifiedNativeUninstaller \$install \$uninstallExecutable \$uninstallerHash[\s\S]*?ObserveInstalledNsisOwners\(\$reopenedProcess\.Handle\)[\s\S]*?Assert-InstalledNsisUserOwnership \$observedOwners\s+Write-Host 'RELAI_WINDOWS_NSIS_INSTALLED_OWNER=measured-directory-desktop-uninstaller exact-reopened-token-user'/);
+assert.match(verifier, /function Assert-InstalledNsisUserOwnership[\s\S]*?\$Observation -cne 'owner-probe=objects directory-owner=match desktop-owner=match uninstaller-owner=match'[\s\S]*?throw/);
 const settingsObservation = verifier.slice(verifier.indexOf('function Get-InstalledNsisSettingsFailure'),
-  verifier.indexOf('function Assert-InstalledNsisUpdateListing'));
+  verifier.indexOf('function Assert-InstalledNsisUserOwnership'));
 assert.match(settingsObservation, /IsOwnedVisibleWindow\(\$Handle, \$Process\.Id\)/);
 assert.match(settingsObservation, /ControlType\]::Button[\s\S]*?IsOffscreen[\s\S]*?return 'offscreen'/);
 assert.match(settingsObservation, /This page is not connected to the native backend yet\.[\s\S]*?return 'fallback-visible'/);
