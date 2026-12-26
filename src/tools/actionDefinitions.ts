@@ -228,7 +228,7 @@ const PUBLIC_TOOL_VALUES = [
   },
   {
     name: 'relai_exec', title: 'Run Command',
-    description: 'One-shot direct executable + argv or command string. Work: exit/cancel. timeoutMs hard cap; taskless safety timeout. Off-Git REL_AI_EPHEMERAL_DIR; new ephemeralPaths. Docker containerImage: dirty copy; release mutation lease.',
+    description: 'One-shot workspace commands: direct executable + argv or command string. Work: exit/cancel. timeoutMs hard cap; taskless safety timeout. Off-Git REL_AI_EPHEMERAL_DIR; new ephemeralPaths. Docker containerImage: dirty copy; release mutation lease.',
     dashboard: { capabilities: ['execute'] }
   },
   {
