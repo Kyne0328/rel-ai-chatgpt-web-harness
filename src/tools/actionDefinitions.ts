@@ -189,7 +189,7 @@ function getOperationDefinitions(): readonly CatalogToolDefinition[] {
 const PUBLIC_TOOL_VALUES = [
   {
     name: 'relai_compose', title: 'Compose Tools',
-    description: 'JS: await tools.<name>(args); ALL_TOOLS schemas; emit text(value)/image(childImage). Scope/auth/queues/receipts apply. No recursion/host access. Lifecycle/complete:true direct. Failure can leave effects: inspect calls/compositionOutputRef. LIMITS budgets.',
+    description: 'JS await tools.<name>(args). ALL_TOOLS schemas; emit text(value)/image(childImage). Scope/auth/queues/receipts apply. No recursion/host access. Lifecycle/complete:true direct. Failure: inspect calls/compositionOutputRef for partial effects. LIMITS budgets.',
     annotations: annotations(false, true, false, true),
     behavior: { taskScope: 'optional', executionClass: EXECUTION_CLASS.BACKGROUND_FALLBACK_ELIGIBLE, longRunning: true },
     dashboard: { category: 'Workflow', capabilities: ['workflow'] }
@@ -197,7 +197,7 @@ const PUBLIC_TOOL_VALUES = [
   {
     name: 'relai_work',
     title: 'Manage Rel.AI Tasks',
-    description: 'Begin: non-empty steps; normal default/no chat scans; Goal/Loop by request only. Carry work_id, update steps. Stop operation; cancel task. finish closes normal, records Loop iteration; complete closes Loop. Projectless: taskless.',
+    description: 'Begin: non-empty steps. Default normal/no chat scans; Goal/Loop on request only. Carry work_id; update steps. stop operation, cancel task. finish closes normal/logs Loop iteration; complete closes Loop. Projectless taskless.',
     // stop/cancel can terminate running work; the aggregate descriptor covers every action.
     annotations: annotations(false, true, false, false),
     behavior: { taskScope: 'optional', executionClass: 'always_immediate' },
@@ -205,11 +205,11 @@ const PUBLIC_TOOL_VALUES = [
   },
   {
     name: 'relai_snapshot', title: 'Workspace Snapshot',
-    description: 'Overview; authorized workspace needs no work_id.'
+    description: 'Authorized workspace overview; no work_id.'
   },
   {
     name: 'relai_read', title: 'Read Local Workspace',
-    description: 'Read files/ranges, dirs, skills, output. Host owns uploads. asResource:true: private resource_link for transfer or download.'
+    description: 'Local files/ranges, dirs, skills, output. Host uploads stay host-owned. asResource:true private resource_link for transfer or download.'
   },
   {
     name: 'relai_search', title: 'Search Repository',
@@ -218,12 +218,12 @@ const PUBLIC_TOOL_VALUES = [
   },
   {
     name: 'relai_inspect', title: 'Inspect Code Relationships',
-    description: 'audit/architecture/diagnostics need no symbol or query. related finds queries; impact uses symbol/paths.',
+    description: 'audit/architecture/diagnostics: no symbol or query. related: query; impact: symbol/paths.',
     annotations: annotations(true, false, true, false), groups: ['audit'], behavior: { taskScope: 'optional' }
   },
   {
     name: 'relai_edit', title: 'Edit Local Workspace',
-    description: 'Authorized semantic rename, structural/exact/full-file edit, native file, patch, batch, secret-safe env.',
+    description: 'Mutates authorized workspace files or environment: semantic rename, structural/exact/full-file, host file import, patch/batch, secret-safe env.',
     dashboard: { capabilities: ['edit'] }
   },
   {
@@ -233,51 +233,51 @@ const PUBLIC_TOOL_VALUES = [
   },
   {
     name: 'relai_process', title: 'Manage Process',
-    description: 'Service/watcher: direct executable + argv or command string. Persistent survives finish/cancel. lifecycle:task needs work_id, only cleans owned processes; reports uncertainty. One-shot: relai_exec/relai_validate.',
+    description: 'Service/watcher: direct executable + argv or command string. Persistent survives finish/cancel. lifecycle:task needs work_id; cleanup owned only, reports uncertainty. One-shot: relai_exec/relai_validate.',
     annotations: annotations(false, true, false, true),
     dashboard: { capabilities: ['execute'] }, behavior: { executionClass: 'persistent_process', taskScope: 'optional' }
   },
   {
     name: 'relai_serial', title: 'Local Serial Console',
-    description: 'Approved local USB serial (CP2102 etc.), projectless. Base64 binary; opt-in capture.',
+    description: 'Approved local USB serial (CP2102), projectless. Base64 binary; opt-in capture.',
     annotations: annotations(false, true, false, true),
     dashboard: { capabilities:['execute'] }, behavior: {taskScope:'optional'}
   },
   {
     name: 'relai_ssh', title: 'SSH Remote Console',
-    description: 'Locally approved OpenSSH; strict host keys, PTY, per-session custody.',
+    description: 'Local approval; OpenSSH strict host keys, PTY, per-session custody.',
     annotations: annotations(false, true, false, true),
     dashboard: { capabilities:['execute'] }, behavior: {taskScope:'optional'}
   },
   {
     name: 'relai_ui', title: 'Test Local UI',
-    description: 'Allowed localhost QA: snapshot/interact/screenshot/console/network/viewport/reload. Other local: relai_browser; public web: host.',
+    description: 'Bounded QA for an allowed localhost app. Machine-local browsing belongs in relai_browser; public web stays host-owned.',
     annotations: annotations(false, true, false, true), dashboard: { capabilities: ['execute'] }
   },
   {
     name: 'relai_browser', title: 'Use Local Browser',
-    description: 'Authenticated localhost/LAN/intranet/VPN; workspace transfer. Ephemeral private. handoff/resume: user handles passwords/MFA/CAPTCHA. Snapshot content; layout geometry. Public web: host.',
+    description: 'Local browser: localhost/LAN/intranet/VPN, machine-authenticated sessions, workspace file transfer. Private ephemeral profile. handoff/resume: user handles passwords/MFA/CAPTCHA. Public web stays host-owned.',
     annotations: annotations(false, true, false, true), dashboard: { capabilities: ['execute'] }
   },
   {
     name: 'relai_desktop', title: 'Desktop & OS Operations',
-    description: 'Open/reveal workspace path, open URI, launch app, bounded clipboard text. No pointer/keys; UI: relai_computer.',
+    description: 'Structured local OS actions: paths/URIs/apps, bounded clipboard, no pointer/keys. relai_computer is the UI fallback.',
     annotations: annotations(false, true, false, true), dashboard: { capabilities: ['execute'] }
   },
   {
     name: 'relai_computer', title: 'Control Computer',
-    description: 'Fallback after structured tools/browser. Computer control + per-app approval. Windows UIA then verified app-window OCR/pixels, else refuse. Revalidate stale targets. Browsers view-only (relai_browser); terminals/IDEs click-only (type: relai_desktop). One input session.',
+    description: 'Desktop fallback after structured tools and relai_browser. Requires Computer control and per-app approval. Windows UIA, then verified app-window OCR/pixels; fails closed if unavailable. Revalidate stale targets. Browsers are view-only; use relai_browser. Terminals/IDEs are click-only; use relai_desktop to type. One session drives input.',
     annotations: annotations(false, true, false, true), dashboard: { capabilities: ['execute'] }
   },
   {
     name: 'relai_validate', title: 'Validate Repository',
-    description: 'Checks/diagnostics/local HTTP. work_id records task; closes only when complete:true succeeds.',
+    description: 'Checks/diagnostics/local HTTP. work_id records task; close only if complete:true succeeds.',
     annotations: annotations(false, true, false, true), behavior: { longRunning: true, taskScope: 'optional' },
     dashboard: { capabilities: ['validate'] }
   },
   {
     name: 'relai_changes', title: 'Review or Restore Changes',
-    description: 'Checkpoint saves review, not backup. Replay read-only; restore overwrites named tracked files from index.',
+    description: 'Checkpoint: review, not backup. Replay read-only. Restore overwrites named tracked files from index.',
     annotations: annotations(false, true, false, false), dashboard: { capabilities: ['review', 'recover'] },
     groups: ['audit', 'cleanup'], behavior: { taskScope: 'optional' }
   },
