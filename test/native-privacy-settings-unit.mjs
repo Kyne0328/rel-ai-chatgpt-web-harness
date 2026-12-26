@@ -16,7 +16,7 @@ import {
   stopNativeLocalService
 } from '../src/ui/native-connection-service.js';
 import { NativePrivacyDetails, readNativePrivacyStatus } from '../src/ui/features/settings/privacy-read-only.js';
-import { checkNativeAppImageRelease } from '../src/ui/features/settings/native-appimage-updates.js';
+import { checkNativeRelease } from '../src/ui/features/settings/native-appimage-updates.js';
 
 // Node's HTML renderer has no CSS module loader. Read the actual dashboard
 // stylesheet as text for this import only; keep every React dependency real.
@@ -36,20 +36,29 @@ assert.match(nativeBuildSource, /"desktop_connection_service_status"/);
 assert.match(nativeBuildSource, /"desktop_check_appimage_updates"/);
 const updateCapability = JSON.parse(readFileSync(new URL('../crates/relai-desktop/capabilities/appimage-update-check.json', import.meta.url), 'utf8'));
 const desktopConfig = JSON.parse(readFileSync(new URL('../crates/relai-desktop/tauri.conf.json', import.meta.url), 'utf8'));
-assert.deepEqual(desktopConfig.app.security.capabilities,
-  [dashboardCapability.identifier, updateCapability.identifier], 'The explicit Tauri ACL must enroll the mounted Settings command.');
 assert.equal(updateCapability.local, true);
 assert.equal(updateCapability.remote, undefined);
 assert.deepEqual(updateCapability.windows, ['dashboard']);
 assert.deepEqual(updateCapability.platforms, ['linux']);
 assert.deepEqual(updateCapability.permissions, ['allow-desktop-check-appimage-updates']);
+const nsisCapability = JSON.parse(readFileSync(new URL('../crates/relai-desktop/capabilities/windows-nsis-update-check.json', import.meta.url), 'utf8'));
+assert.equal(nsisCapability.local, true);
+assert.equal(nsisCapability.remote, undefined);
+assert.deepEqual(nsisCapability.windows, ['dashboard']);
+assert.deepEqual(nsisCapability.platforms, ['windows']);
+assert.deepEqual(nsisCapability.permissions, ['allow-desktop-check-windows-nsis-updates']);
+assert.deepEqual(desktopConfig.app.security.capabilities,
+  [dashboardCapability.identifier, updateCapability.identifier, nsisCapability.identifier],
+  'Enroll both platform-scoped local Settings capabilities without expanding the dashboard ACL.');
+assert.ok(!dashboardCapability.permissions.includes('allow-desktop-check-windows-nsis-updates'));
+assert.match(nativeBuildSource, /"desktop_check_windows_nsis_updates"/);
 assert.ok(dashboardCapability.permissions.includes('allow-desktop-connection-service-status'));
 assert.equal(dashboardCapability.local, true);
 assert.deepEqual(dashboardCapability.windows, ['dashboard']);
 const calls = [];
-function makeBridge(url, subframe = false, appImageUpdates = false) {
+function makeBridge(url, subframe = false, appImageUpdates = false, windowsNsisUpdates = false) {
   const window = {__TAURI_INTERNALS__:{invoke(name,...args){
-    if (name === 'desktop_check_appimage_updates') {
+    if (name === 'desktop_check_appimage_updates' || name === 'desktop_check_windows_nsis_updates') {
       assert.deepEqual(args, []);
       calls.push(name);
       return { state: 'channelUnavailable', archive: 'must-not-cross', url: 'https://example.invalid' };
@@ -65,7 +74,7 @@ function makeBridge(url, subframe = false, appImageUpdates = false) {
     return {...summary, path:'/private', computerControl:true};
   }}};
   window.top = subframe ? {} : window;
-  vm.runInNewContext(`(${bridgeSource})(${appImageUpdates});`, {window, location: new URL(url)});
+  vm.runInNewContext(`(${bridgeSource})(${appImageUpdates}, ${windowsNsisUpdates});`, {window, location: new URL(url)});
   return window.relaiNative;
 }
 const bridge = makeBridge('tauri://localhost/');
@@ -90,14 +99,29 @@ assert.match(application, /Check for updates/);
 assert.match(application, /data-relai-native-appimage-update-state="idle"/);
 assert.doesNotMatch(application, />Download|>Install|<a[^>]*https:/);
 assert.deepEqual(calls, ['desktop_projects_summary', 'desktop_connection_service_status'], 'A render must not check remotely.');
-assert.deepEqual(await checkNativeAppImageRelease(nativeAppImage), { state: 'channelUnavailable' });
+assert.deepEqual(await checkNativeRelease(nativeAppImage, 'appimage'), { state: 'channelUnavailable' });
 assert.deepEqual(calls, ['desktop_projects_summary', 'desktop_connection_service_status', 'desktop_check_appimage_updates']);
-assert.deepEqual(await checkNativeAppImageRelease({ checkAppImageUpdates: async () => ({
+assert.deepEqual(await checkNativeRelease({ checkAppImageUpdates: async () => ({
   state: 'listedUnverified', version: '1.4.0', url: 'https://example.invalid/file', available: true
-}) }), { state: 'listedUnverified', version: '1.4.0' });
-assert.deepEqual(await checkNativeAppImageRelease({ checkAppImageUpdates: async () => ({
+}) }, 'appimage'), { state: 'listedUnverified', version: '1.4.0' });
+assert.deepEqual(await checkNativeRelease({ checkAppImageUpdates: async () => ({
   state: 'listedUnverified', version: '<script>invalid</script>'
-}) }), { state: 'unavailable' });
+}) }, 'appimage'), { state: 'unavailable' });
+
+const nativeNsis = makeBridge('http://tauri.localhost/index.html', false, false, true);
+assert.equal(makeBridge('https://example.invalid/', false, false, true), undefined);
+assert.equal(makeBridge('http://tauri.localhost/', true, false, true), undefined);
+assert.equal(typeof makeBridge('http://tauri.localhost/').checkWindowsNsisUpdates, 'undefined');
+assert.equal(typeof nativeNsis.checkAppImageUpdates, 'undefined');
+globalThis.window = { relaiNative: nativeNsis };
+const windowsSettings = renderToStaticMarkup(h(SettingsView, { subPage: 'application', nativeReadOnly: true }));
+delete globalThis.window;
+assert.match(windowsSettings, /Check for updates/);
+assert.match(windowsSettings, /data-relai-native-nsis-update-state="idle"/);
+assert.doesNotMatch(windowsSettings, />Download|>Install|<a[^>]*https:/);
+assert.notEqual(calls.at(-1), 'desktop_check_windows_nsis_updates', 'Rendering Settings may not check remotely.');
+assert.deepEqual(await checkNativeRelease(nativeNsis, 'windows-nsis'), { state: 'channelUnavailable' });
+assert.equal(calls.at(-1), 'desktop_check_windows_nsis_updates');
 
 await assert.rejects(readNativeProjectsSummary({readProjectsSummary:()=>({...summary,fileAccess:{state:'unknown'}})}));
 assert.deepEqual(await openNativeProjectFolder({ openProjectFolder(alias) {

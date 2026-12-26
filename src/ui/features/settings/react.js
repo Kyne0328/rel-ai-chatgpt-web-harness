@@ -16,7 +16,7 @@ import { chatGptFirstPrompt, chatGptGuideSteps, CHATGPT_CONNECTOR_CREATE_URL } f
 import { restartConnection } from './connection-recovery.js';
 import { supportPolicyView } from './desktop-update-policy.js';
 import { NativePrivacyStatus } from './privacy-read-only.js';
-import { NativeAppImageUpdateCheck } from './native-appimage-updates.js';
+import { NativeReleaseUpdateCheck } from './native-appimage-updates.js';
 import { clearDashboardAnalytics } from '../usage/data.js';
 
 const h = React.createElement;
@@ -56,15 +56,17 @@ export function SettingsView({ data = {}, subPage = '', nativeReadOnly = false }
   const path = subPage ? `settings/${subPage}` : currentRoutePath();
   const page = path === 'settings' ? 'preferences' : path.split('/')[1] || 'preferences';
   const native = globalThis.window?.relaiNative;
+  const updateKind = typeof native?.checkWindowsNsisUpdates === 'function' ? 'windows-nsis'
+    : typeof native?.checkAppImageUpdates === 'function' ? 'appimage' : null;
   const content = nativeReadOnly ? page === 'privacy'
     ? h(React.Fragment, null,
       h(SettingsHeader, { title: 'Privacy & data' }),
       h(Card, { title: 'Saved privacy settings' }, h(NativePrivacyStatus))
     )
-    : page === 'application' && typeof native?.checkAppImageUpdates === 'function'
+    : page === 'application' && updateKind
       ? h(React.Fragment, null,
         h(SettingsHeader, { title: 'Application' }),
-        h(Card, { title: 'App updates', className: 'application-update-panel' }, h(NativeAppImageUpdateCheck, { bridge: native }))
+        h(Card, { title: 'App updates', className: 'application-update-panel' }, h(NativeReleaseUpdateCheck, { bridge: native, kind: updateKind }))
       )
       : h(React.Fragment, null,
       h(SettingsHeader, { title: 'Settings' }),

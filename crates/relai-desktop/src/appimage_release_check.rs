@@ -1,4 +1,4 @@
-//! Read only official GitHub release metadata from the mounted native app.
+//! Read only official GitHub release metadata from the eligible native app.
 //! A listing does not verify its native role or grant download/install rights.
 use semver::Version;
 use serde::Deserialize;
@@ -13,7 +13,18 @@ const LATEST: &str =
 const MAX_METADATA: u64 = 512 * 1024;
 const MAX_ARCHIVE: u64 = 1024 * 1024 * 1024;
 const MAX_ROLE_RECEIPT: u64 = 16 * 1024;
+#[cfg(any(target_os = "linux", test))]
 const ROLE_LABEL: &str = "Rel.AI native Linux x64 AppImage release input";
+#[cfg(any(windows, test))]
+const NSIS_LABEL: &str = "relai-windows-native-nsis-v1";
+
+#[derive(Clone, Copy)]
+pub(super) enum Role {
+    #[cfg(any(target_os = "linux", test))]
+    AppImage,
+    #[cfg(any(windows, test))]
+    WindowsNsis,
+}
 static CHECKING: Mutex<()> = Mutex::new(());
 
 #[derive(Deserialize)]
@@ -68,7 +79,7 @@ fn asset_listed(asset: &Asset, tag: &str, max: u64) -> bool {
             })
 }
 
-fn result(bytes: &[u8], installed: &str) -> Option<Value> {
+fn result(bytes: &[u8], installed: &str, role: Role) -> Option<Value> {
     let release: Release = serde_json::from_slice(bytes).ok()?;
     let tag = release.tag_name.as_str();
     let latest = stable(tag.strip_prefix('v').unwrap_or(tag))?;
@@ -83,23 +94,43 @@ fn result(bytes: &[u8], installed: &str) -> Option<Value> {
     {
         return None;
     }
-    let archive_name = format!("Rel.AI-MCP-{latest}-linux-x64.AppImage");
-    // This is the role companion name reserved for the official release
-    // producer, not the separate unsigned rust-port candidate filename.
-    let role_name = format!("{archive_name}.native-release-input.json");
     let pick = |name: &str| {
         let mut matches = release.assets.iter().filter(|asset| asset.name == name);
         let first = matches.next()?;
         matches.next().is_none().then_some(first)
     };
-    let listed = pick(&archive_name)
-        .zip(pick(&role_name))
-        .is_some_and(|(archive, role)| {
-            archive.id != role.id
-                && role.label.as_deref() == Some(ROLE_LABEL)
-                && asset_listed(archive, tag, MAX_ARCHIVE)
-                && asset_listed(role, tag, MAX_ROLE_RECEIPT)
-        });
+    let listed = match role {
+        #[cfg(any(target_os = "linux", test))]
+        Role::AppImage => {
+            let archive = format!("Rel.AI-MCP-{latest}-linux-x64.AppImage");
+            let receipt = format!("{archive}.native-release-input.json");
+            pick(&archive)
+                .zip(pick(&receipt))
+                .is_some_and(|(archive, receipt)| {
+                    archive.id != receipt.id
+                        && receipt.label.as_deref() == Some(ROLE_LABEL)
+                        && asset_listed(archive, tag, MAX_ARCHIVE)
+                        && asset_listed(receipt, tag, MAX_ROLE_RECEIPT)
+                })
+        }
+        #[cfg(any(windows, test))]
+        Role::WindowsNsis => {
+            let installer = format!("Rel.AI-MCP-Setup-{latest}.exe");
+            let sidecar = format!("{installer}.blockmap");
+            pick(&installer)
+                .zip(pick("latest.yml"))
+                .zip(pick(&sidecar))
+                .is_some_and(|((installer, feed), map)| {
+                    installer.id != feed.id
+                        && installer.id != map.id
+                        && feed.id != map.id
+                        && installer.label.as_deref() == Some(NSIS_LABEL)
+                        && asset_listed(installer, tag, MAX_ARCHIVE)
+                        && asset_listed(feed, tag, MAX_ROLE_RECEIPT)
+                        && asset_listed(map, tag, 4 * 1024 * 1024)
+                })
+        }
+    };
     Some(if !listed {
         json!({"state":"channelUnavailable"})
     } else if latest <= current {
@@ -147,12 +178,12 @@ fn request_metadata() -> Option<Vec<u8>> {
     ((buffer.len() as u64) <= MAX_METADATA).then_some(buffer)
 }
 
-pub(super) fn check() -> Value {
+pub(super) fn check(role: Role) -> Value {
     let Ok(_slot) = CHECKING.try_lock() else {
         return json!({"state":"unavailable"});
     };
     request_metadata()
-        .and_then(|bytes| result(&bytes, env!("CARGO_PKG_VERSION")))
+        .and_then(|bytes| result(&bytes, env!("CARGO_PKG_VERSION"), role))
         .unwrap_or_else(|| json!({"state":"unavailable"}))
 }
 
@@ -175,7 +206,7 @@ mod tests {
     }
 
     fn check_fixture(doc: &Value, installed: &str) -> Option<Value> {
-        result(&serde_json::to_vec(doc).unwrap(), installed)
+        result(&serde_json::to_vec(doc).unwrap(), installed, Role::AppImage)
     }
 
     #[test]
@@ -202,6 +233,77 @@ mod tests {
                 json!({"state":"channelUnavailable"})
             );
         }
+    }
+
+    #[test]
+    fn nsis_requires_an_explicit_native_label_and_distinct_canonical_feed_assets() {
+        let mut doc = fixture();
+        let tag = doc["tag_name"].as_str().unwrap().to_owned();
+        let asset = |id: u64, name: &str, label: Option<&str>| {
+            json!({"id":id,"url":format!("{API}/assets/{id}"),"name":name,"label":label,
+                "browser_download_url":format!("{WEB}/download/{tag}/{name}"),
+                "size":3210,"digest":format!("sha256:{}", "a".repeat(64)),"state":"uploaded"})
+        };
+        let installer = "Rel.AI-MCP-Setup-1.4.0.exe";
+        doc["assets"] = json!([
+            asset(51, installer, Some(NSIS_LABEL)),
+            asset(52, "latest.yml", None),
+            asset(53, &format!("{installer}.blockmap"), None),
+            asset(54, "Rel.AI-MCP-Portable-1.4.0.exe", None)
+        ]);
+        let check = |doc: &Value, current| {
+            result(
+                &serde_json::to_vec(doc).unwrap(),
+                current,
+                Role::WindowsNsis,
+            )
+        };
+        assert_eq!(
+            check(&doc, "1.3.0"),
+            Some(json!({"state":"listedUnverified","version":"1.4.0"}))
+        );
+        assert_eq!(
+            check(&doc, "1.4.0"),
+            Some(json!({"state":"noNewerListing"}))
+        );
+        for value in [json!(null), json!(""), json!("Rel.AI installer")] {
+            let mut changed = doc.clone();
+            changed["assets"][0]["label"] = value;
+            assert_eq!(
+                check(&changed, "1.3.0"),
+                Some(json!({"state":"channelUnavailable"}))
+            );
+        }
+        for (idx, key, value) in [
+            (0, "name", json!("Rel.AI-MCP-Portable-1.4.0.exe")),
+            (0, "digest", json!(null)),
+            (1, "size", json!(MAX_ROLE_RECEIPT + 1)),
+            (2, "url", json!(format!("{API}/assets/52"))),
+            (
+                2,
+                "browser_download_url",
+                json!("https://example.invalid/latest.yml"),
+            ),
+        ] {
+            let mut changed = doc.clone();
+            changed["assets"][idx][key] = value;
+            assert_eq!(
+                check(&changed, "1.3.0"),
+                Some(json!({"state":"channelUnavailable"}))
+            );
+        }
+        let mut duplicate = doc.clone();
+        duplicate["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(doc["assets"][0].clone());
+        assert_eq!(
+            check(&duplicate, "1.3.0"),
+            Some(json!({"state":"channelUnavailable"}))
+        );
+        // A fully matching role under a nonstable release never becomes an offer.
+        doc["prerelease"] = json!(true);
+        assert!(check(&doc, "1.3.0").is_none());
     }
 
     #[test]

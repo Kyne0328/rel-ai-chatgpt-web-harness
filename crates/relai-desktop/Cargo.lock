@@ -2846,6 +2846,7 @@ dependencies = [
  "relai-git-system-probe",
  "relai-mcp",
  "relai-window-placement",
+ "relai-windows-migration",
  "relai-work",
  "semver",
  "serde",
@@ -2969,6 +2970,16 @@ dependencies = [
 [[package]]
 name = "relai-window-placement"
 version = "0.1.0"
+
+[[package]]
+name = "relai-windows-migration"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "relai-work"

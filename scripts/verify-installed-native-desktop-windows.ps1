@@ -275,6 +275,68 @@ function Test-VisibleName($Window, [string] $Label) {
     return $false
 }
 
+function Invoke-InstalledSettingsControl($Process, [IntPtr] $Handle, [string] $Label, $Type) {
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::NameProperty, $Label)
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    while ($deadline.Elapsed.TotalSeconds -lt 15 -and -not $Process.HasExited) {
+        $window = [System.Windows.Automation.AutomationElement]::FromHandle($Handle)
+        if (-not $window -or $window.Current.ProcessId -ne $Process.Id) {
+            throw 'The installed update window changed ownership.'
+        }
+        try {
+            $matches = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition) |
+                Where-Object { $_.Current.ControlType -eq $Type -and $_.Current.IsEnabled -and
+                    -not $_.Current.IsOffscreen -and -not $_.Current.BoundingRectangle.IsEmpty })
+            if ($matches.Count -gt 1) { throw 'The installed update control is ambiguous.' }
+            if ($matches.Count -eq 1) {
+                $invoke = $null
+                if ($matches[0].TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+                    $invoke.Invoke()
+                    return
+                }
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException] { }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "The installed dashboard did not expose the expected Settings control: $Label."
+}
+
+function Assert-InstalledNsisUpdateListing($Process, [IntPtr] $Handle) {
+    # Observe only the installer-reopened dashboard; no WebView script, fake
+    # feed, environment gate, or download/install invocation.
+    $link = [System.Windows.Automation.ControlType]::Hyperlink
+    $button = [System.Windows.Automation.ControlType]::Button
+    Invoke-InstalledSettingsControl $Process $Handle 'Settings' $link
+    Invoke-InstalledSettingsControl $Process $Handle 'Application' $link
+    Invoke-InstalledSettingsControl $Process $Handle 'Check for updates' $button
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    while ($deadline.Elapsed.TotalSeconds -lt 25 -and -not $Process.HasExited) {
+        $window = [System.Windows.Automation.AutomationElement]::FromHandle($Handle)
+        if (-not $window -or $window.Current.ProcessId -ne $Process.Id) {
+            throw 'The installed update window changed ownership.'
+        }
+        try {
+            if (Test-VisibleName $window 'Native Windows installer updates are not available through this channel.') {
+                foreach ($entry in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                    [System.Windows.Automation.Condition]::TrueCondition)) {
+                    $current = $entry.Current
+                    if ($current.ControlType -in @($link, $button) -and -not $current.IsOffscreen -and
+                        -not $current.BoundingRectangle.IsEmpty -and
+                        $current.Name -match '^(Download|Install|Restart and install)\b') {
+                        throw 'The read-only installed check granted an update action.'
+                    }
+                }
+                Invoke-InstalledSettingsControl $Process $Handle 'Overview' $link
+                Write-Host 'RELAI_WINDOWS_NATIVE_NSIS_SETTINGS=installer-reopened official-stable-stock-denied no-download-or-install'
+                return
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException] { }
+        Start-Sleep -Milliseconds 200
+    }
+    throw 'The installed read-only Settings check did not verify the official stock-negative result.'
+}
+
 function Assert-UninstallerRefusesJunction([string] $Install, [string] $Fixture, [string] $Relative = 'mcp') {
     $owned = Join-Path $Install $Relative
     $moved = Join-Path $Install ($Relative + '-test-held')
@@ -2298,6 +2360,7 @@ try {
             $effectsVerified = $true
         }
         Assert-InstalledDuplicateActivation $process $verifiedHandle $launch $homeDir $labels
+        if ($stockReopenEffects) { Assert-InstalledNsisUpdateListing $process $verifiedHandle }
         if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(15000) -or $process.ExitCode -ne 0) {
             throw 'Installed app did not close normally through its Windows window.'
         }

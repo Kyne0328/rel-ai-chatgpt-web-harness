@@ -24,6 +24,8 @@ windows-local-setup = ["dep:windows-sys", "dep:zeroize"]
 windows-native-effects = ["relai-mcp/desktop-computer-observe"]
 # Only the measured native Portable package can reveal the menu command.
 windows-portable-restart = ["windows-native-effects", "relai-mcp/desktop-native-portable-main", "dep:windows-sys"]
+# Read-only Settings check. Enabled only for the installed native per-user NSIS.
+windows-nsis-release-check = ["dep:relai-windows-migration", "dep:semver", "dep:ureq", "dep:windows-sys"]
 # Unpublished prepare-only Work state; never enabled by default or packaging.
 windows-unpublished-work-stage = ["windows-local-setup", "dep:relai-work"]
 
@@ -55,6 +57,9 @@ ureq = { version = "=3.5.0", default-features = false, features = ["rustls"], op
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+relai-windows-migration = { path = "../relai-windows-migration", optional = true }
+semver = { version = "=1.0.28", optional = true }
+ureq = { version = "=3.5.0", default-features = false, features = ["rustls"], optional = true }
 relai-work = { path = "../relai-work", optional = true }
 windows-sys = { version = "=0.61.2", optional = true, features = [
     "Wdk_Foundation",

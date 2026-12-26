@@ -238,6 +238,32 @@ fn open_stock(programs: &Path, stock: StockVersion, access: u32) -> Result<Key, 
     open_stock_view(&install, stock, KEY_WOW64_64KEY, access)
 }
 
+/// Read only the ordinary native per-user NSIS registration. Unlike stock,
+/// both native variants name the exact installed uninstaller without arguments
+/// in UninstallString. A migrated registration alone has a quiet /S entry.
+pub fn check_native_release_installation(version: &str) -> Result<PathBuf, RegistrationError> {
+    require_no_machine_registration()?;
+    let install = known_programs_folder()?.join(DEFAULT_FOLDER);
+    let uninstaller = install.join("Uninstall Rel.AI MCP.exe");
+    let mut icon = install.join("Rel.AI MCP.exe").into_os_string();
+    icon.push(",0");
+    let view = KEY_WOW64_64KEY;
+    open_compat(&install, view)?;
+    let key = Key::open(HKEY_CURRENT_USER, UNINSTALL, KEY_QUERY_VALUE | view)?
+        .ok_or(RegistrationError::UnexpectedRegistration)?;
+    key.require_string("DisplayName", OsStr::new(DEFAULT_FOLDER))?;
+    key.require_string("DisplayVersion", OsStr::new(version))?;
+    key.require_string("InstallLocation", install.as_os_str())?;
+    key.require_string("DisplayIcon", &icon)?;
+    key.require_string("UninstallString", &command(&uninstaller, ""))?;
+    if let Some(quiet) = key.read("QuietUninstallString")? {
+        if quiet.as_os() != Some(command(&uninstaller, " /S")) {
+            return Err(RegistrationError::UnexpectedRegistration);
+        }
+    }
+    Ok(install)
+}
+
 pub fn check_current_user(stock: &StockInventory) -> Result<PathBuf, RegistrationError> {
     let programs = known_programs_folder()?;
     open_stock(&programs, stock.version(), KEY_QUERY_VALUE)?;

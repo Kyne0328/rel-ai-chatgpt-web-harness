@@ -3,10 +3,18 @@
     windows_subsystem = "windows"
 )]
 
-#[cfg(all(
-    target_os = "linux",
-    target_arch = "x86_64",
-    feature = "linux-appimage"
+#[cfg(any(
+    all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        feature = "linux-appimage"
+    ),
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-nsis-release-check",
+        not(feature = "windows-portable-restart")
+    )
 ))]
 mod appimage_release_check;
 #[cfg(all(target_os = "linux", feature = "linux-appimage"))]
@@ -29,6 +37,13 @@ mod smoke;
 mod window_placement;
 #[cfg(all(windows, feature = "windows-local-setup"))]
 mod windows_local_setup;
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-nsis-release-check",
+    not(feature = "windows-portable-restart")
+))]
+mod windows_nsis_release;
 
 use git_status::GitStatus;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -237,9 +252,11 @@ async fn desktop_check_appimage_updates(window: WebviewWindow) -> Result<serde_j
         if service_runtime::installed_resource_root().is_err() {
             return Err(());
         }
-        let result = tauri::async_runtime::spawn_blocking(appimage_release_check::check)
-            .await
-            .map_err(|_| ())?;
+        let result = tauri::async_runtime::spawn_blocking(|| {
+            appimage_release_check::check(appimage_release_check::Role::AppImage)
+        })
+        .await
+        .map_err(|_| ())?;
         if !window.url().is_ok_and(|u| dashboard_document(&u)) {
             return Err(());
         }
@@ -249,6 +266,41 @@ async fn desktop_check_appimage_updates(window: WebviewWindow) -> Result<serde_j
         target_os = "linux",
         target_arch = "x86_64",
         feature = "linux-appimage"
+    )))]
+    Err(())
+}
+
+#[tauri::command]
+async fn desktop_check_windows_nsis_updates(
+    window: WebviewWindow,
+) -> Result<serde_json::Value, ()> {
+    if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-nsis-release-check",
+        not(feature = "windows-portable-restart")
+    ))]
+    {
+        let checked = tauri::async_runtime::spawn_blocking(|| {
+            windows_nsis_release::with_installed_role(|| {
+                appimage_release_check::check(appimage_release_check::Role::WindowsNsis)
+            })
+        })
+        .await
+        .map_err(|_| ())??;
+        if !window.url().is_ok_and(|u| dashboard_document(&u)) {
+            return Err(());
+        }
+        Ok(checked)
+    }
+    #[cfg(not(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-nsis-release-check",
+        not(feature = "windows-portable-restart")
     )))]
     Err(())
 }
@@ -352,6 +404,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desktop_privacy_status,
             desktop_git_status,
             desktop_check_appimage_updates,
+            desktop_check_windows_nsis_updates,
             desktop_connection_service_status,
             desktop_start_local_service,
             desktop_stop_local_service
@@ -469,6 +522,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let (window_session, placement) = window_placement::Session::start(app, profile);
             app.manage(window_session);
             let (min_width, min_height) = relai_window_placement::Surface::Native.resize_floor();
+            let windows_nsis_updates = {
+                #[cfg(all(windows, target_arch = "x86_64", feature = "windows-nsis-release-check", not(feature = "windows-portable-restart")))]
+                { windows_nsis_release::with_installed_role(|| ()).is_ok() }
+                #[cfg(not(all(windows, target_arch = "x86_64", feature = "windows-nsis-release-check", not(feature = "windows-portable-restart"))))]
+                { false }
+            };
             let window = WebviewWindowBuilder::new(
                 app,
                 DASHBOARD,
@@ -486,9 +545,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .on_download(|_, _| false)
             .on_permission_request(|_, _| PermissionResponse::Deny)
             .initialization_script(format!(
-                "({})({});",
+                "({})({}, {});",
                 include_str!("bridge.js"),
                 cfg!(all(target_os = "linux", target_arch = "x86_64", feature = "linux-appimage")),
+                windows_nsis_updates,
             ));
             // Tauri otherwise uses a Windows Known Folder or Linux app-data dir;
             // do not touch the real WebView profile even for an isolated config.

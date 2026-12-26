@@ -1,0 +1,8 @@
+{
+  "identifier": "windows-nsis-update-check",
+  "description": "Only the local dashboard can request a read-only native NSIS release listing check. No download or install permission.",
+  "local": true,
+  "windows": ["dashboard"],
+  "platforms": ["windows"],
+  "permissions": ["allow-desktop-check-windows-nsis-updates"]
+}

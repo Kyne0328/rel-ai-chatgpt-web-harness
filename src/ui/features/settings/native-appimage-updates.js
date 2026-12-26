@@ -2,8 +2,8 @@ import React, { useRef, useState } from 'react';
 
 const h = React.createElement;
 
-export async function checkNativeAppImageRelease(bridge) {
-  const reply = await bridge.checkAppImageUpdates();
+export async function checkNativeRelease(bridge, kind) {
+  const reply = await (kind === 'windows-nsis' ? bridge.checkWindowsNsisUpdates() : bridge.checkAppImageUpdates());
   if (reply?.state === 'listedUnverified' && typeof reply.version === 'string'
     && /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(reply.version)
     && reply.version.length <= 50) {
@@ -13,19 +13,22 @@ export async function checkNativeAppImageRelease(bridge) {
   return { state: 'unavailable' };
 }
 
-function updateMessage({ state, version }) {
+function updateMessage({ state, version }, kind) {
+  const name = kind === 'windows-nsis' ? 'native Windows installer' : 'native AppImage';
   switch (state) {
     case 'checking': return 'Checking official release listings…';
-    case 'channelUnavailable': return 'Native AppImage updates are not available through this channel.';
-    case 'noNewerListing': return 'No newer native AppImage is listed on this channel.';
+    case 'channelUnavailable': return kind === 'windows-nsis'
+      ? 'Native Windows installer updates are not available through this channel.'
+      : 'Native AppImage updates are not available through this channel.';
+    case 'noNewerListing': return `No newer ${name} is listed on this channel.`;
     case 'listedUnverified':
-      return `A native AppImage v${version} is listed, but its release proof has not been verified. No download is available here.`;
+      return `A ${name} v${version} is listed, but its release proof has not been verified. No download is available here.`;
     case 'unavailable': return 'The official release channel could not be checked. Try again later.';
-    default: return 'Check the official stable release channel for a native AppImage listing. This does not download or install anything.';
+    default: return `Check the official stable release channel for a ${name} listing. This does not download or install anything.`;
   }
 }
 
-export function NativeAppImageUpdateCheck({ bridge }) {
+export function NativeReleaseUpdateCheck({ bridge, kind }) {
   const [result, setResult] = useState({ state: 'idle' });
   const checking = useRef(false);
   const check = async () => {
@@ -33,15 +36,15 @@ export function NativeAppImageUpdateCheck({ bridge }) {
     checking.current = true;
     setResult({ state: 'checking' });
     try {
-      setResult(await checkNativeAppImageRelease(bridge));
+      setResult(await checkNativeRelease(bridge, kind));
     } catch {
       setResult({ state: 'unavailable' });
     } finally {
       checking.current = false;
     }
   };
-  return h('div', { 'data-relai-native-appimage-update-state': result.state },
-    h('p', { className: 'muted application-update-copy', role: 'status' }, updateMessage(result)),
+  return h('div', { [kind === 'windows-nsis' ? 'data-relai-native-nsis-update-state' : 'data-relai-native-appimage-update-state']: result.state },
+    h('p', { className: 'muted application-update-copy', role: 'status' }, updateMessage(result, kind)),
     h('button', { type: 'button', className: 'secondary', disabled: result.state === 'checking', onClick: check },
       'Check for updates')
   );
