@@ -120,9 +120,9 @@ jobs:
           $archive = Join-Path $env:RUNNER_TEMP "Rel.AI-MCP-Native-Portable-$version.zip"
           & scripts/package-native-desktop-windows-portable.ps1 -Mode Package `
             -Payload $payload -Version $version -Output $archive -Work $portableWork
-          if ($LASTEXITCODE -ne 0) { throw 'Native portable ZIP packaging failed.' }
-          & scripts/package-native-desktop-windows-portable.ps1 -Mode Verify -Archive $archive -Version $version
-          if ($LASTEXITCODE -ne 0) { throw 'Native portable ZIP verification failed.' }
+          # Package completes the same full archive verification as Verify on
+          # the final -Output path before returning. Do not rehash that ZIP.
+          if ($LASTEXITCODE -ne 0) { throw 'Native portable ZIP packaging or verification failed.' }
           if (Test-Path -LiteralPath (Join-Path $env:RUNNER_TEMP "Rel.AI-MCP-Portable-$version.exe")) {
             throw 'The native portable workflow must not produce or replace the public Electron portable EXE.'
           }

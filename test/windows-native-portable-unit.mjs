@@ -47,8 +47,15 @@ assert.doesNotMatch(portableScript, /Invoke-Installer|Start-Process|InstalledUpg
 assert.match(portableWorkflow, /name:\s+Rust native desktop Windows portable ZIP/);
 assert.match(portableWorkflow, /verify-installed-native-desktop-windows\.ps1\s+-Mode Package\s+-ReleaseInput/,
   'portable packaging must start from the existing verified native ReleaseInput payload');
-assert.match(portableWorkflow, /package-native-desktop-windows-portable\.ps1\s+-Mode Package/);
-assert.match(portableWorkflow, /package-native-desktop-windows-portable\.ps1\s+-Mode Verify/);
+assert.match(portableWorkflow, /package-native-desktop-windows-portable\.ps1\s+-Mode Package[\s\S]*-Output \$archive[\s\S]*packaging or verification failed[\s\S]*"path=\$archive"/,
+  'the same verified Package output must be handed to the ZIP sidecar upload');
+assert.doesNotMatch(portableWorkflow, /package-native-desktop-windows-portable\.ps1\s+-Mode Verify/,
+  'the workflow must not repeat the full verification of its unchanged Package output');
+const packageMode = portableScript.slice(portableScript.indexOf("if ($Mode -eq 'Package')"), portableScript.indexOf('if (-not $Archive)'));
+assert.match(packageMode, /CreateFromDirectory\(\$stage, \$Output,[^\n]+\)\s*Assert-PortableArchive \$Output \$Version/,
+  'Package verifies the completed output with the same full digest and entry checks as external Verify');
+assert.match(portableScript, /if \(-not \$Archive\)[\s\S]*Assert-PortableArchive \$Archive \$Version\s*$/,
+  'independent verification remains available for an archive supplied later');
 assert.match(portableWorkflow, /Rel\.AI-MCP-Native-Portable-\$version\.zip/,
   'the native ZIP must use a distinct artifact name');
 assert.match(portableWorkflow, /actions\/upload-artifact/);
