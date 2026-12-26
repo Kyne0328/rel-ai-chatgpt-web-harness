@@ -3,11 +3,19 @@
     windows_subsystem = "windows"
 )]
 
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    feature = "linux-appimage"
+))]
+mod appimage_release_check;
 #[cfg(all(target_os = "linux", feature = "linux-appimage"))]
 mod appimage_update;
 #[cfg(all(windows, feature = "desktop-smoke"))]
 mod credential_fixture;
 mod git_status;
+#[cfg(all(windows, feature = "windows-portable-restart"))]
+mod portable_restart;
 #[cfg(all(windows, feature = "windows-primary-credential"))]
 mod primary_settings;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -21,8 +29,6 @@ mod smoke;
 mod window_placement;
 #[cfg(all(windows, feature = "windows-local-setup"))]
 mod windows_local_setup;
-#[cfg(all(windows, feature = "windows-portable-restart"))]
-mod portable_restart;
 
 use git_status::GitStatus;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -218,6 +224,36 @@ async fn desktop_git_status(window: WebviewWindow) -> Result<GitStatus, ()> {
 }
 
 #[tauri::command]
+async fn desktop_check_appimage_updates(window: WebviewWindow) -> Result<serde_json::Value, ()> {
+    if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        feature = "linux-appimage"
+    ))]
+    {
+        if service_runtime::installed_resource_root().is_err() {
+            return Err(());
+        }
+        let result = tauri::async_runtime::spawn_blocking(appimage_release_check::check)
+            .await
+            .map_err(|_| ())?;
+        if !window.url().is_ok_and(|u| dashboard_document(&u)) {
+            return Err(());
+        }
+        Ok(result)
+    }
+    #[cfg(not(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        feature = "linux-appimage"
+    )))]
+    Err(())
+}
+
+#[tauri::command]
 fn desktop_connection_service_status(
     window: WebviewWindow,
     backend: State<'_, Backend>,
@@ -315,6 +351,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desktop_open_project_folder,
             desktop_privacy_status,
             desktop_git_status,
+            desktop_check_appimage_updates,
             desktop_connection_service_status,
             desktop_start_local_service,
             desktop_stop_local_service
@@ -448,7 +485,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .on_new_window(|_, _| NewWindowResponse::Deny)
             .on_download(|_, _| false)
             .on_permission_request(|_, _| PermissionResponse::Deny)
-            .initialization_script(include_str!("bridge.js"));
+            .initialization_script(format!(
+                "({})({});",
+                include_str!("bridge.js"),
+                cfg!(all(target_os = "linux", target_arch = "x86_64", feature = "linux-appimage")),
+            ));
             // Tauri otherwise uses a Windows Known Folder or Linux app-data dir;
             // do not touch the real WebView profile even for an isolated config.
             #[cfg(all(feature = "desktop-smoke", any(windows, target_os = "linux")))]

@@ -45,7 +45,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             libwebkit2gtk-4.1-dev libfreerdp3-3 libwinpr3-3 desktop-file-utils \
-            squashfs-tools squashfuse fuse3 xvfb xauth dbus-x11 openbox wmctrl
+            squashfs-tools squashfuse fuse3 xvfb xauth dbus-x11 openbox wmctrl \
+            at-spi2-core gir1.2-atspi-2.0 libglib2.0-bin python3-gi
           test -c /dev/fuse && test -r /dev/fuse && test -w /dev/fuse
           # The pinned Type 2 runtime accepts an explicit packaged FUSE helper.
           fusermount=

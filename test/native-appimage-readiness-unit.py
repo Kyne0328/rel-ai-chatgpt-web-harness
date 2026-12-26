@@ -8,6 +8,7 @@ import os
 import runpy
 import sys
 import tempfile
+from types import SimpleNamespace
 from unittest.mock import patch
 from io import BytesIO, StringIO
 from pathlib import Path
@@ -109,6 +110,43 @@ def refused(expected, action):
         raise AssertionError(f"Accepted invalid candidate: {expected}")
 
 
+
+# The outside observer must click visible, PID-bound controls and insist on a
+# real successful metadata result, not an unavailable/failed status or an
+# offered legacy update. This unit never launches or prints a mounted proof.
+proof = smoke["prove_appimage_update_check"]
+calls = []
+roles = SimpleNamespace(LINK="link", PUSH_BUTTON="button", CHECK_BOX="check", TOGGLE_BUTTON="toggle")
+
+
+def visible_control(pid, pidfd, label, timeout, *, role=roles.PUSH_BUTTON):
+    assert (pid, pidfd) == (100, 101) and timeout > 0
+    assert role == (roles.PUSH_BUTTON if label == "Check for updates" else roles.LINK)
+    return label
+
+
+def observe_status(pid, pidfd, expected, timeout, *, match_any=False):
+    assert (pid, pidfd) == (100, 101) and timeout > 0
+    if match_any:
+        assert "Native AppImage updates are not available through this channel." in expected
+        assert any("has not been verified" in state for state in expected)
+        assert not any("could not be checked" in state for state in expected)
+        assert calls[-1] == "Check for updates"
+    else:
+        assert calls == ["Settings", "Application"]
+
+
+with patch.dict(proof.__globals__["smoke"], wait_for_accessible_control=visible_control,
+                wait_for_ui=observe_status, click_accessible_control=lambda control: calls.append(control),
+                find_accessible_control=lambda _pid, _label, _role, *, prefix: None if prefix else "bad selector"):
+    proof(100, 101, SimpleNamespace(Role=roles))
+    assert calls == ["Settings", "Application", "Check for updates"]
+    calls.clear()
+    with patch.dict(proof.__globals__["smoke"], find_accessible_control=lambda _pid, label, _role, *, prefix: (
+        "bad control" if prefix and "Install update".startswith(label) else None
+    )):
+        refused("exposed a download or install control", lambda: proof(100, 101, SimpleNamespace(Role=roles)))
+
 def release_input_fixture(runtime_path, feed_owner):
     # The Type 2 prefix is the real pinned release input and the packager
     # writes/independently extracts real SquashFS. The fixture binaries are
@@ -155,7 +193,8 @@ def release_input_fixture(runtime_path, feed_owner):
         verified_mounts = []
         reject_variant = None
 
-        def mounted(path, desktop_sha, mcp_sha, *, substitute=None):
+        def mounted(path, desktop_sha, mcp_sha, *, substitute=None, check_updates=False):
+            assert check_updates == (path.name == basename)
             assert (desktop_sha, mcp_sha, sha256(path)) == (desktop, mcp, archive_sha)
             if substitute is not None:
                 assert path.name == "stale-slot.AppImage" and path.parent == substitute.parent

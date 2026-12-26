@@ -16,6 +16,7 @@ import {
   stopNativeLocalService
 } from '../src/ui/native-connection-service.js';
 import { NativePrivacyDetails, readNativePrivacyStatus } from '../src/ui/features/settings/privacy-read-only.js';
+import { checkNativeAppImageRelease } from '../src/ui/features/settings/native-appimage-updates.js';
 
 // Node's HTML renderer has no CSS module loader. Read the actual dashboard
 // stylesheet as text for this import only; keep every React dependency real.
@@ -32,12 +33,23 @@ const bridgeSource = readFileSync(new URL('../crates/relai-desktop/src/bridge.js
 const nativeBuildSource = readFileSync(new URL('../crates/relai-desktop/build.rs', import.meta.url), 'utf8');
 const dashboardCapability = JSON.parse(readFileSync(new URL('../crates/relai-desktop/capabilities/dashboard.json', import.meta.url), 'utf8'));
 assert.match(nativeBuildSource, /"desktop_connection_service_status"/);
+assert.match(nativeBuildSource, /"desktop_check_appimage_updates"/);
+const updateCapability = JSON.parse(readFileSync(new URL('../crates/relai-desktop/capabilities/appimage-update-check.json', import.meta.url), 'utf8'));
+assert.equal(updateCapability.local, true);
+assert.deepEqual(updateCapability.windows, ['dashboard']);
+assert.deepEqual(updateCapability.platforms, ['linux']);
+assert.deepEqual(updateCapability.permissions, ['allow-desktop-check-appimage-updates']);
 assert.ok(dashboardCapability.permissions.includes('allow-desktop-connection-service-status'));
 assert.equal(dashboardCapability.local, true);
 assert.deepEqual(dashboardCapability.windows, ['dashboard']);
 const calls = [];
-function makeBridge(url, subframe = false) {
+function makeBridge(url, subframe = false, appImageUpdates = false) {
   const window = {__TAURI_INTERNALS__:{invoke(name,...args){
+    if (name === 'desktop_check_appimage_updates') {
+      assert.deepEqual(args, []);
+      calls.push(name);
+      return { state: 'channelUnavailable', archive: 'must-not-cross', url: 'https://example.invalid' };
+    }
     if (name === 'desktop_connection_service_status') {
       assert.deepEqual(args, []);
       calls.push(name);
@@ -49,7 +61,7 @@ function makeBridge(url, subframe = false) {
     return {...summary, path:'/private', computerControl:true};
   }}};
   window.top = subframe ? {} : window;
-  vm.runInNewContext(bridgeSource, {window, location: new URL(url)});
+  vm.runInNewContext(`(${bridgeSource})(${appImageUpdates});`, {window, location: new URL(url)});
   return window.relaiNative;
 }
 const bridge = makeBridge('tauri://localhost/');
@@ -62,6 +74,27 @@ assert.deepEqual(await readNativeConnectionServiceStatus(bridge), { state: 'runn
 assert.deepEqual(calls, ['desktop_projects_summary', 'desktop_connection_service_status']);
 assert.equal(makeBridge('https://example.invalid/'), undefined);
 assert.equal(makeBridge('tauri://localhost/', true), undefined);
+assert.equal(makeBridge('https://example.invalid/', false, true), undefined);
+assert.equal(makeBridge('tauri://localhost/', true, true), undefined);
+assert.equal(makeBridge('tauri://localhost/workspaces', false, true), undefined);
+assert.equal(typeof bridge.checkAppImageUpdates, 'undefined', 'Other packages do not expose the AppImage action.');
+const nativeAppImage = makeBridge('tauri://localhost/index.html', false, true);
+globalThis.window = { relaiNative: nativeAppImage };
+const application = renderToStaticMarkup(h(SettingsView, { subPage: 'application', nativeReadOnly: true }));
+delete globalThis.window;
+assert.match(application, /Check for updates/);
+assert.match(application, /data-relai-native-appimage-update-state="idle"/);
+assert.doesNotMatch(application, />Download|>Install|<a[^>]*https:/);
+assert.deepEqual(calls, ['desktop_projects_summary', 'desktop_connection_service_status'], 'A render must not check remotely.');
+assert.deepEqual(await checkNativeAppImageRelease(nativeAppImage), { state: 'channelUnavailable' });
+assert.deepEqual(calls, ['desktop_projects_summary', 'desktop_connection_service_status', 'desktop_check_appimage_updates']);
+assert.deepEqual(await checkNativeAppImageRelease({ checkAppImageUpdates: async () => ({
+  state: 'listedUnverified', version: '1.4.0', url: 'https://example.invalid/file', available: true
+}) }), { state: 'listedUnverified', version: '1.4.0' });
+assert.deepEqual(await checkNativeAppImageRelease({ checkAppImageUpdates: async () => ({
+  state: 'listedUnverified', version: '<script>invalid</script>'
+}) }), { state: 'unavailable' });
+
 await assert.rejects(readNativeProjectsSummary({readProjectsSummary:()=>({...summary,fileAccess:{state:'unknown'}})}));
 assert.deepEqual(await openNativeProjectFolder({ openProjectFolder(alias) {
   assert.equal(alias, 'Demo');
@@ -181,4 +214,4 @@ for (const state of ['missing', 'unsupported', 'unavailable']) {
 await assert.rejects(readNativePrivacyStatus({ readPrivacyStatus: () => ({ ...candidate, directFilesystem: 0 }) }));
 await assert.rejects(readNativePrivacyStatus({ readPrivacyStatus: () => ({ state: 'ready' }) }));
 await assert.rejects(readNativePrivacyStatus());
-console.log('Native Privacy & data renders saved true/false/unset separately, and missing/unavailable never appears as Off.');
+console.log('Native settings preserve read-only privacy and expose an explicit AppImage metadata check without download or install.');

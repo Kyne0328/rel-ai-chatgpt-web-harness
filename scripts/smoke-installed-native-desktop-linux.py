@@ -7611,7 +7611,7 @@ def visible_texts(app, expected=EXPECTED_TEXT):
     return seen
 
 
-def wait_for_ui(pid, pidfd, expected=EXPECTED_TEXT, timeout=45):
+def wait_for_ui(pid, pidfd, expected=EXPECTED_TEXT, timeout=45, *, match_any=False):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         require(app_is_alive(pidfd), "Installed desktop exited before the dashboard rendered.")
@@ -7622,8 +7622,10 @@ def wait_for_ui(pid, pidfd, expected=EXPECTED_TEXT, timeout=45):
                 continue
             for i in range(desktop.get_child_count()):
                 app = desktop.get_child_at_index(i)
-                if app and app.get_process_id() == pid and visible_texts(app, expected) == expected:
-                    return
+                if app and app.get_process_id() == pid:
+                    visible = visible_texts(app, expected)
+                    if (match_any and visible) or (not match_any and visible == expected):
+                        return
         except GLib.Error:
             pass  # a widget may have changed during a refresh; retry within the deadline
         time.sleep(0.25)
@@ -7654,7 +7656,7 @@ def prepare_directory_handler(home, env):
     return receipt
 
 
-def find_accessible_control(pid, target, role=None):
+def find_accessible_control(pid, target, role=None, *, prefix=False):
     role = Atspi.Role.PUSH_BUTTON if role is None else role
     desktop = Atspi.get_desktop(0)
     if desktop is None:
@@ -7670,7 +7672,8 @@ def find_accessible_control(pid, target, role=None):
             node = pending.pop()
             if node is None:
                 continue
-            if node.get_name() == target and node.get_role() == role:
+            name = node.get_name() or ""
+            if (name.startswith(target) if prefix else name == target) and node.get_role() == role:
                 states = node.get_state_set()
                 if states.contains(Atspi.StateType.VISIBLE) and states.contains(Atspi.StateType.SHOWING):
                     return node

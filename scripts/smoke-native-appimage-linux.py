@@ -189,8 +189,51 @@ def original_mount_present(mount_id, *, device=None):
     return True
 
 
-def verify(image, expected_sha, mcp_sha, *, substitute=None):
+def prepare_update_accessibility(env):
+    # Observe only the disposable hosted session. Use the same external
+    # AT-SPI controls as the installed Debian gate, not WebView IPC hooks.
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+    observer_globals = smoke["wait_for_ui"].__globals__
+    observer_globals.update(Atspi=Atspi, GLib=GLib)
+    env.update(GTK_A11Y="1", NO_AT_BRIDGE="0")
+    subprocess.run([
+        "gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path",
+        "/org/a11y/bus", "--method", "org.freedesktop.DBus.Properties.Set",
+        "org.a11y.Status", "IsEnabled", "<true>",
+    ], check=True, env=env, timeout=5, stdout=subprocess.DEVNULL)
+    Atspi.set_timeout(1500, 15000)
+    require(Atspi.init() in (0, 1), "Could not connect to the private AppImage accessibility bus.")
+    return Atspi
+
+
+def prove_appimage_update_check(pid, pidfd, atspi):
+    for name in ("Settings", "Application"):
+        link = smoke["wait_for_accessible_control"](pid, pidfd, name, 15, role=atspi.Role.LINK)
+        smoke["click_accessible_control"](link)
+    button = smoke["wait_for_accessible_control"](pid, pidfd, "Check for updates", 15)
+    smoke["wait_for_ui"](pid, pidfd, {"Check the official stable release channel for a native AppImage listing"}, 10)
+    smoke["click_accessible_control"](button)
+    # A failed transport is NOT a passing smoke. A future official native
+    # role can be listed without ever making it verified or installable.
+    release_results = {
+        "Native AppImage updates are not available through this channel.",
+        "No newer native AppImage is listed on this channel.",
+        "its release proof has not been verified. No download is available here.",
+    }
+    smoke["wait_for_ui"](pid, pidfd, release_results, 25, match_any=True)
+    action_roles = (atspi.Role.PUSH_BUTTON, atspi.Role.LINK, atspi.Role.CHECK_BOX, atspi.Role.TOGGLE_BUTTON)
+    for label in ("Download", "Install", "Restart and install"):
+        require(not any(smoke["find_accessible_control"](pid, label, role, prefix=True)
+                        for role in action_roles),
+                "The read-only native update check exposed a download or install control.")
+
+
+def verify(image, expected_sha, mcp_sha, *, substitute=None, check_updates=False):
     smoke["require_disposable_ci"]()
+    require(not check_updates or substitute is None,
+            "Only the canonical mounted input can prove Settings update checks.")
     require(all(re.fullmatch(r"[0-9a-f]{64}", value) for value in (expected_sha, mcp_sha)),
             "Supply the exact desktop and stdio SHA-256 values.")
     require(not image.is_symlink() and image.is_file() and os.access(image, os.X_OK),
@@ -215,6 +258,7 @@ def verify(image, expected_sha, mcp_sha, *, substitute=None):
                    XDG_CONFIG_HOME=str(home / "config"), XDG_DATA_HOME=str(home / "data"),
                    XDG_STATE_HOME=str(home / "state"), XDG_CACHE_HOME=str(home / "cache"),
                    GDK_BACKEND="x11", LC_ALL="C.UTF-8", REL_AI_MCP_LOCAL_ONLY="1")
+        atspi = prepare_update_accessibility(env) if check_updates else None
         with tempfile.TemporaryFile() as log:
             wm = subprocess.Popen(["openbox"], env=env, cwd=home, stdout=log, stderr=log)
             app = pidfd = daemon_fd = None
@@ -299,6 +343,8 @@ def verify(image, expected_sha, mcp_sha, *, substitute=None):
                                       ("backend-granted-read-smoke.py", [])):
                     subprocess.run([sys.executable, str(BACKEND_TESTS / script), str(canonical_mcp),
                                     "--sha256", mcp_sha, *flags], check=True, timeout=50, env=env, cwd=home)
+                if atspi is not None:
+                    prove_appimage_update_check(app.pid, pidfd, atspi)
                 deadline = time.monotonic() + 5
                 windows = None
                 while time.monotonic() < deadline:
@@ -354,6 +400,10 @@ def verify(image, expected_sha, mcp_sha, *, substitute=None):
                 if app is not None and app.poll() is None:
                     smoke["terminate"](app)
                 smoke["terminate"](wm)
+                if atspi is not None:
+                    atspi.exit()
+    if check_updates:
+        print("RELAI_NATIVE_APPIMAGE_UPDATE_CHECK=mounted-settings explicit official-metadata-only", flush=True)
     if substitute is None:
         print("RELAI_NATIVE_APPIMAGE_MOUNTED=desktop-sha256 gui bundled-service bearer-required stdio-metadata authorized-read normal-close unmounted",
               flush=True)
@@ -475,7 +525,7 @@ def verify_release_input(image, image_sha, desktop_sha, mcp_sha, feed_owner):
                            check=True, timeout=60, cwd=ROOT)
             check_image()
             check_feed()
-            verify(image, desktop_sha, mcp_sha)
+            verify(image, desktop_sha, mcp_sha, check_updates=True)
             check_image()
             with tempfile.TemporaryDirectory(prefix="renamed-test-", dir=image.parent) as temporary:
                 alternate = Path(temporary) / "my-desktop.AppImage"

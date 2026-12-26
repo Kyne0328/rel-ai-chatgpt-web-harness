@@ -16,6 +16,7 @@ import { chatGptFirstPrompt, chatGptGuideSteps, CHATGPT_CONNECTOR_CREATE_URL } f
 import { restartConnection } from './connection-recovery.js';
 import { supportPolicyView } from './desktop-update-policy.js';
 import { NativePrivacyStatus } from './privacy-read-only.js';
+import { NativeAppImageUpdateCheck } from './native-appimage-updates.js';
 import { clearDashboardAnalytics } from '../usage/data.js';
 
 const h = React.createElement;
@@ -54,12 +55,18 @@ export function createSettingsRoute(useDashboardSlices) {
 export function SettingsView({ data = {}, subPage = '', nativeReadOnly = false }) {
   const path = subPage ? `settings/${subPage}` : currentRoutePath();
   const page = path === 'settings' ? 'preferences' : path.split('/')[1] || 'preferences';
+  const native = globalThis.window?.relaiNative;
   const content = nativeReadOnly ? page === 'privacy'
     ? h(React.Fragment, null,
       h(SettingsHeader, { title: 'Privacy & data' }),
       h(Card, { title: 'Saved privacy settings' }, h(NativePrivacyStatus))
     )
-    : h(React.Fragment, null,
+    : page === 'application' && typeof native?.checkAppImageUpdates === 'function'
+      ? h(React.Fragment, null,
+        h(SettingsHeader, { title: 'Application' }),
+        h(Card, { title: 'App updates', className: 'application-update-panel' }, h(NativeAppImageUpdateCheck, { bridge: native }))
+      )
+      : h(React.Fragment, null,
       h(SettingsHeader, { title: 'Settings' }),
       h('p', { className: 'settings-help' }, 'This page is not connected to the native backend yet.'),
       h('a', { className: 'buttonlike secondary compact-button', href: '#settings/privacy' }, 'View privacy settings')

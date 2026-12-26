@@ -1,0 +1,8 @@
+{
+  "identifier": "appimage-update-check",
+  "description": "Permit only the local dashboard to request a read-only native AppImage release-metadata check. This grants no download, installation or network plugin permission.",
+  "local": true,
+  "windows": ["dashboard"],
+  "platforms": ["linux"],
+  "permissions": ["allow-desktop-check-appimage-updates"]
+}

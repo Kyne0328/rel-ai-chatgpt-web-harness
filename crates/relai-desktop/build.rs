@@ -6,6 +6,7 @@ fn main() {
             "desktop_open_project_folder",
             "desktop_privacy_status",
             "desktop_git_status",
+            "desktop_check_appimage_updates",
             "desktop_connection_service_status",
             "desktop_start_local_service",
             "desktop_stop_local_service",
