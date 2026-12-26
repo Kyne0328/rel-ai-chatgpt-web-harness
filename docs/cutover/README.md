@@ -2,18 +2,49 @@
 
 The denominator is **101 tagged public tool/action bindings in 16 families**. Each
 binding is counted once at its highest verified stage. These stages are cumulative:
-higher stages require evidence for every earlier positive stage. These counts apply
-only to the last fully verified candidate and binary pinned in
-`binding-maturity.json`, not automatically to the current Git HEAD.
+higher stages require evidence for every earlier positive stage. These counts apply only to the exact verified candidates, release inputs and
+platform-specific Rust effect owners pinned in `binding-maturity.json` and its
+content-addressed receipts, not automatically to the current Git HEAD.
 
 | Stage | Requirement | Exactly at stage | Confirmed at this stage or above |
 | --- | --- | ---: | ---: |
-| 0 | Unimplemented, verified explicitly | 0 | 84 |
-| 1 | Rust implementation exists | 0 | 84 |
-| 2 | Production route uses Rust | 84 | 84 |
+| 0 | Unimplemented, verified explicitly | 0 | 101 |
+| 1 | Rust implementation exists | 0 | 101 |
+| 2 | Production route uses Rust | 101 | 101 |
 | 3 | Positive production-shaped smoke passes | 0 | 0 |
 | 4 | Differential parity passes | 0 | 0 |
 | 5 | Production-certified | 0 | 0 |
+
+**Stage 2: 101 / 101.** The same candidate commit
+`82fddee3b2738b5231d4310f5b9f31d85e2290f7` passed both platform-specific
+installed tests. The [Debian release job](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/51982931734/job/160723357440)
+reverified **all 84 existing Linux Rust-owner bindings** in a fresh installation
+and a stock Electron upgrade, using the same Linux release-input archive
+(SHA-256 `cf8aeb10d8e8cf1eecbf0052cc6efe7c5579601ad4c4550341e047a1c3513a28`)
+and Rust service
+(SHA-256 `5355d910037290cdf710f46bca210b296d0cb283931d1affcae39e0c15419480`).
+The [installed Windows native desktop job](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/51982931699/job/160723357376)
+verified **all 15 previously unverified `relai_computer` actions** against
+actual native Rust effects on an isolated WinForms fixture, plus **both
+`relai_desktop` clipboard actions** through a child-bound Rust named pipe.
+The exact installed/tested Windows NSIS archive is SHA-256
+`05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0`,
+its native desktop executable is
+`d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8`,
+and its bundled MCP executable is
+`c49fcf8eddf54938ace997e391658433f2cde7a5774312849246d9a2b2e33250`.
+
+**Platform boundary:** Windows desktop effects are executed by Rust, but
+public HTTP/MCP admission, Work state, application approval and scheduling
+still pass through the existing Node service. The new `windows_current` evidence
+proves the installed OS-effect owner, not a completely Node-free application.
+It does not claim Stage 3 positive-smoke maturity, differential Stage 4 parity,
+Stage 5 certification, or a published release. Source closure, exact 17-action
+selectors, fixture source digests, hashes and same-candidate Linux continuity
+are checked by `scripts/binding-maturity.py` and recorded in
+`windows-native-effects.json` and immutable `receipts/` evidence.
+
+## Earlier 84-binding milestone
 
 **Stage 2: 84 / 101.** On the normal Linux x64 Debian release role, commit
 `2066f3bf63e5bddf1033fca0c52de9a106b8d4d4` reverified the previous 83 bindings
@@ -42,7 +73,7 @@ macOS lifecycle, macOS DMG and packaged Linux jobs; its packaged Windows job
 was still in progress when these receipts were frozen.
 The scoped Debian evidence is not Windows certification. No release was published.
 
-**17 bindings remain unverified**, not confirmed absent. The
+At that earlier checkpoint, **17 bindings remained unverified**, not confirmed absent. The
 [previous 83-binding build index](receipts/1706e967220eb593c1a2e09181ae86b72178d2d7d18d6d584ced17e966565acf.json) and its receipts are preserved.
 
 ## Earlier 83-binding verification

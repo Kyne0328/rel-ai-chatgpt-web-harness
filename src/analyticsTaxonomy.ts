@@ -27,6 +27,8 @@ const OPERATION_USE_CASE: Readonly<Record<string, AnalyticsUseCase>> = Object.fr
   [OP.PROCESS_WRITE]: 'execute',
   [OP.PROCESS_STOP]: 'execute',
   [OP.PROCESS_LIST]: 'execute',
+  [OP.DEVICE_SERIAL]: 'desktop',
+  [OP.DEVICE_SSH]: 'desktop',
   [OP.VALIDATE_CHECKS]: 'validate',
   [OP.VALIDATE_DIAGNOSTICS]: 'validate',
   [OP.VALIDATE_HTTP]: 'validate',

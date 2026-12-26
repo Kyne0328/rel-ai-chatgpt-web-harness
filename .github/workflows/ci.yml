@@ -40,6 +40,19 @@ jobs:
         run: node electron/node_modules/electron/install.js
       - name: Verify Electron test binary
         run: test -x electron/node_modules/electron/dist/electron
+      - name: Verify pinned Stage 2 Linux and Windows Rust ownership evidence
+        if: github.ref == 'refs/heads/rust-port' || github.base_ref == 'rust-port'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Local proof replay clones need the complete candidate history;
+          # Git refuses --local clones from a shallow source repository.
+          git fetch --no-tags --unshallow origin
+          git cat-file -e 2066f3bf63e5bddf1033fca0c52de9a106b8d4d4^{commit}
+          git cat-file -e 82fddee3b2738b5231d4310f5b9f31d85e2290f7^{commit}
+          python3 -B -m unittest \
+            scripts.test_binding_maturity.BindingMaturityTest.test_published_report_and_counts \
+            scripts.test_binding_maturity.BindingMaturityTest.test_windows_effect_requires_all_bindings_and_real_witness_markers
       - name: Run shared source gate
         run: xvfb-run --auto-servernum npm run test:all
       - name: Enforce Repository Intelligence performance budget

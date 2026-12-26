@@ -801,6 +801,8 @@ async function case_mcp_tool_presentation_unit() {
     ['relai_edit', ['Applying changes…', 'Changes applied']],
     ['relai_exec', ['Running command…', 'Command finished']],
     ['relai_process', ['Managing process…', 'Process updated']],
+    ['relai_serial', ['Using serial console…', 'Serial console updated']],
+    ['relai_ssh', ['Using SSH console…', 'SSH console updated']],
     ['relai_ui', ['Testing local UI…', 'Local UI tested']],
     ['relai_browser', ['Using local browser…', 'Local browser updated']],
     ['relai_desktop', ['Using local desktop…', 'Desktop action finished']],

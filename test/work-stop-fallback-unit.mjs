@@ -243,6 +243,20 @@ try {
         executable: process.execPath, argv: ['-e', `console.log('${label}')`], timeoutMs: 5000 });
       stoppedCommands.push(response.body.result.structuredContent.operationId);
     }
+    // A transport receipt is accepted before asynchronous dashboard projection.
+    // Stop a visible queued command, not a command the dashboard cannot yet select.
+    await new Promise((resolve, reject) => {
+      let timer;
+      const visible = () => {
+        if (!commandActivities(queueConfig).some(record => record.operationId === stoppedCommands[0])) return;
+        clearTimeout(timer);
+        unsubscribe();
+        resolve();
+      };
+      const unsubscribe = onCommandActivityChange(visible);
+      timer = setTimeout(() => { unsubscribe(); reject(new Error('Accepted queued command was not projected.')); }, 4000);
+      visible();
+    });
     const outcome = await stopCoreCommandOperation(stoppedCommands[0]);
     assert.equal(outcome.ok, true);
     assert.ok(outcome.stoppedOperationIds.includes(stoppedCommands[0]));

@@ -1,0 +1,28 @@
+{
+  "bindings": [
+    "relai_computer:activate",
+    "relai_computer:click",
+    "relai_computer:double_click",
+    "relai_computer:drag",
+    "relai_computer:hotkey",
+    "relai_computer:key",
+    "relai_computer:move",
+    "relai_computer:observe",
+    "relai_computer:right_click",
+    "relai_computer:screenshot",
+    "relai_computer:scroll",
+    "relai_computer:set_value",
+    "relai_computer:type",
+    "relai_computer:wait_for_change",
+    "relai_computer:wait_for_stable",
+    "relai_desktop:clipboard_read",
+    "relai_desktop:clipboard_write"
+  ],
+  "candidateCommit": "82fddee3b2738b5231d4310f5b9f31d85e2290f7",
+  "evidenceVersion": 1,
+  "nativeDesktopSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+  "nativeMcpSha256": "c49fcf8eddf54938ace997e391658433f2cde7a5774312849246d9a2b2e33250",
+  "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532",
+  "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376"
+}

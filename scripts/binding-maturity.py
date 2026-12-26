@@ -37,6 +37,35 @@ KEY = re.compile(r"relai_[a-z_]+:[a-z_]+")
 GATE = re.compile(r"[a-z0-9][a-z0-9._-]*")
 SHA = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
+
+# The only tagged actions whose physical desktop effects are Windows-native.
+# All 17 must pass the same installed hosted fixture; never count a subset.
+WINDOWS_NATIVE_EFFECT_ACTIONS = (
+    "activate", "click", "double_click", "drag", "hotkey", "key", "move",
+    "observe", "right_click", "screenshot", "scroll", "set_value", "type",
+    "wait_for_change", "wait_for_stable",
+)
+WINDOWS_NATIVE_BINDINGS = sorted(
+    [f"relai_computer:{a}" for a in WINDOWS_NATIVE_EFFECT_ACTIONS]
+    + ["relai_desktop:clipboard_read", "relai_desktop:clipboard_write"]
+)
+WINDOWS_NATIVE_MARKERS = [
+    "RELAI_WINDOWS_INSTALLED_NATIVE_COMPUTER=all-15-verified actual-native-effects",
+    "RELAI_WINDOWS_INSTALLED_NATIVE_EFFECT=clipboard_read+clipboard_write rust-owned child-bound pipe",
+]
+WINDOWS_EFFECT_SOURCE_PATHS = (
+    "crates/relai-mcp/src/desktop_effect_pipe.rs",
+    "crates/relai-mcp/src/desktop_native_effect.rs",
+    "crates/relai-mcp/src/desktop_clipboard.rs",
+    "crates/relai-mcp/src/computer_observe_windows/mod.rs",
+    "src/computerManager.ts",
+    "src/desktopManager.ts",
+    "src/desktop/nativeEffectChannel.ts",
+    "test/fixtures/native-owned-all-effects.mjs",
+    "test/verify-native-installed-computer.mjs",
+    "scripts/verify-installed-native-desktop-windows.ps1",
+)
+
 CANONICAL_CRATE = re.compile(r"crates/[a-z0-9][a-z0-9_-]*")
 
 
@@ -244,7 +273,147 @@ def load_milestones(index, inventory, build, closure_checkout):
     return proof
 
 
-def report(inventory, build, milestone_receipts=None, closure_checkout=None):
+
+def windows_native_effect_milestones(index, inventory, checkout, current_linux=None):
+    """Require one real hosted installed-Windows result for the exact 17.
+
+    This is NOT a Linux installed-action dispatch. Its native Windows Rust
+    effect pipe is a different owner boundary; the JavaScript admission layer
+    and policy checks remain disclosed in the resulting milestone.
+    """
+    if index is None:
+        return {}, None
+    metadata = load(index)
+    require(metadata.get("evidenceVersion") == 1
+            and metadata.get("stockTagCommit") == TAG
+            and set(metadata.get("bindings", [])) == set(WINDOWS_NATIVE_BINDINGS)
+            and len(metadata["bindings"]) == len(WINDOWS_NATIVE_BINDINGS)
+            and set(WINDOWS_NATIVE_BINDINGS) <= set(inventory),
+            "Windows evidence must cover exactly the 17 tagged native desktop effects")
+    candidate = metadata.get("candidateCommit", "")
+    pin = metadata.get("receiptSha256", "")
+    require(COMMIT.fullmatch(candidate) and isinstance(pin, str) and SHA.fullmatch(pin),
+            "Windows evidence must pin an exact candidate and immutable receipt")
+    receipt_path = index.parent / "receipts" / (pin + ".json")
+    require(receipt_path.is_file() and digest(receipt_path) == pin,
+            "Windows native-effect receipt is absent or changed")
+    receipt = load(receipt_path)
+    keys = ("candidateCommit", "stockTagCommit", "bindings", "evidenceVersion")
+    require(receipt.get("passed") is True
+            and all(receipt.get(k) == metadata[k] for k in keys)
+            and receipt.get("platform") == "windows-x64-installed-nsis"
+            and receipt.get("jobConclusion") == "success"
+            and receipt.get("nativeEffectMarkers") == WINDOWS_NATIVE_MARKERS,
+            "Windows receipt does not establish all 17 installed native effects")
+    job = receipt.get("jobUrl", "")
+    require(isinstance(job, str) and re.fullmatch(
+        r"https://github[.]com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/[0-9]+/job/[0-9]+", job),
+        "Windows evidence needs the hosted installer job URL")
+    linux = receipt.get("sameCandidateLinuxContinuity")
+    require(isinstance(linux, dict)
+            and linux.get("candidateCommit") == candidate
+            and linux.get("jobConclusion") == "success"
+            and linux.get("freshDispatchCount") == len(current_linux or [])
+            and linux.get("upgradeDispatchCount") == len(current_linux or [])
+            and set(linux.get("verifiedBindings", [])) == set(current_linux or [])
+            and len(linux["verifiedBindings"]) == len(current_linux or [])
+            and isinstance(linux.get("jobUrl"), str)
+            and re.fullmatch(r"https://github[.]com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/[0-9]+/job/[0-9]+", linux["jobUrl"]),
+            "The 84 Linux bindings must be freshly reverified on the Windows source candidate")
+    for field in ("linuxServiceSha256", "linuxReleaseArtifactSha256"):
+        require(isinstance(linux.get(field), str) and SHA.fullmatch(linux[field]),
+                f"Same-candidate Linux release evidence missing: {field}")
+    for field in ("nativeDesktopSha256", "nativeMcpSha256", "releaseArtifactSha256"):
+        require(isinstance(receipt.get(field), str) and SHA.fullmatch(receipt[field])
+                and metadata.get(field) == receipt[field],
+                f"Windows native-effect binary provenance missing: {field}")
+    closure_pin = receipt.get("canonicalClosureSha256", "")
+    require(isinstance(closure_pin, str) and SHA.fullmatch(closure_pin), "Windows closure digest absent")
+    closure_path = index.parent / "receipts" / (closure_pin + ".json")
+    require(closure_path.is_file() and digest(closure_path) == closure_pin,
+            "Windows canonical Rust source-closure receipt is missing")
+    closure = load(closure_path)
+    require(closure.get("passed") is True and closure.get("violations") == []
+            and "crates/relai-mcp" in closure.get("checkedCanonicalCrates", [])
+            and "crates/relai-desktop" in closure.get("checkedCanonicalCrates", []),
+            "Windows native effect does not have a verified canonical Rust source closure")
+    require(checkout is not None
+            and head_verification(checkout, candidate)["currentHeadMatchesVerifiedCandidate"],
+            "Windows closure replay requires the exact installed Windows candidate checkout")
+    require(not git_output(checkout, "diff", "--no-ext-diff", "--no-textconv", "--name-only",
+                           candidate, "--", "crates/", "src/", "test/fixtures/"),
+            "Windows native effect closure checkout has modified production sources")
+    require(closure == replay_closure(checkout, candidate),
+            "Windows native-effect closure differs from the pinned installed candidate")
+    source_pins = receipt.get("sourceFilesSha256")
+    require(isinstance(source_pins, dict)
+            and set(source_pins) == set(WINDOWS_EFFECT_SOURCE_PATHS),
+            "Windows evidence must pin every production effect and acceptance source")
+    source_bytes = {}
+    for path in WINDOWS_EFFECT_SOURCE_PATHS:
+        body = git_output(checkout, "show", f"{candidate}:{path}")
+        source_bytes[path] = body
+        require(sha256(body).hexdigest() == source_pins[path],
+                f"Windows effect source differs from the installed candidate: {path}")
+    selector = source_bytes["crates/relai-mcp/src/desktop_effect_pipe.rs"].decode("utf-8")
+    for action in WINDOWS_NATIVE_EFFECT_ACTIONS + ("clipboard_read", "clipboard_write"):
+        require(f'"{action}" =>' in selector,
+                f"Rust native pipe has no exact selector for Windows action: {action}")
+    js = source_bytes["test/fixtures/native-owned-all-effects.mjs"].decode("utf-8")
+    match = re.search(r"const EFFECTS = \[([^\]]*)\];", js, re.S)
+    require(match is not None and sorted(re.findall(r"'([a-z_]+)'", match.group(1)))
+            == sorted(WINDOWS_NATIVE_EFFECT_ACTIONS),
+            "Windows installed computer fixture did not exercise exactly all 15 actions")
+    computer = source_bytes["src/computerManager.ts"]
+    require(b"REL_AI_MCP_PARENT_CONTROL" in computer
+            and b"!hasNativeWindowsEffectOwner()" in computer
+            and b"NATIVE_DESKTOP_TURN_UNAVAILABLE" in computer,
+            "The installed Windows computer handler must refuse any legacy physical fallback")
+    require(b"GetNamedPipeClientProcessId" in source_bytes["crates/relai-mcp/src/desktop_effect_pipe.rs"]
+            and b"PIPE_REJECT_REMOTE_CLIENTS" in source_bytes["crates/relai-mcp/src/desktop_effect_pipe.rs"],
+            "Native Windows effects require the same attested child-bound Rust pipe")
+    proof = {}
+    for binding in WINDOWS_NATIVE_BINDINGS:
+        action = binding.partition(":")[2]
+        proof[binding] = {
+            1: {"kind": "bounded-linked-rust-implementation",
+                "gates": [f"installed-windows-native-effect-{action}"]},
+            2: {"kind": MILESTONE_KINDS[2],
+                "gate": f"installed-windows-native-effect-{action}",
+                "receiptSha256": pin,
+                "canonicalClosure": {"implementationCrate": "crates/relai-mcp",
+                                     "canonicalClosureSha256": closure_pin},
+                "productionDispatch": {
+                    "entrypoint": "installed-windows-native-effect-pipe",
+                    "handler": "rust-native-effect",
+                    "implementationCrate": "crates/relai-mcp",
+                    "method": "tools/call",
+                    "routedBinding": binding,
+                    "serviceSha256": receipt["nativeDesktopSha256"],
+                    "releaseArtifactSha256": receipt["releaseArtifactSha256"],
+                    "transport": "streamable-http",
+                    "usedLegacyFallback": False,
+                    "publicAdmissionLayer": "node"
+                }}
+        }
+    platform = {
+        "candidateCommit": candidate, "jobUrl": job,
+        "nativeDesktopSha256": receipt["nativeDesktopSha256"],
+        "nativeMcpSha256": receipt["nativeMcpSha256"],
+        "releaseArtifactSha256": receipt["releaseArtifactSha256"],
+        "nativeEffectCount": len(proof),
+        "sameCandidateLinuxContinuity": {
+            "jobUrl": linux["jobUrl"],
+            "linuxServiceSha256": linux["linuxServiceSha256"],
+            "linuxReleaseArtifactSha256": linux["linuxReleaseArtifactSha256"],
+            "reverifiedBindings": len(linux["verifiedBindings"]),
+        },
+        "sourceRole": "hosted Windows installed native Rust effect pipe; Node remains public admission layer",
+    }
+    return proof, platform
+
+def report(inventory, build, milestone_receipts=None, closure_checkout=None,
+           windows_index=None, windows_checkout=None):
     validate_inventory(inventory)
     require(build["evidenceVersion"] == 1 and build["stockTagCommit"] == TAG
             and bool(COMMIT.fullmatch(build["candidateCommit"]))
@@ -260,10 +429,17 @@ def report(inventory, build, milestone_receipts=None, closure_checkout=None):
     require(all(gates and gates == sorted(set(gates)) and all(GATE.fullmatch(g) for g in gates)
                 for gates in current.values()), "invalid linked Rust witness names")
     proof = load_milestones(milestone_receipts, keys, build, closure_checkout)
+    windows, windows_platform = windows_native_effect_milestones(windows_index, keys, windows_checkout, set(current))
+    require(not set(proof) & set(windows) and not set(current) & set(windows)
+            and not set(historical) & set(windows),
+            "Windows evidence overlaps an established Linux binding")
+    proof.update(windows)
     rows = {}
     for key in sorted(keys):
         witnesses = dict(proof.get(key, {}))
         scoped = "prior_only" if key in historical else "not_established"
+        if key in windows:
+            scoped = "windows_current"
         if key in current:
             scoped = "current"
             witnesses.setdefault(1, {"kind": "bounded-linked-rust-implementation", "gates": current[key]})
@@ -275,7 +451,7 @@ def report(inventory, build, milestone_receipts=None, closure_checkout=None):
         rows[key] = {"stage": stage, "state": "unverified" if stage is None else LEVELS[stage],
                      "scopedEvidence": scoped, "milestones": witnesses}
     exact = Counter(row["stage"] for row in rows.values())
-    return {"schemaVersion": 1, "stockTagCommit": TAG,
+    result = {"schemaVersion": 1, "stockTagCommit": TAG,
             "sourceCandidateCommit": build["candidateCommit"], "linuxServiceSha256": build["linuxServiceSha256"],
             "publicBindings": N, "publicFamilies": FAMILIES, "verifiedBoundedGateCount": build["verifiedGateCount"],
             "levels": dict(enumerate(LEVELS)), "exactlyAtStage": {k: exact[k] for k in range(6)},
@@ -283,6 +459,9 @@ def report(inventory, build, milestone_receipts=None, closure_checkout=None):
             "unverifiedStageBindings": exact[None],
             "scopedEvidenceCounts": dict(sorted(Counter(row["scopedEvidence"] for row in rows.values()).items())),
             "bindings": rows}
+    if windows_platform:
+        result["windowsNativeEffectEvidence"] = windows_platform
+    return result
 
 
 def head_verification(repo, verified):
@@ -320,6 +499,10 @@ def main():
     p.add_argument("--milestone-index", type=Path, help="digest-verified CI milestone evidence index")
     p.add_argument("--closure-checkout", type=Path, metavar="CHECKOUT",
                    help="replay any Stage 2 closure receipts at the exact verified candidate (defaults to --head)")
+    p.add_argument("--windows-index", type=Path,
+                   help="digest-verified all-17 installed Windows native Rust effect proof")
+    p.add_argument("--windows-closure-checkout", type=Path, metavar="CHECKOUT",
+                   help="exact Windows candidate checkout for Rust source and fixture replay")
     p.add_argument("--head", type=Path, metavar="CHECKOUT",
                    help="distinguish the live Git HEAD from the pinned verified candidate")
     args = parser.parse_args()
@@ -328,9 +511,11 @@ def main():
     elif args.command == "archive-linked":
         result = archive(args.scoped_ledger, args.verification, args.rust_binary, args.candidate_commit)
     else:
-        result = report(load(args.inventory), load(args.archive), args.milestone_index, args.closure_checkout or args.head)
+        result = report(load(args.inventory), load(args.archive), args.milestone_index,
+                        args.closure_checkout or args.head, args.windows_index, args.windows_closure_checkout)
         if args.head is not None:
-            result["headVerification"] = head_verification(args.head, result["sourceCandidateCommit"])
+            result["headVerification"] = head_verification(args.head,
+                result.get("windowsNativeEffectEvidence", {}).get("candidateCommit", result["sourceCandidateCommit"]))
     save(args.output, result)
 
 

@@ -35,16 +35,28 @@ class BindingMaturityTest(unittest.TestCase):
                                 "--no-checkout", str(ROOT), str(checkout)], check=True)
                 subprocess.run(["git", "-C", str(checkout), "checkout", "--quiet",
                                 "--detach", self.build["candidateCommit"]], check=True)
-            result = module.report(self.registry, self.build, DATA / "milestones.json", Path(checkout))
+            windows_index = DATA / "windows-native-effects.json"
+            windows = module.load(windows_index)
+            windows_checkout = os.environ.get("RELAI_WINDOWS_VERIFIED_CHECKOUT")
+            if not windows_checkout:
+                windows_checkout = Path(t) / "windows-candidate"
+                subprocess.run(["git", "clone", "--local", "--shared", "--quiet",
+                                "--no-checkout", str(ROOT), str(windows_checkout)], check=True)
+                subprocess.run(["git", "-C", str(windows_checkout), "checkout", "--quiet",
+                                "--detach", windows["candidateCommit"]], check=True)
+            result = module.report(self.registry, self.build, DATA / "milestones.json", Path(checkout),
+                                   windows_index, Path(windows_checkout))
             actual = Path(t) / "generated.json"
             module.save(actual, result)
             self.assertEqual(actual.read_bytes(), (DATA / "binding-maturity.json").read_bytes())
         self.assertEqual(result["publicBindings"], 101)
         self.assertEqual(result["publicFamilies"], 16)
-        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 84, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 84, 1: 84, 2: 84, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["unverifiedStageBindings"], 17)
-        self.assertEqual(result["scopedEvidenceCounts"], {"current": 84, "not_established": 17})
+        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 101, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 101, 1: 101, 2: 101, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["unverifiedStageBindings"], 0)
+        self.assertEqual(result["scopedEvidenceCounts"], {"current": 84, "windows_current": 17})
+        self.assertEqual(result["windowsNativeEffectEvidence"]["nativeEffectCount"], 17)
+        self.assertEqual(result["windowsNativeEffectEvidence"]["sameCandidateLinuxContinuity"]["reverifiedBindings"], 84)
         self.assertEqual(result["bindings"][self.key]["stage"], 2)
         self.assertEqual(result["bindings"]["relai_work:begin"]["stage"], 2)
         self.assertEqual(result["bindings"]["relai_changes:tidy_run"]["stage"], 2)
@@ -73,7 +85,45 @@ class BindingMaturityTest(unittest.TestCase):
         self.assertEqual(result["bindings"]["relai_desktop:launch_application"]["stage"], 2)
         self.assertEqual(result["bindings"]["relai_browser:tabs"]["scopedEvidence"], "current")
         self.assertEqual(result["bindings"]["relai_ui:network"]["stage"], 2)
-        self.assertIsNone(result["bindings"][self.unknown]["stage"])
+        for binding in module.WINDOWS_NATIVE_BINDINGS:
+            self.assertEqual(result["bindings"][binding]["stage"], 2, binding)
+            self.assertEqual(result["bindings"][binding]["scopedEvidence"], "windows_current", binding)
+            self.assertEqual(result["bindings"][binding]["milestones"][2]["productionDispatch"]["handler"],
+                             "rust-native-effect", binding)
+            self.assertEqual(result["bindings"][binding]["milestones"][2]["productionDispatch"]["publicAdmissionLayer"],
+                             "node", binding)
+
+    def test_windows_effect_requires_all_bindings_and_real_witness_markers(self):
+        index = module.load(DATA / "windows-native-effects.json")
+        pin = index["receiptSha256"]
+        authentic = module.load(DATA / "receipts" / f"{pin}.json")
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / "receipts").mkdir()
+            index_path = root / "windows-native-effects.json"
+
+            def check(index_row, receipt_row=None):
+                if receipt_row is not None:
+                    module.save(root / "receipts" / (module.sha256((json.dumps(receipt_row, indent=2, sort_keys=True) + "\n").encode()).hexdigest() + ".json"), receipt_row)
+                    index_row["receiptSha256"] = module.sha256((json.dumps(receipt_row, indent=2, sort_keys=True) + "\n").encode()).hexdigest()
+                module.save(index_path, index_row)
+                with self.assertRaises(ValueError):
+                    module.windows_native_effect_milestones(index_path,
+                        self.registry["bindings"], None, set(self.build["boundedCurrentRustWitnesses"]))
+
+            # A mostly-successful hosted Windows job cannot be promoted as 101/101.
+            short = deepcopy(index)
+            short["bindings"].pop()
+            check(short)
+
+            forged = deepcopy(authentic)
+            forged["nativeEffectMarkers"] = forged["nativeEffectMarkers"][:1]
+            check(deepcopy(index), forged)
+
+            # Never count stale Linux bindings as current on a newer Windows source.
+            changed = deepcopy(authentic)
+            changed["sameCandidateLinuxContinuity"]["verifiedBindings"].pop()
+            check(deepcopy(index), changed)
 
     def test_published_build_matches_installed_binding_measurements(self):
         def receipt(pin):

@@ -715,10 +715,38 @@
       "state": "Production route uses Rust"
     },
     "relai_computer:activate": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-activate"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-activate",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_computer:activate",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_computer:approve_app": {
       "milestones": {
@@ -789,10 +817,38 @@
       "state": "Production route uses Rust"
     },
     "relai_computer:click": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-click"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-click",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_computer:click",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_computer:displays": {
       "milestones": {
@@ -829,40 +885,208 @@
       "state": "Production route uses Rust"
     },
     "relai_computer:double_click": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-double_click"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-double_click",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_computer:double_click",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_computer:drag": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-drag"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-drag",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_computer:drag",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_computer:hotkey": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-hotkey"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-hotkey",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_computer:hotkey",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_computer:key": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-key"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-key",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_computer:key",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_computer:move": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-move"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-move",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_computer:move",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_computer:observe": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-observe"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-observe",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_computer:observe",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_computer:revoke_app": {
       "milestones": {
@@ -899,28 +1123,140 @@
       "state": "Production route uses Rust"
     },
     "relai_computer:right_click": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-right_click"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-right_click",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_computer:right_click",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_computer:screenshot": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-screenshot"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-screenshot",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_computer:screenshot",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_computer:scroll": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-scroll"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-scroll",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_computer:scroll",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_computer:set_value": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-set_value"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-set_value",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_computer:set_value",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_computer:status": {
       "milestones": {
@@ -991,34 +1327,174 @@
       "state": "Production route uses Rust"
     },
     "relai_computer:type": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-type"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-type",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_computer:type",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_computer:wait_for_change": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-wait_for_change"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-wait_for_change",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_computer:wait_for_change",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_computer:wait_for_stable": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-wait_for_stable"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-wait_for_stable",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_computer:wait_for_stable",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_desktop:clipboard_read": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-clipboard_read"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-clipboard_read",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_desktop:clipboard_read",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_desktop:clipboard_write": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-windows-native-effect-clipboard_write"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "cc845482604ae4b48bc1479a4be9b968c87028e35e190a4bce967f92ff0c9777",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-windows-native-effect-clipboard_write",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-windows-native-effect-pipe",
+            "handler": "rust-native-effect",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "publicAdmissionLayer": "node",
+            "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+            "routedBinding": "relai_desktop:clipboard_write",
+            "serviceSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "a624105d2d0207ffddb997e80afd7de8123ee8d602d28a43e683ff5b9a095532"
+        }
+      },
+      "scopedEvidence": "windows_current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_desktop:launch_application": {
       "milestones": {
@@ -2960,9 +3436,9 @@
     }
   },
   "cumulativeConfirmedAtLeast": {
-    "0": 84,
-    "1": 84,
-    "2": 84,
+    "0": 101,
+    "1": 101,
+    "2": 101,
     "3": 0,
     "4": 0,
     "5": 0
@@ -2970,7 +3446,7 @@
   "exactlyAtStage": {
     "0": 0,
     "1": 0,
-    "2": 84,
+    "2": 101,
     "3": 0,
     "4": 0,
     "5": 0
@@ -2989,10 +3465,25 @@
   "schemaVersion": 1,
   "scopedEvidenceCounts": {
     "current": 84,
-    "not_established": 17
+    "windows_current": 17
   },
   "sourceCandidateCommit": "2066f3bf63e5bddf1033fca0c52de9a106b8d4d4",
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
-  "unverifiedStageBindings": 17,
-  "verifiedBoundedGateCount": 168
+  "unverifiedStageBindings": 0,
+  "verifiedBoundedGateCount": 168,
+  "windowsNativeEffectEvidence": {
+    "candidateCommit": "82fddee3b2738b5231d4310f5b9f31d85e2290f7",
+    "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/51982931699/job/160723357376",
+    "nativeDesktopSha256": "d4f8631330a96bf96b2dd94b7e5cce511ce64c31849fdb6361c5d0ad2666a2e8",
+    "nativeEffectCount": 17,
+    "nativeMcpSha256": "c49fcf8eddf54938ace997e391658433f2cde7a5774312849246d9a2b2e33250",
+    "releaseArtifactSha256": "05999a47adc20f2028722992de71fc336280a83d9b0e77a0118cb4bc2cd184b0",
+    "sameCandidateLinuxContinuity": {
+      "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/51982931734/job/160723357440",
+      "linuxReleaseArtifactSha256": "cf8aeb10d8e8cf1eecbf0052cc6efe7c5579601ad4c4550341e047a1c3513a28",
+      "linuxServiceSha256": "5355d910037290cdf710f46bca210b296d0cb283931d1affcae39e0c15419480",
+      "reverifiedBindings": 84
+    },
+    "sourceRole": "hosted Windows installed native Rust effect pipe; Node remains public admission layer"
+  }
 }
