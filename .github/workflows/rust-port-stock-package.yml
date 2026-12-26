@@ -10,6 +10,7 @@ on:
       - '.github/workflows/manual-electron-dist.yml'
       - '.github/actions/work-history-toolchain/**'
       - 'package*.json'
+      - 'release-manifest.json'
       - '.node-version'
       - 'knip.json'
       - 'public/dashboard-app.js'
