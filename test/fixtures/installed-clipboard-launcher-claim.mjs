@@ -152,8 +152,7 @@ async function verifySeparateKernelPipe() {
       server.once('error', reject);
       server.listen(endpointPath, resolve);
     });
-    child = spawn(process.execPath, ['--input-type=module', '-e',
-      `import { inertClaimPipeChild } from ${JSON.stringify(import.meta.url)}; await inertClaimPipeChild(process.argv[1])`,
+    child = spawn(process.execPath, [import.meta.filename, '--inert-claim-pipe-child',
       endpointPath], { stdio: ['pipe', 'pipe', 'inherit', ...(windows ? [] : ['pipe'])], windowsHide: true });
     child.stdin.on('error', () => {});
     const childExited = once(child, 'close');
@@ -334,4 +333,16 @@ async function verifyInstalledClipboardLauncherClaim() {
   await verifyInstalledClipboardExecutor();
 }
 
-export { inertClaimPipeChild, verifyInstalledClipboardLauncherClaim };
+if (import.meta.main) {
+  assert.equal(process.argv.length, 4);
+  assert.equal(process.argv[2], '--inert-claim-pipe-child');
+  const endpointPath = process.argv[3];
+  if (process.platform === 'win32') {
+    const prefix = String.raw`\\.\pipe\RelAiDesktop-`;
+    assert(endpointPath.startsWith(prefix));
+    assert.match(endpointPath.slice(prefix.length), /^[0-9a-f]{32}-claim$/);
+  } else assert.equal(endpointPath, '');
+  await inertClaimPipeChild(endpointPath);
+}
+
+export { verifyInstalledClipboardLauncherClaim };
