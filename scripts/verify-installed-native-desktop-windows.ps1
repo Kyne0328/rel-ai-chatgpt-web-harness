@@ -564,7 +564,7 @@ function Get-InstalledServiceChild([int] $ParentId, [string] $NodePath, [string]
 }
 
 function Invoke-LocalServiceRequest([string] $Method, [string] $Route, [string] $Token = $null, [string] $Body = $null,
-    [string] $ProtocolMethod = 'server/discover', [string] $ToolName = '') {
+    [string] $ProtocolMethod = 'server/discover', [string] $ToolName = '', [switch] $CaptureBearerProbeBody) {
     $headers = @{ Accept = 'application/json, text/event-stream' }
     if ($null -ne $Token -and $Token.Length -gt 0) { $headers.Authorization = "Bearer $Token" }
     $parameters = @{
@@ -581,6 +581,42 @@ function Invoke-LocalServiceRequest([string] $Method, [string] $Route, [string] 
         $headers['MCP-Method'] = $ProtocolMethod
         $headers['MCP-Protocol-Version'] = '2026-07-28'
         if ($ToolName) { $headers['MCP-Name'] = $ToolName }
+    }
+    if ($CaptureBearerProbeBody) {
+        if ($Method -cne 'POST' -or $Route -cne '/mcp' -or $ProtocolMethod -cne 'tools/call' -or $ToolName -cne 'relai_read') {
+            throw 'Raw response capture is reserved for the installed bearer validation probe.'
+        }
+        # Read the response once, including a non-success body. The Windows
+        # PowerShell web cmdlet owns its error response stream; the returned
+        # stream is not a body receipt for this negative SDK assertion.
+        Add-Type -AssemblyName System.Net.Http
+        $handler = [Net.Http.HttpClientHandler]::new()
+        $client = $null
+        $request = $null
+        $reply = $null
+        try {
+            $handler.AllowAutoRedirect = $false
+            $handler.UseProxy = $false
+            $client = [Net.Http.HttpClient]::new($handler, $false)
+            $client.Timeout = [TimeSpan]::FromSeconds($parameters.TimeoutSec)
+            $client.MaxResponseContentBufferSize = 65536
+            $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Post, $parameters.Uri)
+            $request.Content = [Net.Http.StringContent]::new($Body, [Text.Encoding]::UTF8, 'application/json')
+            foreach ($header in $headers.GetEnumerator()) {
+                if (-not $request.Headers.TryAddWithoutValidation([string]$header.Key, [string]$header.Value)) {
+                    throw 'The installed bearer validation header could not be supplied.'
+                }
+            }
+            $reply = $client.SendAsync($request).GetAwaiter().GetResult()
+            return [PSCustomObject]@{ Status = [int]$reply.StatusCode; Body = $reply.Content.ReadAsStringAsync().GetAwaiter().GetResult() }
+        } catch {
+            throw 'The installed bearer validation request did not return a bounded response.'
+        } finally {
+            if ($null -ne $reply) { $reply.Dispose() }
+            if ($null -ne $request) { $request.Dispose() }
+            if ($null -ne $client) { $client.Dispose() }
+            $handler.Dispose()
+        }
     }
     try {
         $response = Invoke-WebRequest @parameters
@@ -679,8 +715,11 @@ function Assert-InstalledNativeService([int] $ParentId, [string] $NodePath, [str
     $denied = Invoke-LocalServiceRequest 'POST' '/mcp' $null $discovery
     if ($denied.Status -ne 401) { throw 'The installed service accepted an unauthenticated MCP request.' }
     $authorized = Invoke-LocalServiceRequest 'POST' '/mcp' $Token $discovery
+    if ($authorized.Status -ne 200 -or [string]::IsNullOrWhiteSpace($authorized.Body)) {
+        throw 'The installed service did not return the authorized server/discover body.'
+    }
     $response = Convert-McpResponse $authorized.Body
-    if ($authorized.Status -ne 200 -or $response.id -ne 1 -or $null -eq $response.result.capabilities.tools) {
+    if ($response.id -ne 1 -or $null -eq $response.result.capabilities.tools) {
         throw 'The installed service did not complete the authorized server/discover request.'
     }
     # With the normal installed listener and saved bearer, the same inert
@@ -697,19 +736,25 @@ function Assert-InstalledNativeService([int] $ParentId, [string] $NodePath, [str
         } }
     } | ConvertTo-Json -Depth 10 -Compress
     foreach ($offer in @($null, ($Token + 'X'), ($Token + ', Bearer ' + $Token))) {
-        $rejected = Invoke-LocalServiceRequest 'POST' '/mcp' $offer $probe 'tools/call' 'relai_read'
+        $rejected = Invoke-LocalServiceRequest 'POST' '/mcp' $offer $probe 'tools/call' 'relai_read' -CaptureBearerProbeBody
+        if ($rejected.Status -eq 401 -and [string]::IsNullOrWhiteSpace($rejected.Body)) {
+            throw 'The rejected installed bearer probe returned no body.'
+        }
         if ($rejected.Status -ne 401 -or (Convert-McpResponse $rejected.Body).PSObject.Properties['result']) {
             throw 'An unadmitted local bearer reached the installed SDK validation.'
         }
     }
-    $admitted = Invoke-LocalServiceRequest 'POST' '/mcp' $Token $probe 'tools/call' 'relai_read'
+    $admitted = Invoke-LocalServiceRequest 'POST' '/mcp' $Token $probe 'tools/call' 'relai_read' -CaptureBearerProbeBody
+    if ($admitted.Status -ne 200 -or [string]::IsNullOrWhiteSpace($admitted.Body)) {
+        throw 'The authorized installed bearer probe did not return the SDK validation body.'
+    }
     $toolResult = Convert-McpResponse $admitted.Body
     $validation = $toolResult.result.structuredContent
     $issues = @($validation.validation.issues)
     $items = $validation.PSObject.Properties['items']
     $timeline = $validation.PSObject.Properties['timeline']
     $executed = if ($timeline -and $timeline.Value) { $timeline.Value.PSObject.Properties['executed'] }
-    if ($admitted.Status -ne 200 -or $toolResult.id -ne 3100 -or $toolResult.result.isError -ne $true -or
+    if ($toolResult.id -ne 3100 -or $toolResult.result.isError -ne $true -or
         $validation.errorCode -cne 'INVALID_TOOL_ARGUMENTS' -or $issues.Count -ne 1 -or $issues[0].field -cne 'paths' -or
         ($items -and $items.Value) -or ($executed -and $executed.Value)) {
         throw 'The authorized bearer did not preserve installed SDK validation before effect.'
@@ -2699,17 +2744,26 @@ if ($upgrade) {
     return
 }
 if ($releaseFresh -and $null -ne $verificationFailure) { throw $verificationFailure }
-$removedPaths = @($install, $link, $key)
-if ($releaseFresh) { $removedPaths += @($desktopLink, $compatKey, "$install.native-stage", "$install.electron-backup") }
+$removedPaths = [ordered]@{ 'install-root' = $install; 'start-menu-shortcut' = $link; 'uninstall-registration' = $key }
+if ($releaseFresh) {
+    $removedPaths['desktop-shortcut'] = $desktopLink
+    $removedPaths['compatibility-registration'] = $compatKey
+    $removedPaths['native-stage'] = "$install.native-stage"
+    $removedPaths['electron-backup'] = "$install.electron-backup"
+}
 # The NSIS launcher can exit before its uninstall child finishes. Wait for
 # all owned files and registration, not just the installation directory.
 $deadline = [Diagnostics.Stopwatch]::StartNew()
 while ($true) {
-    $remaining = @($removedPaths | Where-Object {
-        (Test-Path -LiteralPath $_) -or $null -ne (Get-Item -LiteralPath $_ -Force -ErrorAction SilentlyContinue)
+    $remaining = @($removedPaths.Keys | Where-Object {
+        $ownedPath = $removedPaths[$_]
+        (Test-Path -LiteralPath $ownedPath) -or $null -ne (Get-Item -LiteralPath $ownedPath -Force -ErrorAction SilentlyContinue)
     })
     if ($remaining.Count -eq 0) { break }
-    if ($deadline.Elapsed.TotalSeconds -ge 15) { throw 'Native uninstaller left package-owned files or registration.' }
+    if ($deadline.Elapsed.TotalSeconds -ge 15) {
+        $prior = if ($null -ne $verificationFailure) { 'failed' } else { 'passed' }
+        throw "Native uninstaller left package-owned files or registration (slots=$($remaining -join '|'), prior-verification=$prior)."
+    }
     Start-Sleep -Milliseconds 200
 }
 if ((Get-Sha $config) -ne $configHash) { throw 'Candidate uninstaller changed the synthetic configuration.' }
