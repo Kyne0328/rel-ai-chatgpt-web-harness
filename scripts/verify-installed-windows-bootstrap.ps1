@@ -1092,7 +1092,7 @@ function Get-StockClipboardLauncherRefusal([string] $Line) {
     $prefix = 'REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL='
     foreach ($stage in @(
         'claim-startup', 'claim-pipe-connect', 'claim-pipe-peer',
-        'claim-pipe-probe-pipe-state', 'claim-pipe-probe-early-bytes', 'claim-pipe-probe-accept-write',
+        'claim-pipe-probe-early-bytes', 'claim-pipe-probe-accept-write',
         'claim-pipe-probe-read', 'claim-pipe-probe-shape', 'claim-pipe-probe-extra-bytes',
         'claim-pipe-probe-echo-write', 'claim-pipe-probe-main', 'claim-pipe-probe-deadline',
         'claim-pipe-probe-package', 'claim-pipe-probe-peer',
@@ -1104,6 +1104,13 @@ function Get-StockClipboardLauncherRefusal([string] $Line) {
         'owner-started', 'worker-precheck', 'worker-effect', 'worker-drain', 'main-delivery'
     )) {
         if ([string]::Equals($Line, ($prefix + $stage), [StringComparison]::Ordinal)) { return $stage }
+    }
+    foreach ($peek in @('after-peer', 'before-accept', 'before-echo')) {
+        foreach ($failure in @('broken-pipe', 'not-connected', 'no-data', 'access-denied',
+            'invalid-handle', 'io-pending', 'other')) {
+            $stage = "claim-pipe-probe-pipe-state pipe_peek=$peek pipe_error=$failure"
+            if ([string]::Equals($Line, ($prefix + $stage), [StringComparison]::Ordinal)) { return $stage }
+        }
     }
     return 'not-observed'
 }

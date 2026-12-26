@@ -287,9 +287,21 @@ assert.match(clipboardRefusalMarker, /\[StringComparison\]::Ordinal/);
 assert.match(stockClipboard, /ReadLauncherLine\(\$pipe, 32000\)[\s\S]+?Get-StockClipboardLauncherRefusal/);
 assert.match(stockClipboard, /launcher_phase=\$launcherPhase/);
 assert.doesNotMatch(clipboardRefusalMarker, /return \$(?:Line|Matches)/i);
-assert.deepEqual([...measuredLauncher.matchAll(/Self::\w+ => "([a-z-]+)",/g)].map(match => match[1]).sort(),
+assert.deepEqual([...measuredLauncher.matchAll(/Self::\w+ => "((?:claim|turn|worker|owner|main)-[a-z-]+)",/g)]
+  .map(match => match[1]).sort(),
   [...clipboardRefusalMarker.matchAll(/'((?:claim|turn|worker|owner|main)-[a-z-]+)'/g)].map(match => match[1]).sort(),
   'the installer may project only the Rust launcher’s finite refusal vocabulary');
+for (const [rustType, selector] of [['ProbePeek', 'peek'], ['ProbePeekFailure', 'failure']]) {
+  const body = measuredLauncher.match(new RegExp('impl ' + rustType +
+    ' \\{\\s+fn marker[\\s\\S]+?\\n\\}'));
+  const projected = clipboardRefusalMarker.match(new RegExp(
+    'foreach \\(\\$' + selector + ' in @\\(([\\s\\S]+?)\\)\\)'));
+  assert.ok(body && projected);
+  assert.deepEqual([...body[0].matchAll(/=> "([a-z-]+)"/g)].map(match => match[1]).sort(),
+    [...projected[1].matchAll(/'([a-z-]+)'/g)].map(match => match[1]).sort(),
+    'the installer may project only finite ' + selector + ' metadata from the launcher');
+}
+assert.match(measuredLauncher, /REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL=\{phase\} pipe_peek=\{\} pipe_error=\{\}/);
 assert.match(read('test/fixtures/stock-installed-windows-clipboard.cs'), /NextFormat\(0\) != 0/);
 const portableSha = '3'.repeat(64);
 const portableLine = 'RELAI_WINDOWS_PORTABLE_CLIPBOARD=rust portable=' + portableSha + ' backend=' + backendSha
@@ -761,7 +773,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $prefix = 'REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL='
 foreach ($stage in @('claim-pipe-connect', 'claim-pipe-peer',
-    'claim-pipe-probe-pipe-state', 'claim-pipe-probe-early-bytes', 'claim-pipe-probe-accept-write',
+    'claim-pipe-probe-early-bytes', 'claim-pipe-probe-accept-write',
     'claim-pipe-probe-read', 'claim-pipe-probe-shape', 'claim-pipe-probe-extra-bytes',
     'claim-pipe-probe-echo-write', 'claim-pipe-probe-main', 'claim-pipe-probe-deadline',
     'claim-pipe-probe-package', 'claim-pipe-probe-peer',
@@ -773,10 +785,25 @@ foreach ($stage in @('claim-pipe-connect', 'claim-pipe-peer',
         throw 'Exact private Clipboard phase not admitted.'
     }
 }
+$pipeState = 'claim-pipe-probe-pipe-state'
+foreach ($peek in @('after-peer', 'before-accept', 'before-echo')) {
+    foreach ($failure in @('broken-pipe', 'not-connected', 'no-data', 'access-denied',
+        'invalid-handle', 'io-pending', 'other')) {
+        $stage = "$pipeState pipe_peek=$peek pipe_error=$failure"
+        if ((Get-StockClipboardLauncherRefusal ($prefix + $stage)) -cne $stage) {
+            throw 'Exact private pipe-state witness not admitted.'
+        }
+    }
+}
 foreach ($line in @($null, '', ($prefix + 'CLAIM-FRAME'), ($prefix + 'claim-frame extra'), ('text ' + $prefix + 'claim-frame'),
     ($prefix + 'claim-frame' + [char]10 + $prefix + 'claim-decode-prefix'), ($prefix + 'claim-profile'),
     ($prefix + 'claim-decode'), ($prefix + 'claim-decode-schema wire'), ($prefix + 'claim-decode-x'),
     ($prefix + 'claim-pipe-probe'), ($prefix + 'claim-pipe-probe-read detail'),
+    ($prefix + $pipeState), ($prefix + $pipeState + ' pipe_peek=before-echo'),
+    ($prefix + $pipeState + ' pipe_peek=before-echo pipe_error=109'),
+    ($prefix + $pipeState + ' pipe_peek=before-echo pipe_error=broken-pipe extra'),
+    ($prefix + $pipeState + ' pipe_peek=after-accept pipe_error=broken-pipe'),
+    ($prefix + $pipeState + ' pipe_peek=after-peer pipe_error=Broken-Pipe'),
     ($prefix + 'claim-pipe-probe-package' + [char]10 + $prefix + 'claim-pipe-probe-deadline'),
     ($prefix + 'opaque'), 'not a private witness')) {
     if ((Get-StockClipboardLauncherRefusal $line) -cne 'not-observed') {

@@ -23,21 +23,25 @@ use std::{
 };
 #[cfg(not(feature = "native-portable-main"))]
 use std::{ffi::OsStr, ptr::null};
-use windows_sys::Win32::{
-    Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT},
-    System::{
-        Pipes::{DisconnectNamedPipe, PeekNamedPipe},
-        Threading::{GetProcessId, WaitForSingleObject},
-    },
-};
 #[cfg(not(feature = "native-portable-main"))]
 use windows_sys::Win32::{
+    Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_INVALID_HANDLE, ERROR_IO_PENDING,
+        ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED,
+    },
     Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_INBOUND,
     },
     System::Pipes::{
         CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
         PIPE_WAIT,
+    },
+};
+use windows_sys::Win32::{
+    Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::{
+        Pipes::{DisconnectNamedPipe, PeekNamedPipe},
+        Threading::{GetProcessId, WaitForSingleObject},
     },
 };
 use zeroize::Zeroizing;
@@ -118,10 +122,17 @@ impl ClipboardRefusalStage {
                 Self::WorkerDrain => "worker-drain",
                 Self::MainDelivery => "main-delivery",
             };
-            let _ = writeln!(
-                io::stderr().lock(),
-                "REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL={phase}"
-            );
+            let mut stderr = io::stderr().lock();
+            if let Self::ClaimPipeProbe(ClaimProbeRefusal::PipeState(at, failure)) = self {
+                let _ = writeln!(
+                    stderr,
+                    "REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL={phase} pipe_peek={} pipe_error={}",
+                    at.marker(),
+                    failure.marker(),
+                );
+            } else {
+                let _ = writeln!(stderr, "REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL={phase}");
+            }
         }
     }
 }
@@ -129,7 +140,7 @@ impl ClipboardRefusalStage {
 #[cfg(not(feature = "native-portable-main"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::windows) enum ClaimProbeRefusal {
-    PipeState,
+    PipeState(ProbePeek, ProbePeekFailure),
     EarlyBytes,
     AcceptWrite,
     Read,
@@ -149,7 +160,7 @@ pub(in crate::windows) enum ClaimProbeRefusal {
 impl ClaimProbeRefusal {
     fn selector(self) -> &'static str {
         match self {
-            Self::PipeState => "claim-pipe-probe-pipe-state",
+            Self::PipeState(..) => "claim-pipe-probe-pipe-state",
             Self::EarlyBytes => "claim-pipe-probe-early-bytes",
             Self::AcceptWrite => "claim-pipe-probe-accept-write",
             Self::Read => "claim-pipe-probe-read",
@@ -160,6 +171,75 @@ impl ClaimProbeRefusal {
             Self::Deadline => "claim-pipe-probe-deadline",
             Self::PackageIdentity => "claim-pipe-probe-package",
             Self::PeerIdentity => "claim-pipe-probe-peer",
+        }
+    }
+}
+
+#[cfg(not(feature = "native-portable-main"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::windows) enum ProbePeek {
+    AfterPeer,
+    BeforeAccept,
+    BeforeEcho,
+}
+
+#[cfg(not(feature = "native-portable-main"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::windows) enum ProbePeekFailure {
+    BrokenPipe,
+    NotConnected,
+    NoData,
+    AccessDenied,
+    InvalidHandle,
+    IoPending,
+    Other,
+}
+
+#[cfg(not(feature = "native-portable-main"))]
+impl ProbePeekFailure {
+    fn from_last_error() -> Self {
+        // Sample the failing PeekNamedPipe's last error on this thread.
+        // Never construct a second pipe observation or retain raw OS text.
+        match io::Error::last_os_error().raw_os_error().map(|e| e as u32) {
+            Some(ERROR_BROKEN_PIPE) => Self::BrokenPipe,
+            Some(ERROR_PIPE_NOT_CONNECTED) => Self::NotConnected,
+            Some(ERROR_NO_DATA) => Self::NoData,
+            Some(ERROR_ACCESS_DENIED) => Self::AccessDenied,
+            Some(ERROR_INVALID_HANDLE) => Self::InvalidHandle,
+            Some(ERROR_IO_PENDING) => Self::IoPending,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[cfg(all(
+    not(feature = "native-portable-main"),
+    not(feature = "portable-clipboard-turn")
+))]
+impl ProbePeek {
+    fn marker(self) -> &'static str {
+        match self {
+            Self::AfterPeer => "after-peer",
+            Self::BeforeAccept => "before-accept",
+            Self::BeforeEcho => "before-echo",
+        }
+    }
+}
+
+#[cfg(all(
+    not(feature = "native-portable-main"),
+    not(feature = "portable-clipboard-turn")
+))]
+impl ProbePeekFailure {
+    fn marker(self) -> &'static str {
+        match self {
+            Self::BrokenPipe => "broken-pipe",
+            Self::NotConnected => "not-connected",
+            Self::NoData => "no-data",
+            Self::AccessDenied => "access-denied",
+            Self::InvalidHandle => "invalid-handle",
+            Self::IoPending => "io-pending",
+            Self::Other => "other",
         }
     }
 }
@@ -223,15 +303,19 @@ impl ElectronClaimPipe {
             .map_err(|_| ClipboardRefusalStage::ClaimPipeConnect)?;
         self.verify_peer(expected_pid)
             .map_err(|_| ClipboardRefusalStage::ClaimPipePeer)?;
-        self.require_empty(ClaimProbeRefusal::EarlyBytes)
+        self.require_empty(ProbePeek::AfterPeer, ClaimProbeRefusal::EarlyBytes)
     }
 
-    fn require_empty(&self, nonempty: ClaimProbeRefusal) -> Result<(), ClipboardRefusalStage> {
+    fn require_empty(
+        &self,
+        at: ProbePeek,
+        nonempty: ClaimProbeRefusal,
+    ) -> Result<(), ClipboardRefusalStage> {
         use ClipboardRefusalStage::ClaimPipeProbe;
-        match available(&self.read) {
+        match peek_available(&self.read, ProbePeekFailure::from_last_error) {
             Ok(0) => Ok(()),
             Ok(_) => Err(ClaimPipeProbe(nonempty)),
-            Err(_) => Err(ClaimPipeProbe(ClaimProbeRefusal::PipeState)),
+            Err(failure) => Err(ClaimPipeProbe(ClaimProbeRefusal::PipeState(at, failure))),
         }
     }
 
@@ -247,28 +331,28 @@ impl ElectronClaimPipe {
         // original Main. Only the attested inbound can convey acceptance.
         self.accept(expected_pid, &|| check().map_err(|_| refused()))?;
         let first_rejection = Cell::new(None);
+        let verify =
+            || check().and_then(|()| self.verify_peer(expected_pid).map_err(|_| PeerIdentity));
         let attached = || {
-            check()
-                .and_then(|()| self.verify_peer(expected_pid).map_err(|_| PeerIdentity))
-                .map_err(|reason| {
-                    // Keep the exact failing predicate in the I/O callback.
-                    // Do not resample a deadline or the live owner on error.
-                    if first_rejection.get().is_none() {
-                        first_rejection.set(Some(reason));
-                    }
-                    refused()
-                })
+            verify().map_err(|reason| {
+                // Keep the exact failing predicate in the I/O callback.
+                // Do not resample a deadline or the live owner on error.
+                if first_rejection.get().is_none() {
+                    first_rejection.set(Some(reason));
+                }
+                refused()
+            })
         };
         let phase = |fallback| ClaimPipeProbe(first_rejection.get().unwrap_or(fallback));
 
-        attached().map_err(|_| phase(PipeState))?;
-        self.require_empty(EarlyBytes)?;
+        verify().map_err(ClaimPipeProbe)?;
+        self.require_empty(ProbePeek::BeforeAccept, EarlyBytes)?;
         overlapped::write(input, b"claim-pipe accepted\n", &attached)
             .map_err(|_| phase(AcceptWrite))?;
         let probe = read_frame(&self.read, PROBE_BYTES, &attached).map_err(|_| phase(Read))?;
         let echo = claim_pipe_echo(&probe).map_err(|_| ClaimPipeProbe(Shape))?;
-        attached().map_err(|_| phase(PipeState))?;
-        self.require_empty(ExtraBytes)?;
+        verify().map_err(ClaimPipeProbe)?;
+        self.require_empty(ProbePeek::BeforeEcho, ExtraBytes)?;
         overlapped::write(input, &echo, &attached).map_err(|_| phase(EchoWrite))
     }
 }
@@ -456,6 +540,10 @@ fn matches_reply(bytes: &[u8], phase: &str, request_id: &str) -> bool {
 }
 
 fn available(file: &File) -> io::Result<u32> {
+    peek_available(file, refused)
+}
+
+fn peek_available<E>(file: &File, on_failure: impl FnOnce() -> E) -> Result<u32, E> {
     let mut bytes = 0;
     if unsafe {
         PeekNamedPipe(
@@ -468,7 +556,7 @@ fn available(file: &File) -> io::Result<u32> {
         )
     } == 0
     {
-        return Err(refused());
+        return Err(on_failure());
     }
     Ok(bytes)
 }
@@ -930,6 +1018,16 @@ mod tests {
                     assert!(claim_pipe_echo(malformed).is_err());
                 }
                 drop(client);
+                assert_eq!(
+                    pipe.require_empty(ProbePeek::BeforeEcho, ClaimProbeRefusal::ExtraBytes),
+                    Err(ClipboardRefusalStage::ClaimPipeProbe(
+                        ClaimProbeRefusal::PipeState(
+                            ProbePeek::BeforeEcho,
+                            ProbePeekFailure::BrokenPipe,
+                        ),
+                    )),
+                    "the actual retired peer has a fixed Peek failure, not an empty pipe"
+                );
                 super::super::clipboard::require_broken_pipe(&pipe.read)?;
             }
         }
