@@ -29,10 +29,22 @@ pub(super) fn claim(source: Option<&ConfigLocation>) -> io::Result<Option<Native
         // An ordinary installer/ZIP retains its original direct startup.
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(io::Error::other("Native Portable owner unavailable.")),
-        Ok(_) => NativePortableMain::claim(
-            source.ok_or_else(|| io::Error::other("Native Portable profile unavailable."))?,
-        )
-        .map(Some),
+        Ok(_) => {
+            // The measured launcher separates opaque arguments. Never parse
+            // this data as flags, roots, credentials, or generation intent.
+            let mut args = std::env::args_os().skip(1);
+            if let Some(separator) = args.next()
+                && (separator != "--" || args.next().is_none())
+            {
+                return Err(io::Error::other(
+                    "Native Portable argument envelope unavailable.",
+                ));
+            }
+            NativePortableMain::claim(
+                source.ok_or_else(|| io::Error::other("Native Portable profile unavailable."))?,
+            )
+            .map(Some)
+        }
     }
 }
 

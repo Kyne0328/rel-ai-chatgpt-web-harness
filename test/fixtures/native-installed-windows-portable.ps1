@@ -22,7 +22,26 @@ function Assert-PortableExtraction([string] $Path, [object[]] $Expected) {
     Assert-PortableRecords $Expected (Get-PayloadFiles $Path)
 }
 
-function Get-NativePortableChild($Parent, [string] $Name, [object[]] $Expected, [ref] $SuccessorImage) {
+function Test-NativePortableCommand([string] $CommandLine, [string] $Image, [string[]] $ArgumentData, [bool] $DesktopEnvelope) {
+    if ($ArgumentData.Count -eq 0) {
+        $command = [regex]::Match($CommandLine.Trim(), '^"([^"]+)"$')
+        return $command.Success -and (Normalize-InstalledServicePath $command.Groups[1].Value) -ieq $Image
+    }
+    $parts = [RelaiNativePortableMenu]::DecodeCommandLine($CommandLine)
+    $start = 1
+    if ($DesktopEnvelope) { $start = 2 }
+    if ($null -eq $parts -or $parts.Count -ne ($ArgumentData.Count + $start) -or
+        (Normalize-InstalledServicePath $parts[0]) -ine $Image -or ($DesktopEnvelope -and $parts[1] -cne '--')) {
+        return $false
+    }
+    for ($i = 0; $i -lt $ArgumentData.Count; ++$i) {
+        if (-not [string]::Equals($parts[$start + $i], $ArgumentData[$i], [StringComparison]::Ordinal)) { return $false }
+    }
+    return $true
+}
+
+function Get-NativePortableChild($Parent, [string] $Name, [object[]] $Expected, [ref] $SuccessorImage,
+    [string[]] $ArgumentData = @(), [switch] $DesktopEnvelope) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     while ($watch.Elapsed.TotalSeconds -lt 60) {
         if ($Parent.HasExited) { throw 'The portable parent exited before child admission.' }
@@ -41,12 +60,10 @@ function Get-NativePortableChild($Parent, [string] $Name, [object[]] $Expected, 
                 } else {
                     $path = $child.MainModule.FileName
                 }
-                $command = [regex]::Match($row.CommandLine.Trim(), '^"([^"]+)"$')
                 if ($child.SessionId -ne $Parent.SessionId -or $child.StartTime -lt $Parent.StartTime -or
                     $path -ine $row.ExecutablePath -or (Split-Path -Leaf $path) -cne $Name -or
-                    -not $command.Success -or
-                    (Normalize-InstalledServicePath $command.Groups[1].Value) -ine $path) {
-                    throw 'The no-argument native portable process identity changed.'
+                    -not (Test-NativePortableCommand $row.CommandLine $path $ArgumentData ([bool]$DesktopEnvelope))) {
+                    throw 'The exact native Portable process or its opaque arguments changed.'
                 }
                 Assert-PortableExtraction (Split-Path -Parent $path) $Expected
                 if ($child.HasExited -or $Parent.HasExited) { throw 'The portable ownership chain ended early.' }
@@ -507,6 +524,29 @@ public static class RelaiNativePortableMenu {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder title, int max);
 
+    [DllImport("shell32.dll", ExactSpelling=true, CharSet=CharSet.Unicode)]
+    private static extern IntPtr CommandLineToArgvW(string commandLine, out int count);
+    [DllImport("kernel32.dll")] private static extern IntPtr LocalFree(IntPtr memory);
+
+    // An independent Win32 parser, not a copy of the launcher's encoder.
+    public static string[] DecodeCommandLine(string commandLine) {
+        if (String.IsNullOrEmpty(commandLine) || commandLine.Length >= 32767) return null;
+        int count;
+        IntPtr argv = CommandLineToArgvW(commandLine, out count);
+        if (argv == IntPtr.Zero) return null;
+        try {
+            if (count < 1 || count > 10) return null;
+            var parts = new string[count];
+            for (int i = 0; i < count; ++i) {
+                parts[i] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size));
+                if (parts[i] == null) return null;
+            }
+            return parts;
+        } finally {
+            LocalFree(argv);
+        }
+    }
+
     public static string ReadOwnedExecutable(IntPtr process, uint expected) {
         if (expected == 0 || GetProcessId(process) != expected) return null;
         var path = new StringBuilder(32768);
@@ -722,6 +762,20 @@ public static class RelaiNativePortableMenu {
         $reopen = $pass -ne 'fresh'
         $exerciseEffects = $reopen
         $image = if ($reopen) { $renamed } else { $Outer }
+        [string[]] $argumentData = @()
+        $argumentLine = ''
+        if ($reopen) {
+            $argumentData = @(
+                ('--relai-portable-argv=space ' + [char]0x4E2D),
+                ('--label=quoted "' + [char]0x03BB + '"\'),
+                ('--tail=quoted terminal' + (' ' * 2))
+            )
+            # Windows PowerShell 5.1 lacks ProcessStartInfo.ArgumentList. Use
+            # fixed input spelling and observe it via a separate Win32 decoder.
+            # The final value has a quote open at end-of-line: its trailing spaces are literal.
+            $argumentLine = '"--relai-portable-argv=space ' + [char]0x4E2D + '" "--label=quoted \"' +
+                [char]0x03BB + '\"' + '\\' + '"' + ' "--tail=quoted terminal' + (' ' * 2)
+        }
         $wrapper = $null
         $desktop = $null
         $owner = $null
@@ -733,6 +787,7 @@ public static class RelaiNativePortableMenu {
             }
             $phase = 'direct-launch'
             $launch = [Diagnostics.ProcessStartInfo]::new($image)
+            $launch.Arguments = $argumentLine
             $launch.WorkingDirectory = $profileRoot
             $launch.UseShellExecute = $false
             Set-InstalledDesktopFixtureEnvironment $launch
@@ -740,8 +795,8 @@ public static class RelaiNativePortableMenu {
             [void]$wrapper.Handle
             if ($wrapper.MainModule.FileName -ine $image) { throw 'The exact portable image did not launch.' }
             $phase = 'extraction'
-            $owner = Get-NativePortableChild $wrapper 'relai-portable-owner.exe' $Expected
-            $desktop = Get-NativePortableChild $owner 'Rel.AI MCP.exe' $Expected
+            $owner = Get-NativePortableChild $wrapper 'relai-portable-owner.exe' $Expected -ArgumentData $argumentData
+            $desktop = Get-NativePortableChild $owner 'Rel.AI MCP.exe' $Expected -ArgumentData $argumentData -DesktopEnvelope
             if ((Split-Path -Parent $owner.MainModule.FileName) -ine (Split-Path -Parent $desktop.MainModule.FileName)) {
                 throw 'Native dashboard escaped its measured Portable owner.'
             }
@@ -887,7 +942,8 @@ public static class RelaiNativePortableMenu {
                     }
                     $phase = 'restart-handoff-successor'
                     $successorImage = ''
-                    $next = Get-NativePortableChild $owner 'Rel.AI MCP.exe' $Expected -SuccessorImage ([ref]$successorImage)
+                    $next = Get-NativePortableChild $owner 'Rel.AI MCP.exe' $Expected -SuccessorImage ([ref]$successorImage) `
+                        -ArgumentData $argumentData -DesktopEnvelope
                     if ($next.Id -eq $priorDesktop -or (Split-Path -Parent $successorImage) -ine $extraction) {
                         $next.Dispose()
                         throw 'The measured replacement is not a distinct desktop in the same extraction.'
@@ -961,5 +1017,5 @@ public static class RelaiNativePortableMenu {
             $pin.Dispose()
         }
     }
-    Write-Host "RELAI_WINDOWS_NATIVE_PORTABLE_STANDALONE=sha256=$ExpectedHash no-args private-setup relocated original-bearer saved-profile child-bound-auth all-17 normal-close extraction-retired registration-unchanged"
+    Write-Host "RELAI_WINDOWS_NATIVE_PORTABLE_STANDALONE=sha256=$ExpectedHash no-args private-setup relocated original-bearer saved-profile child-bound-auth all-17 normal-close extraction-retired registration-unchanged opaque-argv-preserved"
 }

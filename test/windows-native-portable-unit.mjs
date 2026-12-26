@@ -81,7 +81,7 @@ for (const source of [recipe, installer]) assert.match(source, /!include "held-d
 assert.match(directoryPin, /CreateFileW[\s\S]*0x02200000[\s\S]*GetFileInformationByHandleEx[\s\S]*GetFinalPathNameByHandleW/);
 assert.match(recipe, /RequestExecutionLevel user[\s\S]*SilentInstall silent[\s\S]*CRCCheck force/);
 assert.match(recipe, /CoCreateGuid[\s\S]*GetTokenInformation[\s\S]*ConvertSidToStringSidW[\s\S]*O:\$3D:P\(A;OICI;FA;;;\$3\)[\s\S]*CreateDirectoryW/);
-assert.match(recipe, /Call ReservePortableRoot[\s\S]*ExecWait '"\$INSTDIR\\\$\{OWNER_EXE\}"' \$R6[\s\S]*!insertmacro RemoveNativeResources[\s\S]*RMDir "\$INSTDIR"[\s\S]*SetErrorLevel \$R6/);
+assert.match(recipe, /Call ReservePortableRoot[\s\S]*ExecWait '"\$INSTDIR\\\$\{OWNER_EXE\}"\$R4' \$R6[\s\S]*!insertmacro RemoveNativeResources[\s\S]*RMDir "\$INSTDIR"[\s\S]*SetErrorLevel \$R6/);
 assert.doesNotMatch(recipe, /WriteReg|WriteUninstaller|CreateShortcut|RMDir\s+\/r|ExecShell|electron|powershell|cmd\.exe/i);
 for (const source of [portableScript, smoke]) {
   assert.match(source, /RUNNER_ENVIRONMENT -cne 'github-hosted'/);
@@ -159,10 +159,27 @@ assert.match(handoff, /restart-handoff-menu[\s\S]*Invoke-PortableRestartMenu \$d
 assert.match(handoff, /restart-handoff-desktop[\s\S]*-not \$desktop\.WaitForExit\(22000\) -or \$desktop\.ExitCode -ne 118/);
 assert.match(handoff, /restart-handoff-drain[\s\S]*-not \$priorService\.HasExited -or \$owner\.HasExited -or \$wrapper\.HasExited[\s\S]*restart-handoff-successor[\s\S]*Get-NativePortableChild \$owner 'Rel\.AI MCP\.exe' \$Expected -SuccessorImage \(\[ref\]\$successorImage\)[\s\S]*\$next\.Id -eq \$priorDesktop -or \(Split-Path -Parent \$successorImage\) -ine \$extraction/);
 assert.doesNotMatch(handoff, /\.MainModule\b/);
+assert.match(handoff, /-SuccessorImage \(\[ref\]\$successorImage\)[\s\S]*-ArgumentData \$argumentData -DesktopEnvelope/);
+const portableArgv = smoke.slice(smoke.indexOf('function Test-NativePortableCommand'), smoke.indexOf('function Get-NativePortableChild'));
+assert.match(portableArgv, /ArgumentData\.Count -eq 0[\s\S]*\$command\.Success[\s\S]*DecodeCommandLine\(\$CommandLine\)[\s\S]*\$DesktopEnvelope -and \$parts\[1\] -cne '--'[\s\S]*\[string\]::Equals\(\$parts\[\$start \+ \$i\], \$ArgumentData\[\$i\], \[StringComparison\]::Ordinal\)/);
+const decodeArgv = smoke.slice(smoke.indexOf('public static string[] DecodeCommandLine'), smoke.indexOf('public static string ReadOwnedExecutable'));
+assert.match(decodeArgv, /CommandLineToArgvW\(commandLine, out count\)[\s\S]*count < 1 \|\| count > 10[\s\S]*LocalFree\(argv\)/);
+assert.match(recipe, /GetCommandLineW\(\)[\s\S]*lstrlenW[\s\S]*NSIS_MAX_STRLEN[\s\S]*CompareStringOrdinal\(w r2,i -1,p r0,i -1,i 0\) i \.r2'\s*IntCmp \$2 2 0 unavailable unavailable/);
+assert.match(recipe, /IntCmp \$4 \$1 executable_end 0 unavailable[\s\S]*System::Call '\*\$3\(&i2 \.r6\)'[\s\S]*IntCmp \$6 32 capture_tail 0 0[\s\S]*IntCmp \$6 9 capture_tail 0 0[\s\S]*IntCmp \$5 2 unavailable 0 0/);
+assert.match(recipe, /capture_tail:\s*StrCpy \$R4 "\$CMDLINE" "" \$4\s*Return[\s\S]*ExecWait '"\$INSTDIR\\\$\{OWNER_EXE\}"\$R4'/);
+assert.doesNotMatch(recipe, /GetParameters|StrCpy \$R4 " \$R4"/);
+assert.match(smoke, /'--tail=quoted terminal' \+ \(' ' \* 2\)[\s\S]*' "--tail=quoted terminal' \+ \(' ' \* 2\)/);
+assert.match(smoke, /\$argumentLine = ''\s*if \(\$reopen\)[\s\S]*space ' \+ \[char\]0x4E2D[\s\S]*\$launch\.Arguments = \$argumentLine[\s\S]*Get-NativePortableChild \$wrapper 'relai-portable-owner\.exe' \$Expected -ArgumentData \$argumentData[\s\S]*Get-NativePortableChild \$owner 'Rel\.AI MCP\.exe' \$Expected -ArgumentData \$argumentData -DesktopEnvelope/);
+const nativeOwner = read('crates/relai-windows-launcher/src/windows/extraction/native.rs');
+assert.match(nativeOwner, /native_application_tail\(std::env::args_os\(\)\.skip\(1\)\)[\s\S]*loop \{[\s\S]*suspended_portable\(&desktop, root, &tail\)/);
+const nativePortable = read('crates/relai-desktop/src/portable_restart.rs');
+assert.match(nativePortable, /args_os\(\)\.skip\(1\)[\s\S]*separator != "--" \|\| args\.next\(\)\.is_none\(\)[\s\S]*NativePortableMain::claim/);
+assert.doesNotMatch(read('crates/relai-desktop/src/main.rs'), /std::env::args|parse_args|\.cli\(\)/);
+assert.match(smoke, /RELAI_WINDOWS_NATIVE_PORTABLE_STANDALONE=[^\n]+opaque-argv-preserved/);
 const childAdmission = smoke.slice(smoke.indexOf('function Get-NativePortableChild'), smoke.indexOf('function Invoke-PortableRestartWork'));
 assert.match(childAdmission, /TotalSeconds -lt 60[\s\S]*Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=\$\(\$Parent.Id\) AND Name='\$Name'"[\s\S]*\$rows\.Count -gt 1[\s\S]*GetProcessById\(\$row\.ProcessId\)/);
 assert.match(childAdmission, /\[void\]\$child\.Handle[\s\S]*if \(\$SuccessorImage\) \{[\s\S]*ReadOwnedExecutable\(\$child\.Handle, \[uint32\]\$row\.ProcessId\)[\s\S]*IsNullOrEmpty\(\$path\)[\s\S]*\} else \{\s*\$path = \$child\.MainModule\.FileName/);
-assert.match(childAdmission, /\$child\.SessionId -ne \$Parent\.SessionId -or \$child\.StartTime -lt \$Parent\.StartTime[\s\S]*\$path -ine \$row\.ExecutablePath[\s\S]*\(Split-Path -Leaf \$path\) -cne \$Name[\s\S]*-not \$command\.Success[\s\S]*Normalize-InstalledServicePath \$command\.Groups\[1\]\.Value\) -ine \$path/);
+assert.match(childAdmission, /\$child\.SessionId -ne \$Parent\.SessionId -or \$child\.StartTime -lt \$Parent\.StartTime[\s\S]*\$path -ine \$row\.ExecutablePath[\s\S]*\(Split-Path -Leaf \$path\) -cne \$Name[\s\S]*-not \(Test-NativePortableCommand \$row\.CommandLine \$path \$ArgumentData \(\[bool\]\$DesktopEnvelope\)\)/);
 assert.match(childAdmission, /Assert-PortableExtraction \(Split-Path -Parent \$path\) \$Expected[\s\S]*\$child\.HasExited -or \$Parent\.HasExited[\s\S]*\$SuccessorImage\.Value = \$path[\s\S]*return \$child[\s\S]*\$child\.Dispose\(\); throw/);
 assert.equal((childAdmission.match(/ReadOwnedExecutable\(/g) ?? []).length, 1);
 assert.equal((smoke.match(/-SuccessorImage \(\[ref\]/g) ?? []).length, 1, 'only the successor opts in');

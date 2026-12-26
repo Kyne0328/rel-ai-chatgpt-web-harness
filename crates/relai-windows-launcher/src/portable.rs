@@ -108,6 +108,62 @@ pub(crate) fn command_tail(args: &[OsString]) -> Option<Vec<u16>> {
     Some(out)
 }
 
+/// Native Portable does not implement command-line operations. It accepts only
+/// a bounded vector of opaque named data and separates it from startup with a
+/// launcher-owned delimiter. Reuse the stock Win32 quoting for every value.
+#[cfg(any(feature = "native-portable-main", test))]
+pub(crate) fn native_application_tail(
+    args: impl IntoIterator<Item = OsString>,
+) -> Option<Vec<u16>> {
+    const LIMIT: usize = 8;
+    let args: Vec<_> = args.into_iter().take(LIMIT + 1).collect();
+    if args.is_empty() {
+        return Some(Vec::new());
+    }
+    if args.len() > LIMIT {
+        return None;
+    }
+    for arg in &args {
+        let text = arg.to_str()?;
+        let (name, value) = text.strip_prefix("--")?.split_once('=')?;
+        if text.encode_utf16().count() > 256
+            || text.chars().any(char::is_control)
+            || value.trim().is_empty()
+            || !name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            || name.len() > 48
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            || matches!(
+                name,
+                "background"
+                    | "hidden"
+                    | "updated"
+                    | "restart"
+                    | "logout"
+                    | "help"
+                    | "version"
+                    | "relai-preload-surface"
+                    | "config"
+                    | "state"
+                    | "profile"
+                    | "token"
+                    | "role"
+                    | "mode"
+                    | "stdio"
+                    | "installed-mcp-action"
+                    | "initialize-local"
+            )
+        {
+            return None;
+        }
+    }
+    let separated = std::iter::once(OsString::from("--"))
+        .chain(args)
+        .collect::<Vec<_>>();
+    command_tail(&separated).filter(|tail| tail.len() <= 1024)
+}
+
 pub(crate) fn observer_path(enabled: &str, nonce: &str) -> Option<String> {
     (enabled == "1"
         && nonce.len() == 32
@@ -120,6 +176,47 @@ pub(crate) fn observer_path(enabled: &str, nonce: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_application_argv_is_bounded_data_not_a_launch_mode() {
+        assert_eq!(native_application_tail([]), Some(Vec::new()));
+        let data = ["--relai-portable-argv=space 中", "--label=quoted \"λ\"\\"];
+        let expected = ["--", data[0], data[1]].map(OsString::from);
+        assert_eq!(
+            native_application_tail(data.map(OsString::from)),
+            command_tail(&expected)
+        );
+        for disallowed in [
+            "",
+            " ",
+            "--",
+            "--background",
+            "--hidden=true",
+            "--updated=yes",
+            "--mode=native",
+            "--role=owner",
+            "--config=elsewhere",
+            "--installed-mcp-action=read",
+            "--initialize-local=yes",
+            "/S",
+            "/D=elsewhere",
+            "--x=",
+            "--X=v",
+            "doc.txt",
+            "--=v",
+            "--x=line\nforged",
+            "--x=\0y",
+            "--x=\t",
+            "--x= ",
+        ] {
+            assert!(native_application_tail([OsString::from(disallowed)]).is_none());
+        }
+        let long = OsString::from(format!("--label={}", "x".repeat(257)));
+        assert!(native_application_tail([long]).is_none());
+        assert!(native_application_tail(std::iter::repeat_n(OsString::from("--a=1"), 9)).is_none());
+        let escaping = OsString::from(format!("--label={}", "\\".repeat(240)));
+        assert!(native_application_tail(std::iter::repeat_n(escaping, 4)).is_none());
+    }
 
     #[test]
     fn observer_is_only_a_fixed_local_nonce_not_a_user_path() {

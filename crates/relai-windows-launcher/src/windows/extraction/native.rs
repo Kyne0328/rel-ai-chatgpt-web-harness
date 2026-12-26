@@ -50,9 +50,8 @@ fn epoch(source: &ConfigLocation) -> Option<String> {
 }
 
 pub(crate) fn run(expected: &ExpectedImage, mcp: &ExpectedImage) -> io::Result<u32> {
-    if std::env::args_os().nth(1).is_some() {
-        return Err(refused());
-    }
+    let tail =
+        portable::native_application_tail(std::env::args_os().skip(1)).ok_or_else(refused)?;
     let launcher = std::env::current_exe()?;
     if launcher.file_name() != Some(OsStr::new(OWNER)) {
         return Err(refused());
@@ -93,7 +92,8 @@ pub(crate) fn run(expected: &ExpectedImage, mcp: &ExpectedImage) -> io::Result<u
                 if !pinned() {
                     return Err(refused());
                 }
-                let child = process::Child::suspended_portable(&desktop, root, &[])?;
+                // The exact original opaque tail is immutable across generations.
+                let child = process::Child::suspended_portable(&desktop, root, &tail)?;
                 child.verify_image(&desktop)?;
                 if !pinned() {
                     return Err(refused());

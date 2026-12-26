@@ -6,7 +6,6 @@ SilentInstall silent
 AutoCloseWindow true
 CRCCheck force
 !include "LogicLib.nsh"
-!include "FileFunc.nsh"
 !include "WordFunc.nsh"
 !include "held-directory.nsh"
 !include "${RESOURCE_CLEANUP}"
@@ -37,11 +36,53 @@ Function .onInit
   ${VersionCompare} "$0" "0.0.0.0" $1
   StrCmp $1 1 0 unavailable
   System::Call 'kernel32::GetCommandLineW() p .r0'
+  IntCmp $0 0 unavailable 0 0
   System::Call 'kernel32::lstrlenW(p r0) i .r1'
+  IntCmp $1 0 unavailable unavailable 0
   IntCmp $1 ${NSIS_MAX_STRLEN} unavailable 0 unavailable
-  ${GetParameters} $R4
-  StrCmp $R4 "" 0 unavailable
-  Return
+  ; A wrapper switch must not change the command before the owner sees it.
+  ; Ordinal equality also avoids NSIS's locale-sensitive StrCmpS.
+  StrCpy $2 "$CMDLINE"
+  System::Call 'kernel32::CompareStringOrdinal(w r2,i -1,p r0,i -1,i 0) i .r2'
+  IntCmp $2 2 0 unavailable unavailable
+
+  ; Find only argv[0]'s end. Permit an ordinary unquoted executable word
+  ; or one nonempty quoted executable word, then space/tab or end.
+  ; The OS pointer is read-only, and every WORD offset is within its length.
+  ; Do not trim or decode the raw suffix: quoted terminal spaces are data.
+  StrCpy $4 0
+  StrCpy $5 0 ; 0 unquoted, 1 inside quotes, 2 just closed
+  scan_executable:
+    IntCmp $4 $1 executable_end 0 unavailable
+    IntOp $3 $4 * 2
+    IntOp $3 $0 + $3
+    System::Call '*$3(&i2 .r6)'
+    IntCmp $4 0 executable_start 0 0
+    IntCmp $5 1 quoted_executable 0 0
+    IntCmp $6 32 capture_tail 0 0
+    IntCmp $6 9 capture_tail 0 0
+    IntCmp $5 2 unavailable 0 0
+    IntCmp $6 34 unavailable advance_executable advance_executable
+  executable_start:
+    IntCmp $6 34 open_executable_quote 0 0
+    IntCmp $6 32 unavailable 0 0
+    IntCmp $6 9 unavailable advance_executable advance_executable
+  open_executable_quote:
+    StrCpy $5 1
+    Goto advance_executable
+  quoted_executable:
+    IntCmp $6 34 close_executable_quote advance_executable advance_executable
+  close_executable_quote:
+    IntCmp $4 1 unavailable unavailable 0
+    StrCpy $5 2
+  advance_executable:
+    IntOp $4 $4 + 1
+    Goto scan_executable
+  executable_end:
+    IntCmp $5 1 unavailable 0 0
+  capture_tail:
+    StrCpy $R4 "$CMDLINE" "" $4
+    Return
   unavailable:
     Abort
 FunctionEnd
@@ -117,8 +158,10 @@ Section
 
   ; The one measured child owns the desktop generations. NSIS does not
   ; infer restart from an exit code, and keeps all pins through ExecWait.
+  ; The raw suffix already starts with a separator, or is empty. It
+  ; cannot change the fixed quoted measured executable.
   ClearErrors
-  ExecWait '"$INSTDIR\${OWNER_EXE}"' $R6
+  ExecWait '"$INSTDIR\${OWNER_EXE}"$R4' $R6
   IfErrors 0 +2
   StrCpy $R6 78
   ClearErrors
