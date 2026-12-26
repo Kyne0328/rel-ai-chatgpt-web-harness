@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import net from 'node:net';
 import { Command, InvalidArgumentError } from 'commander';
 import {
   classifyHttpShutdownOwnerSteps, registerHttpCliShutdownSignals, recordHttpCliShutdownProgress
@@ -69,6 +70,7 @@ if (parsed.initializeLocal) {
 let server;
 let stopping = null;
 const parentControlled = process.env.REL_AI_MCP_PARENT_CONTROL === '1';
+let idleDrainOwner;
 
 async function stop(signal) {
   if (stopping) return stopping;
@@ -106,6 +108,14 @@ try {
       import('../src/desktopManager.ts'), import('../src/desktop/nativeEffectChannel.ts')
     ]);
     if (!native.hasNativeWindowsEffectOwner()) throw new Error('Native desktop effect owner is unavailable.');
+    const lifecycle = await import('../src/desktop/nativeIdleDrain.ts');
+    idleDrainOwner = command => lifecycle.startNativeIdleDrain(
+      command,
+      () => server.tryDrainIdleStandaloneWorkTransport(),
+      (nonce, outcome) => lifecycle.sendNativeIdleDrainReply(
+        net.createConnection(lifecycle.nativeIdleDrainEndpoint(nonce)), nonce, outcome
+      )
+    );
     desktop.configureDesktopNativeBridge((payload, options, owner) => {
       if (!owner?.workspace || typeof owner.check !== 'function') {
         throw new Error('The admitted desktop owner is unavailable.');
@@ -134,14 +144,30 @@ try {
     // Only the trusted native owner enables this private control channel. It
     // is not exposed through the renderer or any network route.
     let controlBuffer = '';
+    let skippingControlLine = false;
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', chunk => {
       controlBuffer += chunk;
       let newline;
       while ((newline = controlBuffer.indexOf('\n')) !== -1) {
-        const command = controlBuffer.slice(0, newline).replace(/\r$/, '');
+        const line = controlBuffer.slice(0, newline);
         controlBuffer = controlBuffer.slice(newline + 1);
-        if (command === 'shutdown') void stop('parent-control');
+        const skip = skippingControlLine || line.length > 128;
+        skippingControlLine = false;
+        if (skip) continue;
+        if (line === 'shutdown' || line === 'shutdown\r') {
+          void stop('parent-control');
+        } else if (idleDrainOwner && !stopping) {
+          const attempt = idleDrainOwner(line);
+          if (attempt?.started) {
+            stopping = attempt.settled.then(clean => { process.exitCode = clean ? 0 : 1; });
+          }
+        }
+      }
+      // Only a bounded, complete command can survive to the next read.
+      if (controlBuffer.length > 128) {
+        skippingControlLine = true;
+        controlBuffer = '';
       }
     });
     process.stdin.on('end', () => void stop('parent-control-eof'));

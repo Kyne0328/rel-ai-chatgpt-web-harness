@@ -67,6 +67,16 @@ impl ServiceStopResult {
     }
 }
 
+/// Result of an explicit idle drain of the currently held Windows child.
+/// Drained is service-local evidence, never authority to launch a desktop.
+#[cfg(all(windows, feature = "desktop-computer-observe"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceIdleDrain {
+    Busy,
+    Drained,
+    Unavailable,
+}
+
 /// Non-secret launch values supplied by the native owner. The host is always
 /// fixed to loopback; only the existing CLI port option is injectable.
 #[derive(Debug, Clone, Default)]
@@ -458,9 +468,6 @@ impl ServiceSupervisor {
         if let Some(pipe) = self.effect_pipe.as_ref() {
             pipe.begin_stop();
         }
-        let mut forced = false;
-        let mut orphaned = false;
-        let mut exit_status = None;
         // A zero exit can predate our stop, or follow an unrelated EOF.
         // Reap and join even on failure, but never use either as evidence
         // that this supervisor issued a shutdown to its live generation.
@@ -471,6 +478,55 @@ impl ServiceSupervisor {
                 .and_then(|_| stdin.flush())
                 .is_ok()
         });
+        self.finish_stop(live && requested)
+    }
+
+    /// The trusted desktop must have its own approved close intent before
+    /// calling this. A stale/unknown outcome never permits another attempt.
+    #[cfg(all(windows, feature = "desktop-computer-observe"))]
+    pub fn drain_idle(&mut self) -> ServiceIdleDrain {
+        use crate::desktop_effect_pipe::IdleDrainReply;
+        if self.status().state != ServiceState::Running {
+            return ServiceIdleDrain::Unavailable;
+        }
+        let reply = match (&self.effect_pipe, &mut self.stdin) {
+            (Some(pipe), Some(input)) => pipe.request_idle_drain(input, STOP_TIMEOUT),
+            _ => None,
+        };
+        match reply {
+            Some(IdleDrainReply::Busy) if self.status().state == ServiceState::Running => {
+                ServiceIdleDrain::Busy
+            }
+            Some(IdleDrainReply::Drained) => {
+                // The typed result came from the original process over its
+                // PID-bound pipe, not its logs or numeric exit. Close stdin
+                // and require the same child's clean exit and final drains.
+                if let Some(pipe) = &self.effect_pipe {
+                    pipe.begin_stop();
+                }
+                drop(self.stdin.take());
+                if self.finish_stop(true).clean {
+                    ServiceIdleDrain::Drained
+                } else {
+                    ServiceIdleDrain::Unavailable
+                }
+            }
+            _ => {
+                // Do not send a second command, claim stopped, or kill a
+                // possibly-busy predecessor just because a receipt was lost.
+                if let Ok(mut current) = self.status.lock() {
+                    current.state = ServiceState::Unavailable;
+                    current.port = None;
+                }
+                ServiceIdleDrain::Unavailable
+            }
+        }
+    }
+
+    fn finish_stop(&mut self, confirmed: bool) -> ServiceStopResult {
+        let mut forced = false;
+        let mut orphaned = false;
+        let mut exit_status = None;
         if let Some(mut child) = self.child.take() {
             let deadline = Instant::now() + STOP_TIMEOUT;
             loop {
@@ -501,7 +557,7 @@ impl ServiceSupervisor {
             orphaned = true;
         }
         let mut result = ServiceStopResult::from_exit(exit_status, forced, orphaned);
-        result.clean &= live && requested && stderr_complete == Some(true);
+        result.clean &= confirmed && stderr_complete == Some(true);
         if let Ok(mut current) = self.status.lock() {
             current.state = if result.clean {
                 ServiceState::Stopped

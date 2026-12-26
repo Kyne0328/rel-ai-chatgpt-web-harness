@@ -35,6 +35,9 @@ use windows_sys::Win32::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+mod idle_drain;
+pub(crate) use idle_drain::IdleDrainReply;
+
 const UNAVAILABLE: &str = "NATIVE_DESKTOP_TURN_UNAVAILABLE";
 const INVALID: &str = "INVALID_TOOL_ARGUMENTS";
 const REQUEST_LIMIT: u64 = 384 * 1024;
@@ -402,6 +405,17 @@ impl ChildEffectPipe {
 
     pub(crate) fn bind_child(&self, pid: u32) {
         self.pid.store(pid,Ordering::Release);
+    }
+
+    pub(crate) fn request_idle_drain(
+        &self,
+        input: &mut impl Write,
+        timeout: Duration,
+    ) -> Option<IdleDrainReply> {
+        // Same exact supervised child as effects, but a separate bounded
+        // response turn: an active effect may occupy its ordinary pipe.
+        idle_drain::request(input, self.pid.load(Ordering::Acquire), timeout,
+            || self.alive.load(Ordering::Acquire))
     }
 
     pub(crate) fn begin_stop(&self) {

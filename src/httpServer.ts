@@ -19,6 +19,7 @@ import { resolveConnectionGenerations } from './mcp/connectionGenerations.js';
 import { mcpConnectionManager } from './mcp/connectionManager.js';
 import { SERVER_INSTANCE_ID } from './mcp/context.js';
 import { withHttpTransportTiming } from './transportTiming.ts';
+import { hasLiveToolWork } from './toolActivity.js';
 
 const DEFAULT_HTTP_REQUEST_TIMEOUT_MS = 300_000;
 const MAX_NODE_TIMEOUT_MS = 2_147_483_647;
@@ -223,7 +224,7 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
     // independent. A force-closed stream must retain its member even after
     // the core eventually drains successfully.
     let finished:ReturnType<NonNullable<typeof server.closeStandaloneWorkTransport>>|undefined;
-    server.closeStandaloneWorkTransport=()=>finished ??= (async()=>{
+    const closeWorkTransport=()=>finished ??= (async()=>{
       const result=await closeHttpServer(server) as {closed:boolean;forced:boolean};
       if(!result.closed)recordHttpCliShutdownProgress('listener-failed');
       const cleanup=await shutdownPromise as {clean?:boolean;errors?:Array<{step:string;error:string}>};
@@ -234,6 +235,29 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
       }
       return {result,cleanup};
     })();
+    server.closeStandaloneWorkTransport = closeWorkTransport;
+    // A snapshot returned over HTTP cannot guard a later close. The real
+    // listener checks its own admitted handlers and Work tracker, and closes
+    // admission in the same JS turn. Busy/refused attempts have no effect.
+    // This is not a desktop close intent, launcher receipt, or proof that a
+    // different process has stopped. It is never exposed as a network route.
+    server.tryDrainIdleStandaloneWorkTransport = () => {
+      if (isolated || finished || !acceptingRequests || !server.listening
+          || admittedRequests.size !== 0 || hasLiveToolWork()) return null;
+      acceptingRequests = false;
+      return (async () => {
+        try {
+          const { result, cleanup } = await closeWorkTransport();
+          if (!result.closed || result.forced || cleanup?.clean !== true || hasLiveToolWork()) {
+            return false;
+          }
+          const history = await import('./taskHistoryStore.ts');
+          return !hasLiveToolWork() && history.workHistoryIdleForRetirement();
+        } catch {
+          return false;
+        }
+      })();
+    };
   }
 
   // Keep a finite total receive bound for slow clients, but scale it with the body

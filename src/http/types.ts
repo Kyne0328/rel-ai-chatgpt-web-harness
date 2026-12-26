@@ -80,5 +80,7 @@ export interface RelaiHttpServer extends Server<typeof IncomingMessage, typeof S
     result:{closed:boolean;forced:boolean};
     cleanup:{clean?:boolean;errors?:Array<{step:string;error:string}>}
   }>;
+  /** In-process owner only. Null means no change; true attests only local HTTP/Work drain. */
+  tryDrainIdleStandaloneWorkTransport?: () => Promise<boolean> | null;
   startupTimings: Record<string, number>;
 }

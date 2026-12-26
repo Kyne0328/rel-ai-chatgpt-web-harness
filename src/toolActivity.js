@@ -915,6 +915,12 @@ function createToolActivityTracker(options = {}) {
     };
   }
 
+  // An owner deciding whether to stop a live listener must not invoke the
+  // activity projection: it can reap inactive tasks and publish history.
+  function hasLiveToolWork() {
+    return activeToolCalls !== 0 || activeConnectorCalls !== 0 || tasksById.size !== 0;
+  }
+
   function getToolActivity() {
     reapInactiveTasks();
     const tasks = [...tasksById.values()]
@@ -1066,6 +1072,7 @@ function createToolActivityTracker(options = {}) {
     stopTaskOperations,
     onToolActivity,
     prepareCommittedWorkScope,
+    hasLiveToolWork,
     getToolActivity,
     reset,
     idleMs
@@ -1264,6 +1271,7 @@ const defaultTracker = createToolActivityTracker();
 const beginConnectorToolCall = defaultTracker.beginConnectorToolCall;
 const onToolActivity = defaultTracker.onToolActivity;
 const getToolActivity = defaultTracker.getToolActivity;
+const hasLiveToolWork = defaultTracker.hasLiveToolWork;
 const prepareCommittedWorkScope = defaultTracker.prepareCommittedWorkScope;
 const resetToolActivity = defaultTracker.reset;
 
@@ -1275,6 +1283,7 @@ export {
   onToolActivity,
   prepareCommittedWorkScope,
   getToolActivity,
+  hasLiveToolWork,
   installedWorkObservationOf,
   resetToolActivity,  runWithToolActivity,
   updateCurrentToolActivity,
