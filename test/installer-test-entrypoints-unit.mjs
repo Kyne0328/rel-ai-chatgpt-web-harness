@@ -266,7 +266,13 @@ assert.match(stockClipboard, /Assert-StockClipboardProfile \$state\s+Invoke-Inst
 assert.match(privateClipboardProfile, /SetOwner\(\$owner\)/);
 assert.match(privateClipboardProfile, /SetAccessRuleProtection\(\$true, \$false\)/);
 assert.doesNotMatch(privateClipboardProfile, /Set-Acl|SetTokenInformation|icacls/i);
-assert.match(stockClipboard, /Invoke-InstalledTurn \$launcher -ClipboardProof\s+Invoke-InstalledTurn \$menu/);
+assert.match(stockClipboard, /Invoke-InstalledTurn \$launcher -ClipboardProof\s+Invoke-InstalledTurn \$launcher -ClipboardProof -WithholdClipboard\s+Write-Host "RELAI_WINDOWS_INSTALLED_CLIPBOARD=rust [^\r\n]+\s+Invoke-InstalledTurn \$menu/);
+assert.equal(stockClipboard.match(/Write-Host "RELAI_WINDOWS_INSTALLED_CLIPBOARD=/g)?.length, 1);
+assert.match(stockClipboard, /if \(-not \$Withhold\) \{\s+# One write only\.[^\r\n]+\s+\$stage = 'write'/);
+assert.match(stockClipboard, /Assert-StockClipboardDispatch [^\r\n]+ 'clipboard_read' \$correlations \$excluded\s+if \(\$Withhold\) \{\s+\$stage = 'withheld'\s+Assert-StockClipboardOwnerWithheld \$ServiceProcess \$expected/);
+assert.match(stockClipboard, /Assert-PortClosed "\$turn after normal close"[\s\S]+?Assert-StockClipboardWithheldClose \$prior \$before \$saved\s+\} elseif \(\$saved\.running -ne \$false -or \$saved\.launchId -cne \$before\.launchId -or\s+-not \$saved\.lastCleanExitAt -or \$saved\.lastCleanExitAt -ceq \$before\.lastCleanExitAt\)/);
+const withheldCloseSource = stockClipboard.slice(stockClipboard.indexOf('function Assert-StockClipboardWithheldClose'),
+  stockClipboard.indexOf('function Invoke-InstalledTurn'));
 assert.match(stockClipboard, /\[IO\.File\]::Move\(\$backendPath, \$backup\)[\s\S]+?Assert-StockClipboardUnavailable \(Get-StockClipboardReply 4703 'clipboard_read'\)/);
 assert.match(stockClipboard, /\[IO\.File\]::Move\(\$backup, \$backendPath\)\s+Assert-StockClipboardBackendIdentity \$held \$backendPath/);
 assert.match(stockClipboard, /\[RelaiStockInstalledClipboard\]::ReadLauncherLine\(\$primary\.StandardError\.BaseStream, 2500\)/);
@@ -779,6 +785,39 @@ ${replacementVerdict}
     assert.equal(result.stdout.trim(), expected);
   };
   runStrictControl(control, 'RELAI_WINDOWS_SETUP_MARKER_STRICT_MODE=verified');
+
+  runStrictControl(`
+${withheldCloseSource}
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$prior = '{"running":false,"launchId":"prior","launchCount":1,"lastCleanExitAt":"2026-01-01T00:00:00.000Z"}' | ConvertFrom-Json -AsHashtable
+$before = '{"running":true,"launchId":"withheld","launchCount":2,"lastCleanExitAt":"2026-01-01T00:00:00.000Z"}' | ConvertFrom-Json -AsHashtable
+Assert-StockClipboardWithheldClose $prior $before $before
+function Reject-DifferentClose($Previous, $Current, $Saved) {
+    $rejected = $false
+    try { Assert-StockClipboardWithheldClose $Previous $Current $Saved } catch { $rejected = $true }
+    if (-not $rejected) { throw 'Incorrect Clipboard lifecycle acknowledged.' }
+}
+foreach ($part in @(
+    @{ running = $false }, @{ running = 'true' }, @{ launchId = 'foreign' }, @{ launchCount = 3 },
+    @{ lastCleanExitAt = 'unknown' }, @{ lastCleanExitAt = $null }
+)) {
+    $saved = @{} + $before
+    foreach ($key in $part.Keys) { $saved[$key] = $part[$key] }
+    Reject-DifferentClose $prior $before $saved
+}
+$old = @{} + $prior
+$old['running'] = $true
+Reject-DifferentClose $old $before $before
+$old = @{} + $prior
+$old['launchId'] = $before.launchId
+Reject-DifferentClose $old $before $before
+$old = @{} + $prior
+$old['launchCount'] = 0
+Reject-DifferentClose $old $before $before
+Write-Output 'RELAI_WINDOWS_CLIPBOARD_WITHHELD_CLOSE=verified'
+`, 'RELAI_WINDOWS_CLIPBOARD_WITHHELD_CLOSE=verified');
+
 
   runStrictControl(`
 ${clipboardRefusalMarker}

@@ -1291,7 +1291,7 @@ function Assert-StockClipboardOwnerWithheld([Diagnostics.Process] $ServiceProces
     }
 }
 
-function Assert-StockInstalledClipboard([Diagnostics.Process] $Launcher, [Diagnostics.Process] $Runtime, [Diagnostics.Process] $ServiceProcess) {
+function Assert-StockInstalledClipboard([Diagnostics.Process] $Launcher, [Diagnostics.Process] $Runtime, [Diagnostics.Process] $ServiceProcess, [switch] $Withhold) {
     $stage = 'guard'
     $failed = $false
     $seedAttempted = $false
@@ -1322,30 +1322,37 @@ function Assert-StockInstalledClipboard([Diagnostics.Process] $Launcher, [Diagno
         }
         $stage = 'seed'
         $seedAttempted = $true
-        [RelaiStockInstalledClipboard]::Seed($seed)
+        # Like Portable, the negative establishes the current owner with one
+        # genuine Read before withholding it, without another MCP Write.
+        $seedValue = if ($Withhold) { $expected } else { $seed }
+        [RelaiStockInstalledClipboard]::Seed($seedValue)
         $seeded = $true
-        if (-not [RelaiStockInstalledClipboard]::ContainsOwnedValue($seed)) {
+        if (-not [RelaiStockInstalledClipboard]::ContainsOwnedValue($seedValue)) {
             throw 'The disposable Clipboard did not retain the seed.'
         }
-        # One write only. An ambiguous effect never authorizes a retry.
-        $stage = 'write'
-        $writeStep = 'request'
-        $writeReply = Get-StockClipboardReply 4701 'clipboard_write' $expected ([ref]$writeStep)
-        $writeStep = 'reply'
-        Assert-StockClipboardValue $writeReply 'clipboard_write' $expected
-        $writeStep = 'receipt-read'
-        $writeLine = [RelaiStockInstalledClipboard]::ReadLauncherLine($pipe, 5000)
-        $writeStep = 'receipt-verify'
-        Assert-StockClipboardDispatch $writeLine 'clipboard_write' $correlations $excluded
-        $writeStep = 'os-value'
-        if (-not [RelaiStockInstalledClipboard]::ContainsOwnedValue($expected)) {
-            throw 'The installed write did not commit the owned Unicode value.'
+        if (-not $Withhold) {
+            # One write only. An ambiguous effect never authorizes a retry.
+            $stage = 'write'
+            $writeStep = 'request'
+            $writeReply = Get-StockClipboardReply 4701 'clipboard_write' $expected ([ref]$writeStep)
+            $writeStep = 'reply'
+            Assert-StockClipboardValue $writeReply 'clipboard_write' $expected
+            $writeStep = 'receipt-read'
+            $writeLine = [RelaiStockInstalledClipboard]::ReadLauncherLine($pipe, 5000)
+            $writeStep = 'receipt-verify'
+            Assert-StockClipboardDispatch $writeLine 'clipboard_write' $correlations $excluded
+            $writeStep = 'os-value'
+            if (-not [RelaiStockInstalledClipboard]::ContainsOwnedValue($expected)) {
+                throw 'The installed write did not commit the owned Unicode value.'
+            }
         }
         $stage = 'read'
         Assert-StockClipboardValue (Get-StockClipboardReply 4702 'clipboard_read') 'clipboard_read' $expected
         Assert-StockClipboardDispatch ([RelaiStockInstalledClipboard]::ReadLauncherLine($pipe, 5000)) 'clipboard_read' $correlations $excluded
-        $stage = 'withheld'
-        Assert-StockClipboardOwnerWithheld $ServiceProcess $expected
+        if ($Withhold) {
+            $stage = 'withheld'
+            Assert-StockClipboardOwnerWithheld $ServiceProcess $expected
+        }
     } catch {
         $failed = $true
     } finally {
@@ -1387,15 +1394,33 @@ function Assert-StockInstalledClipboard([Diagnostics.Process] $Launcher, [Diagno
     }
 }
 
-function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $IsBackground, [switch] $KeepDataLogout, [switch] $ClipboardProof) {
+function Assert-StockClipboardWithheldClose($Prior, $Before, $After) {
+    # The missing worker revokes the carrier before a terminal receipt. That
+    # generation must drain without publishing a clean marker. The clean
+    # acknowledgement belongs to the prior, separately verified turn.
+    if ($Prior.running -isnot [bool] -or $Prior.running -or -not $Prior.launchId -or -not $Prior.lastCleanExitAt -or
+        $Before.running -isnot [bool] -or -not $Before.running -or -not $Before.launchId -or
+        $Before.launchId -ceq $Prior.launchId -or $Before.launchCount -ne ($Prior.launchCount + 1) -or
+        $Before.lastCleanExitAt -cne $Prior.lastCleanExitAt -or
+        $After.running -isnot [bool] -or -not $After.running -or $After.launchId -cne $Before.launchId -or
+        $After.launchCount -ne $Before.launchCount -or $After.lastCleanExitAt -cne $Before.lastCleanExitAt) {
+        throw 'Installed clipboard-withheld lifecycle did not retain the unconfirmed retirement marker.'
+    }
+}
+
+function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $IsBackground, [switch] $KeepDataLogout,
+    [switch] $ClipboardProof, [switch] $WithholdClipboard) {
+    if ($WithholdClipboard -and -not $ClipboardProof) { throw 'Clipboard withholding requires the installed Clipboard proof.' }
     if ($ClipboardProof -and ($Entry -ine $launcher -or $Role -or $IsBackground -or $KeepDataLogout)) {
         throw 'Clipboard proof requires the ordinary installed launcher with no role arguments.'
     }
     if ($KeepDataLogout -and ($Entry -ine $launcher -or $Role -or $IsBackground)) {
         throw 'Keep-data Logout must start with the ordinary installed foreground launcher.'
     }
-    $turn = if ($ClipboardProof) { 'clipboard-foreground' } elseif ($KeepDataLogout) { 'keep-data-logout' } elseif ($IsBackground) { 'background-reopen' } elseif ($Role -ceq '--updated') { 'updated' } else { 'foreground-shortcut' }
+    $turn = if ($WithholdClipboard) { 'clipboard-withheld' } elseif ($ClipboardProof) { 'clipboard-foreground' } elseif ($KeepDataLogout) { 'keep-data-logout' } elseif ($IsBackground) { 'background-reopen' } elseif ($Role -ceq '--updated') { 'updated' } else { 'foreground-shortcut' }
     Assert-PortClosed "$turn before launch"
+    $lifecycleFile = Join-Path $profile 'desktop-lifecycle.json'
+    $prior = if ($WithholdClipboard) { Get-Content -LiteralPath $lifecycleFile -Raw | ConvertFrom-Json } else { $null }
     $updateSeeded = if ($turn -ceq 'updated') { New-UpdateTimingFixture } else { $null }
     $start = [Diagnostics.ProcessStartInfo]::new($Entry, $Role)
     $start.WorkingDirectory = $TestRoot
@@ -1471,7 +1496,7 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
                 Write-Host (Assert-OwnedRuntimeBuildIdentity)
                 Write-Host (Assert-OwnedComputerWindows)
             }
-            if ($ClipboardProof) { Assert-StockInstalledClipboard $primary $runtime $serviceProcess }
+            if ($ClipboardProof) { Assert-StockInstalledClipboard $primary $runtime $serviceProcess -Withhold:$WithholdClipboard }
             $verifiedListener = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction Stop)
             if ($runtime.HasExited -or $serviceProcess.HasExited -or $verifiedListener.Count -ne 1 -or
                 $verifiedListener[0].OwningProcess -ne $serviceProcess.Id) {
@@ -1505,7 +1530,6 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
             } while ($deadline.Elapsed.TotalSeconds -lt 40)
             if (-not $windowReady) { throw "Installed $turn dashboard did not become ready for normal close." }
             if ($null -ne $updateSeeded) { Assert-OwnedUpdateTiming $runtime $updateSeeded }
-            $lifecycleFile = Join-Path $profile 'desktop-lifecycle.json'
             $before = Get-Content -LiteralPath $lifecycleFile -Raw | ConvertFrom-Json
             if ($before.running -ne $true -or $before.keepRunningOnClose -ne $false -or -not $before.launchId) {
                 throw "Installed $turn lifecycle did not commit the normal-close fixture setting."
@@ -1527,10 +1551,12 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
             if (-not $serviceProcess.WaitForExit(5000)) { throw "Installed $turn local service did not drain." }
             Assert-PortClosed "$turn after normal close"
             if ($ClipboardProof -and $null -ne [RelaiStockInstalledClipboard]::ReadLauncherLine($primary.StandardError.BaseStream, 2500)) {
-                throw 'Unexpected extra private launcher output after the two Clipboard dispatches.'
+                throw 'Unexpected extra private launcher output after the expected Clipboard dispatches.'
             }
             $saved = Get-Content -LiteralPath $lifecycleFile -Raw | ConvertFrom-Json
-            if ($saved.running -ne $false -or $saved.launchId -cne $before.launchId -or
+            if ($WithholdClipboard) {
+                Assert-StockClipboardWithheldClose $prior $before $saved
+            } elseif ($saved.running -ne $false -or $saved.launchId -cne $before.launchId -or
                 -not $saved.lastCleanExitAt -or $saved.lastCleanExitAt -ceq $before.lastCleanExitAt) {
                 throw "Installed $turn lifecycle did not acknowledge this clean shutdown."
             }
@@ -1538,7 +1564,6 @@ function Invoke-InstalledTurn([string] $Entry, [string] $Role = '', [switch] $Is
                 Assert-SameFile $Artifact $artifactInput
                 Assert-SameFile $backendPath $backendInput
                 Assert-SameFile (Join-Path $Unpacked $desktopBackendRelative) $backendInput
-                Write-Host "RELAI_WINDOWS_INSTALLED_CLIPBOARD=rust installer=$ArtifactSha backend=$($backendInput.Sha) app-owned-http exact-unicode private-dispatch-two owner-withheld no-fallback live-service"
             }
         } finally { $serviceProcess.Dispose() }
     } finally {
@@ -1617,8 +1642,11 @@ try {
     $fixtureConfig = [Text.Encoding]::UTF8.GetString($baseConfig) | ConvertFrom-Json -AsHashtable
     $fixtureConfig['computerControl'] = @{ enabled = $true }
     $fixtureConfig | ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath $env:REL_AI_MCP_CONFIG -Encoding utf8NoBOM
+    # Keep a verified clean shutdown distinct from the fail-closed generation.
     Assert-StockClipboardProfile $state
     Invoke-InstalledTurn $launcher -ClipboardProof
+    Invoke-InstalledTurn $launcher -ClipboardProof -WithholdClipboard
+    Write-Host "RELAI_WINDOWS_INSTALLED_CLIPBOARD=rust installer=$ArtifactSha backend=$($backendInput.Sha) app-owned-http exact-unicode private-dispatch-two owner-withheld no-fallback live-service"
     Invoke-InstalledTurn $menu
 } finally {
     [IO.File]::WriteAllBytes($env:REL_AI_MCP_CONFIG, $baseConfig)
