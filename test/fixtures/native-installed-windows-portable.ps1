@@ -285,6 +285,13 @@ function Find-PortableRestartPrompt($Desktop, [IntPtr] $Origin, [bool] $BusyResu
     return $stage
 }
 
+function Get-PortableRestartConfirmationDetail([string] $Observation) {
+    if ($Observation -cmatch '\A(?:origin-unavailable|observation-unavailable|owned-modal-(?:not-observed|ambiguous|changed|title|button)|uia-(?:dialog|text|button)|native-(?:not-foreground|desktop-unavailable|click-(?:deadline|unconfirmed)))\z') {
+        return " confirmation=$Observation"
+    }
+    return ''
+}
+
 function Invoke-PortableRestartPrompt($Desktop, [IntPtr] $Origin, [bool] $BusyResult, [ref] $Observation) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $modal = [IntPtr]::Zero
@@ -715,9 +722,7 @@ public static class RelaiNativePortableMenu {
                 try {
                     Invoke-PortableRestartPrompt $desktop $restartOrigin $false ([ref]$confirmationObservation)
                 } catch {
-                    if ($confirmationObservation -cmatch '\A(?:origin-unavailable|observation-unavailable|owned-modal-(?:not-observed|ambiguous|changed|title|button)|uia-(?:dialog|text|button)|native-(?:not-foreground|desktop-unavailable|click-(?:deadline|unconfirmed)))\z') {
-                        $detail = " confirmation=$confirmationObservation"
-                    }
+                    $detail = Get-PortableRestartConfirmationDetail $confirmationObservation
                     throw
                 }
                 $phase = 'restart-busy-result'
@@ -749,17 +754,30 @@ public static class RelaiNativePortableMenu {
                 }
                 Write-Host 'RELAI_WINDOWS_NATIVE_PORTABLE_BUSY=exact-dialog same-generation work-cancelled'
 
-                $phase = 'restart-handoff'
+                $phase = 'restart-handoff-prior'
                 $priorDesktop = $desktop.Id
                 $priorService = [Diagnostics.Process]::GetProcessById($child.ProcessId)
                 try {
                     [void]$priorService.Handle
+                    $phase = 'restart-handoff-menu'
                     $restartOrigin = Invoke-PortableRestartMenu $desktop
-                    Invoke-PortableRestartPrompt $desktop $restartOrigin $false
-                    if (-not $desktop.WaitForExit(22000) -or $desktop.ExitCode -ne 118 -or
-                        -not $priorService.HasExited -or $owner.HasExited -or $wrapper.HasExited) {
+                    $phase = 'restart-handoff-confirmation'
+                    $confirmationObservation = ''
+                    try {
+                        Invoke-PortableRestartPrompt $desktop $restartOrigin $false ([ref]$confirmationObservation)
+                    } catch {
+                        $detail = Get-PortableRestartConfirmationDetail $confirmationObservation
+                        throw
+                    }
+                    $phase = 'restart-handoff-desktop'
+                    if (-not $desktop.WaitForExit(22000) -or $desktop.ExitCode -ne 118) {
                         throw 'The original service and desktop did not retire under the same wrapper.'
                     }
+                    $phase = 'restart-handoff-drain'
+                    if (-not $priorService.HasExited -or $owner.HasExited -or $wrapper.HasExited) {
+                        throw 'The original service and desktop did not retire under the same wrapper.'
+                    }
+                    $phase = 'restart-handoff-successor'
                     $next = Get-NativePortableChild $owner 'Rel.AI MCP.exe' $Expected
                     if ($next.Id -eq $priorDesktop -or (Split-Path -Parent $next.MainModule.FileName) -ine $extraction) {
                         $next.Dispose()

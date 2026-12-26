@@ -104,7 +104,7 @@ assert.equal((smoke.match(/Invoke-PortableRestartPrompt \$desktop \$restartOrigi
 const prompts = smoke.slice(smoke.indexOf('function Find-PortableRestartPrompt'),
   smoke.indexOf('function Get-PortableStartObservation'));
 assert.match(smoke, /\$origin = \$Desktop\.MainWindowHandle[\s\S]*PostRestart\(\$origin, \[uint32\]\$Desktop\.Id\)[\s\S]*return \$origin/);
-assert.match(smoke, /\$restartOrigin = Invoke-PortableRestartMenu \$desktop[\s\S]*Invoke-PortableRestartPrompt \$desktop \$restartOrigin \$false \(\[ref\]\$confirmationObservation\)[\s\S]*-cmatch '\\A\(\?:origin-unavailable[^']+\\z'[\s\S]*\$detail = " confirmation=\$confirmationObservation"/);
+assert.match(smoke, /phase = 'restart-busy-confirmation'[\s\S]*Invoke-PortableRestartPrompt \$desktop \$restartOrigin \$false \(\[ref\]\$confirmationObservation\)[\s\S]*\$detail = Get-PortableRestartConfirmationDetail \$confirmationObservation\s+throw/);
 assert.match(smoke, /phase = 'restart-busy-result'[\s\S]*Invoke-PortableRestartPrompt \$desktop \$restartOrigin \$true \(\[ref\]\$busyObservation\)[\s\S]*\$busyObservation -ceq 'owner-unavailable'[\s\S]*\$detail = ' reason=owner-unavailable'[\s\S]*\$busyObservation -cmatch '\\A\(\?:origin-unavailable[^']+\\z'[\s\S]*\$detail = " result=\$busyObservation"/);
 assert.match(smoke, /phase = 'restart-busy-continuity'[\s\S]*Get-InstalledEffectOwner[\s\S]*\$still\.ProcessId -ne \$child\.ProcessId[\s\S]*\$still\.CreationDate -ne \$child\.CreationDate[\s\S]*Invoke-PortableRestartWork \$token \$alias 6518 -Action cancel -WorkId \$work\.work_id[\s\S]*phase = 'restart-busy-work-status'[\s\S]*Invoke-PortableRestartWork \$token \$alias 6519 -Action status -WorkId \$work\.work_id[\s\S]*Get-InstalledEffectOwner[\s\S]*\$still\.ProcessId -ne \$child\.ProcessId[\s\S]*\$still\.CreationDate -ne \$child\.CreationDate[\s\S]*RELAI_WINDOWS_NATIVE_PORTABLE_BUSY=exact-dialog same-generation work-cancelled/);
 assert.equal((smoke.match(/Invoke-PortableRestartWork \$token \$alias 6518 -Action cancel/g) ?? []).length, 1);
@@ -149,9 +149,22 @@ assert.match(workReceipt, /\$receipt\.status -cne 'planning' -or \$receipt\.iden
 assert.match(workReceipt, /\$receipt\.workspace\.alias -cne \$Workspace[\s\S]*\$receipt\.task\.status -cne 'cancelled'[\s\S]*\$receipt\.task\.current\.activity -cne \$cancelReason/);
 assert.match(workReceipt, /catch \{[\s\S]*\$FailureDetail\.Value = " work=\$stage"\s*\}\s*throw/);
 assert.doesNotMatch(workReceipt, /\$_.Exception|Start-Sleep|RELAI_WINDOWS_NATIVE_PORTABLE_BUSY|explicit_cancellation/);
-const generations = smoke.split("$phase = 'restart-handoff'");
+const generations = smoke.split("$phase = 'restart-handoff-prior'");
 assert.equal(generations.length, 2);
 assert.match(generations[0], /Wait-InstalledSetupButton \$desktop -BringIntoView -FailureReason/);
+const handoff = smoke.slice(smoke.indexOf("$phase = 'restart-handoff-prior'"),
+  smoke.indexOf("$phase = 'restart-dashboard'"));
+assert.match(handoff, /restart-handoff-prior[\s\S]*GetProcessById\(\$child\.ProcessId\)[\s\S]*\[void\]\$priorService\.Handle/);
+assert.match(handoff, /restart-handoff-menu[\s\S]*Invoke-PortableRestartMenu \$desktop[\s\S]*restart-handoff-confirmation[\s\S]*Invoke-PortableRestartPrompt \$desktop \$restartOrigin \$false \(\[ref\]\$confirmationObservation\)[\s\S]*Get-PortableRestartConfirmationDetail \$confirmationObservation\s+throw/);
+assert.match(handoff, /restart-handoff-desktop[\s\S]*-not \$desktop\.WaitForExit\(22000\) -or \$desktop\.ExitCode -ne 118/);
+assert.match(handoff, /restart-handoff-drain[\s\S]*-not \$priorService\.HasExited -or \$owner\.HasExited -or \$wrapper\.HasExited[\s\S]*restart-handoff-successor[\s\S]*Get-NativePortableChild \$owner 'Rel\.AI MCP\.exe' \$Expected[\s\S]*\$next\.Id -eq \$priorDesktop[\s\S]*-ine \$extraction/);
+for (const entry of ['Invoke-PortableRestartMenu', 'Invoke-PortableRestartPrompt', 'Get-NativePortableChild', 'WaitForExit']) {
+  assert.equal(handoff.split(entry).length, 2, entry + ' remains a single existing action or wait');
+}
+const confirmationDetail = smoke.slice(smoke.indexOf('function Get-PortableRestartConfirmationDetail'),
+  smoke.indexOf('function Invoke-PortableRestartPrompt'));
+assert.match(confirmationDetail, /-cmatch '\\A\(\?:origin-unavailable[\s\S]*\)\\z'[\s\S]*return " confirmation=\$Observation"[\s\S]*return ''/);
+assert.doesNotMatch(handoff + confirmationDetail, /\$_.Exception|Start-Sleep|Invoke-LocalServiceRequest|Write-(?:Host|Warning|Error)/);
 const restartedClipboard = smoke.slice(smoke.indexOf("$phase = 'restart-clipboard'"),
   smoke.indexOf("$phase = 'restart-computer'"));
 assert.equal((restartedClipboard.match(/Assert-InstalledNativeClipboard \$token \$alias/g) ?? []).length, 1);
