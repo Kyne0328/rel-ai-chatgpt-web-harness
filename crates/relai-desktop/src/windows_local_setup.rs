@@ -933,7 +933,31 @@ mod tests {
         use std::fs::{self, OpenOptions};
 
         let fixture = tempfile::tempdir().unwrap();
-        let home = fixture.path().to_owned();
+        // The runner determines TEMP's spelling. Select the canonical spelling
+        // of the disposable fixture before creating config or credentials, not
+        // a different state directory through a junction or a redirected drive.
+        let pin_fixture_ancestors = |path: &std::path::Path| {
+            super::validate_local_setup_root(path).unwrap();
+            let mut ancestors = path.ancestors().collect::<Vec<_>>();
+            ancestors.reverse();
+            ancestors
+                .into_iter()
+                .map(super::open_directory_pinned)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        let original_ancestors = pin_fixture_ancestors(fixture.path());
+        let home = fixture.path().canonicalize().unwrap();
+        let canonical_ancestors = pin_fixture_ancestors(&home);
+        let identities = |ancestors: &[std::os::windows::io::OwnedHandle]| {
+            ancestors
+                .iter()
+                .map(super::file_identity)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert!(identities(&original_ancestors) == identities(&canonical_ancestors));
+
         let state = home.join(".rel-ai-mcp");
         let source = ConfigLocation::from_parts(home.clone(), home, None, None).unwrap();
         let receipt = initialize(source.absolute_path(), &state).unwrap();
@@ -944,6 +968,15 @@ mod tests {
         let successor = source.hold_windows_portable_restart_epoch().unwrap();
         assert!(launcher.epoch() == original && successor.epoch() == original);
         drop(launcher);
+        let supplied_state = fixture.path().join(".rel-ai-mcp");
+        if !super::same_path(&supplied_state, &state) {
+            // When TEMP uses an alternate spelling, keep the unchanged
+            // production rule; only the fixture selects the canonical path.
+            assert_eq!(
+                relai_mcp::desktop_service::validate_saved_auth(&supplied_state).unwrap_err(),
+                "HTTP service state directory is redirected"
+            );
+        }
         relai_mcp::desktop_service::validate_saved_auth(&state).unwrap();
         let names = ["config.json", ".env", "connection.json"];
         for name in names {
