@@ -1115,6 +1115,18 @@ function Get-StockClipboardLauncherRefusal([string] $Line) {
     return 'not-observed'
 }
 
+function Get-StockClipboardConnectTiming([string] $Line) {
+    $pattern = '\AREL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL=claim-pipe-probe-pipe-state pipe_peek=after-peer pipe_error=broken-pipe pre_gate_ms=(0|[1-9][0-9]{0,4}) post_gate_ms=(0|[1-9][0-9]{0,4}) since_ready_ms=(0|[1-9][0-9]{0,4}) post_checks=([1-3])\z'
+    $sample = [regex]::Match($Line, $pattern)
+    if (-not $sample.Success) { return $null }
+    $before = [int]$sample.Groups[1].Value
+    $after = [int]$sample.Groups[2].Value
+    $elapsed = [int]$sample.Groups[3].Value
+    $checks = [int]$sample.Groups[4].Value
+    if ($before -gt 30000 -or $elapsed -gt 30000 -or $after -gt $elapsed) { return $null }
+    return " pre_gate_ms=$before post_gate_ms=$after since_ready_ms=$elapsed post_checks=$checks"
+}
+
 function Select-StockClipboardMainRefusal([string] $Tail, [DateTimeOffset] $Since, [DateTimeOffset] $Until) {
     # Match the exact six-field JSON.stringify row written by the fixed Main event.
     # Do not deserialize foreign rows; a parser could silently accept duplicate keys.
@@ -1354,13 +1366,18 @@ function Assert-StockInstalledClipboard([Diagnostics.Process] $Launcher, [Diagno
             if ($writeStep -ceq 'tool code=NATIVE_DESKTOP_TURN_UNAVAILABLE') {
                 # The first failure only; never retry an ambiguous or refused write.
                 $launcherPhase = 'not-observed'
+                $connectTiming = $null
                 try {
                     # Match the existing 30-second Rust claim deadline, plus
                     # a bounded margin for the launcher diagnostic to arrive.
                     $line = [RelaiStockInstalledClipboard]::ReadLauncherLine($pipe, 32000)
                     $launcherPhase = Get-StockClipboardLauncherRefusal $line
+                    $connectTiming = Get-StockClipboardConnectTiming $line
+                    if ($connectTiming) {
+                        $launcherPhase = 'claim-pipe-probe-pipe-state pipe_peek=after-peer pipe_error=broken-pipe'
+                    }
                 } catch { }
-                $detail += " launcher_phase=$launcherPhase"
+                $detail += " launcher_phase=$launcherPhase$connectTiming"
                 if ($launcherPhase -ceq 'claim-pipe-probe-pipe-state pipe_peek=after-peer pipe_error=broken-pipe') {
                     $detail += " $(Get-StockClipboardMainRefusal $Runtime)"
                 }

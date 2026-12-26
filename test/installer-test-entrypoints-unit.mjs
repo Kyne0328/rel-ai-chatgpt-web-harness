@@ -280,7 +280,12 @@ assert.match(stockClipboard, /\$writeStep = 'receipt-read'\s+\$writeLine = \[Rel
 assert.match(stockClipboard, /if \(\$stage -ceq 'write'\) \{\s+if \(\$writeStep -ceq 'reply'\) \{ \$writeStep = Get-StockClipboardWriteFailureStep \$writeReply \}/);
 assert.match(stockClipboard, /throw "Installed stock Clipboard proof failed \(phase=\$stage\$detail cleanup=\$cleanup\)\."/);
 const clipboardRefusalMarker = stockClipboard.slice(stockClipboard.indexOf('function Get-StockClipboardLauncherRefusal'),
+  stockClipboard.indexOf('function Get-StockClipboardConnectTiming'));
+const clipboardConnectTimingMarker = stockClipboard.slice(stockClipboard.indexOf('function Get-StockClipboardConnectTiming'),
   stockClipboard.indexOf('function Select-StockClipboardMainRefusal'));
+assert.match(stockClipboard, /ReadLauncherLine\(\$pipe, 32000\)[\s\S]+?Get-StockClipboardConnectTiming \$line/);
+assert.match(clipboardConnectTimingMarker, /\$after -gt \$elapsed/);
+assert.doesNotMatch(clipboardConnectTimingMarker, /(?:return\s+\$(?:sample|line|Matches)|Write-(?:Host|Output))/i);
 const clipboardMainRefusalMarker = stockClipboard.slice(stockClipboard.indexOf('function Select-StockClipboardMainRefusal'),
   stockClipboard.indexOf('function Get-StockClipboardMainRefusal'));
 const clipboardMainRefusalReader = stockClipboard.slice(stockClipboard.indexOf('function Get-StockClipboardMainRefusal'),
@@ -820,6 +825,26 @@ foreach ($line in @($null, '', ($prefix + 'CLAIM-FRAME'), ($prefix + 'claim-fram
 }
 Write-Output 'RELAI_WINDOWS_CLIPBOARD_REFUSAL_PHASES=verified'
 `, 'RELAI_WINDOWS_CLIPBOARD_REFUSAL_PHASES=verified');
+
+  runStrictControl(`
+${clipboardConnectTimingMarker}
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$prefix = 'REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL=claim-pipe-probe-pipe-state pipe_peek=after-peer pipe_error=broken-pipe'
+$valid = ' pre_gate_ms=0 post_gate_ms=4000 since_ready_ms=4200 post_checks=3'
+if ((Get-StockClipboardConnectTiming ($prefix + $valid)) -cne $valid) { throw 'Expected bounded Connect timing.' }
+$bounded = ' pre_gate_ms=30000 post_gate_ms=30000 since_ready_ms=30000 post_checks=1'
+if ((Get-StockClipboardConnectTiming ($prefix + $bounded)) -cne $bounded) { throw 'Expected bounded Connect maximum.' }
+foreach ($line in @($null, $prefix, ($prefix + $valid + ' extra=raw'),
+    ($prefix + $valid + [char]10), ($prefix + $valid.Replace('4200','3999')),
+    ($prefix + $valid.Replace('4200','30001')), ($prefix + $valid.Replace('pre_gate_ms=0','pre_gate_ms=00000')),
+    ($prefix + $valid.Replace('post_gate_ms=4000','post_gate_ms=-4')),
+    ($prefix + $valid.Replace('post_checks=3','post_checks=4')), (($prefix + $valid).Replace('after-peer','before-echo')),
+    (($prefix + $valid).Replace('broken-pipe','access-denied')))) {
+    if ($null -ne (Get-StockClipboardConnectTiming $line)) { throw 'Malformed Connect timing was admitted.' }
+}
+Write-Output 'RELAI_WINDOWS_CLIPBOARD_CONNECT_TIMING=verified'
+`, 'RELAI_WINDOWS_CLIPBOARD_CONNECT_TIMING=verified');
 
   runStrictControl(`
 ${clipboardMainRefusalMarker}

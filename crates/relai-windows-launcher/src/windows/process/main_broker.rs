@@ -123,13 +123,30 @@ impl ClipboardRefusalStage {
                 Self::MainDelivery => "main-delivery",
             };
             let mut stderr = io::stderr().lock();
-            if let Self::ClaimPipeProbe(ClaimProbeRefusal::PipeState(at, failure)) = self {
-                let _ = writeln!(
-                    stderr,
-                    "REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL={phase} pipe_peek={} pipe_error={}",
-                    at.marker(),
-                    failure.marker(),
-                );
+            if let Self::ClaimPipeProbe(ClaimProbeRefusal::PipeState(at, failure, elapsed)) = self {
+                if let Some(elapsed) = elapsed {
+                    let _ = writeln!(
+                        stderr,
+                        concat!(
+                            "REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL={} pipe_peek={} pipe_error={}",
+                            " pre_gate_ms={} post_gate_ms={} since_ready_ms={} post_checks={}"
+                        ),
+                        phase,
+                        at.marker(),
+                        failure.marker(),
+                        elapsed.pre_gate_ms,
+                        elapsed.post_gate_ms,
+                        elapsed.since_ready_ms,
+                        elapsed.post_checks,
+                    );
+                } else {
+                    let _ = writeln!(
+                        stderr,
+                        "REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL={phase} pipe_peek={} pipe_error={}",
+                        at.marker(),
+                        failure.marker(),
+                    );
+                }
             } else {
                 let _ = writeln!(stderr, "REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL={phase}");
             }
@@ -140,7 +157,7 @@ impl ClipboardRefusalStage {
 #[cfg(not(feature = "native-portable-main"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::windows) enum ClaimProbeRefusal {
-    PipeState(ProbePeek, ProbePeekFailure),
+    PipeState(ProbePeek, ProbePeekFailure, Option<ClaimConnectElapsed>),
     EarlyBytes,
     AcceptWrite,
     Read,
@@ -245,6 +262,71 @@ impl ProbePeekFailure {
 }
 
 #[cfg(not(feature = "native-portable-main"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::windows) struct ClaimConnectElapsed {
+    pre_gate_ms: u16,
+    post_gate_ms: u16,
+    since_ready_ms: u16,
+    post_checks: u8,
+}
+
+#[cfg(not(feature = "native-portable-main"))]
+#[derive(Default)]
+struct ClaimConnectTiming {
+    seen_ready: Cell<Option<Instant>>,
+    last_pre_gate: Cell<Duration>,
+    post_gate: Cell<Duration>,
+    post_checks: Cell<u8>,
+}
+
+#[cfg(not(feature = "native-portable-main"))]
+impl ClaimConnectTiming {
+    fn add_gate(&self, duration: Duration) {
+        if self.seen_ready.get().is_some() {
+            self.post_gate
+                .set(self.post_gate.get().saturating_add(duration));
+            self.post_checks
+                .set(self.post_checks.get().saturating_add(1));
+        } else {
+            // Only the last gate may have overlapped the client's open.
+            self.last_pre_gate.set(duration);
+        }
+    }
+
+    fn elapsed(&self, now: Instant) -> Option<ClaimConnectElapsed> {
+        let since_ready = now.saturating_duration_since(self.seen_ready.get()?);
+        let post_checks = self.post_checks.get();
+        if !(1..=3).contains(&post_checks) {
+            return None;
+        }
+        let ms = |duration: Duration| duration.min(CLAIM_TIME).as_millis() as u16;
+        Some(ClaimConnectElapsed {
+            pre_gate_ms: ms(self.last_pre_gate.get()),
+            post_gate_ms: ms(self.post_gate.get().min(since_ready)),
+            since_ready_ms: ms(since_ready),
+            post_checks,
+        })
+    }
+}
+
+#[cfg(not(feature = "native-portable-main"))]
+fn observe_stock_connect_latency() -> bool {
+    !cfg!(feature = "portable-clipboard-turn")
+        && [
+            ("REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH", "1"),
+            ("REL_AI_RELEASE_INSTALL_TEST", "1"),
+            ("REL_AI_INSTALLER_TEST_ISOLATED", "1"),
+            ("REL_AI_ALLOW_PRODUCTION_INSTALLER_TEST", "1"),
+            ("GITHUB_ACTIONS", "true"),
+            ("RUNNER_ENVIRONMENT", "github-hosted"),
+            ("GITHUB_REF", "refs/heads/rust-port"),
+            ("GITHUB_REPOSITORY", "Kyne0328/rel-ai-chatgpt-web-harness"),
+        ]
+        .iter()
+        .all(|(key, value)| std::env::var_os(key).as_deref() == Some(std::ffi::OsStr::new(value)))
+}
+
+#[cfg(not(feature = "native-portable-main"))]
 pub(super) struct ElectronClaimPipe {
     read: File,
     id: String,
@@ -298,12 +380,35 @@ impl ElectronClaimPipe {
         &self,
         expected_pid: u32,
         check: &dyn Fn() -> io::Result<()>,
+        timing: Option<&ClaimConnectTiming>,
     ) -> Result<(), ClipboardRefusalStage> {
-        overlapped::connect(&self.read, check)
+        let checked = || {
+            if let Some(timing) = timing {
+                let start = Instant::now();
+                let result = check();
+                timing.add_gate(start.elapsed());
+                result
+            } else {
+                check()
+            }
+        };
+        overlapped::connect(&self.read, &checked, timing.map(|probe| &probe.seen_ready))
             .map_err(|_| ClipboardRefusalStage::ClaimPipeConnect)?;
         self.verify_peer(expected_pid)
             .map_err(|_| ClipboardRefusalStage::ClaimPipePeer)?;
         self.require_empty(ProbePeek::AfterPeer, ClaimProbeRefusal::EarlyBytes)
+            .map_err(|stage| match stage {
+                ClipboardRefusalStage::ClaimPipeProbe(ClaimProbeRefusal::PipeState(
+                    at @ ProbePeek::AfterPeer,
+                    error @ ProbePeekFailure::BrokenPipe,
+                    _,
+                )) => ClipboardRefusalStage::ClaimPipeProbe(ClaimProbeRefusal::PipeState(
+                    at,
+                    error,
+                    timing.and_then(|sample| sample.elapsed(Instant::now())),
+                )),
+                other => other,
+            })
     }
 
     fn require_empty(
@@ -315,7 +420,9 @@ impl ElectronClaimPipe {
         match peek_available(&self.read, ProbePeekFailure::from_last_error) {
             Ok(0) => Ok(()),
             Ok(_) => Err(ClaimPipeProbe(nonempty)),
-            Err(failure) => Err(ClaimPipeProbe(ClaimProbeRefusal::PipeState(at, failure))),
+            Err(failure) => Err(ClaimPipeProbe(ClaimProbeRefusal::PipeState(
+                at, failure, None,
+            ))),
         }
     }
 
@@ -329,7 +436,12 @@ impl ElectronClaimPipe {
         use ClipboardRefusalStage::ClaimPipeProbe;
         // Do not authorize any client write until the kernel confirms the
         // original Main. Only the attested inbound can convey acceptance.
-        self.accept(expected_pid, &|| check().map_err(|_| refused()))?;
+        let timing = observe_stock_connect_latency().then(ClaimConnectTiming::default);
+        self.accept(
+            expected_pid,
+            &|| check().map_err(|_| refused()),
+            timing.as_ref(),
+        )?;
         let first_rejection = Cell::new(None);
         let verify =
             || check().and_then(|()| self.verify_peer(expected_pid).map_err(|_| PeerIdentity));
@@ -1000,7 +1112,15 @@ mod tests {
             } else {
                 Ok(())
             };
-            assert_eq!(pipe.accept(expected, &check), expected_result);
+            let latency = ClaimConnectTiming::default();
+            assert_eq!(
+                pipe.accept(expected, &check, Some(&latency)),
+                expected_result
+            );
+            assert_eq!(
+                latency.elapsed(Instant::now()).map(|row| row.post_checks),
+                Some(1)
+            );
             if !foreign && !early {
                 client.write_all(probe.as_bytes())?;
                 let frame = read_frame(&pipe.read, PROBE_BYTES, &check)?;
@@ -1024,6 +1144,7 @@ mod tests {
                         ClaimProbeRefusal::PipeState(
                             ProbePeek::BeforeEcho,
                             ProbePeekFailure::BrokenPipe,
+                            None,
                         ),
                     )),
                     "the actual retired peer has a fixed Peek failure, not an empty pipe"
@@ -1031,6 +1152,23 @@ mod tests {
                 super::super::clipboard::require_broken_pipe(&pipe.read)?;
             }
         }
+        let timing = ClaimConnectTiming::default();
+        let seen = Instant::now();
+        timing.add_gate(Duration::from_millis(5000));
+        timing.add_gate(Duration::from_millis(300));
+        assert_eq!(timing.elapsed(seen), None);
+        timing.seen_ready.set(Some(seen));
+        timing.add_gate(Duration::from_millis(2000));
+        timing.add_gate(Duration::from_millis(2100));
+        assert_eq!(
+            timing.elapsed(seen + Duration::from_millis(4300)),
+            Some(ClaimConnectElapsed {
+                pre_gate_ms: 300,
+                post_gate_ms: 4100,
+                since_ready_ms: 4300,
+                post_checks: 2,
+            }),
+        );
         assert_first_probe_refusal_without_echo()
     }
 
@@ -1146,7 +1284,15 @@ mod tests {
                 }
                 Ok(())
             };
-            assert_eq!(pipe.accept(std::process::id(), &checked), Ok(()));
+            let latency = ClaimConnectTiming::default();
+            assert_eq!(
+                pipe.accept(std::process::id(), &checked, Some(&latency)),
+                Ok(())
+            );
+            assert_eq!(
+                latency.elapsed(Instant::now()).map(|row| row.post_checks),
+                Some(3)
+            );
             let client = client.join().map_err(|_| refused())??;
             drop(client);
             super::super::clipboard::require_broken_pipe(&pipe.read)

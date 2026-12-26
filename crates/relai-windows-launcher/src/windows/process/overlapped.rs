@@ -2,7 +2,7 @@
 //! operation, but cannot release memory before the exact completion retires.
 use super::{owned, refused};
 use std::{
-    cell::UnsafeCell,
+    cell::{Cell, UnsafeCell},
     fs::File,
     io,
     os::windows::io::{AsRawHandle, OwnedHandle},
@@ -77,6 +77,7 @@ fn operation(
     check: &dyn Fn() -> io::Result<()>,
     submit: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
     already_connected: bool,
+    connect_ready: Option<&Cell<Option<Instant>>>,
 ) -> io::Result<usize> {
     check()?;
     let event = event()?;
@@ -98,14 +99,28 @@ fn operation(
             .raw_os_error()
             .map(|code| code as u32)
         {
-            Some(ERROR_PIPE_CONNECTED) if already_connected => return Ok(0),
+            Some(ERROR_PIPE_CONNECTED) if already_connected => {
+                if let Some(ready) = connect_ready {
+                    ready.set(Some(Instant::now()));
+                }
+                return Ok(0);
+            }
             Some(ERROR_IO_PENDING) => op.pending = true,
             _ => return Err(refused()),
         }
+    } else if let Some(ready) = connect_ready {
+        ready.set(Some(Instant::now()));
     }
     if op.pending {
         loop {
             let ready = unsafe { WaitForSingleObject(op.event.as_raw_handle(), IO_CHECK_MS) };
+            // The launcher observed readiness here, not when the client
+            // opened. Observe before, and do not move, the existing check.
+            if ready == WAIT_OBJECT_0
+                && let Some(seen) = connect_ready
+            {
+                seen.set(Some(Instant::now()));
+            }
             check()?;
             match ready {
                 WAIT_OBJECT_0 => break,
@@ -138,6 +153,7 @@ pub(super) fn connect_opened_client(server: &OwnedHandle) -> io::Result<()> {
         },
         |handle, overlap| unsafe { ConnectNamedPipe(handle, overlap) },
         true,
+        None,
     )?;
     Ok(())
 }
@@ -145,12 +161,14 @@ pub(super) fn connect_opened_client(server: &OwnedHandle) -> io::Result<()> {
 pub(super) fn connect(
     server: &impl AsRawHandle,
     check: &dyn Fn() -> io::Result<()>,
+    ready: Option<&Cell<Option<Instant>>>,
 ) -> io::Result<()> {
     operation(
         server,
         check,
         |handle, overlap| unsafe { ConnectNamedPipe(handle, overlap) },
         true,
+        ready,
     )?;
     // ERROR_PIPE_CONNECTED may be returned before an overlapped request
     // existed. Do not bypass the current process/deadline check in that case.
@@ -170,6 +188,7 @@ pub(super) fn read(
             ReadFile(handle, bytes.as_mut_ptr(), length, null_mut(), overlap)
         },
         false,
+        None,
     )?;
     (count > 0 && count <= length as usize)
         .then_some(count)
@@ -190,6 +209,7 @@ pub(super) fn write(
                 WriteFile(handle, bytes.as_ptr(), length, null_mut(), overlap)
             },
             false,
+            None,
         )?;
         if count == 0 || count > length as usize {
             return Err(refused());
