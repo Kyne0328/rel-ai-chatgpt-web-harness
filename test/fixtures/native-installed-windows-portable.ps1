@@ -109,7 +109,8 @@ function Assert-PortableNativeComputer([string] $token, [string] $alias) {
     }
 }
 
-function Invoke-PortableRestartDialog($Desktop, [string] $Text, [string] $Button, [ref] $BusyObservation) {
+function Invoke-PortableRestartDialog($Desktop, [string] $Text, [string] $Button,
+    [ref] $BusyObservation, [ref] $InvokeWindow) {
     $root = [System.Windows.Automation.AutomationElement]::RootElement
     $processId = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $Desktop.Id)
@@ -117,6 +118,7 @@ function Invoke-PortableRestartDialog($Desktop, [string] $Text, [string] $Button
         [System.Windows.Automation.AutomationElement]::NameProperty, 'Restart Rel.AI')
     $dialog = [System.Windows.Automation.AndCondition]::new($processId, $label)
     $watch = [Diagnostics.Stopwatch]::StartNew()
+    $invoke = $null
     while ($watch.Elapsed.TotalSeconds -lt 22 -and -not $Desktop.HasExited) {
         try {
             $window = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $dialog)
@@ -133,26 +135,82 @@ function Invoke-PortableRestartDialog($Desktop, [string] $Text, [string] $Button
                     [System.Windows.Automation.AutomationElement]::NameProperty, $Button)
                 $control = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $name)
                 if ($control -and $control.Current.ProcessId -eq $Desktop.Id) {
-                    $control.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-                    return
+                    $invoke = $control.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+                    if ($InvokeWindow) { $InvokeWindow.Value = $window }
+                    break
                 }
             }
         } catch [System.Windows.Automation.ElementNotAvailableException] { }
         Start-Sleep -Milliseconds 120
     }
-    throw 'The exact portable restart dialog was unavailable.'
+    if (-not $invoke) { throw 'The exact portable restart dialog was unavailable.' }
+    # An exception after an Invoke attempt is not another opportunity to click.
+    $invoke.Invoke()
 }
 
 function Invoke-PortableRestartMenu($Desktop) {
     $Desktop.Refresh()
-    if ($Desktop.HasExited -or $Desktop.MainWindowHandle -eq [IntPtr]::Zero -or
-        -not [RelaiNativePortableMenu]::PostRestart($Desktop.MainWindowHandle, [uint32]$Desktop.Id)) {
+    $origin = $Desktop.MainWindowHandle
+    if ($Desktop.HasExited -or $origin -eq [IntPtr]::Zero -or
+        -not [RelaiNativePortableMenu]::PostRestart($origin, [uint32]$Desktop.Id)) {
         throw 'The native Portable Restart menu was unavailable.'
     }
+    return $origin
 }
 
-function Confirm-PortableRestartMenu($Desktop) {
-    Invoke-PortableRestartDialog $Desktop 'Restart Rel.AI and keep your current local data?' 'Yes'
+function Get-PortableRestartConfirmationObservation($Desktop, [IntPtr] $Origin, $InvokeWindow) {
+    if ($Desktop.HasExited) { return 'origin-unavailable' }
+    $modal = [IntPtr]::Zero
+    $yes = [IntPtr]::Zero
+    $state = [RelaiNativePortableMenu]::ObserveConfirmation($Origin, [uint32]$Desktop.Id, [ref]$modal, [ref]$yes)
+    if ($state -cne 'native-dialog') { return $state }
+
+    $stage = 'uia-dialog'
+    try {
+        $window = [System.Windows.Automation.AutomationElement]::FromHandle($modal)
+        if ($window -and $window.Current.ProcessId -eq $Desktop.Id -and
+            $window.Current.ClassName -ceq '#32770' -and $window.Current.Name -ceq 'Restart Rel.AI') {
+            $stage = 'uia-text'
+            if (Test-VisibleName $window 'Restart Rel.AI and keep your current local data?') {
+                $stage = 'uia-yes'
+                $button = [System.Windows.Automation.AutomationElement]::FromHandle($yes)
+                if ($button -and $button.Current.ProcessId -eq $Desktop.Id -and
+                    $button.Current.Name -ceq 'Yes' -and $button.Current.IsEnabled -and
+                    -not $button.Current.IsOffscreen -and -not $button.Current.BoundingRectangle.IsEmpty) {
+                    $stage = 'uia-invoke-pattern'
+                    $pattern = $null
+                    if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+                        $stage = 'uia-ready-at-failure'
+                        if ($InvokeWindow -and [IntPtr]$InvokeWindow.Current.NativeWindowHandle -eq $modal) {
+                            $stage = 'invoke-not-completed'
+                        }
+                    }
+                }
+            }
+        }
+    } catch [System.Windows.Automation.ElementNotAvailableException] { }
+    $afterModal = [IntPtr]::Zero
+    $afterYes = [IntPtr]::Zero
+    if ($Desktop.HasExited -or
+        [RelaiNativePortableMenu]::ObserveConfirmation($Origin, [uint32]$Desktop.Id, [ref]$afterModal, [ref]$afterYes) -cne 'native-dialog' -or
+        $afterModal -ne $modal -or $afterYes -ne $yes) { return 'owned-modal-changed' }
+    return $stage
+}
+
+function Confirm-PortableRestartMenu($Desktop, [IntPtr] $Origin, [ref] $Observation) {
+    if (-not $Observation) {
+        Invoke-PortableRestartDialog $Desktop 'Restart Rel.AI and keep your current local data?' 'Yes'
+        return
+    }
+    $invokeWindow = $null
+    try {
+        Invoke-PortableRestartDialog $Desktop 'Restart Rel.AI and keep your current local data?' 'Yes' -InvokeWindow ([ref]$invokeWindow)
+    } catch {
+        # Existing failed wait/Invoke only. Never turn observation into a gesture.
+        $Observation.Value = 'observation-unavailable'
+        try { $Observation.Value = Get-PortableRestartConfirmationObservation $Desktop $Origin $invokeWindow } catch { }
+        throw
+    }
 }
 
 # Fault observation only. No credential reads, raw child output, or extra Start.
@@ -223,6 +281,55 @@ public static class RelaiNativePortableMenu {
     [DllImport("user32.dll")] private static extern uint GetMenuItemID(IntPtr menu, int pos);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetMenuString(IntPtr menu, uint pos, StringBuilder text, int count, uint flags);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint message, UIntPtr w, IntPtr l);
+    private delegate bool EnumWindow(IntPtr hwnd, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint threadId, EnumWindow callback, IntPtr data);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint relation);
+    [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+    [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder title, int max);
+
+    // Failure telemetry only, with the original target of the one menu post.
+    // No foreign window handles or window text leave this custody check.
+    public static string ObserveConfirmation(IntPtr origin, uint expected, out IntPtr modal, out IntPtr yes) {
+        modal = yes = IntPtr.Zero;
+        uint pid;
+        uint thread = GetWindowThreadProcessId(origin, out pid);
+        if (thread == 0 || pid != expected) return "origin-unavailable";
+        IntPtr found = IntPtr.Zero;
+        int seen = 0;
+        bool ambiguous = false;
+        var name = new StringBuilder(32);
+        bool completed = EnumThreadWindows(thread, (hwnd, ignored) => {
+            if (++seen > 64) return false;
+            uint ownerPid;
+            if (GetWindow(hwnd, 4 /* GW_OWNER */) != origin || !IsWindowVisible(hwnd) ||
+                GetWindowThreadProcessId(hwnd, out ownerPid) != thread || ownerPid != expected ||
+                GetClassName(hwnd, name, name.Capacity) == 0 || name.ToString() != "#32770") return true;
+            if (found != IntPtr.Zero) { ambiguous = true; return false; }
+            found = hwnd;
+            return true;
+        }, IntPtr.Zero);
+        if (GetWindowThreadProcessId(origin, out pid) != thread || pid != expected) return "origin-unavailable";
+        if (ambiguous) return "owned-modal-ambiguous";
+        if (!completed) return "observation-unavailable";
+        if (found == IntPtr.Zero) return "owned-modal-not-observed";
+        if (GetWindow(found, 4 /* GW_OWNER */) != origin ||
+            GetWindowThreadProcessId(found, out pid) != thread || pid != expected) return "owned-modal-changed";
+        if (GetWindowText(found, name, name.Capacity) == 0 ||
+            name.ToString() != "Restart Rel.AI") return "owned-modal-title";
+        IntPtr button = GetDlgItem(found, 6 /* IDYES */);
+        if (button == IntPtr.Zero || GetParent(button) != found ||
+            GetWindowThreadProcessId(button, out pid) != thread || pid != expected ||
+            !IsWindowVisible(button) || !IsWindowEnabled(button) ||
+            GetClassName(button, name, name.Capacity) == 0 || name.ToString() != "Button") return "owned-modal-yes";
+        modal = found;
+        yes = button;
+        return "native-dialog";
+    }
+
     public static bool PostRestart(IntPtr hwnd, uint expected) {
         uint pid;
         if (GetWindowThreadProcessId(hwnd, out pid) == 0 || expected != pid) return false;
@@ -390,9 +497,17 @@ public static class RelaiNativePortableMenu {
                 $work = Invoke-PortableRestartWork $token $alias 6517
                 if ([string]$work.work_id -notmatch '^[0-9a-f-]{36}$') { throw 'Missing live Portable Work scope.' }
                 $phase = 'restart-busy-menu'
-                Invoke-PortableRestartMenu $desktop
+                $restartOrigin = Invoke-PortableRestartMenu $desktop
                 $phase = 'restart-busy-confirmation'
-                Confirm-PortableRestartMenu $desktop
+                $confirmationObservation = ''
+                try {
+                    Confirm-PortableRestartMenu $desktop $restartOrigin ([ref]$confirmationObservation)
+                } catch {
+                    if ($confirmationObservation -cmatch '\A(?:origin-unavailable|observation-unavailable|owned-modal-(?:not-observed|ambiguous|changed|title|yes)|uia-(?:dialog|text|yes|invoke-pattern|ready-at-failure)|invoke-not-completed)\z') {
+                        $detail = " confirmation=$confirmationObservation"
+                    }
+                    throw
+                }
                 $phase = 'restart-busy-result'
                 $busyObservation = ''
                 try {
@@ -416,7 +531,7 @@ public static class RelaiNativePortableMenu {
                 $priorService = [Diagnostics.Process]::GetProcessById($child.ProcessId)
                 try {
                     [void]$priorService.Handle
-                    Invoke-PortableRestartMenu $desktop
+                    [void](Invoke-PortableRestartMenu $desktop)
                     Confirm-PortableRestartMenu $desktop
                     if (-not $desktop.WaitForExit(22000) -or $desktop.ExitCode -ne 118 -or
                         -not $priorService.HasExited -or $owner.HasExited -or $wrapper.HasExited) {

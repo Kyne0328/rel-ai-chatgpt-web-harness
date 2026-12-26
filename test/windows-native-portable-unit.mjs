@@ -100,6 +100,23 @@ assert.equal((smoke.match(/Invoke-PortableRestartMenu \$desktop/g) ?? []).length
 assert.equal((smoke.match(/Confirm-PortableRestartMenu \$desktop/g) ?? []).length, 2, 'each actual gesture keeps its one confirmation');
 assert.match(smoke, /\$window\.Current\.ProcessId -eq \$Desktop\.Id[\s\S]*ClassName -ceq '#32770'[\s\S]*\$BusyObservation\.Value = 'owner-unavailable'\s*throw/);
 assert.match(smoke, /\$busyObservation -ceq 'owner-unavailable'\) \{ \$detail = ' reason=owner-unavailable' \}/);
+const restartDialog = smoke.slice(smoke.indexOf('function Invoke-PortableRestartDialog'),
+  smoke.indexOf('function Invoke-PortableRestartMenu'));
+assert.equal((restartDialog.match(/\.Invoke\(\)/g) ?? []).length, 1);
+assert.match(restartDialog, /TotalSeconds -lt 22[\s\S]*catch \[System\.Windows\.Automation\.ElementNotAvailableException\][\s\S]*Start-Sleep -Milliseconds 120[\s\S]*if \(-not \$invoke\)[\s\S]*\$invoke\.Invoke\(\)/,
+  'a previously attempted Invoke is not retried on a stale automation element');
+const confirmation = smoke.slice(smoke.indexOf('function Get-PortableRestartConfirmationObservation'),
+  smoke.indexOf('function Get-PortableStartObservation'));
+assert.match(smoke, /\$origin = \$Desktop\.MainWindowHandle[\s\S]*PostRestart\(\$origin, \[uint32\]\$Desktop\.Id\)[\s\S]*return \$origin/);
+assert.match(smoke, /\$restartOrigin = Invoke-PortableRestartMenu \$desktop[\s\S]*Confirm-PortableRestartMenu \$desktop \$restartOrigin \(\[ref\]\$confirmationObservation\)[\s\S]*-cmatch '\\A\(\?:origin-unavailable[^']+\\z'[\s\S]*\$detail = " confirmation=\$confirmationObservation"/);
+assert.match(confirmation, /ObserveConfirmation\(\$Origin, \[uint32\]\$Desktop\.Id[\s\S]*Get-PortableRestartConfirmationObservation \$Desktop \$Origin \$invokeWindow/);
+assert.match(confirmation, /FromHandle\(\$modal\)[\s\S]*ProcessId -eq \$Desktop\.Id[\s\S]*ClassName -ceq '#32770'[\s\S]*Name -ceq 'Restart Rel\.AI'[\s\S]*Test-VisibleName \$window 'Restart Rel\.AI and keep your current local data\?'[\s\S]*FromHandle\(\$yes\)[\s\S]*Name -ceq 'Yes'[\s\S]*TryGetCurrentPattern[\s\S]*NativeWindowHandle -eq \$modal[\s\S]*\$afterModal -ne \$modal -or \$afterYes -ne \$yes/);
+assert.doesNotMatch(confirmation, /\.Invoke\(|SetFocus\(|SendKeys|Get-Content|CommandLine|Standard(?:Error|Output)|\$_.Exception/);
+const modalObservation = smoke.slice(smoke.indexOf('public static string ObserveConfirmation'),
+  smoke.indexOf('public static bool PostRestart'));
+assert.match(modalObservation, /EnumThreadWindows\(thread[\s\S]*\+\+seen > 64[\s\S]*GetWindow\(hwnd, 4[^)]*\) != origin[\s\S]*ownerPid != expected[\s\S]*!= "#32770"/);
+assert.match(modalObservation, /GetWindowText\(found[\s\S]*!= "Restart Rel\.AI"[\s\S]*GetDlgItem\(found, 6[\s\S]*GetParent\(button\) != found[\s\S]*IsWindowEnabled\(button\)/);
+assert.doesNotMatch(modalObservation, /PostMessage|SendMessage|SetForegroundWindow|\.Invoke\(/);
 assert.match(portableScript, /--features native-portable-main[\s\S]*relai-portable-owner\.exe/);
 assert.match(portableWorkflow, /--features custom-protocol,windows-local-setup,windows-portable-restart/);
 assert.match(read('crates/relai-desktop/src/portable_restart.rs'), /on_menu_event[\s\S]*MessageBoxW[\s\S]*drain_for_restart\(&resources\)[\s\S]*finish_restart\(epoch\)/);
