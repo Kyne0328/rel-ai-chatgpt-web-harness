@@ -152,6 +152,17 @@ assert.doesNotMatch(workReceipt, /\$_.Exception|Start-Sleep|RELAI_WINDOWS_NATIVE
 const generations = smoke.split("$phase = 'restart-handoff'");
 assert.equal(generations.length, 2);
 assert.match(generations[0], /Wait-InstalledSetupButton \$desktop -BringIntoView -FailureReason/);
+const restartedClipboard = smoke.slice(smoke.indexOf("$phase = 'restart-clipboard'"),
+  smoke.indexOf("$phase = 'restart-computer'"));
+assert.equal((restartedClipboard.match(/Assert-InstalledNativeClipboard \$token \$alias/g) ?? []).length, 1);
+assert.match(restartedClipboard, /try \{\s*Assert-InstalledNativeClipboard \$token \$alias\s*\} catch \{\s*\$clipboardFailure = Get-PortableRestartClipboardFailure \(\[string\]\$_.Exception.Message\)\s*\$detail = " clipboard=\$clipboardFailure"\s*throw\s*\}/);
+assert.doesNotMatch(restartedClipboard, /Invoke-LocalServiceRequest|Start-Sleep|WaitForExit|\.Body\b/);
+const clipboardFailureProof = smoke.slice(smoke.indexOf('function Get-PortableRestartClipboardFailure'),
+  smoke.indexOf('function Invoke-PortableRestartMenu'));
+assert.match(clipboardFailureProof, /-cmatch '\\AInstalled native Clipboard \(clipboard_write id=901\|clipboard_read id=902\) code=\(\[A-Z0-9_-\]\{1,40\}\)\\z'/);
+assert.match(clipboardFailureProof, /\$code -cin \$common[\s\S]*\$write -and \$code -cin @\('INVALID_TEXT_LENGTH', 'CLIPBOARD_WRITE_OUTCOME_UNKNOWN'\)[\s\S]*-not \$write -and \$code -ceq 'ROUNDTRIP_MISMATCH'[\s\S]*return "\$\{operation\}:\$code"[\s\S]*return 'unclassified'/);
+assert.match(clipboardFailureProof, /-ceq 'Installed native Clipboard code=LOCAL_FIXTURE_CLEANUP_FAILED'\) \{\s*return 'cleanup:LOCAL_FIXTURE_CLEANUP_FAILED'/);
+assert.doesNotMatch(clipboardFailureProof, /Invoke-LocalServiceRequest|Write-(?:Host|Warning|Error)|throw|return \$Message|return \$Matches/);
 const installedVerifier = read('scripts/verify-installed-native-desktop-windows.ps1');
 const setupButton = installedVerifier.slice(installedVerifier.indexOf('function Wait-InstalledSetupButton('),
   installedVerifier.indexOf('function Assert-PristineServiceCredentials'));
@@ -170,7 +181,8 @@ assert.match(explicitStart, /TotalSeconds -gt 25[\s\S]*Get-PortableStartObservat
 const startObservation = smoke.slice(smoke.indexOf('function Get-PortableStartObservation'), smoke.indexOf('function Invoke-NativePortableProof'));
 assert.match(startObservation, /Test-Path -LiteralPath \$_ -PathType Leaf[\s\S]*Get-InstalledServiceChild[\s\S]*Test-LocalPortClosed/);
 assert.doesNotMatch(startObservation, /Get-Content|CommandLine|Standard(Error|Output)|\$_.Exception/);
-assert.doesNotMatch(smoke, /\$_.Exception\.Message|\$_.ScriptStackTrace/);
+assert.doesNotMatch(smoke.replace('Get-PortableRestartClipboardFailure ([string]$_.Exception.Message)', ''),
+  /\$_.Exception\.Message|\$_.ScriptStackTrace/);
 for (const generation of generations) {
   assert.match(generation, /Wait-PortableSavedDashboard \$desktop \$owner \$wrapper \$alias[\s\S]*Assert-PristineServiceCredentials[\s\S]*Get-InstalledEffectOwner[\s\S]*Assert-InstalledNativeService[\s\S]*Assert-InstalledNativeClipboard \$token \$alias[\s\S]*Assert-PortableNativeComputer \$token \$alias[\s\S]*Get-InstalledEffectOwner/);
 }

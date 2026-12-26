@@ -192,6 +192,32 @@ function Assert-PortableNativeComputer([string] $token, [string] $alias) {
     }
 }
 
+# The shared installed verifier already emits bounded failure codes. Recover
+# only its exact known proof stages; never append an exception or RPC body.
+function Get-PortableRestartClipboardFailure([string] $Message) {
+    if ($Message -ceq 'Installed native Clipboard code=LOCAL_FIXTURE_CLEANUP_FAILED') {
+        return 'cleanup:LOCAL_FIXTURE_CLEANUP_FAILED'
+    }
+    if ($Message -ceq 'Native installed clipboard proof requires the isolated rust-port Windows runner.') {
+        return 'guard:ISOLATION_REQUIRED'
+    }
+    if ($Message -cmatch '\AInstalled native Clipboard (clipboard_write id=901|clipboard_read id=902) code=([A-Z0-9_-]{1,40})\z') {
+        $write = $Matches[1] -ceq 'clipboard_write id=901'
+        $code = $Matches[2]
+        $common = @('HTTP_UNAVAILABLE', 'HTTP_NOT_OK', 'INVALID_RPC_RESPONSE', 'RPC_ID_MISMATCH', 'RPC_ERROR',
+            'RPC_-32700', 'RPC_-32600', 'RPC_-32601', 'RPC_-32602', 'RPC_-32603', 'RPC_-32000', 'RPC_-32020', 'RPC_-32022',
+            'INVALID_TOOL_RESPONSE', 'AUTHORIZATION_DENIED', 'COMPUTER_CONTROL_DISABLED', 'INVALID_TOOL_ARGUMENTS',
+            'NATIVE_DESKTOP_TURN_UNAVAILABLE', 'NATIVE_DESKTOP_TURN_EXPIRED', 'CLIPBOARD_UNAVAILABLE',
+            'TOOL_ERROR', 'INVALID_TOOL_RESULT')
+        if ($code -cin $common -or ($write -and $code -cin @('INVALID_TEXT_LENGTH', 'CLIPBOARD_WRITE_OUTCOME_UNKNOWN')) -or
+            (-not $write -and $code -ceq 'ROUNDTRIP_MISMATCH')) {
+            $operation = if ($write) { 'write' } else { 'read' }
+            return "${operation}:$code"
+        }
+    }
+    return 'unclassified'
+}
+
 function Invoke-PortableRestartMenu($Desktop) {
     $Desktop.Refresh()
     $origin = $Desktop.MainWindowHandle
@@ -751,7 +777,13 @@ public static class RelaiNativePortableMenu {
                         throw 'Restart did not preserve the unmodified original bearer and profile.'
                     }
                     $phase = 'restart-clipboard'
-                    Assert-InstalledNativeClipboard $token $alias
+                    try {
+                        Assert-InstalledNativeClipboard $token $alias
+                    } catch {
+                        $clipboardFailure = Get-PortableRestartClipboardFailure ([string]$_.Exception.Message)
+                        $detail = " clipboard=$clipboardFailure"
+                        throw
+                    }
                     $phase = 'restart-computer'
                     Assert-PortableNativeComputer $token $alias
                     $phase = 'restart-continuity'
