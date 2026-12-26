@@ -408,7 +408,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(all(windows, feature = "windows-portable-restart"))]
             if let Some(peer) = portable.as_mut() {
                 peer.finish_startup(service.status().state == ServiceState::Running)
-                    .inspect_err(|_| service.close())?;
+                    .inspect_err(|_| {
+                        let _ = service.close();
+                    })?;
             }
             #[cfg(all(windows, feature = "windows-primary-credential"))]
             let credential_profile = source.as_ref().and_then(primary_settings::profile);
