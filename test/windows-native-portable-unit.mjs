@@ -98,6 +98,14 @@ assert.doesNotMatch(smoke, /\$record\.error\b/);
 const generations = smoke.split("$phase = 'restart-handoff'");
 assert.equal(generations.length, 2);
 assert.match(generations[0], /Wait-InstalledSetupButton/);
+const explicitStart = smoke.slice(smoke.indexOf("$phase = 'explicit-start-button'"), smoke.indexOf("$phase = 'saved-dashboard'"));
+assert.equal((explicitStart.match(/\$button\.Invoke\(\)/g) ?? []).length, 1, 'fresh Start is invoked exactly once');
+assert.match(explicitStart, /explicit-start-pristine[\s\S]*explicit-start-invoke[\s\S]*explicit-start-publication[\s\S]*explicit-start-profile[\s\S]*explicit-start-bearer/);
+assert.match(explicitStart, /TotalSeconds -gt 25[\s\S]*Get-PortableStartObservation[\s\S]*\$observed -cmatch/);
+const startObservation = smoke.slice(smoke.indexOf('function Get-PortableStartObservation'), smoke.indexOf('function Invoke-NativePortableProof'));
+assert.match(startObservation, /Test-Path -LiteralPath \$_ -PathType Leaf[\s\S]*Get-InstalledServiceChild[\s\S]*Test-LocalPortClosed/);
+assert.doesNotMatch(startObservation, /Get-Content|CommandLine|Standard(Error|Output)|\$_.Exception/);
+assert.doesNotMatch(smoke, /\$_.Exception\.Message|\$_.ScriptStackTrace/);
 for (const generation of generations) {
   assert.match(generation, /Wait-PortableSavedDashboard \$desktop \$owner \$wrapper \$alias[\s\S]*Assert-PristineServiceCredentials[\s\S]*Get-InstalledEffectOwner[\s\S]*Assert-InstalledNativeService[\s\S]*Assert-InstalledNativeClipboard \$token \$alias[\s\S]*Assert-PortableNativeComputer \$token \$alias[\s\S]*Get-InstalledEffectOwner/);
 }

@@ -144,6 +144,48 @@ function Invoke-PortableRestartMenu($Desktop) {
     Invoke-PortableRestartDialog $Desktop 'Restart Rel.AI and keep your current local data?' 'Yes'
 }
 
+# Fault observation only. No credential reads, raw child output, or extra Start.
+function Get-PortableStartObservation($Desktop, $Owner, $Wrapper, [string] $NodePath, [string] $EntryPath,
+    [string[]] $Inputs, [int] $Port) {
+    if ($Wrapper.HasExited) { return 'peer=wrapper-exited' }
+    if ($Owner.HasExited) { return 'peer=launcher-exited' }
+    if ($Desktop.HasExited) { return 'peer=desktop-exited' }
+
+    $files = 'unavailable'
+    try {
+        # Three fixed presence bits: config, bearer, connection. Leaf presence
+        # is only telemetry; the proof still verifies regular files and ACLs.
+        $files = (@($Inputs | ForEach-Object {
+            [int](Test-Path -LiteralPath $_ -PathType Leaf -ErrorAction Stop)
+        }) -join '')
+    } catch {}
+    $node = 'not-observed'
+    try {
+        $child = Get-InstalledServiceChild $Desktop.Id $NodePath $EntryPath
+        if (-not $Desktop.HasExited -and $null -ne $child.CreationDate) { $node = 'exact' }
+    } catch {}
+    $listener = 'unavailable'
+    try {
+        if (Test-LocalPortClosed $Port) { $listener = 'closed' }
+        else { $listener = 'open-unverified' }
+    } catch {}
+    $ui = 'unclassified'
+    try {
+        $Desktop.Refresh()
+        if (-not $Desktop.HasExited -and $Desktop.MainWindowHandle -ne [IntPtr]::Zero) {
+            $view = [System.Windows.Automation.AutomationElement]::FromHandle($Desktop.MainWindowHandle)
+            if ($view -and $view.Current.ProcessId -eq $Desktop.Id) {
+                if (Test-VisibleName $view 'The local connection service action failed. Check again before trying again.') {
+                    $ui = 'action-failed'
+                } elseif (Test-VisibleName $view ('Starting' + [char]0x2026)) {
+                    $ui = 'starting'
+                }
+            }
+        }
+    } catch {}
+    return "files=$files node=$node listener=$listener ui=$ui"
+}
+
 function Invoke-NativePortableProof([string] $Outer, [string] $ExpectedHash, [object[]] $Expected) {
     $repo = 'Kyne0328/rel-ai-chatgpt-web-harness'
     if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
@@ -238,6 +280,7 @@ public static class RelaiNativePortableMenu {
         $wrapper = $null
         $desktop = $null
         $owner = $null
+        $detail = ''
         $pin = [IO.File]::Open($image, 'Open', 'Read', 'Read')
         try {
             if ((Get-Sha256 $image) -cne $ExpectedHash -or -not (Test-LocalPortClosed $servicePort)) {
@@ -262,19 +305,27 @@ public static class RelaiNativePortableMenu {
             $node = Join-Path $extraction 'resources/node-runtime/node.exe'
             $entryPath = Join-Path $extraction 'resources/bin/rel-ai-mcp-http.js'
             if (-not $reopen) {
-                $phase = 'explicit-start'
+                $phase = 'explicit-start-button'
                 $button = Wait-InstalledSetupButton $desktop
+                $phase = 'explicit-start-pristine'
                 if (@($inputs | Where-Object { Test-Path -LiteralPath $_ }).Count -or -not (Test-LocalPortClosed $servicePort)) {
                     throw 'Pristine portable created a service before Start.'
                 }
+                $phase = 'explicit-start-invoke'
                 $button.Invoke()
+                $phase = 'explicit-start-publication'
                 $watch = [Diagnostics.Stopwatch]::StartNew()
                 while (-not (Test-Path -LiteralPath $connection -PathType Leaf)) {
                     if ($desktop.HasExited -or $wrapper.HasExited -or $watch.Elapsed.TotalSeconds -gt 25) {
+                        $observed = Get-PortableStartObservation $desktop $owner $wrapper $node $entryPath $inputs $servicePort
+                        if ($observed -cmatch '\A(?:peer=(?:wrapper|launcher|desktop)-exited|files=(?:[01]{3}|unavailable) node=(?:exact|not-observed) listener=(?:closed|open-unverified|unavailable) ui=(?:action-failed|starting|unclassified))\z') {
+                            $detail = " $observed"
+                        }
                         throw 'Portable did not publish the private local connection.'
                     }
                     Start-Sleep -Milliseconds 150
                 }
+                $phase = 'explicit-start-profile'
                 foreach ($path in $inputs) { Assert-RegularFile $path 'local profile file' }
                 $record = Get-Content -LiteralPath $connection -Raw | ConvertFrom-Json
                 if ($record.host -cne '127.0.0.1' -or $record.port -ne $servicePort -or $record.tunnelId -or
@@ -282,6 +333,7 @@ public static class RelaiNativePortableMenu {
                     (Normalize-InstalledServicePath $record.configPath) -ine $config) {
                     throw 'Incorrect first-run local service profile.'
                 }
+                $phase = 'explicit-start-bearer'
                 $credentials = Get-Content -LiteralPath $bearer -Raw
                 $match = [regex]::Match($credentials, '(?m)^REL_AI_MCP_TOKEN="?([A-Za-z0-9_-]{43})"?\r?$')
                 if (-not $match.Success -or $credentials -notmatch '(?m)^REL_AI_MCP_LOCAL_ONLY=1\r?$') {
@@ -392,7 +444,7 @@ public static class RelaiNativePortableMenu {
                 $before[0] = Get-Sha256 $config
             }
         } catch {
-            throw "Native portable verification failed (pass=$pass phase=$phase)."
+            throw "Native portable verification failed (pass=$pass phase=$phase$detail)."
         } finally {
             # Do not touch any other window/process or recursively clean up a
             # stale extraction. The disposable runner owns failure teardown.
