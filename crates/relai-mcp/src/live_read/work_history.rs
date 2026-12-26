@@ -675,6 +675,8 @@ const OPERATIONS: &[&str] = &[
     "process.write",
     "process.stop",
     "process.list",
+    "device.serial",
+    "device.ssh",
     "ui",
     "browser",
     "desktop",

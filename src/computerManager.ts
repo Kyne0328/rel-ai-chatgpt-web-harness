@@ -330,6 +330,14 @@ async function runComputerAction(
     return computerStatus(workspace, config, { ...args, action }, context, () => observeComputerStatus(config, context));
   }
   assertComputerControlEnabled(config);
+  // Installed Windows computer effects fail closed without their supervised Rust owner.
+  if (process.platform === 'win32' && process.env.REL_AI_MCP_PARENT_CONTROL === '1'
+      && !['displays', 'stop', 'approve_app', 'revoke_app', 'batch'].includes(action)
+      && !hasNativeWindowsEffectOwner()) {
+    throw Object.assign(new Error('NATIVE_DESKTOP_TURN_UNAVAILABLE'), {
+      code: 'NATIVE_DESKTOP_TURN_UNAVAILABLE', retryable: false
+    });
+  }
   const sessionId = computerControlSessionId(context);
   while (sessionStops.has(sessionId)) {
     await sessionStops.get(sessionId);

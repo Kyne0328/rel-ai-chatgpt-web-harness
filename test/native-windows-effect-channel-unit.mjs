@@ -53,6 +53,21 @@ if (process.platform === 'win32') {
       }, { check: () => {} }), { code: 'NATIVE_DESKTOP_TURN_UNAVAILABLE' });
     });
 
+    await t.test('installed computer input never falls back to Node without Rust owner', async () => {
+      const { runComputerAction } = await import('../src/computerManager.ts');
+      process.env.REL_AI_MCP_PARENT_CONTROL = '1';
+      delete process.env.REL_AI_MCP_NATIVE_DESKTOP_PIPE;
+      try {
+        await assert.rejects(runComputerAction(
+          { alias:'fixture' }, { computerControl:{ enabled:true } },
+          { action:'click', app:'inert-owned-app.exe', x:2, y:2 }
+        ), { code:'NATIVE_DESKTOP_TURN_UNAVAILABLE', retryable:false });
+      } finally {
+        process.env.REL_AI_MCP_PARENT_CONTROL = originalParent;
+        process.env.REL_AI_MCP_NATIVE_DESKTOP_PIPE = originalPipe;
+      }
+    });
+
     await t.test('rechecks twice and acknowledges exactly the received terminal', { timeout: 2000 }, async () => {
       let checks = 0, requestId, settled = false;
       const received = Promise.withResolvers();
