@@ -760,7 +760,8 @@ ${clipboardRefusalMarker}
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $prefix = 'REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL='
-foreach ($stage in @('claim-frame', 'claim-profile-selection', 'claim-profile-mismatch',
+foreach ($stage in @('claim-pipe-connect', 'claim-pipe-peer', 'claim-pipe-probe',
+    'claim-frame', 'claim-profile-selection', 'claim-profile-mismatch',
     'claim-decode-encoding', 'claim-decode-prefix', 'claim-decode-syntax', 'claim-decode-schema',
     'claim-decode-protocol', 'claim-decode-digest',
     'worker-launch', 'owner-recheck', 'worker-precheck', 'worker-drain')) {

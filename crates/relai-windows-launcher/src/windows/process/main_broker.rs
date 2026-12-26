@@ -51,6 +51,12 @@ const DELIVERY_TIME: Duration = Duration::from_secs(2);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::windows) enum ClipboardRefusalStage {
     ClaimStartup,
+    #[cfg(not(feature = "native-portable-main"))]
+    ClaimPipeConnect,
+    #[cfg(not(feature = "native-portable-main"))]
+    ClaimPipePeer,
+    #[cfg(not(feature = "native-portable-main"))]
+    ClaimPipeProbe,
     ClaimFrame,
     ClaimProfileSelection,
     ClaimDecodeEncoding,
@@ -86,6 +92,9 @@ impl ClipboardRefusalStage {
         {
             let phase = match self {
                 Self::ClaimStartup => "claim-startup",
+                Self::ClaimPipeConnect => "claim-pipe-connect",
+                Self::ClaimPipePeer => "claim-pipe-peer",
+                Self::ClaimPipeProbe => "claim-pipe-probe",
                 Self::ClaimFrame => "claim-frame",
                 Self::ClaimProfileSelection => "claim-profile-selection",
                 Self::ClaimDecodeEncoding => "claim-decode-encoding",
@@ -160,12 +169,56 @@ impl ElectronClaimPipe {
         Ok(())
     }
 
-    fn accept(&self, expected_pid: u32, check: &dyn Fn() -> io::Result<()>) -> io::Result<()> {
-        overlapped::connect(&self.read, check)?;
-        self.verify_peer(expected_pid)?;
-        (available(&self.read)? == 0)
-            .then_some(())
-            .ok_or_else(refused)
+    fn offer(&self, role: &str, pid: u32) -> String {
+        format!(
+            "{{\"version\":1,\"installedBootstrap\":{{\"role\":\"{role}\",\"electronPid\":{pid},\"claimPipe\":\"{}\"}}}}\n",
+            self.id,
+        )
+    }
+
+    fn accept(
+        &self,
+        expected_pid: u32,
+        check: &dyn Fn() -> io::Result<()>,
+    ) -> Result<(), ClipboardRefusalStage> {
+        overlapped::connect(&self.read, check)
+            .map_err(|_| ClipboardRefusalStage::ClaimPipeConnect)?;
+        self.verify_peer(expected_pid)
+            .map_err(|_| ClipboardRefusalStage::ClaimPipePeer)?;
+        if !available(&self.read).is_ok_and(|bytes| bytes == 0) {
+            return Err(ClipboardRefusalStage::ClaimPipeProbe);
+        }
+        Ok(())
+    }
+
+    fn bind(
+        &self,
+        input: &File,
+        expected_pid: u32,
+        check: &dyn Fn() -> io::Result<()>,
+    ) -> Result<(), ClipboardRefusalStage> {
+        // Do not authorize any client write until the kernel confirms the
+        // original Main. Only the attested inbound can convey acceptance.
+        self.accept(expected_pid, check)?;
+        let attached = || {
+            check()?;
+            self.verify_peer(expected_pid)
+        };
+        let empty = || {
+            attached()?;
+            (available(&self.read)? == 0)
+                .then_some(())
+                .ok_or_else(refused)
+        };
+        (|| {
+            empty()?;
+            overlapped::write(input, b"claim-pipe accepted\n", &attached)?;
+            let probe = read_frame(&self.read, PROBE_BYTES, &attached)?;
+            let echo = claim_pipe_echo(&probe)?;
+            empty()?;
+            overlapped::write(input, &echo, &attached)
+        })()
+        .map_err(|_| ClipboardRefusalStage::ClaimPipeProbe)
     }
 }
 
@@ -435,11 +488,7 @@ impl Child {
         #[cfg(not(feature = "portable-clipboard-turn"))]
         let role = "windows-installed-electron";
         #[cfg(not(feature = "native-portable-main"))]
-        let startup = format!(
-            "{{\"version\":1,\"installedBootstrap\":{{\"role\":\"{role}\",\"electronPid\":{},\"claimPipe\":\"{}\"}}}}\n",
-            self.child_id,
-            self.electron_claim_pipe()?.id,
-        );
+        let startup = self.electron_claim_pipe()?.offer(role, self.child_id);
         #[cfg(feature = "native-portable-main")]
         let startup = format!(
             "{{\"version\":1,\"installedBootstrap\":{{\"role\":\"{role}\",\"nativePid\":{},\"restartEpoch\":{}}}}}\n",
@@ -459,28 +508,12 @@ impl Child {
             Ok(())
         };
         #[cfg(not(feature = "native-portable-main"))]
-        {
-            // Do not authorize a client write on an unproved listener.
-            // Only the original attested input can convey acceptance.
-            self.electron_claim_pipe()?
-                .accept(self.child_id, &check)
-                .inspect_err(|_| ClipboardRefusalStage::ClaimFrame.record())?;
-            (|| {
-                let empty = || {
-                    attached()?;
-                    (available(self.main_output()?)? == 0)
-                        .then_some(())
-                        .ok_or_else(refused)
-                };
-                empty()?;
-                overlapped::write(&self.stdin, b"claim-pipe accepted\n", &attached)?;
-                let probe = read_frame(self.main_output()?, PROBE_BYTES, &attached)?;
-                let echo = claim_pipe_echo(&probe)?;
-                empty()?;
-                overlapped::write(&self.stdin, &echo, &attached)
-            })()
-            .inspect_err(|_| ClipboardRefusalStage::ClaimFrame.record())?;
-        }
+        self.electron_claim_pipe()?
+            .bind(&self.stdin, self.child_id, &check)
+            .map_err(|stage| {
+                stage.record();
+                refused()
+            })?;
         let claim = read_frame(self.main_output()?, CONTROL_BYTES, &attached)
             .inspect_err(|_| ClipboardRefusalStage::ClaimFrame.record())?;
         check_claim(&claim, profile_sha).map_err(|stage| {
@@ -803,7 +836,14 @@ mod tests {
             };
             let actual_pid = std::process::id();
             let expected = if foreign { actual_pid ^ 1 } else { actual_pid };
-            assert_eq!(pipe.accept(expected, &check).is_ok(), !foreign && !early);
+            let expected_result = if foreign {
+                Err(ClipboardRefusalStage::ClaimPipePeer)
+            } else if early {
+                Err(ClipboardRefusalStage::ClaimPipeProbe)
+            } else {
+                Ok(())
+            };
+            assert_eq!(pipe.accept(expected, &check), expected_result);
             if !foreign && !early {
                 client.write_all(probe.as_bytes())?;
                 let frame = read_frame(&pipe.read, PROBE_BYTES, &check)?;
@@ -825,6 +865,131 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[cfg(all(
+        not(feature = "portable-clipboard-turn"),
+        not(feature = "native-portable-main")
+    ))]
+    #[test]
+    #[ignore = "requires the pinned Electron package on a disposable Windows runner"]
+    fn claim_pipe_binds_pinned_electron_main_before_profile_frame() -> io::Result<()> {
+        use sha2::{Digest, Sha256};
+        use std::{
+            fs,
+            process::{Command, Stdio},
+            thread,
+        };
+
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(refused)?;
+        let electron = repository.join("electron/node_modules/electron/dist/electron.exe");
+        let fixture =
+            repository.join("electron/scripts/installed-clipboard-launcher-inert-fixture.js");
+        let id = super::super::private_nonce()?;
+        let scratch = std::env::var_os("RUNNER_TEMP")
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute() && path.is_dir())
+            .ok_or_else(|| {
+                io::Error::other("Inert Electron Main requires its private runner scratch.")
+            })?
+            .join(format!("relai-claim-inert-{id}"));
+        fs::create_dir(&scratch)?;
+        let run = (|| {
+            let claim = ElectronClaimPipe::listen(id.clone())?;
+            let (input, inherited) =
+                super::super::pipe(&format!(r"\\.\pipe\RelAiDesktop-{id}-inert"), false, true)?;
+            let mut child = Command::new(electron)
+                .arg(fixture)
+                .env_remove("ELECTRON_RUN_AS_NODE")
+                .env("REL_AI_STOCK_CLAIM_INERT_ROOT", &scratch)
+                .env("APPDATA", &scratch)
+                .env("LOCALAPPDATA", &scratch)
+                .stdin(Stdio::from(File::from(inherited)))
+                // This also matches the ordinary child's stdout isolation.
+                // Main deliberately writes a benign line before its claim.
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            let deadline = Instant::now() + CLAIM_TIME;
+            let pid = child.id();
+            let check = || {
+                (Instant::now() < deadline
+                    && unsafe { GetProcessId(child.as_raw_handle()) } == pid
+                    && unsafe { WaitForSingleObject(child.as_raw_handle(), 0) } == WAIT_TIMEOUT)
+                    .then_some(())
+                    .ok_or_else(refused)
+            };
+            let transcript = (|| {
+                overlapped::write(
+                    &input,
+                    claim.offer("windows-installed-electron", pid).as_bytes(),
+                    &check,
+                )
+                .map_err(|_| io::Error::other("Inert claim offer did not reach Main."))?;
+                claim.bind(&input, pid, &check).map_err(|stage| {
+                    io::Error::other(format!(
+                        "Inert directional connection refused at {stage:?}."
+                    ))
+                })?;
+                let attached = || {
+                    check()?;
+                    claim.verify_peer(pid)
+                };
+                let line = read_frame(&claim.read, CONTROL_BYTES, &attached)
+                    .map_err(|_| io::Error::other("Inert final claim frame was not received."))?;
+                // This is a fixed nonexistent fixture path, never a user profile.
+                let digest = format!("{:x}", Sha256::digest(br"C:\RelaiTest\profile\config.json"));
+                check_claim(&line, &digest).map_err(|stage| {
+                    io::Error::other(format!("Inert final claim refused at {stage:?}."))
+                })?;
+                overlapped::write(
+                    &input,
+                    b"{\"phase\":\"claimed\",\"version\":1}\n",
+                    &attached,
+                )
+                .map_err(|_| io::Error::other("Inert claim ACK did not reach Main."))?;
+                // The real ACK's write completion need not imply that Main
+                // received it. The inert fixture keeps its reply live until
+                // this test-only receipt has crossed the same connection.
+                const RECEIPT: &[u8] = b"inert-claim-received\n";
+                let receipt = read_frame(&claim.read, RECEIPT.len(), &attached)
+                    .map_err(|_| io::Error::other("Inert Main did not confirm receipt."))?;
+                if receipt.as_slice() != RECEIPT {
+                    return Err(io::Error::other("Inert Main returned an invalid receipt."));
+                }
+                Ok(())
+            })();
+            // End the original inlet only after Main consumed the ACK.
+            drop(input);
+            let completed = transcript.and_then(|()| {
+                loop {
+                    if let Some(exit) = child.try_wait()? {
+                        if !exit.success() {
+                            break Err(io::Error::other(
+                                "Inert Electron Main did not close cleanly.",
+                            ));
+                        }
+                        break super::super::clipboard::require_broken_pipe(&claim.read);
+                    }
+                    if Instant::now() >= deadline {
+                        break Err(io::Error::other(
+                            "Inert Electron Main did not retire in bounds.",
+                        ));
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+            });
+            if completed.is_err() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            completed
+        })();
+        let cleanup = fs::remove_dir_all(scratch);
+        run.and(cleanup)
     }
 
     #[test]

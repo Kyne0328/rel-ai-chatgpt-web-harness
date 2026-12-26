@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { createConnection, createServer, Socket } from 'node:net';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import { mock } from 'node:test';
@@ -108,14 +109,21 @@ function fixture({
 }
 
 // Inert child: actual inherited stdin and independent kernel connection.
-async function inertClaimPipeChild(endpointPath) {
+async function inertClaimPipeChild(endpointPath, { electronMain = false } = {}) {
   const f = fixture();
   f.options.stdin = () => process.stdin;
   f.options.spawnChild = (_file, _args, options) => {
     assert.deepEqual(options.stdio, [process.stdin, 'ignore', 'pipe']);
-    return spawn(process.execPath, ['-e', `process.stderr.write(${JSON.stringify(probeLine)})`], options);
+    // Only the inert receipt subprocess uses Node mode. The claimant
+    // remains the browser/Main with its actual Windows stdio behavior.
+    const verifier = electronMain
+      ? { ...options, env: { ...options.env, ELECTRON_RUN_AS_NODE: '1' } } : options;
+    return spawn(process.execPath, ['-e', `process.stderr.write(${JSON.stringify(probeLine)})`], verifier);
   };
-  f.options.connectOutput = options => {
+  if (electronMain) {
+    f.options.selfPid = process.pid;
+    // Use the genuine product connectOutput and offered local pipe name.
+  } else f.options.connectOutput = options => {
     if (endpointPath) return createConnection({ ...options, path: endpointPath });
     // An anonymous OS pipe is enough on POSIX. Only the inert fixture
     // inherits fd 3; the Windows product never exports its reply socket.
@@ -133,7 +141,21 @@ async function inertClaimPipeChild(endpointPath) {
   process.stdout.write('ordinary stdout noise\n'); // not a control message
   const admitted = await claimInstalledClipboardLauncher(f.options);
   assert(admitted?.endpoint?.isLive());
-  const closed = once(admitted.endpoint.output, 'close');
+  if (electronMain) {
+    // This receipt is only for the inert Rust test. The real claim has
+    // already completed. Keep the reply open through the Rust ACK postcheck.
+    await new Promise((resolve, reject) => {
+      admitted.endpoint.output.write('inert-claim-received\n', error => error ? reject(error) : resolve());
+    });
+  }
+  const output = admitted.endpoint.output;
+  const closed = output.closed ? Promise.resolve() : once(output, 'close');
+  if (electronMain && !process.stdin.readableEnded) {
+    // Rust closes its inlet only after reading the inert receipt.
+    const retired = once(process.stdin, 'end');
+    process.stdin.resume();
+    await retired;
+  }
   admitted.endpoint.dispose();
   await closed;
   process.stdin.destroy();
@@ -345,4 +367,12 @@ if (import.meta.main) {
   await inertClaimPipeChild(endpointPath);
 }
 
-export { verifyInstalledClipboardLauncherClaim };
+async function verifyInertElectronDirectionalClaim() {
+  const manifest = JSON.parse(await readFile(new URL('../../electron/package.json', import.meta.url), 'utf8'));
+  assert.equal(process.platform, 'win32');
+  assert.equal(process.type, 'browser');
+  assert.equal(process.versions.electron, manifest.devDependencies.electron);
+  await inertClaimPipeChild(undefined, { electronMain: true });
+}
+
+export { verifyInertElectronDirectionalClaim, verifyInstalledClipboardLauncherClaim };

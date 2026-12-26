@@ -181,6 +181,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.95.0 test --locked --offline --manifest-path crates/relai-windows-launcher/Cargo.toml --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # No UI, profile, or Clipboard effects. Check the real directional
+          # Windows kernel path and pinned Electron Main before packaging.
+          $claimTests = @(cargo +1.95.0 test --locked --offline --color never --features clipboard-launcher-turn `
+            --manifest-path crates/relai-windows-launcher/Cargo.toml --target x86_64-pc-windows-msvc `
+            windows::process::main_broker::tests -- --include-ignored)
+          $claimExit = $LASTEXITCODE
+          $claimTests | ForEach-Object { Write-Host $_ }
+          if ($claimExit -ne 0) { exit $claimExit }
+          foreach ($testName in @('claim_pipe_has_one_local_known_peer_and_no_preaccepted_bytes',
+              'claim_pipe_binds_pinned_electron_main_before_profile_frame')) {
+            $passed = "test windows::process::main_broker::tests::${testName} ... ok"
+            if (@($claimTests | Where-Object { $_ -ceq $passed }).Count -ne 1) {
+              throw 'An exact Windows Clipboard pipe fixture did not pass once.'
+            }
+          }
       - name: Build the ordinary Windows installer and verify the Rust updater feed
         if: github.ref == 'refs/heads/rust-port'
         env:
