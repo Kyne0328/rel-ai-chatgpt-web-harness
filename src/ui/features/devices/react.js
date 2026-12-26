@@ -5,6 +5,7 @@ import '@xterm/xterm/css/xterm.css';
 import './styles.css';
 import { fetchJson, postJson } from '../../api.js';
 import { Icon } from '../../components/icons.js';
+import { COLOR_THEMES } from '../../colorTokens.mjs';
 
 const h = React.createElement;
 const DEFAULTS = {
@@ -218,7 +219,11 @@ function TerminalBridge({host,terminal,session,action,captureRef,setError,setCap
     const instance=new Terminal({
       cursorBlink:true,convertEol:false,scrollback:2000,screenReaderMode:true,
       fontFamily:'Geist Mono Variable, Cascadia Code, monospace',
-      fontSize:13,theme:{background:'#111820',foreground:'#e1e8ed',cursor:'#6cd4ac'}
+      fontSize:13,theme:{
+        background:COLOR_THEMES.dark.deviceTerminalBackground,
+        foreground:COLOR_THEMES.dark.deviceTerminalForeground,
+        cursor:COLOR_THEMES.dark.deviceTerminalCursor
+      }
     });
     const fit=new FitAddon();
     instance.loadAddon(fit);

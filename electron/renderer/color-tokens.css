@@ -64,6 +64,13 @@
   --ui-hero-accent-soft: rgba(255,255,255,.03);
   --ui-hero-accent-strong: rgba(255,255,255,.05);
   --ui-pulse-ring: rgba(200,255,61,.25);
+  --ui-device-terminal-background: #111820;
+  --ui-device-terminal-foreground: #e1e8ed;
+  --ui-device-terminal-cursor: #6cd4ac;
+  --ui-device-terminal-header-background: #18232e;
+  --ui-device-terminal-header-border: #34404b;
+  --ui-device-terminal-header-foreground: #dce6ed;
+  --ui-device-terminal-hint-foreground: #a5b5c2;
 }
 
 @media (prefers-color-scheme: light) {
@@ -132,6 +139,13 @@
     --ui-hero-accent-soft: rgba(15,23,42,.025);
     --ui-hero-accent-strong: rgba(15,23,42,.045);
     --ui-pulse-ring: rgba(21,128,61,.22);
+    --ui-device-terminal-background: #111820;
+    --ui-device-terminal-foreground: #e1e8ed;
+    --ui-device-terminal-cursor: #6cd4ac;
+    --ui-device-terminal-header-background: #18232e;
+    --ui-device-terminal-header-border: #34404b;
+    --ui-device-terminal-header-foreground: #dce6ed;
+    --ui-device-terminal-hint-foreground: #a5b5c2;
   }
 }
 
@@ -200,4 +214,11 @@
   --ui-hero-accent-soft: rgba(15,23,42,.025);
   --ui-hero-accent-strong: rgba(15,23,42,.045);
   --ui-pulse-ring: rgba(21,128,61,.22);
+  --ui-device-terminal-background: #111820;
+  --ui-device-terminal-foreground: #e1e8ed;
+  --ui-device-terminal-cursor: #6cd4ac;
+  --ui-device-terminal-header-background: #18232e;
+  --ui-device-terminal-header-border: #34404b;
+  --ui-device-terminal-header-foreground: #dce6ed;
+  --ui-device-terminal-hint-foreground: #a5b5c2;
 }

@@ -1,5 +1,12 @@
 export const THEME_NAMES = Object.freeze(['dark', 'light']);
 
+// The Devices terminal keeps the same palette in both dashboard themes.
+const DEVICE_TERMINAL_TOKENS = Object.freeze({
+  deviceTerminalBackground: '#111820', deviceTerminalForeground: '#e1e8ed', deviceTerminalCursor: '#6cd4ac',
+  deviceTerminalHeaderBackground: '#18232e', deviceTerminalHeaderBorder: '#34404b',
+  deviceTerminalHeaderForeground: '#dce6ed', deviceTerminalHintForeground: '#a5b5c2'
+});
+
 export const COLOR_THEMES = Object.freeze({
   dark: Object.freeze({
     canvas: '#0a0a0a', surfacePrimary: '#111111', surfaceSecondary: '#161616', surfaceRaised: '#1f1f1f', surfaceInput: '#131313',
@@ -22,7 +29,8 @@ export const COLOR_THEMES = Object.freeze({
     electronAppGradient: 'linear-gradient(180deg, rgba(255,255,255,.02), rgba(255,255,255,0) 42%)',
     electronElevation1: '0 1px 3px rgba(0,0,0,.45)', electronElevation2: '0 18px 44px -28px rgba(0,0,0,.95)',
     electronGlowAccent: '0 0 0 1px rgba(200,255,61,.32)', electronGlowSuccess: '0 0 0 1px rgba(79,224,154,.30)',
-    heroAccentSoft: 'rgba(255,255,255,.03)', heroAccentStrong: 'rgba(255,255,255,.05)', pulseRing: 'rgba(200,255,61,.25)'
+    heroAccentSoft: 'rgba(255,255,255,.03)', heroAccentStrong: 'rgba(255,255,255,.05)', pulseRing: 'rgba(200,255,61,.25)',
+    ...DEVICE_TERMINAL_TOKENS
   }),
   light: Object.freeze({
     canvas: '#f8fafc', surfacePrimary: '#ffffff', surfaceSecondary: '#f1f5f9', surfaceRaised: '#e2e8f0', surfaceInput: '#ffffff',
@@ -45,7 +53,8 @@ export const COLOR_THEMES = Object.freeze({
     electronAppGradient: 'linear-gradient(180deg, rgba(255,255,255,.72), rgba(255,255,255,0) 42%)',
     electronElevation1: '0 1px 3px rgba(15,23,42,.08)', electronElevation2: '0 18px 44px -28px rgba(15,23,42,.22)',
     electronGlowAccent: '0 0 0 1px rgba(21,128,61,.28)', electronGlowSuccess: '0 0 0 1px rgba(21,128,61,.24)',
-    heroAccentSoft: 'rgba(15,23,42,.025)', heroAccentStrong: 'rgba(15,23,42,.045)', pulseRing: 'rgba(21,128,61,.22)'
+    heroAccentSoft: 'rgba(15,23,42,.025)', heroAccentStrong: 'rgba(15,23,42,.045)', pulseRing: 'rgba(21,128,61,.22)',
+    ...DEVICE_TERMINAL_TOKENS
   })
 });
 
