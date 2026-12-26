@@ -236,7 +236,58 @@ assert.match(verifier, /\$healthJson\.version -cne \$version/);
 assert.match(verifier, /migration-current-archive-verified/);
 assert.match(verifier, /\$install = if \(\$ReleaseInput\) \{ Join-Path \$localAppData 'Programs\\Rel\.AI MCP'/);
 assert.match(verifier, /\$releaseFresh\) \{ \$Launch\.EnvironmentVariables\['WEBVIEW2_USER_DATA_FOLDER'\] = \$webview \}/);
-assert.match(verifier, /\$removedPaths \+= @\(\$desktopLink, \$compatKey, "\$install\.native-stage", "\$install\.electron-backup"\)/);
+// The labels are diagnostic only: every original package-owned path must
+// still be tested, including hidden/dangling entries checked by Get-Item.
+const uninstallResiduePattern = /^\$removedPaths = [\s\S]*?(?=^if \(\(Get-Sha \$config\) -ne \$configHash\))/m;
+const uninstallResidueGuard = guard => {
+  assert.ok(guard, 'the fresh/candidate uninstall wait must precede profile verification');
+  const lines = guard.split(/\r?\n/u).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+  assert.deepEqual(lines, [
+    "$removedPaths = [ordered]@{ 'install-root' = $install; 'start-menu-shortcut' = $link; 'uninstall-registration' = $key }",
+    'if ($releaseFresh) {',
+    "$removedPaths['desktop-shortcut'] = $desktopLink",
+    "$removedPaths['compatibility-registration'] = $compatKey",
+    '$removedPaths[\'native-stage\'] = "$install.native-stage"',
+    '$removedPaths[\'electron-backup\'] = "$install.electron-backup"',
+    '}',
+    '$deadline = [Diagnostics.Stopwatch]::StartNew()',
+    'while ($true) {',
+    '$remaining = @($removedPaths.Keys | Where-Object {',
+    '$ownedPath = $removedPaths[$_]',
+    '(Test-Path -LiteralPath $ownedPath) -or $null -ne (Get-Item -LiteralPath $ownedPath -Force -ErrorAction SilentlyContinue)',
+    '})',
+    'if ($remaining.Count -eq 0) { break }',
+    'if ($deadline.Elapsed.TotalSeconds -ge 15) {',
+    "$prior = if ($null -ne $verificationFailure) { 'failed' } else { 'passed' }",
+    'throw "Native uninstaller left package-owned files or registration (slots=$($remaining -join \'|\'), prior-verification=$prior)."',
+    '}',
+    'Start-Sleep -Milliseconds 200',
+    '}'
+  ], 'the uninstall wait must fail on bounded, fixed slot labels, never raw paths or prior error text');
+};
+for (const lineEnding of ['\n', '\r\n']) {
+  const source = verifier.replace(/\r?\n/gu, lineEnding);
+  const guard = source.match(uninstallResiduePattern)?.[0];
+  uninstallResidueGuard(guard);
+  for (const [before, after] of [
+    ["'uninstall-registration' = $key", "'uninstall-registration' = $compatKey"],
+    ["    $removedPaths['desktop-shortcut'] = $desktopLink", ''],
+    ["    $removedPaths['compatibility-registration'] = $compatKey", ''],
+    ["    $removedPaths['native-stage'] =", "    $removedPaths['wrong-stage'] ="],
+    ["$removedPaths['electron-backup'] =", "$removedPaths['wrong-backup'] ="],
+    ['if ($remaining.Count -eq 0) { break }', 'if ($remaining.Count -le 1) { break }'],
+    ['if ($deadline.Elapsed.TotalSeconds -ge 15) {\n        $prior'.replace('\n', lineEnding), 'if ($deadline.Elapsed.TotalSeconds -ge 30) {\n        $prior'.replace('\n', lineEnding)],
+    ['(Test-Path -LiteralPath $ownedPath) -or $null -ne (Get-Item -LiteralPath $ownedPath -Force -ErrorAction SilentlyContinue)', '(Test-Path -LiteralPath $ownedPath)'],
+    ["slots=$($remaining -join '|')", "slots=$($removedPaths.Values -join '|')"],
+    ['prior-verification=$prior', 'prior-verification=$verificationFailure'],
+    ['throw "Native uninstaller left package-owned files or registration (slots=', 'Write-Warning "Native uninstaller left package-owned files or registration (slots=']
+  ]) {
+    assert.ok(guard.includes(before), 'the negative control must change the measured uninstall block');
+    assert.throws(() => uninstallResidueGuard(guard.replace(before, after)), { name: 'AssertionError' });
+  }
+}
+// The native successor proof has its own unchanged native-backup slot.
+assert.match(verifier, /if \(\$nativePredecessor\) \{\s+if \(\$null -ne \$verificationFailure\) \{ throw \$verificationFailure \}\s+\$removed = @\(\$install, \$link, \$desktopLink, \$key, \$compatKey,\s+"\$install\.native-stage", "\$install\.native-backup", "\$install\.electron-backup"\)\s+\$deadline = \[Diagnostics\.Stopwatch\]::StartNew\(\)\s+while \(@\(\$removed \| Where-Object \{ \$null -ne \(Get-Item -LiteralPath \$_ -Force -ErrorAction SilentlyContinue\) \}\)\.Count -ne 0\) \{\s+if \(\$deadline\.Elapsed\.TotalSeconds -ge 15\) \{ throw 'The verified native successor did not uninstall cleanly\.' \}/u);
 assert.match(verifier, /if \(\(\$releaseFresh -or \$nativePredecessor\) -and \$null -eq \$verificationFailure\) \{[\s\S]*?Invoke-InstallerProcess \(Get-VerifiedNativeUninstaller \$install \$uninstallExecutable \$uninstallerHash\) 0 '\/S'/);
 assert.match(verifier, /\(Get-Sha \$uninstaller\.FullName\) -cne \$ExpectedSha/);
 assert.match(verifier, /runAttempt = \$env:GITHUB_RUN_ATTEMPT[\s\S]*?installerSha256 = \$recorded\[2\][\s\S]*?uninstallerSha256 = \$uninstallerHash/);
