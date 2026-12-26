@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import { createConnection } from 'node:net';
+import { createConnection, Socket } from 'node:net';
 import path from 'node:path';
 
 import { installedWindowsActivationPath } from './desktop-lifecycle.js';
@@ -16,6 +16,25 @@ const PROBE_MS = 8_000;
 const CLAIM_MS = 4_000;
 const PROBE_KILL_GRACE_MS = 750;
 const usedInputs = new WeakSet();
+let inheritedInputAttempted = false;
+
+function openInheritedWindowsMainInput() {
+  if (process.platform !== 'win32' || process.type !== 'browser' || inheritedInputAttempted) return null;
+  inheritedInputAttempted = true;
+  // Pinned Electron's Windows Main replaces process.stdin with an EOF
+  // facade. Wrap the original launcher-inherited CRT fd 0 instead.
+  // Windows libuv duplicates stdio pipe handles without inheritance, so
+  // closing this Socket retires only the wrapper, never the original fd.
+  // Do not start a read until the pinned backend has attested this object.
+  const input = new Socket({ fd: 0, readable: true, writable: false, manualStart: true });
+  input.unref();
+  return input;
+}
+
+function removeErrorAfterClose(stream, listener) {
+  if (stream.closed) stream.removeListener('error', listener);
+  else stream.once('close', () => stream.removeListener('error', listener));
+}
 
 function sameOpenFile(before, after) {
   return after.isFile() && after.nlink === 1n
@@ -102,12 +121,13 @@ async function verifyInheritedEndpoint(executable, spawnChild, retain) {
   });
 }
 
-function retainOriginalStreams(input, output) {
+function retainOriginalStreams(input, output, ownsInput) {
   let live = true;
   const revoke = () => {
     if (!live) return;
     live = false;
     input.pause();
+    if (ownsInput) input.destroy();
     output.destroy();
   };
   input.once('end', revoke);
@@ -123,12 +143,12 @@ function retainOriginalStreams(input, output) {
       revoke();
       input.removeListener('end', revoke);
       input.removeListener('close', revoke);
-      input.removeListener('error', revoke);
+      if (ownsInput) removeErrorAfterClose(input, revoke);
+      else input.removeListener('error', revoke);
       output.removeListener('finish', revoke);
       output.removeListener('close', revoke);
-      // Pending writes may complete with an error during destroy.
-      if (output.closed) output.removeListener('error', revoke);
-      else output.once('close', () => output.removeListener('error', revoke));
+      // Pending I/O may complete with an error during destroy.
+      removeErrorAfterClose(output, revoke);
     }
   });
 }
@@ -262,7 +282,7 @@ async function acknowledgePortableClose(endpoint, intent) {
 async function claimInstalledClipboardLauncher({
   app, packagedPin, utilityConfigPath, portable = false, platform = process.platform, env = process.env,
   execPath = process.execPath, resourcesPath = process.resourcesPath, files = fs,
-  spawnChild = spawn, stdin = () => process.stdin, connectOutput = createConnection, selfPid = process.pid
+  spawnChild = spawn, stdin, connectOutput = createConnection, selfPid = process.pid
 } = {}) {
   if (!packagedPin || platform !== 'win32' || app?.isPackaged !== true) return null;
   let stable;
@@ -274,6 +294,7 @@ async function claimInstalledClipboardLauncher({
   if (!stable) return portable ? SELECTED_UNAVAILABLE : null;
   if (typeof utilityConfigPath !== 'string' || !path.win32.isAbsolute(utilityConfigPath)) return SELECTED_UNAVAILABLE;
 
+  const ownsInput = stdin === undefined;
   let input;
   let alive = true;
   const inputFailed = () => { alive = false; };
@@ -281,10 +302,13 @@ async function claimInstalledClipboardLauncher({
   let backend;
   let claimed = false;
   try {
-    input = stdin();
-    if (!input || input.fd !== 0 || input.isTTY || usedInputs.has(input)) return SELECTED_UNAVAILABLE;
+    input = ownsInput ? openInheritedWindowsMainInput() : stdin();
+    if (!input) return SELECTED_UNAVAILABLE;
+    if (ownsInput) input.on('error', inputFailed);
+    if (input.isTTY || usedInputs.has(input)
+        || (ownsInput ? input.writable !== false : input.fd !== 0)) return SELECTED_UNAVAILABLE;
     usedInputs.add(input);
-    input.on('error', inputFailed);
+    if (!ownsInput) input.on('error', inputFailed);
     const inherited = { input, isLive: () => alive && input.readable && !input.destroyed };
     const file = path.win32.join(resourcesPath, 'bin', 'relai-native', 'desktop-backend', 'relai-mcp.exe');
     backend = await measuredBackend(file, packagedPin, files);
@@ -299,7 +323,7 @@ async function claimInstalledClipboardLauncher({
     // this socket to any child or use stdout as a fallback. A write-only
     // server has immediate read EOF; keep the writable half alive.
     const output = connectOutput({ path: claimPath, allowHalfOpen: true });
-    endpoint = retainOriginalStreams(input, output);
+    endpoint = retainOriginalStreams(input, output, ownsInput);
     if (!(await waitConnected(endpoint)) || !(await expectExactFrame(endpoint, PIPE_ACCEPTED))) {
       return SELECTED_UNAVAILABLE;
     }
@@ -317,7 +341,11 @@ async function claimInstalledClipboardLauncher({
   } catch {
     return SELECTED_UNAVAILABLE;
   } finally {
-    input?.removeListener('error', inputFailed);
+    if (input && ownsInput && !endpoint) {
+      // The handoff never took ownership. Do not keep or reopen the duplicate.
+      removeErrorAfterClose(input, inputFailed);
+      input.destroy();
+    } else input?.removeListener('error', inputFailed);
     if (!claimed) endpoint?.dispose();
     await backend?.close().catch(() => {});
   }

@@ -935,10 +935,6 @@ mod tests {
             Some(79) => "inert-retirement",
             Some(80) => "ordinary-stdout",
             Some(81) => "inert-role-layout",
-            Some(82) => "inherited-stdin-access",
-            Some(83) => "inherited-stdin-shape",
-            Some(84) => "inherited-stdin-not-live",
-            Some(85) => "inherited-stdin-selected",
             Some(86) => "inert-backend-measure",
             _ => "unclassified-exit",
         }
@@ -978,18 +974,19 @@ mod tests {
             let claim = ElectronClaimPipe::listen(id.clone())?;
             let (input, inherited) =
                 super::super::pipe(&format!(r"\\.\pipe\RelAiDesktop-{id}-inert"), false, true)?;
-            let mut child = Command::new(electron)
-                .arg(fixture)
+            let mut command = Command::new(&electron);
+            command
+                .arg(&fixture)
                 .env_remove("ELECTRON_RUN_AS_NODE")
+                .env_remove("REL_AI_STOCK_CLAIM_INERT_NO_INLET")
                 .env("REL_AI_STOCK_CLAIM_INERT_ROOT", &scratch)
                 .env("APPDATA", &scratch)
                 .env("LOCALAPPDATA", &scratch)
-                .stdin(Stdio::from(File::from(inherited)))
                 // This also matches the ordinary child's stdout isolation.
                 // Main deliberately writes a benign line before its claim.
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?;
+                .stderr(Stdio::null());
+            let mut child = command.stdin(Stdio::from(File::from(inherited))).spawn()?;
             let deadline = Instant::now() + CLAIM_TIME;
             let pid = child.id();
             let check = || {
@@ -1074,7 +1071,42 @@ mod tests {
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            completed
+            completed?;
+            // A fresh real Electron Main using the same production opener
+            // must refuse a NUL inlet before launching its verifier or
+            // opening any reply socket. No retry of the prior generation.
+            let rejected_profile = scratch.join("without-inlet");
+            fs::create_dir(&rejected_profile)?;
+            let mut rejected = command
+                .env("REL_AI_STOCK_CLAIM_INERT_NO_INLET", "1")
+                .env("REL_AI_STOCK_CLAIM_INERT_ROOT", &rejected_profile)
+                .env("APPDATA", &rejected_profile)
+                .env("LOCALAPPDATA", &rejected_profile)
+                .stdin(Stdio::null())
+                .spawn()?;
+            let retired = (|| {
+                if unsafe {
+                    WaitForSingleObject(rejected.as_raw_handle(), CLAIM_TIME.as_millis() as u32)
+                } != WAIT_OBJECT_0
+                {
+                    return Err(io::Error::other(
+                        "Inert Main without a pipe did not retire.",
+                    ));
+                }
+                let exit = rejected.wait()?;
+                if !exit.success() {
+                    return Err(io::Error::other(format!(
+                        "Inert Main without a pipe did not verify refusal (stage={}).",
+                        inert_main_stage(exit.code())
+                    )));
+                }
+                Ok(())
+            })();
+            if retired.is_err() {
+                let _ = rejected.kill();
+                let _ = rejected.wait();
+            }
+            retired
         })();
         let cleanup = fs::remove_dir_all(scratch);
         run.and(cleanup)

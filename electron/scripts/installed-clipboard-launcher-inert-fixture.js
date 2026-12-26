@@ -18,10 +18,6 @@ const status = Object.freeze({
   'inert-retirement': 79,
   'ordinary-stdout': 80,
   'inert-role-layout': 81,
-  'inherited-stdin-access': 82,
-  'inherited-stdin-shape': 83,
-  'inherited-stdin-not-live': 84,
-  'inherited-stdin-selected': 85,
   'inert-backend-measure': 86
 });
 let stage = 'entry-guard';
@@ -35,7 +31,8 @@ try {
   app.commandLine.appendSwitch('disable-background-networking');
   app.setPath('userData', root);
   stage = 'runtime-pin';
-  await verifyInertElectronDirectionalClaim(value => { stage = value; });
+  await verifyInertElectronDirectionalClaim(value => { stage = value; },
+    process.env.REL_AI_STOCK_CLAIM_INERT_NO_INLET === '1');
   app.exit(0);
 } catch {
   app.exit(status[stage] ?? 1);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { errorMonitor, EventEmitter, once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createConnection, createServer, Socket } from 'node:net';
 import { PassThrough, Readable, Writable } from 'node:stream';
@@ -109,36 +109,27 @@ function fixture({
 }
 
 // Inert child: actual inherited stdin and independent kernel connection.
-async function inertClaimPipeChild(endpointPath, { electronMain = false, recordStage } = {}) {
+async function inertClaimPipeChild(endpointPath, { electronMain = false, noInlet = false, recordStage } = {}) {
   const f = fixture();
-  let verifierInvoked = false;
-  let inputLost = false;
-  const observeInputLoss = () => {
-    inputLost = true;
-    if (!verifierInvoked) recordStage('inherited-stdin-not-live');
-  };
-  // Observe the exact object the production claim receives. In particular,
-  // neither ask it for bytes nor substitute or recreate the underlying handle.
-  f.options.stdin = () => {
-    if (!electronMain) return process.stdin;
-    recordStage('inherited-stdin-access');
-    const input = process.stdin;
-    if (!input || input.fd !== 0 || input.isTTY) {
-      recordStage('inherited-stdin-shape');
-    } else if (!input.readable || input.destroyed) {
-      observeInputLoss();
-    } else {
-      recordStage('inherited-stdin-selected');
-      input.once('end', observeInputLoss);
-      input.once('close', observeInputLoss);
-      input.once(errorMonitor, observeInputLoss);
-    }
-    return input;
-  };
+  let verifierInput;
+  let outputAttempted = false;
+  if (electronMain) {
+    // Electron Windows Main still exposes its upstream EOF facade. Use the
+    // production opener, never that facade or an injected replacement.
+    assert.equal(process.stdin.fd, undefined);
+    delete f.options.stdin;
+  } else f.options.stdin = () => process.stdin;
   f.options.spawnChild = (_file, _args, options) => {
-    verifierInvoked = true;
     recordStage?.('verifier-spawn');
-    assert.deepEqual(options.stdio, [process.stdin, 'ignore', 'pipe']);
+    [verifierInput] = options.stdio;
+    assert.deepEqual(options.stdio.slice(1), ['ignore', 'pipe']);
+    if (electronMain) {
+      assert(verifierInput instanceof Socket);
+      assert.notEqual(verifierInput, process.stdin);
+      assert.equal(verifierInput.writable, false);
+      assert.notEqual(verifierInput.readableFlowing, true);
+      assert.equal(verifierInput.bytesRead, 0, 'no read before the inherited verifier');
+    } else assert.equal(verifierInput, process.stdin);
     // Only the inert receipt subprocess uses Node mode. The claimant
     // remains the browser/Main with its actual Windows stdio behavior.
     const verifier = electronMain
@@ -151,10 +142,11 @@ async function inertClaimPipeChild(endpointPath, { electronMain = false, recordS
     f.options.selfPid = process.pid;
     const realpath = f.options.files.realpathSync.native;
     f.options.files.realpathSync.native = file => {
-      if (file === f.exePath && !inputLost && !verifierInvoked) recordStage('inert-backend-measure');
+      if (file === f.exePath && !verifierInput) recordStage('inert-backend-measure');
       return realpath(file);
     };
     f.options.connectOutput = options => {
+      outputAttempted = true;
       recordStage('pipe-connect');
       // Delegate the unmodified product options to the same builtin.
       // Neither an observation nor an exit status can admit the claim.
@@ -182,26 +174,36 @@ async function inertClaimPipeChild(endpointPath, { electronMain = false, recordS
   process.stdout.write('ordinary stdout noise\n'); // not a control message
   recordStage?.('inert-role-layout');
   const admitted = await claimInstalledClipboardLauncher(f.options);
+  if (noInlet) {
+    assert.deepEqual(admitted, { required: true });
+    assert.equal(verifierInput, undefined);
+    assert.equal(outputAttempted, false);
+    return;
+  }
   assert(admitted?.endpoint?.isLive());
+  const { input, output } = admitted.endpoint;
+  assert.equal(input, verifierInput, 'use exactly the inlet passed to the verifier');
   recordStage?.('inert-retirement');
   if (electronMain) {
+    assert.deepEqual(await claimInstalledClipboardLauncher(f.options), { required: true },
+      'the owned inherited descriptor cannot be claimed twice');
     // This receipt is only for the inert Rust test. The real claim has
     // already completed. Keep the reply open through the Rust ACK postcheck.
     await new Promise((resolve, reject) => {
       admitted.endpoint.output.write('inert-claim-received\n', error => error ? reject(error) : resolve());
     });
   }
-  const output = admitted.endpoint.output;
   const closed = output.closed ? Promise.resolve() : once(output, 'close');
-  if (electronMain && !process.stdin.readableEnded) {
+  if (electronMain && !input.readableEnded) {
     // Rust closes its inlet only after reading the inert receipt.
-    const retired = once(process.stdin, 'end');
-    process.stdin.resume();
+    const retired = once(input, 'end');
+    input.resume();
     await retired;
   }
   admitted.endpoint.dispose();
   await closed;
-  process.stdin.destroy();
+  assert(input.destroyed || !electronMain);
+  if (!electronMain) input.destroy();
 }
 
 async function verifySeparateKernelPipe() {
@@ -410,13 +412,13 @@ if (import.meta.main) {
   await inertClaimPipeChild(endpointPath);
 }
 
-async function verifyInertElectronDirectionalClaim(recordStage) {
+async function verifyInertElectronDirectionalClaim(recordStage, noInlet = false) {
   const manifest = JSON.parse(await readFile(new URL('../../electron/package.json', import.meta.url), 'utf8'));
   assert.equal(process.platform, 'win32');
   assert.equal(process.type, 'browser');
   assert.equal(process.versions.electron, manifest.devDependencies.electron);
   recordStage('before-verifier');
-  await inertClaimPipeChild(undefined, { electronMain: true, recordStage });
+  await inertClaimPipeChild(undefined, { electronMain: true, recordStage, noInlet });
 }
 
 export { verifyInertElectronDirectionalClaim, verifyInstalledClipboardLauncherClaim };
