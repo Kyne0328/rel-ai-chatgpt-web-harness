@@ -1,16 +1,18 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('Package', 'Verify', 'Standalone')][string] $Mode,
+    [Parameter(Mandatory = $true)][ValidateSet('Package', 'Verify', 'BuildStandalone', 'Standalone')][string] $Mode,
     [string] $Payload,
     [Parameter(Mandatory = $true)][ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string] $Version,
     [string] $Output,
     [string] $Archive,
-    [string] $Work
+    [string] $Work,
+    [ValidatePattern('\A[0-9a-f]{64}\z')][string] $ExpectedExeSha256,
+    [ValidatePattern('\A[0-9a-f]{64}\z')][string] $ExpectedRecordsSha256
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# The ZIP remains a distinct sidecar. Standalone builds and runs an unpublished
+# The ZIP remains a distinct sidecar. The hosted job builds and runs an unpublished
 # direct native wrapper in a separate disposable work directory. Neither path
 # replaces the public portable owner or changes installer/updater registration.
 $root = Split-Path -Parent $PSScriptRoot
@@ -353,7 +355,46 @@ function New-PortableExe([string] $Stage, [string] $Target, [string] $Directory,
     return $portableRecords
 }
 
-if ($Mode -eq 'Standalone') {
+function Open-VerifiedPortableProofInput([string] $Path, [string] $Digest, [long] $MaximumBytes = [long]::MaxValue) {
+    $held = $null
+    try {
+        Assert-RegularFile $Path 'native portable proof input'
+        $held = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        if ($held.Length -le 0 -or $held.Length -gt $MaximumBytes -or
+            (Get-FileHash -InputStream $held -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Digest) {
+            throw 'Native portable proof input differs from the verified build.'
+        }
+        $held.Position = 0
+        return $held
+    } catch {
+        if ($null -ne $held) { $held.Dispose() }
+        throw 'Native portable proof input differs from the verified build.'
+    }
+}
+
+function Read-VerifiedPortableRecords([string] $Path, [string] $Digest) {
+    $held = Open-VerifiedPortableProofInput $Path $Digest 8MB
+    try {
+        $reader = [IO.StreamReader]::new($held, [Text.UTF8Encoding]::new($false, $true), $true, 4096, $true)
+        try { $records = @($reader.ReadToEnd() | ConvertFrom-Csv) } finally { $reader.Dispose() }
+        if ($records.Count -eq 0) { throw 'Native portable build file records are missing.' }
+        foreach ($record in $records) {
+            $bytes = 0L
+            if (@($record.PSObject.Properties).Count -ne 3 -or -not $record.path -or
+                $record.sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+                $record.bytes -cnotmatch '\A(?:0|[1-9][0-9]{0,18})\z' -or
+                -not [long]::TryParse($record.bytes, [ref]$bytes)) {
+                throw 'Native portable build file records are malformed.'
+            }
+            [PSCustomObject]@{ path = [string]$record.path; bytes = $bytes; sha256 = [string]$record.sha256 }
+        }
+    } finally { $held.Dispose() }
+}
+
+if ($Mode -ne 'Standalone' -and ($ExpectedExeSha256 -or $ExpectedRecordsSha256)) {
+    throw 'Only the hosted portable runtime proof consumes the build digests.'
+}
+if ($Mode -in @('BuildStandalone','Standalone')) {
     $repo = 'Kyne0328/rel-ai-chatgpt-web-harness'
     if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
         $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_REF -cne 'refs/heads/rust-port' -or
@@ -362,11 +403,20 @@ if ($Mode -eq 'Standalone') {
         [Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
         throw 'Standalone smoke requires the disposable first-party Windows push job.'
     }
+    $build = $Mode -eq 'BuildStandalone'
     if ($Work -cne (Join-Path $env:RUNNER_TEMP 'relai-native-portable-standalone') -or
         $Payload -cne (Join-Path $env:RUNNER_TEMP 'relai-native-windows-portable-package/payload') -or
-        $Output -or $Archive -or (Test-Path -LiteralPath $Work) -or
+        $Output -or $Archive -or
         $Version -cne (Get-Content -LiteralPath (Join-Path $root 'release-manifest.json') -Raw | ConvertFrom-Json).applicationVersion) {
-        throw 'A fresh private portable work directory and same-job release payload are required.'
+        throw 'The hosted portable proof requires the exact same-job release payload and scratch directory.'
+    }
+    if ($build) {
+        if (Test-Path -LiteralPath $Work) { throw 'A fresh private portable work directory is required.' }
+    } else {
+        Assert-Directory $Work 'same-job native portable proof directory'
+        if (-not $ExpectedExeSha256 -or -not $ExpectedRecordsSha256) {
+            throw 'The hosted portable runtime proof requires both verified build digests.'
+        }
     }
     $receipt = Join-Path (Split-Path -Parent $Payload) 'sha256.txt'
     Assert-RegularFile $receipt 'same-job package hashes'
@@ -399,16 +449,27 @@ if ($Mode -eq 'Standalone') {
         if ($errors.Count) { throw 'Invalid installed native proof function.' }
         . ($declaration.GetScriptBlock())
     }
-    Assert-Evergreen
-    [void](New-Item -ItemType Directory -Path $Work -ErrorAction Stop)
     $candidate = Join-Path $Work "Rel.AI-MCP-Portable-$Version.exe"
-    $compiler = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'NSIS/makensis.exe'
-    $extractor = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
-    $sourceRecords = @(New-PortableExe $Payload $candidate $Work $compiler $extractor)
-    $candidateHash = Get-Sha256 $candidate
-    Write-Host "RELAI_NATIVE_PORTABLE_EXE_VERIFIED=sha256=$candidateHash exact-release-input electron=false"
-    . (Join-Path $PSScriptRoot '../test/fixtures/native-installed-windows-portable.ps1')
-    Invoke-NativePortableProof $candidate $candidateHash $sourceRecords
+    $recordsPath = Join-Path $Work 'verified-portable-records.csv'
+    Assert-Evergreen
+    if ($build) {
+        [void](New-Item -ItemType Directory -Path $Work -ErrorAction Stop)
+        $compiler = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'NSIS/makensis.exe'
+        $extractor = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+        $sourceRecords = @(New-PortableExe $Payload $candidate $Work $compiler $extractor)
+        $candidateHash = Get-Sha256 $candidate
+        $sourceRecords | Export-Csv -LiteralPath $recordsPath -NoTypeInformation -Encoding UTF8 -NoClobber
+        Write-Host "RELAI_NATIVE_PORTABLE_EXE_VERIFIED=sha256=$candidateHash exact-release-input electron=false"
+        return [PSCustomObject]@{ exeSha256 = $candidateHash; recordsSha256 = Get-Sha256 $recordsPath }
+    }
+    # Only this same job's verified executable and its exact file records cross
+    # into the launch step. Deny writes/deletion between the digest and the launch.
+    $candidatePin = Open-VerifiedPortableProofInput $candidate $ExpectedExeSha256
+    try {
+        $sourceRecords = @(Read-VerifiedPortableRecords $recordsPath $ExpectedRecordsSha256)
+        . (Join-Path $PSScriptRoot '../test/fixtures/native-installed-windows-portable.ps1')
+        Invoke-NativePortableProof $candidate $ExpectedExeSha256 $sourceRecords
+    } finally { $candidatePin.Dispose() }
     return
 }
 

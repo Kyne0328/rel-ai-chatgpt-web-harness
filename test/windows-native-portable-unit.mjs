@@ -132,7 +132,20 @@ const recipe = read('crates/relai-desktop/packaging/windows/portable.nsi');
 const installer = read('crates/relai-desktop/packaging/windows/candidate.nsi');
 const directoryPin = read('crates/relai-desktop/packaging/windows/held-directory.nsh');
 const smoke = read('test/fixtures/native-installed-windows-portable.ps1');
-assert.match(portableWorkflow, /if: github\.event_name == 'push'[\s\S]*-Mode Standalone -Payload \$payload -Version \$version -Work \$work/);
+const buildStep = portableWorkflow.slice(portableWorkflow.indexOf('      - name: Build and inspect the exact standalone native EXE'),
+  portableWorkflow.indexOf('      - name: Verify the standalone native EXE under its own wrapper'));
+const launchStep = portableWorkflow.slice(portableWorkflow.indexOf('      - name: Verify the standalone native EXE under its own wrapper'),
+  portableWorkflow.indexOf('      - name: Upload native portable ZIP sidecar'));
+assert.match(portableWorkflow, /runs-on: windows-2025\s*timeout-minutes: 45/);
+assert.match(buildStep, /if: github\.event_name == 'push'\s*id: standalone-build[\s\S]*-Mode BuildStandalone -Payload \$payload -Version \$version -Work \$work[\s\S]*Standalone native portable build proof failed[\s\S]*"exe_sha256=\$\(\$proof\.exeSha256\)"[\s\S]*"records_sha256=\$\(\$proof\.recordsSha256\)"/);
+assert.match(launchStep, /if: github\.event_name == 'push'\s*timeout-minutes: 10[\s\S]*steps\.standalone-build\.outputs\.exe_sha256[\s\S]*steps\.standalone-build\.outputs\.records_sha256[\s\S]*Remove-Item Env:PORTABLE_VERIFIED_EXE_SHA256,Env:PORTABLE_VERIFIED_RECORDS_SHA256[\s\S]*-Mode Standalone -Payload \$payload -Version \$version -Work \$work\s*`\s*-ExpectedExeSha256 \$expectedExe -ExpectedRecordsSha256 \$expectedRecords/);
+assert.doesNotMatch(launchStep, /BuildStandalone|continue-on-error|if: always\(\)/);
+assert.equal((portableScript.match(/@\(New-PortableExe \$Payload/g) ?? []).length, 1);
+assert.equal((portableScript.match(/Invoke-NativePortableProof \$candidate/g) ?? []).length, 1);
+const proofReader = portableScript.slice(portableScript.indexOf('function Open-VerifiedPortableProofInput'),
+  portableScript.indexOf("if ($Mode -ne 'Standalone'"));
+assert.match(proofReader, /Assert-RegularFile \$Path[\s\S]*FileShare\]::Read[\s\S]*\$held.Length -gt \$MaximumBytes[\s\S]*Get-FileHash -InputStream \$held -Algorithm SHA256[\s\S]*-cne \$Digest[\s\S]*\$held.Position = 0[\s\S]*Open-VerifiedPortableProofInput \$Path \$Digest 8MB[\s\S]*StreamReader\]::new\(\$held,[\s\S]*ConvertFrom-Csv/);
+assert.match(portableScript, /if \(\$build\) \{[\s\S]*New-PortableExe \$Payload \$candidate \$Work \$compiler \$extractor[\s\S]*Get-Sha256 \$candidate[\s\S]*\$sourceRecords \| Export-Csv -LiteralPath \$recordsPath[\s\S]*return \[PSCustomObject\]@\{ exeSha256 = \$candidateHash; recordsSha256 = Get-Sha256 \$recordsPath \}[\s\S]*\$candidatePin = Open-VerifiedPortableProofInput \$candidate \$ExpectedExeSha256\s*try \{\s*\$sourceRecords = @\(Read-VerifiedPortableRecords \$recordsPath \$ExpectedRecordsSha256\)[\s\S]*Invoke-NativePortableProof \$candidate \$ExpectedExeSha256 \$sourceRecords\s*\} finally \{ \$candidatePin\.Dispose\(\) \}/);
 assert.match(portableWorkflow, /"path=\$archive"[\s\S]*path: \$\{\{ steps\.portable\.outputs\.path \}\}/);
 assert.equal((portableWorkflow.match(/uses: actions\/upload-artifact/g) ?? []).length, 1, 'only the ZIP is exported');
 assert.match(portableScript, /\$candidate = Join-Path \$Work "Rel\.AI-MCP-Portable-\$Version\.exe"/);
