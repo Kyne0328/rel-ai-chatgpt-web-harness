@@ -30,8 +30,8 @@ use windows_sys::Win32::{
         SECURITY_ATTRIBUTES,
     },
     Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
+        FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
         PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND,
     },
     System::{
@@ -180,6 +180,23 @@ fn inherited() -> SECURITY_ATTRIBUTES {
 }
 
 fn pipe(name: &str, parent_reads: bool, asynchronous: bool) -> io::Result<(File, OwnedHandle)> {
+    pipe_endpoints(name, parent_reads, asynchronous, 0)
+}
+
+fn electron_main_inlet(name: &str) -> io::Result<(File, OwnedHandle)> {
+    // Main's libuv reads while the launcher rechecks its same inherited
+    // file object. Synchronous client I/O serializes the server-PID
+    // query behind the very read that is waiting for launcher acceptance.
+    // Open the original read-only client overlapped, not a new endpoint.
+    pipe_endpoints(name, false, true, FILE_FLAG_OVERLAPPED)
+}
+
+fn pipe_endpoints(
+    name: &str,
+    parent_reads: bool,
+    asynchronous: bool,
+    client_flags: u32,
+) -> io::Result<(File, OwnedHandle)> {
     let name = wide(OsStr::new(name))?;
     let dir = if parent_reads {
         PIPE_ACCESS_INBOUND
@@ -199,7 +216,7 @@ fn pipe(name: &str, parent_reads: bool, asynchronous: bool) -> io::Result<(File,
         FILE_GENERIC_READ
     };
     let mode = if asynchronous {
-        windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED
+        FILE_FLAG_OVERLAPPED
     } else {
         0
     };
@@ -222,7 +239,7 @@ fn pipe(name: &str, parent_reads: bool, asynchronous: bool) -> io::Result<(File,
             0,
             &inherited(),
             OPEN_EXISTING,
-            0,
+            client_flags,
             null_mut(),
         ))?;
         #[cfg(feature = "clipboard-launcher-turn")]
@@ -378,15 +395,16 @@ impl Child {
     ) -> io::Result<Self> {
         let nonce = private_nonce()?;
         let asynchronous = retain_main || job.is_some();
-        let (write, child_in) = pipe(
-            &format!(r"\\.\pipe\RelAiDesktop-{nonce}-in"),
-            false,
-            asynchronous,
-        )?;
         let electron_main = cfg!(all(
             feature = "clipboard-launcher-turn",
             not(feature = "native-portable-main")
         )) && retain_main;
+        let inlet = format!(r"\\.\pipe\RelAiDesktop-{nonce}-in");
+        let (write, child_in) = if electron_main {
+            electron_main_inlet(&inlet)?
+        } else {
+            pipe(&inlet, false, asynchronous)?
+        };
         // Electron's ordinary stdout is not a protocol source. Workers, the
         // native Portable Main, and inert launch paths retain original stdio.
         let standard_out = if electron_main {

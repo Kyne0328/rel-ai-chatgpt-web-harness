@@ -1169,7 +1169,77 @@ mod tests {
                 post_checks: 2,
             }),
         );
-        assert_first_probe_refusal_without_echo()
+        assert_first_probe_refusal_without_echo()?;
+        assert_electron_inlet_rechecks_during_a_pending_read()
+    }
+
+    #[cfg(not(feature = "native-portable-main"))]
+    fn assert_electron_inlet_rechecks_during_a_pending_read() -> io::Result<()> {
+        use std::{sync::mpsc, thread};
+
+        let id = super::super::private_nonce()?;
+        let (input, inlet) =
+            super::super::electron_main_inlet(&format!(r"\\.\pipe\RelAiDesktop-{id}-concurrent"))?;
+        let reader = File::from(inlet.try_clone()?);
+        let launcher = super::super::owned_current_process()?;
+        let (pending, ready) = mpsc::sync_channel(1);
+        let (verified, release) = mpsc::sync_channel(1);
+        let deadline = Instant::now() + INPUT_TIME + INPUT_TIME;
+        let before_deadline = || {
+            (Instant::now() < deadline)
+                .then_some(())
+                .ok_or_else(refused)
+        };
+        thread::scope(|scope| -> io::Result<()> {
+            let release_reader = scope.spawn(move || -> io::Result<bool> {
+                // The positive test writes only after custody succeeded.
+                // On failure unblock the isolated reader for bounded cleanup,
+                // so a synchronous-mode regression cannot hang the test.
+                let verified_before_byte = release.recv_timeout(INPUT_TIME).is_ok();
+                overlapped::write(&input, b"x", &before_deadline)?;
+                Ok(verified_before_byte)
+            });
+            let read = scope.spawn(move || -> io::Result<()> {
+                let mut byte = [0];
+                let polls = Cell::new(0_u8);
+                let count = overlapped::read(&reader, &mut byte, &|| {
+                    before_deadline()?;
+                    let poll = polls.get();
+                    polls.set(poll.saturating_add(1));
+                    if poll == 1 {
+                        // Before any test byte has been sent, a second
+                        // check witnesses a submitted pending native read.
+                        let _ = pending.try_send(());
+                    }
+                    Ok(())
+                })?;
+                if count != 1 || byte != *b"x" {
+                    return Err(io::Error::other(
+                        "Inert inlet did not retire its exact read.",
+                    ));
+                }
+                Ok(())
+            });
+            let custody = ready
+                .recv_timeout(INPUT_TIME)
+                .map_err(|_| io::Error::other("Inert inlet did not produce a pending read."))
+                .and_then(|()| {
+                    super::super::verify_pipe_endpoint(&launcher, inlet.as_raw_handle(), &inlet)
+                });
+            if custody.is_ok() {
+                let _ = verified.try_send(());
+            }
+            drop(verified);
+            let verified_before_byte = release_reader.join().map_err(|_| refused())??;
+            read.join().map_err(|_| refused())??;
+            custody?;
+            if !verified_before_byte {
+                return Err(io::Error::other(
+                    "Inert custody was blocked by a pending inlet read.",
+                ));
+            }
+            Ok(())
+        })
     }
 
     #[cfg(not(feature = "native-portable-main"))]
@@ -1362,7 +1432,9 @@ mod tests {
         let run = (|| {
             let claim = ElectronClaimPipe::listen(id.clone())?;
             let (input, inherited) =
-                super::super::pipe(&format!(r"\\.\pipe\RelAiDesktop-{id}-inert"), false, true)?;
+                super::super::electron_main_inlet(&format!(r"\\.\pipe\RelAiDesktop-{id}-inert"))?;
+            let retained_inlet = inherited.try_clone()?;
+            let launcher = super::super::owned_current_process()?;
             let mut command = Command::new(&electron);
             command
                 .arg(&fixture)
@@ -1383,7 +1455,12 @@ mod tests {
                     && unsafe { GetProcessId(child.as_raw_handle()) } == pid
                     && unsafe { WaitForSingleObject(child.as_raw_handle(), 0) } == WAIT_TIMEOUT)
                     .then_some(())
-                    .ok_or_else(refused)
+                    .ok_or_else(refused)?;
+                super::super::verify_pipe_endpoint(
+                    &launcher,
+                    retained_inlet.as_raw_handle(),
+                    &retained_inlet,
+                )
             };
             let transcript = (|| {
                 overlapped::write(
