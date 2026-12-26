@@ -97,35 +97,32 @@ assert.match(smoke, /Get-NativePortableChild \$owner 'Rel\.AI MCP\.exe' \$Expect
 assert.match(smoke, /restart-busy[\s\S]*Invoke-PortableRestartWork[\s\S]*restart-handoff[\s\S]*\$desktop\.ExitCode -ne 118[\s\S]*\$priorService\.HasExited[\s\S]*Get-NativePortableChild \$owner[\s\S]*Assert-InstalledNativeService \$desktop\.Id \$node \$entryPath \$token/);
 assert.match(smoke, /restart-busy-work-begin[\s\S]*restart-busy-menu[\s\S]*restart-busy-confirmation[\s\S]*restart-busy-result[\s\S]*restart-busy-continuity[\s\S]*restart-busy-work-cancel/);
 assert.equal((smoke.match(/Invoke-PortableRestartMenu \$desktop/g) ?? []).length, 2, 'one menu gesture per busy or idle proof');
-assert.equal((smoke.match(/Confirm-PortableRestartMenu \$desktop/g) ?? []).length, 2, 'each actual gesture keeps its one confirmation');
-assert.match(smoke, /\$window\.Current\.ProcessId -eq \$Desktop\.Id[\s\S]*ClassName -ceq '#32770'[\s\S]*\$BusyObservation\.Value = 'owner-unavailable'\s*throw/);
-assert.match(smoke, /\$busyObservation -ceq 'owner-unavailable'\) \{ \$detail = ' reason=owner-unavailable' \}/);
-const restartDialog = smoke.slice(smoke.indexOf('function Invoke-PortableRestartDialog'),
-  smoke.indexOf('function Invoke-PortableRestartMenu'));
-assert.equal((restartDialog.match(/\.Invoke\(\)/g) ?? []).length, 1);
-assert.match(restartDialog, /TotalSeconds -lt 22[\s\S]*catch \[System\.Windows\.Automation\.ElementNotAvailableException\][\s\S]*Start-Sleep -Milliseconds 120[\s\S]*if \(-not \$invoke\)[\s\S]*\$invoke\.Invoke\(\)/,
-  'a previously attempted Invoke is not retried on a stale automation element');
-const confirmation = smoke.slice(smoke.indexOf('function Find-PortableRestartConfirmation'),
+assert.equal((smoke.match(/Invoke-PortableRestartPrompt \$desktop \$restartOrigin \$false/g) ?? []).length, 2,
+  'both Yes prompts use the original HWND of their single menu post');
+assert.equal((smoke.match(/Invoke-PortableRestartPrompt \$desktop \$restartOrigin \$true/g) ?? []).length, 1,
+  'only the Busy result can use its exact native OK');
+const prompts = smoke.slice(smoke.indexOf('function Find-PortableRestartPrompt'),
   smoke.indexOf('function Get-PortableStartObservation'));
 assert.match(smoke, /\$origin = \$Desktop\.MainWindowHandle[\s\S]*PostRestart\(\$origin, \[uint32\]\$Desktop\.Id\)[\s\S]*return \$origin/);
-assert.match(smoke, /\$restartOrigin = Invoke-PortableRestartMenu \$desktop[\s\S]*Confirm-PortableRestartMenu \$desktop \$restartOrigin \(\[ref\]\$confirmationObservation\)[\s\S]*-cmatch '\\A\(\?:origin-unavailable[^']+\\z'[\s\S]*\$detail = " confirmation=\$confirmationObservation"/);
-assert.equal((smoke.match(/Confirm-PortableRestartMenu \$desktop \$restartOrigin/g) ?? []).length, 2,
-  'both Yes prompts use the exact original dashboard of their single menu post');
-assert.match(confirmation, /ObserveConfirmation\(\$Origin, \[uint32\]\$Desktop\.Id[\s\S]*FromHandle\(\$modal\)[\s\S]*ProcessId -eq \$Desktop\.Id[\s\S]*ClassName -ceq '#32770'[\s\S]*Name -ceq 'Restart Rel\.AI'[\s\S]*Test-VisibleName \$window 'Restart Rel\.AI and keep your current local data\?'[\s\S]*FromHandle\(\$yes\)[\s\S]*Name -ceq 'Yes'[\s\S]*IsEnabled[\s\S]*IsOffscreen[\s\S]*BoundingRectangle\.IsEmpty[\s\S]*\$afterModal -ne \$modal -or \$afterYes -ne \$yes/);
-assert.equal((confirmation.match(/::ClickConfirmation\(/g) ?? []).length, 1);
-assert.match(confirmation, /TotalMilliseconds -lt 22000[\s\S]*Find-PortableRestartConfirmation[\s\S]*Start-Sleep -Milliseconds 120\s*\}[\s\S]*::ClickConfirmation\(\$Origin, \$modal, \$yes, \$Desktop\.Handle/,
-  'only a read wait can repeat; one click against the held process and native Yes');
-assert.doesNotMatch(confirmation, /InvokePattern|\.Invoke\(|SetFocus\(|SendKeys|Get-Content|CommandLine|Standard(?:Error|Output)|\$_.Exception/);
-const modalObservation = smoke.slice(smoke.indexOf('public static string ObserveConfirmation'),
-  smoke.indexOf('public static bool ForegroundConfirmation'));
+assert.match(smoke, /\$restartOrigin = Invoke-PortableRestartMenu \$desktop[\s\S]*Invoke-PortableRestartPrompt \$desktop \$restartOrigin \$false \(\[ref\]\$confirmationObservation\)[\s\S]*-cmatch '\\A\(\?:origin-unavailable[^']+\\z'[\s\S]*\$detail = " confirmation=\$confirmationObservation"/);
+assert.match(smoke, /phase = 'restart-busy-result'[\s\S]*Invoke-PortableRestartPrompt \$desktop \$restartOrigin \$true \(\[ref\]\$busyObservation\)[\s\S]*\$busyObservation -ceq 'owner-unavailable'[\s\S]*\$detail = ' reason=owner-unavailable'[\s\S]*\$busyObservation -cmatch '\\A\(\?:origin-unavailable[^']+\\z'[\s\S]*\$detail = " result=\$busyObservation"/);
+assert.match(smoke, /phase = 'restart-busy-continuity'[\s\S]*Get-InstalledEffectOwner[\s\S]*\$still\.ProcessId -ne \$child\.ProcessId[\s\S]*\$still\.CreationDate -ne \$child\.CreationDate[\s\S]*Invoke-PortableRestartWork \$token \$alias 6518 \$work\.work_id[\s\S]*\$done\.status -cne 'cancelled'[\s\S]*RELAI_WINDOWS_NATIVE_PORTABLE_BUSY=exact-dialog same-generation work-cancelled/);
+assert.match(prompts, /ObserveRestartPrompt\(\$Origin, \[uint32\]\$Desktop\.Id, \$BusyResult[\s\S]*Finish or cancel active Work before restarting\.[\s\S]*Restart Rel\.AI and keep your current local data\?[\s\S]*FromHandle\(\$modal\)[\s\S]*ProcessId -eq \$Desktop\.Id[\s\S]*ClassName -ceq '#32770'[\s\S]*Name -ceq 'Restart Rel\.AI'/);
+assert.match(prompts, /Could not confirm a safe restart\. Close Rel\.AI normally\.[\s\S]*\$stage = 'owner-unavailable'[\s\S]*elseif \(Test-VisibleName \$window \$text\)[\s\S]*\$bodySeen = \$true[\s\S]*FromHandle\(\$buttonHandle\)[\s\S]*Name -ceq \$label[\s\S]*IsEnabled[\s\S]*IsOffscreen[\s\S]*BoundingRectangle\.IsEmpty[\s\S]*\$afterModal -ne \$modal[\s\S]*\$stage -ceq 'owner-unavailable'\) \{ return \$stage \}[\s\S]*\$afterButton -ne \$buttonHandle/);
+assert.equal((prompts.match(/::ClickRestartPrompt\(/g) ?? []).length, 1);
+assert.match(prompts, /TotalMilliseconds -lt 22000[\s\S]*Find-PortableRestartPrompt[\s\S]*\$stage -cin @\('ready', 'owner-unavailable'\)[\s\S]*Start-Sleep -Milliseconds 120\s*\}\s*if \(\$stage -ceq 'ready'\)[\s\S]*::ClickRestartPrompt\(\$Origin, \$modal, \$button, \$Desktop\.Handle/,
+  'failure is not actionable, and only read witnesses can repeat');
+assert.doesNotMatch(prompts, /InvokePattern|\.Invoke\(|SetFocus\(|SendKeys|Get-Content|CommandLine|Standard(?:Error|Output)|\$_.Exception/);
+const modalObservation = smoke.slice(smoke.indexOf('public static string ObserveRestartPrompt'),
+  smoke.indexOf('public static bool ForegroundRestartPrompt'));
 assert.match(modalObservation, /EnumThreadWindows\(thread[\s\S]*\+\+seen > 64[\s\S]*GetWindow\(hwnd, 4[^)]*\) != origin[\s\S]*ownerPid != expected[\s\S]*!= "#32770"/);
-assert.match(modalObservation, /GetWindowText\(found[\s\S]*!= "Restart Rel\.AI"[\s\S]*GetDlgItem\(found, 6[\s\S]*GetParent\(button\) != found[\s\S]*IsWindowEnabled\(button\)/);
-assert.match(modalObservation, /EnumChildWindows\(found[\s\S]*GetParent\(hwnd\) == found && GetDlgCtrlID\(hwnd\) == 6[\s\S]*yesCount != 1 \|\| otherYes/);
+assert.match(modalObservation, /GetWindowText\(found[\s\S]*!= "Restart Rel\.AI"[\s\S]*modal = found;[\s\S]*busyResult \? 1[^:]*: 6[\s\S]*GetDlgItem\(found, controlId\)[\s\S]*GetParent\(button\) != found[\s\S]*IsWindowEnabled\(button\)/);
+assert.match(modalObservation, /EnumChildWindows\(found[\s\S]*GetParent\(hwnd\) == found && GetDlgCtrlID\(hwnd\) == controlId[\s\S]*count != 1 \|\| different/);
 assert.doesNotMatch(modalObservation, /PostMessage|SendMessage|SetForegroundWindow|\.Invoke\(/);
-const targetedClick = smoke.slice(smoke.indexOf('public static bool ForegroundConfirmation'),
+const targetedClick = smoke.slice(smoke.indexOf('public static bool ForegroundRestartPrompt'),
   smoke.indexOf('public static bool PostRestart'));
 assert.match(targetedClick, /GetForegroundWindow\(\) == modal && IsWindowEnabled\(modal\)/);
-assert.match(targetedClick, /EnumDesktopWindows\(IntPtr\.Zero[\s\S]*hwnd == origin[\s\S]*hwnd == modal[\s\S]*!sawOrigin \|\| !sawModal[\s\S]*currentModal != modal \|\| currentYes != yes[\s\S]*GetProcessId\(process\) != expected \|\| WaitForSingleObject\(process, 0\) != 0x102[\s\S]*!ForegroundConfirmation\(modal\)[\s\S]*remaining <= 0[\s\S]*SendMessageTimeoutW\(yes, 0x00F5, UIntPtr\.Zero, IntPtr\.Zero,[\s\S]*Math\.Min\(1000, remaining\)/);
+assert.match(targetedClick, /EnumDesktopWindows\(IntPtr\.Zero[\s\S]*hwnd == origin[\s\S]*hwnd == modal[\s\S]*!sawOrigin \|\| !sawModal[\s\S]*ObserveRestartPrompt\(origin, expected, busyResult,[\s\S]*currentModal != modal \|\| currentButton != button[\s\S]*GetProcessId\(process\) != expected \|\| WaitForSingleObject\(process, 0\) != 0x102[\s\S]*!ForegroundRestartPrompt\(modal\)[\s\S]*remaining <= 0[\s\S]*SendMessageTimeoutW\(button, 0x00F5, UIntPtr\.Zero, IntPtr\.Zero,[\s\S]*Math\.Min\(1000, remaining\)/);
 assert.equal((targetedClick.match(/SendMessageTimeoutW\(/g) ?? []).length, 1);
 assert.doesNotMatch(targetedClick, /Set(?:Active|Foreground)Window\(|AttachThreadInput\(|SendInput\(|PostMessage\(|SendKeys/);
 assert.match(portableScript, /--features native-portable-main[\s\S]*relai-portable-owner\.exe/);
@@ -135,6 +132,11 @@ assert.doesNotMatch(read('crates/relai-desktop/build.rs'), /desktop_restart|port
 assert.match(smoke, /AreAccessRulesProtected[\s\S]*GetOwner[\s\S]*Assert-PortableRecords \$Expected \(Get-PayloadFiles \$Path\)/);
 assert.match(smoke, /\$record\.PSObject\.Properties\['error'\]/);
 assert.doesNotMatch(smoke, /\$record\.error\b/);
+const workReceipt = smoke.slice(smoke.indexOf('function Invoke-PortableRestartWork'),
+  smoke.indexOf('function Wait-PortableSavedDashboard'));
+assert.match(workReceipt, /Invoke-LocalServiceRequest 'POST' '\/mcp' \$Token \$request 'tools\/call' 'relai_work'[\s\S]*\$record\.id -ne \$Id[\s\S]*\$receipt\.ok -isnot \[bool\]/);
+assert.match(workReceipt, /\$receipt\.work_id -cne \$WorkId[\s\S]*\$receipt\.status -cne 'cancelled'[\s\S]*\$receipt\.duplicate -isnot \[bool\] -or \$receipt\.duplicate[\s\S]*\$receipt\.endReason -cne 'explicit_cancellation' -or \$receipt\.terminalReason -cne \$cancelReason/);
+assert.match(workReceipt, /\$receipt\.status -cne 'planning' -or \$receipt\.identity -cne 'work_session' -or[\s\S]*\$receipt\.work_id -cnotmatch/);
 const generations = smoke.split("$phase = 'restart-handoff'");
 assert.equal(generations.length, 2);
 assert.match(generations[0], /Wait-InstalledSetupButton \$desktop -BringIntoView -FailureReason/);
