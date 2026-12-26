@@ -74,7 +74,7 @@ for (const source of [recipe, installer]) assert.match(source, /!include "held-d
 assert.match(directoryPin, /CreateFileW[\s\S]*0x02200000[\s\S]*GetFileInformationByHandleEx[\s\S]*GetFinalPathNameByHandleW/);
 assert.match(recipe, /RequestExecutionLevel user[\s\S]*SilentInstall silent[\s\S]*CRCCheck force/);
 assert.match(recipe, /CoCreateGuid[\s\S]*GetTokenInformation[\s\S]*ConvertSidToStringSidW[\s\S]*O:\$3D:P\(A;OICI;FA;;;\$3\)[\s\S]*CreateDirectoryW/);
-assert.match(recipe, /Call ReservePortableRoot[\s\S]*ExecWait '"\$INSTDIR\\\$\{APP_EXE\}" \$R4' \$R6[\s\S]*!insertmacro RemoveNativeResources[\s\S]*RMDir "\$INSTDIR"[\s\S]*SetErrorLevel \$R6/);
+assert.match(recipe, /Call ReservePortableRoot[\s\S]*ExecWait '"\$INSTDIR\\\$\{OWNER_EXE\}"' \$R6[\s\S]*!insertmacro RemoveNativeResources[\s\S]*RMDir "\$INSTDIR"[\s\S]*SetErrorLevel \$R6/);
 assert.doesNotMatch(recipe, /WriteReg|WriteUninstaller|CreateShortcut|RMDir\s+\/r|ExecShell|electron|powershell|cmd\.exe/i);
 for (const source of [portableScript, smoke]) {
   assert.match(source, /RUNNER_ENVIRONMENT -cne 'github-hosted'/);
@@ -85,8 +85,13 @@ assert.match(smoke, /'fresh','relocated'/);
 assert.match(smoke, /Assert-InstalledNativeService \$desktop\.Id \$node \$entryPath \$token/);
 assert.match(smoke, /RELAI_NATIVE_PORTABLE_FRESH_BEARER[\s\S]*Assert-InstalledNativeComputer \$token \$alias[\s\S]*SetEnvironmentVariable\(\$testMarker, \$savedMarker, 'Process'\)/);
 assert.doesNotMatch(smoke, /WriteAllText\(\$bearer|RandomNumberGenerator|rotated|\$before\[1\]\s*=/);
-assert.match(smoke, /Get-PortableDesktop \$wrapper \$Expected/);
-assert.match(smoke, /ParentProcessId=\$\(\$Wrapper\.Id\) AND Name='Rel\.AI MCP\.exe'/);
+assert.match(smoke, /Get-NativePortableChild \$wrapper 'relai-portable-owner\.exe' \$Expected/);
+assert.match(smoke, /Get-NativePortableChild \$owner 'Rel\.AI MCP\.exe' \$Expected/);
+assert.match(smoke, /restart-busy[\s\S]*Invoke-PortableRestartWork[\s\S]*restart-handoff[\s\S]*\$desktop\.ExitCode -ne 118[\s\S]*\$priorService\.HasExited[\s\S]*Get-NativePortableChild \$owner[\s\S]*Assert-InstalledNativeService \$desktop\.Id \$node \$entryPath \$token/);
+assert.match(portableScript, /--features native-portable-main[\s\S]*relai-portable-owner\.exe/);
+assert.match(portableWorkflow, /--features custom-protocol,windows-local-setup,windows-portable-restart/);
+assert.match(read('crates/relai-desktop/src/portable_restart.rs'), /on_menu_event[\s\S]*MessageBoxW[\s\S]*drain_for_restart\(&resources\)[\s\S]*finish_restart\(epoch\)/);
+assert.doesNotMatch(read('crates/relai-desktop/build.rs'), /desktop_restart|portable_restart/);
 assert.match(smoke, /AreAccessRulesProtected[\s\S]*GetOwner[\s\S]*Assert-PortableRecords \$Expected \(Get-PayloadFiles \$Path\)/);
 assert.match(smoke, /Wait-InstalledSetupButton[\s\S]*Assert-PristineServiceCredentials[\s\S]*Get-InstalledEffectOwner[\s\S]*Assert-InstalledNativeService[\s\S]*Assert-InstalledNativeClipboard[\s\S]*Assert-InstalledNativeComputer[\s\S]*Get-InstalledEffectOwner/);
 assert.match(smoke, /CloseMainWindow[\s\S]*Wait-InstalledServiceStopped[\s\S]*\$wrapper\.WaitForExit[\s\S]*Test-Path -LiteralPath \$extraction[\s\S]*Compare-Object \$before \$after/);

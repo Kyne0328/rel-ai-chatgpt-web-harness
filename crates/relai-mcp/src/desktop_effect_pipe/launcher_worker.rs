@@ -46,6 +46,11 @@ use windows_sys::Win32::{
     },
 };
 
+#[cfg(feature = "desktop-native-portable-main")]
+mod portable_main;
+#[cfg(feature = "desktop-native-portable-main")]
+pub use portable_main::NativePortableMain;
+
 const LAUNCHER: &str = "Rel.AI MCP.exe";
 const ISSUER_RECEIPT: &[u8] = b"RELAI_WINDOWS_CLIPBOARD_LAUNCHER_PROVENANCE=verified\n";
 const PATH_LIMIT: usize = 32_768;
@@ -113,12 +118,12 @@ fn duplicate_stream(raw: HANDLE) -> io::Result<File> {
     Ok(File::from(owned(copy)?))
 }
 
-fn open_launcher(root: &Path) -> io::Result<(File, Vec<u16>)> {
+fn open_launcher(root: &Path, leaf: &str) -> io::Result<(File, Vec<u16>)> {
     let image = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(root.join(LAUNCHER))?;
+        .open(root.join(leaf))?;
     let metadata = image.metadata()?;
     if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(refused());
@@ -206,7 +211,7 @@ struct LauncherPeer {
 }
 
 impl LauncherPeer {
-    fn open(root: &Path) -> io::Result<Self> {
+    fn open(root: &Path, leaf: &str) -> io::Result<Self> {
         // SAFETY: no process standard handles are changed or closed here.
         let pipes = unsafe {
             [
@@ -218,7 +223,7 @@ impl LauncherPeer {
         if client_server_id(pipes[1])? != pid || same_object(pipes[0], pipes[1]) {
             return Err(refused());
         }
-        let (image, native) = open_launcher(root)?;
+        let (image, native) = open_launcher(root, leaf)?;
         // SAFETY: query and wait only, with no process inheritance.
         let process = owned(unsafe {
             OpenProcess(
@@ -255,7 +260,7 @@ fn with_launcher_peer<T>(visit: impl FnOnce(LauncherPeer) -> io::Result<T>) -> i
     let root = package_root(&exe).ok_or_else(refused)?;
     let backend_dir = exe.parent().ok_or_else(refused)?;
     // Hold the installed package ancestry while deriving the peer.
-    PinnedWindowsDirectory::with_named_directory(backend_dir, || visit(LauncherPeer::open(root)?))?
+    PinnedWindowsDirectory::with_named_directory(backend_dir, || visit(LauncherPeer::open(root, LAUNCHER)?))?
 }
 
 fn receipt_stream(diagnostic: HANDLE, pipes: [HANDLE; 2], launcher_pid: u32) -> io::Result<File> {

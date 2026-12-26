@@ -1,7 +1,9 @@
 #[cfg(feature = "portable-clipboard-turn")]
 mod extraction;
-#[cfg(feature = "portable-clipboard-turn")]
+#[cfg(all(feature = "portable-clipboard-turn", not(feature = "native-portable-main")))]
 pub(crate) use extraction::run as run_portable;
+#[cfg(feature = "native-portable-main")]
+pub(crate) use extraction::native::run as run_native_portable;
 mod image;
 mod process;
 mod registry;

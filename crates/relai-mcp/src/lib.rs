@@ -36,6 +36,9 @@ mod desktop_native_effect;
 mod desktop_effect_pipe;
 #[cfg(all(windows, feature = "desktop-clipboard-launcher-worker"))]
 pub use desktop_effect_pipe::{serve_launcher_clipboard_worker, verify_clipboard_launcher};
+#[cfg(all(windows, feature = "desktop-native-portable-main"))]
+pub use desktop_effect_pipe::NativePortableMain;
+
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod owner;
 pub mod protocol;

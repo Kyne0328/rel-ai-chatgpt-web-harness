@@ -11,6 +11,8 @@ clipboard-launcher-turn = ["dep:serde", "dep:serde_json", "dep:zeroize"]
 # A separately compiled extractor child, never an installer runtime mode.
 portable-clipboard-turn = ["clipboard-launcher-turn", "windows-sys/Win32_System_Diagnostics_ToolHelp"]
 
+native-portable-main = ["portable-clipboard-turn"]
+
 [dependencies]
 serde = { version = "=1.0.229", features = ["derive"], optional = true }
 serde_json = { version = "=1.0.157", optional = true }

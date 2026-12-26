@@ -285,12 +285,48 @@ function Assert-PortableRecords([object[]] $Expected, [object[]] $Actual, [switc
     if ($pending.Count -ne 0) { throw 'Portable EXE is missing a required file.' }
 }
 
+function New-PortableOwner([string] $Stage, [string] $Directory) {
+    $desktop = Join-Path $Stage $entryRelative
+    $mcp = Join-Path $Stage $mcpRelative
+    $inputs = @{
+        RELAI_WINDOWS_BOOTSTRAP_PACKAGE_VERSION = $Version
+        RELAI_PORTABLE_NATIVE_DESKTOP_BYTES = [string](Get-Item -LiteralPath $desktop).Length
+        RELAI_PORTABLE_NATIVE_DESKTOP_SHA256 = (Get-Sha256 $desktop)
+        RELAI_PORTABLE_NATIVE_MCP_BYTES = [string](Get-Item -LiteralPath $mcp).Length
+        RELAI_PORTABLE_NATIVE_MCP_SHA256 = (Get-Sha256 $mcp)
+    }
+    $saved = @{}
+    $target = Join-Path $Directory 'measured-owner'
+    try {
+        foreach ($name in $inputs.Keys) {
+            $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            [Environment]::SetEnvironmentVariable($name, $inputs[$name], 'Process')
+        }
+        $manifest = Join-Path $root 'crates/relai-windows-launcher/Cargo.toml'
+        & cargo '+1.95.0' build --locked --release --target x86_64-pc-windows-msvc --manifest-path $manifest --features native-portable-main --target-dir $target | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'The measured native Portable owner could not be built.' }
+    } finally {
+        foreach ($name in $saved.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process')
+        }
+    }
+    $owner = Join-Path $target 'x86_64-pc-windows-msvc/release/relai-windows-launcher.exe'
+    Assert-NativePe $owner 'measured native portable owner'
+    return $owner
+}
+
 function New-PortableExe([string] $Stage, [string] $Target, [string] $Directory, [string] $Compiler, [string] $Extractor) {
     $validation = Assert-NativePayload $Stage
+    $owner = New-PortableOwner $Stage $Directory
+    $ownerRecord = [PSCustomObject]@{
+        path = 'relai-portable-owner.exe'
+        bytes = (Get-Item -LiteralPath $owner).Length
+        sha256 = Get-Sha256 $owner
+    }
     $cleanup = Join-Path $Directory 'portable-resources.nsh'
     Write-ResourceCleanupInclude (Join-Path $Stage 'resources') $cleanup
     $recipe = Join-Path $root 'crates/relai-desktop/packaging/windows/portable.nsi'
-    & $Compiler '/WX' '/V3' "/DPAYLOAD_DIR=$Stage" "/DAPP_VERSION=$Version" "/DPORTABLE_EXE=$Target" "/DRESOURCE_CLEANUP=$cleanup" $recipe | Out-Host
+    & $Compiler '/WX' '/V3' "/DPAYLOAD_DIR=$Stage" "/DAPP_VERSION=$Version" "/DPORTABLE_EXE=$Target" "/DRESOURCE_CLEANUP=$cleanup" "/DOWNER_BINARY=$owner" $recipe | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'The native standalone portable build failed.' }
     Assert-RegularFile $Target 'native standalone Windows portable'
     Assert-ExecutableProductVersion $Target $Version
@@ -301,7 +337,8 @@ function New-PortableExe([string] $Stage, [string] $Target, [string] $Directory,
         bytes = (Get-Item -LiteralPath $engineFile).Length
         sha256 = Get-Sha256 $engineFile
     }
-    $expected = @($validation.records) + $engine
+    $portableRecords = @($validation.records) + $ownerRecord
+    $expected = $portableRecords + $engine
     $listing = & $Extractor 'l' '-slt' '--' $Target
     if ($LASTEXITCODE -ne 0 -or -not ($listing -match '^Type = Nsis$')) { throw 'Unable to inspect the portable NSIS container.' }
     $members = @($listing | Where-Object { $_ -like 'Path = *' } | Select-Object -Skip 1 |
@@ -313,7 +350,7 @@ function New-PortableExe([string] $Stage, [string] $Target, [string] $Directory,
     & $Extractor 'x' '-y' "-o$expanded" '--' $Target | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not extract the portable archive for inspection.' }
     Assert-PortableRecords $expected (Get-PayloadFiles $expanded) -ArchiveMembers
-    return $validation.records
+    return $portableRecords
 }
 
 if ($Mode -eq 'Standalone') {

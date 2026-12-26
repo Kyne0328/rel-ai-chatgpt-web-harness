@@ -2,6 +2,8 @@
 //! The outer self-extractor only owns lifetime and cleanup. Neither its name,
 //! environment, parent PID nor argv grants a Clipboard operation.
 mod observer;
+#[cfg(feature = "native-portable-main")]
+pub(super) mod native;
 use super::{
     BACKEND, BACKEND_DIR, BOOTSTRAP, ExpectedImage, PinnedImage, PinnedWindowsDirectory, process,
     profile_digest, refused, registry::same_ordinal,
@@ -136,6 +138,7 @@ fn reopen_worker(
     Ok(worker)
 }
 
+#[cfg(not(feature = "native-portable-main"))]
 pub(crate) fn run(
     expected: &ExpectedImage,
     backend: &ExpectedImage,

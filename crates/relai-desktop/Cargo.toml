@@ -22,6 +22,8 @@ windows-primary-credential = ["relai-mcp/desktop-credential-owner", "dep:windows
 windows-local-setup = ["dep:windows-sys", "dep:zeroize"]
 # Child-bound native Windows effects: never exposed through the public MCP CLI.
 windows-native-effects = ["relai-mcp/desktop-computer-observe"]
+# Only the measured native Portable package can reveal the menu command.
+windows-portable-restart = ["windows-native-effects", "relai-mcp/desktop-native-portable-main", "dep:windows-sys"]
 # Unpublished prepare-only Work state; never enabled by default or packaging.
 windows-unpublished-work-stage = ["windows-local-setup", "dep:relai-work"]
 

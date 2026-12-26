@@ -629,7 +629,10 @@ impl NativeServiceOwner {
     /// Only the approved desktop close path may call this. A successful
     /// drain seals the original owner against Start before any exit handoff.
     #[cfg(all(windows, feature = "windows-native-effects"))]
-    pub(super) fn drain_for_restart(&self) -> relai_mcp::desktop_service::ServiceIdleDrain {
+    pub(super) fn drain_for_restart(
+        &self,
+        resources: &ServiceResources,
+    ) -> relai_mcp::desktop_service::ServiceIdleDrain {
         use relai_mcp::desktop_service::ServiceIdleDrain;
         let Ok(_operation) = self.operation.lock() else {
             return ServiceIdleDrain::Unavailable;
@@ -643,7 +646,7 @@ impl NativeServiceOwner {
         let Some(supervisor) = active.as_mut() else {
             return ServiceIdleDrain::Unavailable;
         };
-        let drained = supervisor.drain_idle();
+        let drained = supervisor.drain_idle(&resources.state_dir);
         if drained == ServiceIdleDrain::Drained {
             self.shutting_down.store(true, Ordering::Release);
             let _ = active.take();

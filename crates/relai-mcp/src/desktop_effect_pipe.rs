@@ -448,6 +448,8 @@ impl Drop for ChildEffectPipe {
 
 #[cfg(feature = "desktop-clipboard-launcher-worker")]
 mod launcher_worker;
+#[cfg(feature = "desktop-native-portable-main")]
+pub use launcher_worker::NativePortableMain;
 #[cfg(feature = "desktop-clipboard-launcher-worker")]
 pub use launcher_worker::{
     serve as serve_launcher_clipboard_worker, verify_launcher as verify_clipboard_launcher,

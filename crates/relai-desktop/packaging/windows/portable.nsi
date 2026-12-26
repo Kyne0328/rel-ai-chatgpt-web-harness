@@ -11,6 +11,7 @@ CRCCheck force
 !include "held-directory.nsh"
 !include "${RESOURCE_CLEANUP}"
 !define APP_EXE "Rel.AI MCP.exe"
+!define OWNER_EXE "relai-portable-owner.exe"
 !define WEBVIEW_KEY "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 Name "Rel.AI MCP"
 OutFile "${PORTABLE_EXE}"
@@ -39,6 +40,7 @@ Function .onInit
   System::Call 'kernel32::lstrlenW(p r0) i .r1'
   IntCmp $1 ${NSIS_MAX_STRLEN} unavailable 0 unavailable
   ${GetParameters} $R4
+  StrCmp $R4 "" 0 unavailable
   Return
   unavailable:
     Abort
@@ -59,7 +61,7 @@ Function ReservePortableRoot
   StrCmp $1 $2 0 refused
   StrLen $1 $R4
   IntOp $1 $1 + $2
-  IntOp $1 $1 + 24
+  IntOp $1 $1 + 32
   IntCmp $1 ${NSIS_MAX_STRLEN} refused 0 refused
 
   System::Call 'kernel32::GetCurrentProcess() p .r0'
@@ -99,6 +101,7 @@ Section
   ClearErrors
   SetOutPath "$INSTDIR"
   File "${PAYLOAD_DIR}\${APP_EXE}"
+  File /oname=${OWNER_EXE} "${OWNER_BINARY}"
   File "${PAYLOAD_DIR}\LICENSE"
   File "${PAYLOAD_DIR}\NOTICE"
   File "${PAYLOAD_DIR}\geist-LICENSE.txt"
@@ -112,16 +115,17 @@ Section
   IfErrors failed
   !insertmacro PinUninstallDirectory "$INSTDIR\mcp" "$R9"
 
-  ; No shell, installation, restart loop or alternate owner. Our exact
-  ; desktop remains alive through service shutdown before returning to us.
+  ; The one measured child owns the desktop generations. NSIS does not
+  ; infer restart from an exit code, and keeps all pins through ExecWait.
   ClearErrors
-  ExecWait '"$INSTDIR\${APP_EXE}" $R4' $R6
+  ExecWait '"$INSTDIR\${OWNER_EXE}"' $R6
   IfErrors 0 +2
   StrCpy $R6 78
   ClearErrors
   SetOutPath "$LOCALAPPDATA"
   !insertmacro RemoveNativeResources
   Delete "$INSTDIR\${APP_EXE}"
+  Delete "$INSTDIR\${OWNER_EXE}"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\NOTICE"
   Delete "$INSTDIR\geist-LICENSE.txt"

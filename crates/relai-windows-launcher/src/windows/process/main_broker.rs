@@ -264,6 +264,7 @@ impl Child {
     pub(in crate::windows) fn claim_main(
         &self,
         profile_sha: Option<&str>,
+        #[cfg(feature = "native-portable-main")] successor: Option<&str>,
         current_package: &dyn Fn() -> bool,
     ) -> io::Result<()> {
         let deadline = Instant::now() + CLAIM_TIME;
@@ -276,13 +277,22 @@ impl Child {
         // This is still the existing diagnostic, not a capability offer;
         // measured Main separately verifies its numeric stdio duplicate via
         // the pinned backend before sending a claim. Parent pins stay held.
-        #[cfg(feature = "portable-clipboard-turn")]
+        #[cfg(feature = "native-portable-main")]
+        let role = "windows-portable-native";
+        #[cfg(all(feature = "portable-clipboard-turn", not(feature = "native-portable-main")))]
         let role = crate::portable::ROLE;
         #[cfg(not(feature = "portable-clipboard-turn"))]
         let role = "windows-installed-electron";
+        #[cfg(not(feature = "native-portable-main"))]
         let startup = format!(
             "{{\"version\":1,\"installedBootstrap\":{{\"role\":\"{role}\",\"electronPid\":{}}}}}\n",
             self.child_id,
+        );
+        #[cfg(feature = "native-portable-main")]
+        let startup = format!(
+            "{{\"version\":1,\"installedBootstrap\":{{\"role\":\"{role}\",\"nativePid\":{},\"restartEpoch\":{}}}}}\n",
+            self.child_id,
+            serde_json::to_string(&successor).map_err(|_| refused())?,
         );
         overlapped::write(&self.stdin, startup.as_bytes(), &check)
             .inspect_err(|_| ClipboardRefusalStage::ClaimStartup.record())?;
@@ -303,6 +313,31 @@ impl Child {
             &check,
         )
         .inspect_err(|_| ClipboardRefusalStage::ClaimAck.record())
+    }
+
+    #[cfg(feature = "native-portable-main")]
+    pub(in crate::windows) fn accept_native_restart(
+        &self,
+        current: &dyn Fn() -> bool,
+        epoch: impl Fn() -> Option<String>,
+    ) -> io::Result<String> {
+        let deadline = Instant::now() + INPUT_TIME;
+        let check = || {
+            self.verify_original_main()?;
+            (current() && Instant::now() < deadline).then_some(()).ok_or_else(refused)
+        };
+        let output = self.main_output()?;
+        let request = read_frame(output, CONTROL_BYTES, &check)?;
+        let owned_epoch = epoch().ok_or_else(refused)?;
+        if request.as_slice() != format!("restart {owned_epoch}\n").as_bytes() || available(output)? != 0 {
+            return Err(refused());
+        }
+        overlapped::write(&self.stdin, b"restart accepted\n", &|| {
+            check()?;
+            (epoch().as_deref() == Some(owned_epoch.as_str()) && available(output)? == 0)
+                .then_some(()).ok_or_else(refused)
+        })?;
+        Ok(owned_epoch)
     }
 
     pub(in crate::windows) fn wait_main_input(&self) -> io::Result<bool> {

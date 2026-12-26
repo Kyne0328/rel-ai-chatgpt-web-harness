@@ -484,9 +484,18 @@ impl ServiceSupervisor {
     /// The trusted desktop must have its own approved close intent before
     /// calling this. A stale/unknown outcome never permits another attempt.
     #[cfg(all(windows, feature = "desktop-computer-observe"))]
-    pub fn drain_idle(&mut self) -> ServiceIdleDrain {
+    pub fn drain_idle(&mut self, state_dir: &Path) -> ServiceIdleDrain {
         use crate::desktop_effect_pipe::IdleDrainReply;
-        if self.status().state != ServiceState::Running {
+        let current = self.status();
+        let Some(port) = current.port.filter(|_| current.state == ServiceState::Running) else {
+            return ServiceIdleDrain::Unavailable;
+        };
+        // The saved credential selected by the same owner must still be
+        // accepted by this live child. Never restart across a changed bearer.
+        let Ok(token) = read_saved_auth(state_dir) else {
+            return ServiceIdleDrain::Unavailable;
+        };
+        if health_check(port, &token).is_err() || self.status() != current {
             return ServiceIdleDrain::Unavailable;
         }
         let reply = match (&self.effect_pipe, &mut self.stdin) {

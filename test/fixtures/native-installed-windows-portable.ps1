@@ -22,31 +22,88 @@ function Assert-PortableExtraction([string] $Path, [object[]] $Expected) {
     Assert-PortableRecords $Expected (Get-PayloadFiles $Path)
 }
 
-function Get-PortableDesktop($Wrapper, [object[]] $Expected) {
+function Get-NativePortableChild($Parent, [string] $Name, [object[]] $Expected) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     while ($watch.Elapsed.TotalSeconds -lt 60) {
-        if ($Wrapper.HasExited) { throw 'The portable wrapper exited before desktop admission.' }
-        $rows = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=$($Wrapper.Id) AND Name='Rel.AI MCP.exe'")
-        if ($rows.Count -gt 1) { throw 'The portable wrapper launched multiple owners.' }
+        if ($Parent.HasExited) { throw 'The portable parent exited before child admission.' }
+        $rows = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=$($Parent.Id) AND Name='$Name'")
+        if ($rows.Count -gt 1) { throw 'The portable parent launched multiple owners.' }
         if ($rows.Count -eq 1) {
             $row = $rows[0]
-            $desktop = [Diagnostics.Process]::GetProcessById($row.ProcessId)
+            $child = [Diagnostics.Process]::GetProcessById($row.ProcessId)
             try {
-                [void]$desktop.Handle
-                $path = $desktop.MainModule.FileName
-                if ($desktop.SessionId -ne $Wrapper.SessionId -or $desktop.StartTime -lt $Wrapper.StartTime -or
-                    $path -ine $row.ExecutablePath -or (Split-Path -Leaf $path) -cne 'Rel.AI MCP.exe' -or
-                    $row.CommandLine.Trim() -ine ('"' + $path + '"')) {
-                    throw 'The direct no-argument native desktop identity changed.'
+                [void]$child.Handle
+                $path = $child.MainModule.FileName
+                $command = [regex]::Match($row.CommandLine.Trim(), '^"([^"]+)"$')
+                if ($child.SessionId -ne $Parent.SessionId -or $child.StartTime -lt $Parent.StartTime -or
+                    $path -ine $row.ExecutablePath -or (Split-Path -Leaf $path) -cne $Name -or
+                    -not $command.Success -or
+                    (Normalize-InstalledServicePath $command.Groups[1].Value) -ine $path) {
+                    throw 'The no-argument native portable process identity changed.'
                 }
                 Assert-PortableExtraction (Split-Path -Parent $path) $Expected
-                if ($desktop.HasExited -or $Wrapper.HasExited) { throw 'The portable ownership chain ended early.' }
-                return $desktop
-            } catch { $desktop.Dispose(); throw }
+                if ($child.HasExited -or $Parent.HasExited) { throw 'The portable ownership chain ended early.' }
+                return $child
+            } catch { $child.Dispose(); throw }
         }
         Start-Sleep -Milliseconds 150
     }
-    throw 'The portable wrapper did not launch the native desktop.'
+    throw 'The portable parent did not launch its exact child.'
+}
+
+function Invoke-PortableRestartWork([string] $Token, [string] $Workspace, [int] $Id, [string] $WorkId = '') {
+    $arguments = if ($WorkId) { @{workspace=$Workspace; action='cancel'; work_id=$WorkId; reason='Portable fixture complete.'} }
+        else { @{workspace=$Workspace; action='begin'; mode='normal'; bootstrap='none'; objective='Check the isolated Portable fixture.'} }
+    $request = @{
+        jsonrpc='2.0'; id=$Id; method='tools/call'
+        params=@{name='relai_work'; arguments=$arguments; _meta=@{
+            'io.modelcontextprotocol/protocolVersion'='2026-07-28'
+            'io.modelcontextprotocol/clientInfo'=@{name='portable-restart-fixture'; version='1.0.0'}
+            'io.modelcontextprotocol/clientCapabilities'=@{}
+        }}
+    } | ConvertTo-Json -Depth 9 -Compress
+    $http = Invoke-LocalServiceRequest 'POST' '/mcp' $Token $request 'tools/call' 'relai_work'
+    if ($http.Status -ne 200) { throw 'Could not use authenticated Portable Work.' }
+    $record = Convert-McpResponse $http.Body
+    if ($record.id -ne $Id -or $record.error -or $record.result.isError -or -not $record.result.structuredContent) {
+        throw 'Portable Work did not settle.'
+    }
+    return $record.result.structuredContent
+}
+
+function Invoke-PortableRestartDialog($Desktop, [string] $Text, [string] $Button) {
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    $processId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $Desktop.Id)
+    $label = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::NameProperty, 'Restart Rel.AI')
+    $dialog = [System.Windows.Automation.AndCondition]::new($processId, $label)
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while ($watch.Elapsed.TotalSeconds -lt 22 -and -not $Desktop.HasExited) {
+        try {
+            $window = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $dialog)
+            if ($window -and (Test-VisibleName $window $Text)) {
+                $name = [System.Windows.Automation.PropertyCondition]::new(
+                    [System.Windows.Automation.AutomationElement]::NameProperty, $Button)
+                $control = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $name)
+                if ($control -and $control.Current.ProcessId -eq $Desktop.Id) {
+                    $control.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    return
+                }
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException] { }
+        Start-Sleep -Milliseconds 120
+    }
+    throw 'The exact portable restart dialog was unavailable.'
+}
+
+function Invoke-PortableRestartMenu($Desktop) {
+    $Desktop.Refresh()
+    if ($Desktop.HasExited -or $Desktop.MainWindowHandle -eq [IntPtr]::Zero -or
+        -not [RelaiNativePortableMenu]::PostRestart($Desktop.MainWindowHandle, [uint32]$Desktop.Id)) {
+        throw 'The native Portable Restart menu was unavailable.'
+    }
+    Invoke-PortableRestartDialog $Desktop 'Restart Rel.AI and keep your current local data?' 'Yes'
 }
 
 function Invoke-NativePortableProof([string] $Outer, [string] $ExpectedHash, [object[]] $Expected) {
@@ -61,6 +118,48 @@ function Invoke-NativePortableProof([string] $Outer, [string] $ExpectedHash, [ob
         throw 'The native portable ownership proof requires the isolated Windows runner.'
     }
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class RelaiNativePortableMenu {
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern IntPtr GetMenu(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetSubMenu(IntPtr menu, int pos);
+    [DllImport("user32.dll")] private static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll")] private static extern uint GetMenuItemID(IntPtr menu, int pos);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetMenuString(IntPtr menu, uint pos, StringBuilder text, int count, uint flags);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint message, UIntPtr w, IntPtr l);
+    public static bool PostRestart(IntPtr hwnd, uint expected) {
+        uint pid;
+        if (GetWindowThreadProcessId(hwnd, out pid) == 0 || expected != pid) return false;
+        IntPtr menu = GetMenu(hwnd);
+        int count = GetMenuItemCount(menu);
+        if (count < 1 || count > 16) return false;
+        uint found = 0;
+        for (int i = 0; i < count; ++i) {
+            var sub = GetSubMenu(menu, i);
+            int items = GetMenuItemCount(sub);
+            if (items < 1 || items > 32) continue;
+            for (uint pos = 0; pos < items; ++pos) {
+                var label = new StringBuilder(96);
+                if (GetMenuString(sub, pos, label, label.Capacity, 0x400) <= 0 ||
+                    label.ToString() != "Restart Rel.AI" + (char)0x2026) continue;
+                uint id = GetMenuItemID(sub, (int)pos);
+                if (found != 0 || id == 0 || id > 65535) return false;
+                found = id;
+            }
+        }
+        if (found == 0 || GetWindowThreadProcessId(hwnd, out pid) == 0 || pid != expected) return false;
+        SetForegroundWindow(hwnd);
+        if (GetForegroundWindow() != hwnd) return false;
+        return PostMessage(hwnd, 0x111, new UIntPtr(found), IntPtr.Zero);
+    }
+}
+'@
+
     $releaseFresh = $true
     $currentLifecycle = $true
     $nativePredecessor = $false
@@ -100,6 +199,7 @@ function Invoke-NativePortableProof([string] $Outer, [string] $ExpectedHash, [ob
         $image = if ($reopen) { $renamed } else { $Outer }
         $wrapper = $null
         $desktop = $null
+        $owner = $null
         $pin = [IO.File]::Open($image, 'Open', 'Read', 'Read')
         try {
             if ((Get-Sha256 $image) -cne $ExpectedHash -or -not (Test-LocalPortClosed $servicePort)) {
@@ -114,7 +214,11 @@ function Invoke-NativePortableProof([string] $Outer, [string] $ExpectedHash, [ob
             [void]$wrapper.Handle
             if ($wrapper.MainModule.FileName -ine $image) { throw 'The exact portable image did not launch.' }
             $phase = 'extraction'
-            $desktop = Get-PortableDesktop $wrapper $Expected
+            $owner = Get-NativePortableChild $wrapper 'relai-portable-owner.exe' $Expected
+            $desktop = Get-NativePortableChild $owner 'Rel.AI MCP.exe' $Expected
+            if ((Split-Path -Parent $owner.MainModule.FileName) -ine (Split-Path -Parent $desktop.MainModule.FileName)) {
+                throw 'Native dashboard escaped its measured Portable owner.'
+            }
             $extraction = Split-Path -Parent $desktop.MainModule.FileName
             if (-not $used.Add($extraction)) { throw 'Portable wrapper reused a prior extraction.' }
             $node = Join-Path $extraction 'resources/node-runtime/node.exe'
@@ -193,6 +297,47 @@ function Invoke-NativePortableProof([string] $Outer, [string] $ExpectedHash, [ob
                 throw 'The original Portable service changed.'
             }
             Assert-PortableExtraction $extraction $Expected
+            if ($reopen) {
+                $phase = 'restart-busy'
+                $work = Invoke-PortableRestartWork $token $alias 6517
+                if ([string]$work.work_id -notmatch '^[0-9a-f-]{36}$') { throw 'Missing live Portable Work scope.' }
+                Invoke-PortableRestartMenu $desktop
+                Invoke-PortableRestartDialog $desktop 'Finish or cancel active Work before restarting.' 'OK'
+                $still = Get-InstalledEffectOwner $desktop $node $entryPath
+                if ($desktop.HasExited -or $owner.HasExited -or $wrapper.HasExited -or
+                    $still.ProcessId -ne $child.ProcessId -or $still.CreationDate -ne $child.CreationDate) {
+                    throw 'Busy Work did not keep the original generation.'
+                }
+                $done = Invoke-PortableRestartWork $token $alias 6518 $work.work_id
+                if ($done.status -cne 'cancelled') { throw 'Portable Work was not cancelled.' }
+
+                $phase = 'restart-handoff'
+                $priorDesktop = $desktop.Id
+                $priorService = [Diagnostics.Process]::GetProcessById($child.ProcessId)
+                try {
+                    [void]$priorService.Handle
+                    Invoke-PortableRestartMenu $desktop
+                    if (-not $desktop.WaitForExit(22000) -or $desktop.ExitCode -ne 118 -or
+                        -not $priorService.HasExited -or $owner.HasExited -or $wrapper.HasExited) {
+                        throw 'The original service and desktop did not retire under the same wrapper.'
+                    }
+                    $next = Get-NativePortableChild $owner 'Rel.AI MCP.exe' $Expected
+                    if ($next.Id -eq $priorDesktop -or (Split-Path -Parent $next.MainModule.FileName) -ine $extraction) {
+                        $next.Dispose()
+                        throw 'The measured replacement is not a distinct desktop in the same extraction.'
+                    }
+                    $desktop.Dispose()
+                    $desktop = $next
+                    Assert-InstalledNativeService $desktop.Id $node $entryPath $token
+                    $successor = Get-InstalledEffectOwner $desktop $node $entryPath
+                    if ($successor.ProcessId -eq $priorService.Id -or
+                        (Compare-Object $before @($inputs | ForEach-Object { Get-Sha256 $_ }) -SyncWindow 0)) {
+                        throw 'Restart did not preserve the unmodified original bearer and profile.'
+                    }
+                    Assert-InstalledNativeClipboard $token $alias
+                } finally { $priorService.Dispose() }
+                Write-Host 'RELAI_WINDOWS_NATIVE_PORTABLE_RESTART=busy-refused explicit-idle same-wrapper distinct-main original-bearer'
+            }
             $phase = 'normal-close'
             if (-not $desktop.CloseMainWindow() -or -not $desktop.WaitForExit(15000) -or $desktop.ExitCode -ne 0) {
                 throw 'The portable app did not close normally.'
@@ -227,6 +372,7 @@ function Invoke-NativePortableProof([string] $Outer, [string] $ExpectedHash, [ob
                 if (-not $desktop.HasExited) { [void]$desktop.CloseMainWindow() }
                 $desktop.Dispose()
             }
+            if ($owner) { $owner.Dispose() }
             if ($wrapper) { $wrapper.Dispose() }
             $pin.Dispose()
         }

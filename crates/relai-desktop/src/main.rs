@@ -21,6 +21,8 @@ mod smoke;
 mod window_placement;
 #[cfg(all(windows, feature = "windows-local-setup"))]
 mod windows_local_setup;
+#[cfg(all(windows, feature = "windows-portable-restart"))]
+mod portable_restart;
 
 use git_status::GitStatus;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -333,6 +335,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(all(any(unix, windows), not(feature = "desktop-smoke")))]
             let source = relai_config_domain::ConfigLocation::from_process().ok();
 
+            #[cfg(all(windows, feature = "windows-portable-restart"))]
+            let portable = portable_restart::claim(source.as_ref())?;
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             let service = Arc::new(service_runtime::NativeServiceOwner::new());
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -456,6 +460,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             primary_settings::attach(app, &window, credential_profile).inspect_err(|_| {
                 app.state::<Backend>().close();
             })?;
+            #[cfg(all(windows, feature = "windows-portable-restart"))]
+            if let Some(peer) = portable {
+                portable_restart::attach(app, &window, peer)?;
+            }
             let app_handle = app.handle().clone();
             window.on_window_event(move |event| {
                 if matches!(

@@ -106,7 +106,23 @@ impl ExpectedImage {
 }
 
 fn main() {
-    #[cfg(all(windows, feature = "portable-clipboard-turn"))]
+    #[cfg(all(windows, feature = "native-portable-main"))]
+    {
+        let version = option_env!("RELAI_WINDOWS_BOOTSTRAP_PACKAGE_VERSION").unwrap_or_default();
+        let image = |bytes, sha| ExpectedImage::parse(version, bytes, sha);
+        if let Some(desktop) = image(
+            option_env!("RELAI_PORTABLE_NATIVE_DESKTOP_BYTES").unwrap_or_default(),
+            option_env!("RELAI_PORTABLE_NATIVE_DESKTOP_SHA256").unwrap_or_default(),
+        ) && let Some(mcp) = image(
+            option_env!("RELAI_PORTABLE_NATIVE_MCP_BYTES").unwrap_or_default(),
+            option_env!("RELAI_PORTABLE_NATIVE_MCP_SHA256").unwrap_or_default(),
+        ) && let Some(status) = windows::run_native_portable(&desktop, &mcp).ok()
+        {
+            std::process::exit(status as i32);
+        }
+        std::process::exit(REFUSED);
+    }
+    #[cfg(all(windows, feature = "portable-clipboard-turn", not(feature = "native-portable-main")))]
     {
         if let Some(expected) = ExpectedImage::compiled()
             && let Some(backend) = ExpectedImage::compiled_backend()

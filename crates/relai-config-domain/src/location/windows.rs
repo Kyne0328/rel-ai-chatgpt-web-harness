@@ -596,6 +596,87 @@ impl ConfigLocation {
         Ok(result)
     }
 
+    /// Bounded claim selection before the private profile exists. This
+    /// never grants restart; the held on-disk epoch is checked separately.
+    pub fn windows_portable_claim(&self) -> io::Result<String> {
+        let default = self.home().join(".rel-ai-mcp");
+        let state = self.state_override().unwrap_or(&default);
+        let config = self.absolute_path();
+        if !state.is_absolute() || config.parent() != Some(state) {
+            return Err(refused());
+        }
+        let config = config.to_str().ok_or_else(refused)?;
+        let state = state.to_str().ok_or_else(refused)?;
+        if config.len() > 32768 || state.len() > 32768 {
+            return Err(refused());
+        }
+        Ok(format!("{config}\0{state}"))
+    }
+
+    /// Private generation identity for a Windows Portable Restart. No
+    /// credential bytes are read, and path-only identity is insufficient.
+    pub fn windows_portable_restart_epoch(&self) -> io::Result<String> {
+        self.with_windows_portable_restart_epoch(|epoch| Ok(epoch.to_owned()))
+    }
+
+    /// Keep the selected names pinned until a measured successor claims
+    /// them, then recheck the same descriptor identities and timestamps.
+    pub fn with_windows_portable_restart_epoch<T>(
+        &self,
+        visit: impl FnOnce(&str) -> io::Result<T>,
+    ) -> io::Result<T> {
+        use std::fmt::Write;
+        fn encode(stamp: &Stamp, out: &mut String) {
+            let Stamp((volume, file), created, written, changed, length) = stamp;
+            let _ = write!(out, "{volume:016x}");
+            for byte in file {
+                let _ = write!(out, "{byte:02x}");
+            }
+            let _ = write!(out, "{created:016x}{written:016x}{changed:016x}{length:016x}");
+        }
+        let held = Observation::read(self)?;
+        let config = held.raw()?.ok_or_else(refused)?;
+        if config["version"].as_u64() != Some(7)
+            || self.absolute_path().file_name() != Some(OsStr::new("config.json"))
+        {
+            return Err(refused());
+        }
+        let state = self.state_dir(config);
+        if self.absolute_path().parent() != Some(state.as_path()) {
+            return Err(refused());
+        }
+        let directory = held.directory.as_ref().ok_or_else(refused)?;
+        let mut files = Vec::new();
+        for name in [".env", "connection.json"] {
+            let leaf = nt_open(
+                Some(directory.leaf()), component(OsStr::new(name))?, false, READ_CONTROL,
+            )?;
+            controlled(&leaf)?;
+            let expected = stamp(&leaf)?;
+            if expected.4 == 0 {
+                return Err(refused());
+            }
+            files.push((leaf, expected));
+        }
+        held.verify(self)?;
+        let mut epoch = String::with_capacity(336);
+        encode(&held.slot.as_ref().ok_or_else(refused)?.expected, &mut epoch);
+        for (leaf, expected) in &files {
+            if stamp(leaf)? != *expected {
+                return Err(changed());
+            }
+            encode(expected, &mut epoch);
+        }
+        let result = visit(&epoch);
+        held.verify(self)?;
+        for (leaf, expected) in files {
+            if stamp(&leaf)? != expected {
+                return Err(changed());
+            }
+        }
+        result
+    }
+
     /// Read the explicitly configured Windows primary only after the same
     /// owner, ACL, reparse, and stable-identity checks used by Doctor.
     pub fn read_owned_windows_primary(&self, limit: u64) -> io::Result<Value> {
@@ -631,6 +712,30 @@ mod tests {
         ] {
             assert!(component(OsStr::new(leaf)).is_err(), "{leaf}");
         }
+    }
+
+    #[test]
+    fn portable_restart_epoch_binds_config_and_credential_identity_without_reading_secret_bytes() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let loc = ConfigLocation::from_parts(root.clone(), root.clone(), None, None).unwrap();
+        let state = root.join(".rel-ai-mcp");
+        assert!(loc.windows_portable_claim().is_ok());
+        assert!(loc.windows_portable_restart_epoch().is_err());
+        fs::create_dir(&state).unwrap();
+        let config = br#"{"version":7}"#;
+        fs::write(loc.absolute_path(), config).unwrap();
+        fs::write(state.join(".env"), b"inert-bearer-fixture").unwrap();
+        assert!(loc.windows_portable_restart_epoch().is_err());
+        fs::write(state.join("connection.json"), b"{}").unwrap();
+        let epoch = loc.windows_portable_restart_epoch().unwrap();
+        assert_eq!(loc.windows_portable_restart_epoch().unwrap(), epoch);
+        let saved = state.join("old-config");
+        fs::rename(loc.absolute_path(), &saved).unwrap();
+        fs::write(loc.absolute_path(), config).unwrap();
+        assert_ne!(loc.windows_portable_restart_epoch().unwrap(), epoch);
+        fs::hard_link(state.join(".env"), state.join("linked-credential")).unwrap();
+        assert!(loc.windows_portable_restart_epoch().is_err());
     }
 
     #[test]
