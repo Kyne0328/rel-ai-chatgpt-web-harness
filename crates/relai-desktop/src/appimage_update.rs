@@ -24,7 +24,7 @@ use std::{
 const IMAGE: i32 = 1022;
 const MOUNT: i32 = 1023;
 const MAX_IMAGE_BYTES: u64 = 1024 * 1024 * 1024;
-const LOCK: &str = include_str!("../../../vendor/appimage/runtime-x86_64.json");
+const LOCK: &str = include_str!("../packaging/linux/runtime-x86_64.json");
 
 fn rejected() -> io::Error {
     io::Error::other("running AppImage update source unavailable")

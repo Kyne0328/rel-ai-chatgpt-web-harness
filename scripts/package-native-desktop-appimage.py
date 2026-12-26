@@ -20,7 +20,7 @@ import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-RUNTIME_LOCK = ROOT / "vendor/appimage/runtime-x86_64.json"
+RUNTIME_LOCK = ROOT / "crates/relai-desktop/packaging/linux/runtime-x86_64.json"
 RUNTIME_LOCK_SHA = "6bae978c78a4c822d973f0fb01b7c15dd8ada2dbb5c56547cf9d258a471aed4d"
 RUNTIME_SHA = "a8ebc23c54e023948ede0f03aaff5aad61a8bde9be4f8f9e454d787b32cb9b0b"
 RUNTIME_BYTES = 522720

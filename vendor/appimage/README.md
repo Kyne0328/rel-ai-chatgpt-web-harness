@@ -15,8 +15,8 @@ and `-Werror`; no warning is disabled.
 
 Run `python3 scripts/build-native-appimage-runtime.py NEW_DIR` on Linux
 amd64. To rebuild offline add `--inputs ARCHIVE_DIR`, with archives named
-as in `runtime-x86_64.json`. Never use a stock runtime under this receipt.
-The script checks every archive before extraction, builds in two clean
+as in the [desktop crate runtime lock](../../crates/relai-desktop/packaging/linux/runtime-x86_64.json).
+Never use a stock runtime under this receipt. The script checks every archive before extraction, builds in two clean
 directories, and requires both outputs to match each other and the checked-in
 pins. Bootlin's toolchain includes the musl 1.2.6 sysroot. Its complete
 copyright text is copied unchanged from the source archive identified by

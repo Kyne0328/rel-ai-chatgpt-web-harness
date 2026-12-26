@@ -17,7 +17,12 @@ const runtime = read('crates/relai-desktop/src/service_runtime.rs');
 const identity = JSON.parse(read('release-linux-identity.json'));
 const license = fs.readFileSync(path.join(root, 'vendor/appimage/type2-runtime-LICENSE'));
 
-const type2 = JSON.parse(read('vendor/appimage/runtime-x86_64.json'));
+const type2Lock = 'crates/relai-desktop/packaging/linux/runtime-x86_64.json';
+const appImageUpdate = 'crates/relai-desktop/src/appimage_update.rs';
+const type2 = JSON.parse(read(type2Lock));
+const embeddedLock = read(appImageUpdate).match(/const LOCK: &str = include_str!\("([^"]+)"\);/);
+assert.ok(embeddedLock, 'The running-image verifier must embed the shared runtime lock');
+assert.equal(path.resolve(root, path.dirname(appImageUpdate), embeddedLock[1]), path.join(root, type2Lock));
 const compiler = read('scripts/build-native-appimage-runtime.py');
 const sha256File = relative => crypto.createHash('sha256').update(fs.readFileSync(path.join(root, relative))).digest('hex');
 assert.equal(type2.source, 'https://github.com/AppImage/type2-runtime/commit/dd6cebedcbddde9c82f89b011e8e1d40b6e43868');
@@ -29,7 +34,7 @@ assert.deepEqual(type2.inputs['zlib-1.3.2.tar.gz'], {
   url: 'https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz',
   sha256: 'bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16',
 });
-const lockDigest = sha256File('vendor/appimage/runtime-x86_64.json');
+const lockDigest = sha256File(type2Lock);
 assert(compiler.includes(lockDigest) && packager.includes(lockDigest));
 assert(packager.includes('RUNTIME_SHA = "' + type2.sha256 + '"') && packager.includes('RUNTIME_BYTES = ' + type2.size));
 assert.equal(type2.licenseSha256, crypto.createHash('sha256').update(license).digest('hex'));
@@ -149,7 +154,10 @@ if (process.platform === 'linux') {
   const archive = spawnSync('python3', ['-c', [
     'import hashlib, runpy, shutil, sys, tempfile',
     'from pathlib import Path',
-    'write = runpy.run_path(sys.argv[1])["write_image"]',
+    'package = runpy.run_path(sys.argv[1])',
+    'builder = runpy.run_path(sys.argv[2])',
+    'assert package["RUNTIME_LOCK"] == builder["LOCK"] == Path(sys.argv[3])',
+    'write = package["write_image"]',
     'with tempfile.TemporaryDirectory() as temp:',
     '    root = Path(temp); stage = root / "stage"; stage.mkdir()',
     '    (stage / "inert").write_bytes(b"fixture")',
@@ -165,7 +173,8 @@ if (process.platform === 'linux') {
     '    write(stage, image, runtime, root, archive_tool,',
     '          lambda p: hashlib.sha256(p.read_bytes()).hexdigest(), epoch="0")',
     '    sys.stdout.buffer.write(image.read_bytes())',
-  ].join('\n'), path.join(root, 'scripts/package-native-desktop-appimage.py')]);
+  ].join('\n'), path.join(root, 'scripts/package-native-desktop-appimage.py'),
+  path.join(root, 'scripts/build-native-appimage-runtime.py'), path.join(root, type2Lock)]);
   assert.equal(archive.status, 0, archive.stderr.toString());
   const bytes = archive.stdout;
   const blockMapSize = bytes.readUInt32BE(bytes.length - 4);

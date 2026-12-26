@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / "vendor/appimage"
 RECIPE = VENDOR / "build-runtime.sh"
 PATCH = VENDOR / "relai-type2-runtime-20251108-mount-id.patch"
-LOCK = VENDOR / "runtime-x86_64.json"
+LOCK = ROOT / "crates/relai-desktop/packaging/linux/runtime-x86_64.json"
 LICENSES = ("musl-1.2.6/COPYRIGHT", "fuse-3.15.0/LICENSE", "fuse-3.15.0/LGPL2.txt",
             "squashfuse-0.5.2/LICENSE", "mimalloc-2.2.4/LICENSE", "zstd-1.5.7/LICENSE", "zlib-1.3.2/LICENSE")
 
