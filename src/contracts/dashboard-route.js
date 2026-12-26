@@ -2,6 +2,7 @@ const CANONICAL_PATHS = new Set([
   'home',
   'tasks',
   'browser',
+  'devices',
   'extensions',
   'workspaces',
   'activity',

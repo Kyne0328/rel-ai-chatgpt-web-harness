@@ -13,6 +13,7 @@ export async function exerciseUIUXCoverage({ win, axePath, screenshotDir, auditA
   await win.webContents.executeJavaScript(`(() => {
     window.__coverageOriginalFetch = window.fetch;
     window.__coverageOriginalDesktop = window.relaiDesktop;
+    window.__coverageDeviceMutationAttempts = 0;
     const installed = [
       { id: 'fixture.long-skill-identifier-for-reflow-and-unicode-測試', name: 'Fixture skill with a long readable title and similarly named release-final-v2-2026-10-29-測試', version: '1.0.0', kind: 'skill', ready: true, description: 'Synthetic local coverage fixture with a long, readable description that should wrap without pushing its actions out of view. '.repeat(3), permissions: [], publisher: 'Fixture publisher — Équipe de qualité' },
       { id: 'fixture.command', name: 'Fixture command', version: '1.0.0', kind: 'cli', ready: false, missingCommands: ['fixture-command'], description: 'Setup-needed fixture.', permissions: [] }
@@ -34,6 +35,14 @@ export async function exerciseUIUXCoverage({ win, axePath, screenshotDir, auditA
       summary: index < stressfulSummaries.length ? stressfulSummaries[index] : 'Keyboard coverage event ' + index
     }));
     window.fetch = (...args) => {
+      const pathname = new URL(args[0]?.url ?? String(args[0]), location.href).pathname;
+      const method = String(args[1]?.method ?? args[0]?.method ?? 'GET').toUpperCase();
+      // Exercise the real fixture configuration read, but never let this
+      // browser coverage save permissions or send an action to a device.
+      if (pathname.startsWith('/api/devices/') || (pathname === '/api/devices' && method !== 'GET')) {
+        window.__coverageDeviceMutationAttempts++;
+        return Promise.reject(new Error('Device mutations are disabled in the coverage fixture.'));
+      }
       if (String(args[0]).includes('/api/logs')) return Promise.resolve(new Response(JSON.stringify({ ok: true, entries, page: { hasMore: false } }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
       if (String(args[0]).includes('/api/extensions')) return Promise.resolve(new Response(JSON.stringify({ ok: true, installed, catalog: installed.map(entry => ({ ...entry, installed: true, updateAvailable: false })), sources: [], installRoot: 'C:/fixture/extensions' }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
       return window.__coverageOriginalFetch(...args);
@@ -93,15 +102,17 @@ export async function exerciseUIUXCoverage({ win, axePath, screenshotDir, auditA
       }
     }
     const extensionSelection = await exerciseExtensionSelection(win, waitFor);
+    const devices = await exerciseDevicePermissions(win, waitFor);
     const navigation = await exerciseNarrowNavigation(win, waitFor, waitForCapturePaint);
     const textSpacing = await exerciseTextSpacing(win, waitFor, waitForCapturePaint);
     const tooltipCoverage = await exerciseTooltipCoverage({ win, waitFor, waitForCapturePaint });
     const activityKeyboard = await exerciseActivityKeyboard(win, waitFor);
     const sharedControls = await exerciseSharedControlCoverage({ win, waitFor, waitForCapturePaint, screenshotDir });
-    return { routes, extensionTabs, extensionSelection, navigation, textSpacing, activityKeyboard, tooltipCoverage, sharedControls, accessibility, manual: UIUX_MANUAL_CHECKS,
+    const deviceMutationAttempts = await win.webContents.executeJavaScript('window.__coverageDeviceMutationAttempts');
+    return { routes, extensionTabs, extensionSelection, devices, deviceMutationAttempts, navigation, textSpacing, activityKeyboard, tooltipCoverage, sharedControls, accessibility, manual: UIUX_MANUAL_CHECKS,
       runtime: { electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node, platform: process.platform, arch: process.arch } };
   } finally {
-    await win.webContents.executeJavaScript(`(() => { window.fetch = window.__coverageOriginalFetch; window.relaiDesktop = window.__coverageOriginalDesktop; delete window.__coverageOriginalFetch; delete window.__coverageOriginalDesktop; })()`);
+    await win.webContents.executeJavaScript(`(() => { window.fetch = window.__coverageOriginalFetch; window.relaiDesktop = window.__coverageOriginalDesktop; delete window.__coverageOriginalFetch; delete window.__coverageOriginalDesktop; delete window.__coverageDeviceMutationAttempts; })()`);
   }
 }
 
@@ -136,6 +147,42 @@ async function exerciseExtensionSelection(win, waitFor) {
   return { before, afterName, toggledBackToAll: true, radiosBefore, radiosAfter };
 }
 
+async function exerciseDevicePermissions(win, waitFor) {
+  await win.webContents.executeJavaScript(`location.hash = '#devices?workspace=fixture&host=fixture.invalid&token=synthetic-marker'`);
+  // Devices is projectless and must not accept URL inputs. The fixture
+  // directory only appears after the real local settings GET.
+  await waitFor(win, `location.hash === '#devices' && document.querySelector('[data-devices-react] form .device-help code')?.textContent.trim()`);
+  const readState = `(() => {
+    const region = document.querySelector('[data-devices-react]');
+    const button = label => [...region.querySelectorAll('button')].find(item => item.textContent.trim() === label);
+    const control = id => region.querySelector('#' + id);
+    return {
+      serialSelected: button('USB / serial')?.getAttribute('aria-pressed') === 'true',
+      sshSelected: button('SSH')?.getAttribute('aria-pressed') === 'true',
+      serialField: control('device-port')?.labels[0]?.textContent.trim() || null,
+      sshField: control('device-host')?.labels[0]?.textContent.trim() || null,
+      endpointEntered: Boolean(control('device-port')?.value || control('device-host')?.value),
+      scanDisabled: button('Scan ports')?.disabled ?? null,
+      connectDisabled: button('Connect')?.disabled === true,
+      captureOff: [...region.querySelectorAll('label')].some(label =>
+        label.textContent.includes('Save received console bytes') && label.control?.checked === false),
+      inactive: region.querySelector('.device-state')?.textContent.trim() === 'No active session'
+    };
+  })()`;
+  const enterEndpoint = (id, value) => win.webContents.executeJavaScript(`(() => {
+    const input = document.getElementById(${JSON.stringify(id)});
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await enterEndpoint('device-port', 'fixture-serial');
+  const serial = await win.webContents.executeJavaScript(readState);
+  await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-devices-react] button')].find(button => button.textContent.trim() === 'SSH').click()`);
+  await waitFor(win, `document.getElementById('device-host')`);
+  await enterEndpoint('device-host', 'fixture.invalid');
+  const ssh = await win.webContents.executeJavaScript(readState);
+  return { serial, ssh };
+}
+
 async function exerciseNarrowNavigation(win, waitFor, waitForCapturePaint) {
   const results = [];
   for (const width of [320, 375, 760, 761, 980]) {
@@ -145,7 +192,7 @@ async function exerciseNarrowNavigation(win, waitFor, waitForCapturePaint) {
     await waitFor(win, `document.querySelector('[data-sessions-react]')`);
     await waitForCapturePaint(win);
     // Developer-only Tools is covered by the route sweep, not the standard navigation checks.
-    for (const route of UIUX_ROUTE_COVERAGE.filter(item => ['processes', 'diagnostics', 'usage'].includes(item.route) || item.route.startsWith('settings'))) {
+    for (const route of UIUX_ROUTE_COVERAGE.filter(item => ['devices', 'processes', 'diagnostics', 'usage'].includes(item.route) || item.route.startsWith('settings'))) {
       if (route.route.startsWith('settings/')) {
         await win.webContents.executeJavaScript(`(() => {
           for (const details of document.querySelectorAll('.mobile-nav details, .sidebar details')) details.open = true;

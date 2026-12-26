@@ -351,6 +351,17 @@ try {
     assert.ok(fs.existsSync(route.screenshot), 'missing screenshot: ' + route.screenshot);
     if (route.viewport === 'reflow-320') assert.ok(route.viewportWidth >= 319 && route.viewportWidth <= 320, JSON.stringify(route));
   }
+  assert.deepEqual(result.uiuxCoverage.devices, {
+    serial: {
+      serialSelected: true, sshSelected: false, serialField: 'Serial port', sshField: null,
+      endpointEntered: true, scanDisabled: true, connectDisabled: true, captureOff: true, inactive: true
+    },
+    ssh: {
+      serialSelected: false, sshSelected: true, serialField: null, sshField: 'Approved host or IP',
+      endpointEntered: true, scanDisabled: null, connectDisabled: true, captureOff: true, inactive: true
+    }
+  }, 'Devices must show labelled, gated Serial and SSH forms without starting a session or opting into capture');
+  assert.equal(result.uiuxCoverage.deviceMutationAttempts, 0, 'Devices coverage must never save permissions or send operations');
   for (const tab of result.uiuxCoverage.extensionTabs) {
     assert.equal(tab.panelPresent, true, JSON.stringify(tab));
     assert.equal(tab.horizontalOverflow, false, JSON.stringify(tab));

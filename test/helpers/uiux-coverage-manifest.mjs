@@ -4,7 +4,7 @@ import { navigationCommands } from '../../src/ui/navigation-catalog.js';
 // cannot silently omit it from the rendered accessibility/reflow sweep.
 const regions = {
   home: '[data-home-react]', tasks: '[data-sessions-react]',
-  browser: '.browser-route', workspaces: '[data-workspaces-react]',
+  browser: '.browser-route', workspaces: '[data-workspaces-react]', devices: '[data-devices-react]',
   activity: '.activity-master-detail', processes: '[data-processes-react]',
   diagnostics: '.diagnostic-page', tools: '[data-tools-react]', usage: '[data-usage-react]',
   settings: '[data-settings-react="preferences"]',
