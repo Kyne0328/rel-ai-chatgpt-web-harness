@@ -9,6 +9,8 @@ on:
       - '.github/workflows/rust-stdio-artifact.yml'
       - 'bin/**'
       - 'crates/**'
+      - 'rust-port/backend/stage/app-service/Cargo.toml'
+      - 'rust-port/backend/stage/app-service/Cargo.lock'
       - 'src/**'
       - 'scripts/pack-*.mjs'
       - 'scripts/build-work-history-wasm.mjs'
@@ -67,6 +69,7 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund --cache "$RUNNER_TEMP/relai-npm-cache"
           cargo +1.95.0 fetch --locked --manifest-path crates/relai-mcp-read/Cargo.toml
           cargo +1.95.0 fetch --locked --manifest-path crates/relai-mcp/Cargo.toml
+          cargo +1.95.0 fetch --locked --manifest-path rust-port/backend/stage/app-service/Cargo.toml
       - name: Install the private headed Browser acceptance prerequisites
         run: |
           sudo apt-get update
