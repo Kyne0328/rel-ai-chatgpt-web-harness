@@ -6,8 +6,8 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  darwinNodePtySpawnHelper, linuxTypeScriptLibraries, omittedPackageResource, sevenZipRuntimeDirectory,
-  targetKey, verifyStagedNode
+  darwinNodePtySpawnHelper, linuxTypeScriptLibraries, NATIVE_NODE_CONNECTOR_PUBLISH_MODULES,
+  omittedPackageResource, sevenZipRuntimeDirectory, targetKey, trimNativeNodeConnectorPublish, verifyStagedNode
 } from './node-runtime-utils.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -105,6 +105,16 @@ async function verify(directory, platform, arch) {
     const info = statSync(path);
     if (info.size !== item.bytes || sha256(path) !== item.sha256) fail(`staged resource hash mismatch: ${item.path}`);
     if (item.executable !== Boolean(info.mode & 0o111)) fail(`staged resource executable bit mismatch: ${item.path}`);
+  }
+  if (platform === 'win32') {
+    // A regenerated file receipt cannot put the stock connector mutations
+    // back into the installed native NSIS or Portable resource payload.
+    for (const file of Object.keys(NATIVE_NODE_CONNECTOR_PUBLISH_MODULES)) {
+      const expected = trimNativeNodeConnectorPublish(file, readFileSync(join(root, file), 'utf8'));
+      if (!files.includes(file) || !readFileSync(join(directory, file)).equals(Buffer.from(expected))) {
+        fail('native Windows connector resources differ from the reviewed reader-only modules');
+      }
+    }
   }
   const nodeExecutable = platform === 'win32' ? `${serviceManifest.nodeExecutable}.exe` : serviceManifest.nodeExecutable;
   const nodePath = join(directory, nodeExecutable);

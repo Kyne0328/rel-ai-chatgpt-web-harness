@@ -397,6 +397,32 @@ async function retireMacWindowsJobArtifacts(destination, rootDir) {
   for (const path of artifacts) await unlink(path);
 }
 
+const NATIVE_NODE_CONNECTOR_PUBLISH_MODULES = Object.freeze({
+  'src/httpServer.ts': 3,
+  'src/connectionProfile.js': 2
+});
+
+// The native desktop's Rust owner publishes the connector on first setup.
+// Its listener still reads the saved profile and launch credential. Trim only
+// the marked stock mutations and fail closed if that source boundary moves.
+function trimNativeNodeConnectorPublish(relative, source) {
+  if (!Object.hasOwn(NATIVE_NODE_CONNECTOR_PUBLISH_MODULES, relative)) {
+    fail('unexpected native connector publisher module');
+  }
+  let count = 0;
+  // Package and independent verification can use different Git line-ending
+  // settings. Only the staged native copies use this canonical LF form.
+  const selected = source.replaceAll('\r\n', '\n').replace(
+    /^ *\/\/ relai-package: legacy-connection-publish begin\n[\s\S]*?^ *\/\/ relai-package: legacy-connection-publish end\n/gmu,
+    () => { count += 1; return ''; }
+  );
+  if (count !== NATIVE_NODE_CONNECTOR_PUBLISH_MODULES[relative]
+      || /legacy-connection-publish|writeConnectionProfile|writeLaunchEnv|clearConnectionState|const writeProfile\b/u.test(selected)) {
+    fail('the native HTTP resources still contain a legacy connector writer or logout effect');
+  }
+  return selected;
+}
+
 // The signed native Mac launches the one-server CLI through its Rust service
 // owner. Remove only Electron's alternate in-process listener, not the core.
 function trimMacElectronHttpEntry(source) {
@@ -487,6 +513,8 @@ export {
   retireMacNodeBuildProvenance,
   retireMacWindowsComputerAssets,
   retireMacWindowsJobArtifacts,
+  NATIVE_NODE_CONNECTOR_PUBLISH_MODULES,
+  trimNativeNodeConnectorPublish,
   trimMacElectronHttpEntry,
   withoutLegacyGitAdmission,
   manifestPath,

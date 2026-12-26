@@ -84,13 +84,19 @@ jobs:
           foreach ($function in $functions) { . ([scriptblock]::Create($function.Extent.Text)) }
           $node = 'C:\Rel.AI MCP\resources\node-runtime\node.exe'
           $entry = 'C:\Rel.AI MCP\resources\bin\rel-ai-mcp-http.js'
-          $valid = '"{0}" "\\?\C:\Rel.AI MCP\resources\bin/rel-ai-mcp-http.js" --host 127.0.0.1' -f $node
-          $misleading = '"{0}" "C:\other.js" "{1}"' -f $node, $entry
-          $wrongNode = '"C:\other-node.exe" "{0}"' -f $entry
+          $valid = '"{0}" "\\?\C:\Rel.AI MCP\resources\bin/rel-ai-mcp-http.js" --host 127.0.0.1 --no-profile-write' -f $node
+          $validPort = '"{0}" "{1}" --host 127.0.0.1 --port 10123 --no-profile-write' -f $node, $entry
+          $withoutWriteGuard = '"{0}" "{1}" --host 127.0.0.1' -f $node, $entry
+          $misleading = '"{0}" "C:\other.js" "{1}" --host 127.0.0.1 --no-profile-write' -f $node, $entry
+          $wrongEntry = '"{0}" "C:\other.js" --host 127.0.0.1 --no-profile-write' -f $node
+          $wrongNode = '"C:\other-node.exe" "{0}" --host 127.0.0.1 --no-profile-write' -f $entry
           if (-not (Test-InstalledServiceCommand $valid $node $entry) -or
+              -not (Test-InstalledServiceCommand $validPort $node $entry) -or
+              (Test-InstalledServiceCommand $withoutWriteGuard $node $entry) -or
               (Test-InstalledServiceCommand $misleading $node $entry) -or
+              (Test-InstalledServiceCommand $wrongEntry $node $entry) -or
               (Test-InstalledServiceCommand $wrongNode $node $entry)) {
-            throw 'Service command proof must match exact executable and entry arguments.'
+            throw 'Service command proof must match the exact executable, entry, and no-profile-write loopback arguments.'
           }
       - name: Install the pinned NSIS build tool
         shell: pwsh

@@ -541,7 +541,8 @@ function Test-InstalledServiceCommand([string] $CommandLine, [string] $NodePath,
     return [string]::Equals((Normalize-InstalledServicePath $launchArgs.Groups['node'].Value),
         (Normalize-InstalledServicePath $NodePath), [StringComparison]::OrdinalIgnoreCase) -and
         [string]::Equals((Normalize-InstalledServicePath $launchArgs.Groups['entry'].Value),
-        (Normalize-InstalledServicePath $EntryPath), [StringComparison]::OrdinalIgnoreCase)
+        (Normalize-InstalledServicePath $EntryPath), [StringComparison]::OrdinalIgnoreCase) -and
+        $CommandLine.Substring($launchArgs.Length) -cmatch '^\s+--host\s+127\.0\.0\.1(?:\s+--port\s+[0-9]{1,5})?\s+--no-profile-write\s*$'
 }
 
 function Get-InstalledServiceChild([int] $ParentId, [string] $NodePath, [string] $EntryPath) {

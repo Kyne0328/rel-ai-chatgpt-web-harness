@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { NATIVE_NODE_CONNECTOR_PUBLISH_MODULES, trimNativeNodeConnectorPublish } from '../scripts/node-runtime-utils.mjs';
 import { isInstalledFixtureBearer } from './fixtures/native-owned-all-effects.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -17,6 +21,65 @@ assert.match(portableScript, /\.Replace\('\/',\s*'\\'\)/,
 assert.equal(portableScript.split('-join').length - 1, 2, 'the archive receipt comparison must use two case-sensitive -join operands');
 const portableWorkflow = read('.github/workflows/rust-native-desktop-windows-portable.yml');
 const electronPackage = JSON.parse(read('electron/package.json'));
+
+// Both native Windows package roles verify this stage, not the Electron or
+// npm service. Compare the exact transform (including Windows checkouts with
+// CRLF TypeScript) and prove the receipt verifier rejects restoring a writer.
+const serviceStager = read('scripts/stage-node-service-resources.mjs');
+assert.match(serviceStager, /if \(platform === 'win32'\) await retireNativeNodeConnectorPublish\(destination\)/);
+assert.match(portableScript, /verify-node-service-resources\.mjs[\s\S]*--root \$resourceRoot --platform win32 --arch x64/);
+const stockBinder = read('crates/relai-mcp/src/desktop_service.rs');
+assert.match(stockBinder, /launch\.arg\(&command\.entry\)\.args\(\["--host", LOOPBACK_HOST\]\)[\s\S]*\.arg\("--no-profile-write"\)/);
+const archivedModules = Object.keys(NATIVE_NODE_CONNECTOR_PUBLISH_MODULES);
+assert.deepEqual(archivedModules, ['src/httpServer.ts', 'src/connectionProfile.js']);
+const transformed = new Map();
+for (const relative of archivedModules) {
+  const source = read(relative);
+  const trimmed = trimNativeNodeConnectorPublish(relative, source);
+  transformed.set(relative, trimmed);
+  assert(trimmed.length < source.length);
+  assert.doesNotMatch(trimmed, /legacy-connection-publish|writeConnectionProfile|writeLaunchEnv|clearConnectionState/);
+  assert.match(trimmed, /readLaunchEnv/);
+  assert.match(trimmed, /readConnectionProfile/);
+  assert.equal(trimNativeNodeConnectorPublish(relative, source.replace(/\r?\n/gu, '\r\n')), trimmed);
+  assert.doesNotMatch(trimmed, /\r/u);
+  assert.throws(() => trimNativeNodeConnectorPublish(relative, source.replace('legacy-connection-publish begin', 'unexpected region')), /legacy connector writer/);
+  assert.throws(() => trimNativeNodeConnectorPublish(relative, source + '\nexport function writeLaunchEnv() {}\n'), /legacy connector writer/);
+}
+assert.match(transformed.get('src/httpServer.ts'), /function startStandaloneHttpServer\(/);
+assert.match(transformed.get('src/httpServer.ts'), /createConfiguredLocalBearerVerifier\(token\)/);
+assert.match(transformed.get('src/connectionProfile.js'), /buildConnectionSummary/);
+const staged = fs.mkdtempSync(path.join(tmpdir(), 'relai-inert-win-profile-stage-'));
+try {
+  const manifestName = 'vendor/node-runtime/service-resources.json';
+  const manifest = JSON.parse(read(manifestName));
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+  const record = (relative, contents) => {
+    const file = path.join(staged, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, contents);
+    return { path: relative, bytes: fs.statSync(file).size, sha256: digest(fs.readFileSync(file)),
+      executable: Boolean(fs.statSync(file).mode & 0o111) };
+  };
+  // Restore each stock mutation module individually and re-hash the altered
+  // bytes. The package verifier must catch this before checking PE binaries.
+  for (const restored of archivedModules) {
+    const lock = record(manifest.dependencyLock, '{}');
+    const files = [lock, ...archivedModules.map(relative => record(relative,
+      relative === restored ? read(relative) : transformed.get(relative)))];
+    fs.writeFileSync(path.join(staged, 'relai-service-runtime.json'), JSON.stringify({
+      schemaVersion: 1, packageIdentity: manifest.packageIdentity, platform: 'win32', arch: 'x64',
+      serviceEntry: manifest.serviceEntry, electronImports: [], sourceManifestSha256: digest(fs.readFileSync(path.join(root, manifestName))),
+      dependencyLock: lock, files
+    }));
+    const verified = spawnSync(process.execPath, [path.join(root, 'scripts/verify-node-service-resources.mjs'),
+      '--root', staged, '--platform', 'win32', '--arch', 'x64'], { encoding: 'utf8' });
+    assert.equal(verified.status, 1, verified.stderr);
+    assert.match(verified.stderr, /native Windows connector resources differ from the reviewed reader-only modules/);
+  }
+} finally {
+  fs.rmSync(staged, { recursive: true, force: true });
+}
 
 assert.equal(electronPackage.build.portable.artifactName, 'Rel.AI-MCP-Portable-${version}.${ext}',
   'the existing public portable EXE contract must remain unchanged');
@@ -206,6 +269,8 @@ assert.match(clipboardFailureProof, /\$code -cin \$common[\s\S]*\$write -and \$c
 assert.match(clipboardFailureProof, /-ceq 'Installed native Clipboard code=LOCAL_FIXTURE_CLEANUP_FAILED'\) \{\s*return 'cleanup:LOCAL_FIXTURE_CLEANUP_FAILED'/);
 assert.doesNotMatch(clipboardFailureProof, /Invoke-LocalServiceRequest|Write-(?:Host|Warning|Error)|throw|return \$Message|return \$Matches/);
 const installedVerifier = read('scripts/verify-installed-native-desktop-windows.ps1');
+assert.match(installedVerifier, /verify-node-service-resources\.mjs[\s\S]*--root \$Stage --platform win32 --arch x64/);
+assert.match(installedVerifier, /\$CommandLine\.Substring\(\$launchArgs\.Length\) -cmatch '[^'\n]+--no-profile-write/);
 assert.equal((smoke.match(/Assert-InstalledNativeClipboard \$token \$alias -PortableOwnerlessCleanup/g) ?? []).length, 2);
 assert.doesNotMatch(installedVerifier, /Assert-InstalledNativeClipboard \$token \$workspaceAlias -PortableOwnerlessCleanup/);
 assert.match(installedVerifier, /if \(\$writeConfirmed\) \{[\s\S]*if \(\$PortableOwnerlessCleanup\) \{ Clear-PortableClipboardFixture \$expected \}\s*else \{ Clear-InstalledClipboardFixture \$expected \}/);

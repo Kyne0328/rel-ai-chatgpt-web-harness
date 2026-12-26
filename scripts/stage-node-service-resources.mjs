@@ -5,10 +5,11 @@ import { chmod, cp, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  linuxTypeScriptLibraries, omittedPackageResource, retiredGitAdmissionPath, retireDebianNodePtyWindowsJs,
+  linuxTypeScriptLibraries, NATIVE_NODE_CONNECTOR_PUBLISH_MODULES, omittedPackageResource,
+  retiredGitAdmissionPath, retireDebianNodePtyWindowsJs,
   retireMacElectronDashboardBootstrap, retireMacElectronDesktopOperations, retireMacNodeBuildProvenance,
   retireMacWindowsComputerAssets, retireMacWindowsJobArtifacts, sevenZipRuntimeDirectory, stagePinnedNode,
-  targetKey, trimMacElectronHttpEntry, withoutLegacyGitAdmission
+  targetKey, trimMacElectronHttpEntry, trimNativeNodeConnectorPublish, withoutLegacyGitAdmission
 } from './node-runtime-utils.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -341,26 +342,14 @@ async function retireMacNodeLocalSetup(destination) {
   for (const relative of owners) await unlink(join(destination, relative));
 }
 
-async function retireMacNodeConnectorPublish(destination) {
-  // Native Start always launches HTTP with --no-profile-write; Rust alone
-  // publishes the connector and creates launch credentials on first setup.
-  // Electron's destructive logout is not part of native Start/Stop.
-  // The signed listener still reads existing credentials and tunnel settings.
+async function retireNativeNodeConnectorPublish(destination, { trimElectronHttpEntry = false } = {}) {
   const selected = [];
-  for (const [relative, expected] of [['src/httpServer.ts', 3], ['src/connectionProfile.js', 2]]) {
+  for (const relative of Object.keys(NATIVE_NODE_CONNECTOR_PUBLISH_MODULES)) {
     const staged = join(destination, relative);
     const source = readFileSync(join(root, relative));
-    if (!readFileSync(staged).equals(source)) fail('expected the exact stock connector publisher before macOS release staging');
-    let count = 0;
-    const bytes = source.toString('utf8').replace(
-      /^ *\/\/ relai-package: legacy-connection-publish begin\n[\s\S]*?^ *\/\/ relai-package: legacy-connection-publish end\n/gmu,
-      () => { count += 1; return ''; }
-    );
-    if (count !== expected
-        || /legacy-connection-publish|writeConnectionProfile|writeLaunchEnv|clearConnectionState|const writeProfile\b/u.test(bytes)) {
-      fail('the macOS HTTP resources still contain a legacy connector writer or logout effect');
-    }
-    selected.push([staged, relative === 'src/httpServer.ts' ? trimMacElectronHttpEntry(bytes) : bytes]);
+    if (!readFileSync(staged).equals(source)) fail('expected the exact stock connector publisher before native release staging');
+    const bytes = trimNativeNodeConnectorPublish(relative, source.toString('utf8'));
+    selected.push([staged, trimElectronHttpEntry && relative === 'src/httpServer.ts' ? trimMacElectronHttpEntry(bytes) : bytes]);
   }
   for (const [staged, bytes] of selected) await writeFile(staged, bytes);
 }
@@ -405,11 +394,14 @@ async function main() {
   }
   await stageDependencies(destination, platform, arch, packageRoot, retireGitAdmission);
   if (selectedDebianLock) await retireDebianNodePtyWindowsJs(destination, selectedDebianLock);
+  // Both native Windows packages consume this Windows-only service stage.
+  // The Electron and npm packages do not use it.
+  if (platform === 'win32') await retireNativeNodeConnectorPublish(destination);
   if (platform === 'darwin' && process.env.RELAI_BUILD_MACOS_RELEASE_INPUT === '1') {
     await stageMacWorkspaceQueue(destination);
     await stageMacMutationHealth(destination);
     await retireMacNodeLocalSetup(destination);
-    await retireMacNodeConnectorPublish(destination);
+    await retireNativeNodeConnectorPublish(destination, { trimElectronHttpEntry: true });
     // The native WebView uses the embedded dashboard, not Electron's
     // one-time URL bootstrap. Keep standalone browser token and cookies.
     await retireMacElectronDashboardBootstrap(destination, root);
