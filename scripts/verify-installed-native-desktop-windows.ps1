@@ -709,7 +709,7 @@ function Clear-InstalledClipboardFixture([string] $Expected) {
     [Windows.Forms.Clipboard]::Clear()
 }
 
-function Assert-InstalledNativeClipboard([string] $Token, [string] $Workspace) {
+function Assert-InstalledNativeClipboard([string] $Token, [string] $Workspace, [switch] $PortableOwnerlessCleanup) {
     if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
         $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_REF -cne 'refs/heads/rust-port' -or
         $env:GITHUB_REPOSITORY -cne 'Kyne0328/rel-ai-chatgpt-web-harness' -or -not $exerciseEffects) {
@@ -806,8 +806,10 @@ function Assert-InstalledNativeClipboard([string] $Token, [string] $Workspace) {
         if ($writeConfirmed) {
             # This is the disposable runner's own synthetic fixture. An empty
             # public clipboard_write is invalid, and is not a cleanup route.
-            try { Clear-InstalledClipboardFixture $expected }
-            catch {
+            try {
+                if ($PortableOwnerlessCleanup) { Clear-PortableClipboardFixture $expected }
+                else { Clear-InstalledClipboardFixture $expected }
+            } catch {
                 if ($null -eq $primaryFailure) { throw 'Installed native Clipboard code=LOCAL_FIXTURE_CLEANUP_FAILED' }
                 Write-Warning 'Installed native Clipboard code=LOCAL_FIXTURE_CLEANUP_FAILED after an earlier failure.'
             }

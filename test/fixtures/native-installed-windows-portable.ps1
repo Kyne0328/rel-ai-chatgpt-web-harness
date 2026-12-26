@@ -370,6 +370,13 @@ function Get-PortableStartObservation($Desktop, $Owner, $Wrapper, [string] $Node
     return "files=$files node=$node listener=$listener ui=$ui"
 }
 
+function Clear-PortableClipboardFixture([string] $Expected) {
+    if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA' -or
+        -not [RelaiNativePortableClipboard]::ClearSynthetic($Expected)) {
+        throw 'The disposable Portable clipboard could not be cleared without an owner.'
+    }
+}
+
 function Invoke-NativePortableProof([string] $Outer, [string] $ExpectedHash, [object[]] $Expected) {
     $repo = 'Kyne0328/rel-ai-chatgpt-web-harness'
     if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
@@ -388,6 +395,88 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 using System.Runtime.InteropServices;
+public static class RelaiNativePortableClipboard {
+    private const uint Unicode = 13;
+    private const string Prefix = "installed-native-clipboard-";
+
+    [DllImport("user32.dll")] private static extern bool OpenClipboard(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool CloseClipboard();
+    [DllImport("user32.dll", SetLastError=true)] private static extern IntPtr GetClipboardOwner();
+    [DllImport("user32.dll", SetLastError=true)] private static extern uint EnumClipboardFormats(uint format);
+    [DllImport("user32.dll")] private static extern IntPtr GetClipboardData(uint format);
+    [DllImport("user32.dll")] private static extern bool EmptyClipboard();
+    [DllImport("kernel32.dll")] private static extern UIntPtr GlobalSize(IntPtr block);
+    [DllImport("kernel32.dll")] private static extern IntPtr GlobalLock(IntPtr block);
+    [DllImport("kernel32.dll", SetLastError=true)] private static extern bool GlobalUnlock(IntPtr block);
+    [DllImport("kernel32.dll")] private static extern void SetLastError(uint code);
+
+    public static bool ClearSynthetic(string expected) {
+        if (expected == null || expected.Length != Prefix.Length + 32 ||
+            !expected.StartsWith(Prefix, StringComparison.Ordinal)) return false;
+        for (int i = Prefix.Length; i < expected.Length; ++i) {
+            char value = expected[i];
+            if (!(value >= '0' && value <= '9') && !(value >= 'a' && value <= 'f')) return false;
+        }
+        // Retain one native open through identification, exact comparison and
+        // clearing. Null HWND prevents assigning OLE ownership to the STA
+        // that will wait synchronously on the next real Clipboard request.
+        if (!OpenClipboard(IntPtr.Zero)) return false;
+        bool cleared;
+        bool closed;
+        try {
+            cleared = IsClipboardOwnerless() && MatchesSynthetic(expected) &&
+                EmptyClipboard() && IsClipboardOwnerless();
+        } finally {
+            closed = CloseClipboard();
+        }
+        return cleared && closed;
+    }
+
+    private static bool IsClipboardOwnerless() {
+        // Windows PowerShell runs on .NET Framework, which leaves the
+        // native thread's last error untouched before a SetLastError import.
+        SetLastError(0);
+        IntPtr owner = GetClipboardOwner();
+        int error = Marshal.GetLastWin32Error();
+        return owner == IntPtr.Zero && error == 0;
+    }
+
+    private static bool MatchesSynthetic(string expected) {
+        bool unicode = false;
+        int count = 0;
+        uint format = 0;
+        while (true) {
+            SetLastError(0);
+            format = EnumClipboardFormats(format);
+            if (format == 0) {
+                if (Marshal.GetLastWin32Error() != 0) return false;
+                break;
+            }
+            // Win32 may synthesize ANSI, OEM and locale from Unicode. Reject
+            // anything else before asking for data or clearing the Clipboard.
+            if (++count > 4 || (format != Unicode && format != 1 && format != 7 && format != 16)) return false;
+            if (format == Unicode) unicode = true;
+        }
+        if (!unicode) return false;
+        IntPtr block = GetClipboardData(Unicode);
+        if (block == IntPtr.Zero || GlobalSize(block).ToUInt64() < (ulong)(2 * (expected.Length + 1))) return false;
+        IntPtr contents = GlobalLock(block);
+        if (contents == IntPtr.Zero) return false;
+        bool same = true;
+        bool unlocked;
+        try {
+            for (int i = 0; i < expected.Length && same; ++i) {
+                same = (ushort)Marshal.ReadInt16(contents, i * 2) == expected[i];
+            }
+            same = same && Marshal.ReadInt16(contents, expected.Length * 2) == 0;
+        } finally {
+            SetLastError(0);
+            unlocked = GlobalUnlock(block) || Marshal.GetLastWin32Error() == 0;
+        }
+        return same && unlocked;
+    }
+}
+
 public static class RelaiNativePortableMenu {
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -720,7 +809,7 @@ public static class RelaiNativePortableMenu {
             Assert-InstalledNativeService $desktop.Id $node $entryPath $token
             if ($exerciseEffects) {
                 $phase = 'clipboard'
-                Assert-InstalledNativeClipboard $token $alias
+                Assert-InstalledNativeClipboard $token $alias -PortableOwnerlessCleanup
                 $phase = 'computer'
                 Assert-PortableNativeComputer $token $alias
             }
@@ -816,7 +905,7 @@ public static class RelaiNativePortableMenu {
                     }
                     $phase = 'restart-clipboard'
                     try {
-                        Assert-InstalledNativeClipboard $token $alias
+                        Assert-InstalledNativeClipboard $token $alias -PortableOwnerlessCleanup
                     } catch {
                         $clipboardFailure = Get-PortableRestartClipboardFailure ([string]$_.Exception.Message)
                         $detail = " clipboard=$clipboardFailure"

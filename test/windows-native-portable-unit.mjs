@@ -180,7 +180,7 @@ assert.doesNotMatch(handoff + confirmationDetail, /\$_.Exception|Start-Sleep|Inv
 const restartedClipboard = smoke.slice(smoke.indexOf("$phase = 'restart-clipboard'"),
   smoke.indexOf("$phase = 'restart-computer'"));
 assert.equal((restartedClipboard.match(/Assert-InstalledNativeClipboard \$token \$alias/g) ?? []).length, 1);
-assert.match(restartedClipboard, /try \{\s*Assert-InstalledNativeClipboard \$token \$alias\s*\} catch \{\s*\$clipboardFailure = Get-PortableRestartClipboardFailure \(\[string\]\$_.Exception.Message\)\s*\$detail = " clipboard=\$clipboardFailure"\s*throw\s*\}/);
+assert.match(restartedClipboard, /try \{\s*Assert-InstalledNativeClipboard \$token \$alias -PortableOwnerlessCleanup\s*\} catch \{\s*\$clipboardFailure = Get-PortableRestartClipboardFailure \(\[string\]\$_.Exception.Message\)\s*\$detail = " clipboard=\$clipboardFailure"\s*throw\s*\}/);
 assert.doesNotMatch(restartedClipboard, /Invoke-LocalServiceRequest|Start-Sleep|WaitForExit|\.Body\b/);
 const clipboardFailureProof = smoke.slice(smoke.indexOf('function Get-PortableRestartClipboardFailure'),
   smoke.indexOf('function Invoke-PortableRestartMenu'));
@@ -189,6 +189,19 @@ assert.match(clipboardFailureProof, /\$code -cin \$common[\s\S]*\$write -and \$c
 assert.match(clipboardFailureProof, /-ceq 'Installed native Clipboard code=LOCAL_FIXTURE_CLEANUP_FAILED'\) \{\s*return 'cleanup:LOCAL_FIXTURE_CLEANUP_FAILED'/);
 assert.doesNotMatch(clipboardFailureProof, /Invoke-LocalServiceRequest|Write-(?:Host|Warning|Error)|throw|return \$Message|return \$Matches/);
 const installedVerifier = read('scripts/verify-installed-native-desktop-windows.ps1');
+assert.equal((smoke.match(/Assert-InstalledNativeClipboard \$token \$alias -PortableOwnerlessCleanup/g) ?? []).length, 2);
+assert.doesNotMatch(installedVerifier, /Assert-InstalledNativeClipboard \$token \$workspaceAlias -PortableOwnerlessCleanup/);
+assert.match(installedVerifier, /if \(\$writeConfirmed\) \{[\s\S]*if \(\$PortableOwnerlessCleanup\) \{ Clear-PortableClipboardFixture \$expected \}\s*else \{ Clear-InstalledClipboardFixture \$expected \}/);
+assert.match(installedVerifier, /\[Windows\.Forms\.Clipboard\]::GetText\([\s\S]*\) -cne \$Expected[\s\S]*\[Windows\.Forms\.Clipboard\]::Clear\(\)/);
+const nativeCleanup = smoke.slice(smoke.indexOf('public static class RelaiNativePortableClipboard'),
+  smoke.indexOf('public static class RelaiNativePortableMenu'));
+assert.match(nativeCleanup, /expected\.Length != Prefix\.Length \+ 32[\s\S]*StartsWith\(Prefix, StringComparison\.Ordinal\)[\s\S]*!OpenClipboard\(IntPtr.Zero\)/);
+assert.match(nativeCleanup, /IsClipboardOwnerless\(\) && MatchesSynthetic\(expected\) &&\s*EmptyClipboard\(\) && IsClipboardOwnerless\(\)[\s\S]*finally \{\s*closed = CloseClipboard\(\);[\s\S]*return cleared && closed/);
+assert.match(nativeCleanup, /\[DllImport\("user32\.dll", SetLastError=true\)\] private static extern IntPtr GetClipboardOwner\(\);/);
+assert.match(nativeCleanup, /private static bool IsClipboardOwnerless\(\) \{[\s\S]*SetLastError\(0\);\s*IntPtr owner = GetClipboardOwner\(\);\s*int error = Marshal\.GetLastWin32Error\(\);\s*return owner == IntPtr\.Zero && error == 0;/);
+assert.match(nativeCleanup, /EnumClipboardFormats\(format\)[\s\S]*Marshal\.GetLastWin32Error\(\) != 0[\s\S]*\+\+count > 4 \|\| \(format != Unicode && format != 1 && format != 7 && format != 16\)[\s\S]*!unicode[\s\S]*GetClipboardData\(Unicode\)[\s\S]*GlobalSize\(block\).*2 \* \(expected.Length \+ 1\)/);
+assert.match(nativeCleanup, /GlobalLock\(block\)[\s\S]*Marshal\.ReadInt16\(contents, i \* 2\) == expected\[i\][\s\S]*Marshal\.ReadInt16\(contents, expected.Length \* 2\) == 0[\s\S]*GlobalUnlock\(block\) \|\| Marshal\.GetLastWin32Error\(\) == 0[\s\S]*return same && unlocked/);
+assert.doesNotMatch(nativeCleanup, /SetClipboardData|PostMessage|SendMessage|Clipboard\.Clear|Marshal\.PtrToString|Thread\.Sleep|Console\./);
 const setupButton = installedVerifier.slice(installedVerifier.indexOf('function Wait-InstalledSetupButton('),
   installedVerifier.indexOf('function Assert-PristineServiceCredentials'));
 assert.match(setupButton, /\$window\.Current\.ProcessId -eq \$Process\.Id[\s\S]*\$buttons\.Count -eq 1/);
