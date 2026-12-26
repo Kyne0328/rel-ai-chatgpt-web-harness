@@ -11,6 +11,20 @@ const electronPackage = JSON.parse(read('electron/package.json'));
 assert.match(rootPackage.scripts?.check || '', /ensure-node-version\.mjs/, 'the normal local check gate must reject an unsupported executing Node runtime before validation');
 assert.equal(electronPackage.overrides?.['js-yaml'], '4.3.2', 'Electron must independently pin the patched js-yaml release');
 
+// The extraResources tree is copied from the root install, not Electron's
+// build dependencies. Literal package selections must be production roots
+// in that exact lockfile; nested versions travel with their own parent.
+const rootLock = JSON.parse(read('package-lock.json')).packages;
+const modules = electronPackage.build.extraResources.find(item => item.from === '../node_modules');
+for (const filter of modules.filter) {
+  if (filter.startsWith('!')) continue;
+  const [first, second] = filter.split('/');
+  const name = first.startsWith('@') ? `${first}/${second}` : first;
+  if (name.includes('*')) continue;
+  const locked = rootLock[`node_modules/${name}`];
+  assert.ok(locked && !locked.dev, `Electron resource filter ${filter} selects an absent or dev-only dependency`);
+}
+
 for (const workflowPath of [
   '.github/workflows/ci.yml',
   '.github/workflows/release.yml',
