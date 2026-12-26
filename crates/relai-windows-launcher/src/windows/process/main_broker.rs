@@ -867,6 +867,76 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(not(feature = "native-portable-main"))]
+    #[test]
+    fn claim_pipe_accepts_a_client_after_connect_is_pending() -> io::Result<()> {
+        use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt, sync::mpsc, thread};
+        use windows_sys::Win32::{
+            Foundation::GENERIC_WRITE, Storage::FileSystem::FILE_READ_ATTRIBUTES,
+        };
+
+        let id = super::super::private_nonce()?;
+        let pipe = ElectronClaimPipe::listen(id.clone())?;
+        let (release, released) = mpsc::sync_channel(1);
+        thread::scope(|scope| {
+            let client = scope.spawn(move || {
+                released.recv_timeout(INPUT_TIME).map_err(|_| refused())?;
+                OpenOptions::new()
+                    .write(true)
+                    .access_mode(GENERIC_WRITE | FILE_READ_ATTRIBUTES)
+                    .share_mode(0)
+                    .open(format!(r"\\.\pipe\RelAiDesktop-{id}-claim"))
+            });
+            let deadline = Instant::now() + INPUT_TIME;
+            let ticks = Cell::new(0_u32);
+            let checked = || {
+                if Instant::now() >= deadline {
+                    return Err(refused());
+                }
+                let tick = ticks.get();
+                ticks.set(tick + 1);
+                if tick == 1 {
+                    // The first check precedes submission. This second check
+                    // occurs only after a pending wait; no client can have
+                    // opened the instance before the server starts to listen.
+                    release.try_send(()).map_err(|_| refused())?;
+                }
+                Ok(())
+            };
+            assert_eq!(pipe.accept(std::process::id(), &checked), Ok(()));
+            let client = client.join().map_err(|_| refused())??;
+            drop(client);
+            super::super::clipboard::require_broken_pipe(&pipe.read)
+        })
+    }
+
+    #[cfg(all(
+        not(feature = "portable-clipboard-turn"),
+        not(feature = "native-portable-main")
+    ))]
+    fn inert_main_stage(exit_code: Option<i32>) -> &'static str {
+        use windows_sys::Win32::Foundation::{
+            STATUS_DLL_INIT_FAILED, STATUS_DLL_NOT_FOUND, STATUS_INVALID_IMAGE_FORMAT,
+        };
+        match exit_code {
+            Some(0) => "clean-exit",
+            Some(STATUS_DLL_NOT_FOUND) => "loader-dll-missing",
+            Some(STATUS_DLL_INIT_FAILED) => "loader-dll-init",
+            Some(STATUS_INVALID_IMAGE_FORMAT) => "loader-image-format",
+            Some(70) => "entry-guard",
+            Some(71) => "app-setup",
+            Some(72) => "runtime-pin",
+            Some(73) => "before-verifier",
+            Some(74) => "verifier-spawn",
+            Some(75) => "verifier-receipt",
+            Some(76) => "pipe-connect",
+            Some(77) => "pipe-connected",
+            Some(78) => "pipe-error",
+            Some(79) => "inert-retirement",
+            _ => "unclassified-exit",
+        }
+    }
+
     #[cfg(all(
         not(feature = "portable-clipboard-turn"),
         not(feature = "native-portable-main")
@@ -964,13 +1034,14 @@ mod tests {
             })();
             // End the original inlet only after Main consumed the ACK.
             drop(input);
-            let completed = transcript.and_then(|()| {
-                loop {
+            let completed = match transcript {
+                Ok(()) => (|| loop {
                     if let Some(exit) = child.try_wait()? {
                         if !exit.success() {
-                            break Err(io::Error::other(
-                                "Inert Electron Main did not close cleanly.",
-                            ));
+                            break Err(io::Error::other(format!(
+                                "Inert Electron Main did not close cleanly (stage={}).",
+                                inert_main_stage(exit.code())
+                            )));
                         }
                         break super::super::clipboard::require_broken_pipe(&claim.read);
                     }
@@ -980,8 +1051,18 @@ mod tests {
                         ));
                     }
                     thread::sleep(Duration::from_millis(10));
+                })(),
+                Err(error) => {
+                    let stage = match child.try_wait() {
+                        Ok(Some(exit)) => inert_main_stage(exit.code()),
+                        Ok(None) => "main-still-live",
+                        Err(_) => "status-unavailable",
+                    };
+                    Err(io::Error::other(format!(
+                        "{error} (inert-main-stage={stage})."
+                    )))
                 }
-            });
+            };
             if completed.is_err() {
                 let _ = child.kill();
                 let _ = child.wait();

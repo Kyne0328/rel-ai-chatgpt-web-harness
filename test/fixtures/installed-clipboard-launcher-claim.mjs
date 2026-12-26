@@ -109,20 +109,31 @@ function fixture({
 }
 
 // Inert child: actual inherited stdin and independent kernel connection.
-async function inertClaimPipeChild(endpointPath, { electronMain = false } = {}) {
+async function inertClaimPipeChild(endpointPath, { electronMain = false, recordStage } = {}) {
   const f = fixture();
   f.options.stdin = () => process.stdin;
   f.options.spawnChild = (_file, _args, options) => {
+    recordStage?.('verifier-spawn');
     assert.deepEqual(options.stdio, [process.stdin, 'ignore', 'pipe']);
     // Only the inert receipt subprocess uses Node mode. The claimant
     // remains the browser/Main with its actual Windows stdio behavior.
     const verifier = electronMain
       ? { ...options, env: { ...options.env, ELECTRON_RUN_AS_NODE: '1' } } : options;
-    return spawn(process.execPath, ['-e', `process.stderr.write(${JSON.stringify(probeLine)})`], verifier);
+    const child = spawn(process.execPath, ['-e', `process.stderr.write(${JSON.stringify(probeLine)})`], verifier);
+    child.once('spawn', () => recordStage?.('verifier-receipt'));
+    return child;
   };
   if (electronMain) {
     f.options.selfPid = process.pid;
-    // Use the genuine product connectOutput and offered local pipe name.
+    f.options.connectOutput = options => {
+      recordStage('pipe-connect');
+      // Delegate the unmodified product options to the same builtin.
+      // Neither an observation nor an exit status can admit the claim.
+      const output = createConnection(options);
+      output.once('connect', () => recordStage('pipe-connected'));
+      output.once('error', () => recordStage('pipe-error'));
+      return output;
+    };
   } else f.options.connectOutput = options => {
     if (endpointPath) return createConnection({ ...options, path: endpointPath });
     // An anonymous OS pipe is enough on POSIX. Only the inert fixture
@@ -141,6 +152,7 @@ async function inertClaimPipeChild(endpointPath, { electronMain = false } = {}) 
   process.stdout.write('ordinary stdout noise\n'); // not a control message
   const admitted = await claimInstalledClipboardLauncher(f.options);
   assert(admitted?.endpoint?.isLive());
+  recordStage?.('inert-retirement');
   if (electronMain) {
     // This receipt is only for the inert Rust test. The real claim has
     // already completed. Keep the reply open through the Rust ACK postcheck.
@@ -367,12 +379,13 @@ if (import.meta.main) {
   await inertClaimPipeChild(endpointPath);
 }
 
-async function verifyInertElectronDirectionalClaim() {
+async function verifyInertElectronDirectionalClaim(recordStage) {
   const manifest = JSON.parse(await readFile(new URL('../../electron/package.json', import.meta.url), 'utf8'));
   assert.equal(process.platform, 'win32');
   assert.equal(process.type, 'browser');
   assert.equal(process.versions.electron, manifest.devDependencies.electron);
-  await inertClaimPipeChild(undefined, { electronMain: true });
+  recordStage('before-verifier');
+  await inertClaimPipeChild(undefined, { electronMain: true, recordStage });
 }
 
 export { verifyInertElectronDirectionalClaim, verifyInstalledClipboardLauncherClaim };

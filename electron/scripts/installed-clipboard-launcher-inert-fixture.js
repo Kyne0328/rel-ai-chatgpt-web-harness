@@ -3,17 +3,33 @@ import { app } from 'electron';
 import { isAbsolute } from 'node:path';
 import { verifyInertElectronDirectionalClaim } from '../../test/fixtures/installed-clipboard-launcher-claim.mjs';
 
+// These finite statuses are read by the inert Rust test only. No child output,
+// paths, receipts, identities or pipe names are given to the test log.
+const status = Object.freeze({
+  'entry-guard': 70,
+  'app-setup': 71,
+  'runtime-pin': 72,
+  'before-verifier': 73,
+  'verifier-spawn': 74,
+  'verifier-receipt': 75,
+  'pipe-connect': 76,
+  'pipe-connected': 77,
+  'pipe-error': 78,
+  'inert-retirement': 79
+});
+let stage = 'entry-guard';
 const root = process.env.REL_AI_STOCK_CLAIM_INERT_ROOT;
-if (process.platform !== 'win32' || process.type !== 'browser' || !root || !isAbsolute(root)) {
-  app.exit(1);
-} else {
+try {
+  if (process.platform !== 'win32' || process.type !== 'browser' || !root || !isAbsolute(root)) {
+    throw new Error('Invalid inert Main.');
+  }
+  stage = 'app-setup';
   app.disableHardwareAcceleration();
   app.commandLine.appendSwitch('disable-background-networking');
   app.setPath('userData', root);
-  try {
-    await verifyInertElectronDirectionalClaim();
-    app.exit(0);
-  } catch {
-    app.exit(1);
-  }
+  stage = 'runtime-pin';
+  await verifyInertElectronDirectionalClaim(value => { stage = value; });
+  app.exit(0);
+} catch {
+  app.exit(status[stage] ?? 1);
 }

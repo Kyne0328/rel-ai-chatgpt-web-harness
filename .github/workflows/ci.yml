@@ -190,6 +190,7 @@ jobs:
           $claimTests | ForEach-Object { Write-Host $_ }
           if ($claimExit -ne 0) { exit $claimExit }
           foreach ($testName in @('claim_pipe_has_one_local_known_peer_and_no_preaccepted_bytes',
+              'claim_pipe_accepts_a_client_after_connect_is_pending',
               'claim_pipe_binds_pinned_electron_main_before_profile_frame')) {
             $passed = "test windows::process::main_broker::tests::${testName} ... ok"
             if (@($claimTests | Where-Object { $_ -ceq $passed }).Count -ne 1) {
