@@ -140,12 +140,13 @@ function Invoke-PortableRestartMenu($Desktop) {
 }
 
 function Find-PortableRestartPrompt($Desktop, [IntPtr] $Origin, [bool] $BusyResult,
-    [ref] $FoundModal, [ref] $FoundControl) {
+    [ref] $FoundModal, [ref] $FoundControl, [ref] $FoundId) {
     if ($Desktop.HasExited) { return 'origin-unavailable' }
     $modal = [IntPtr]::Zero
     $buttonHandle = [IntPtr]::Zero
+    $buttonId = 0
     $state = [RelaiNativePortableMenu]::ObserveRestartPrompt($Origin, [uint32]$Desktop.Id, $BusyResult,
-        [ref]$modal, [ref]$buttonHandle)
+        [ref]$modal, [ref]$buttonHandle, [ref]$buttonId)
     if ($modal -eq [IntPtr]::Zero) { return $state }
 
     $text = if ($BusyResult) { 'Finish or cancel active Work before restarting.' }
@@ -162,7 +163,7 @@ function Find-PortableRestartPrompt($Desktop, [IntPtr] $Origin, [bool] $BusyResu
                 $stage = 'owner-unavailable'
             } elseif (Test-VisibleName $window $text) {
                 $bodySeen = $true
-                $stage = 'owned-modal-button'
+                $stage = $state
                 if ($state -ceq 'native-dialog') {
                     $stage = 'uia-button'
                     $button = [System.Windows.Automation.AutomationElement]::FromHandle($buttonHandle)
@@ -177,16 +178,18 @@ function Find-PortableRestartPrompt($Desktop, [IntPtr] $Origin, [bool] $BusyResu
     } catch [System.Windows.Automation.ElementNotAvailableException] { }
     $afterModal = [IntPtr]::Zero
     $afterButton = [IntPtr]::Zero
+    $afterId = 0
     if ($Desktop.HasExited) { return 'origin-unavailable' }
     $after = [RelaiNativePortableMenu]::ObserveRestartPrompt($Origin, [uint32]$Desktop.Id, $BusyResult,
-        [ref]$afterModal, [ref]$afterButton)
+        [ref]$afterModal, [ref]$afterButton, [ref]$afterId)
     if ($afterModal -ne $modal) { return 'owned-modal-changed' }
     if ($stage -ceq 'owner-unavailable') { return $stage }
-    if ($after -cne $state -or $afterButton -ne $buttonHandle) { $stage = 'owned-modal-changed' }
+    if ($after -cne $state -or $afterButton -ne $buttonHandle -or $afterId -ne $buttonId) { $stage = 'owned-modal-changed' }
     if ($stage -ceq 'ready') {
         if ([RelaiNativePortableMenu]::ForegroundRestartPrompt($modal)) {
             $FoundModal.Value = $modal
             $FoundControl.Value = $buttonHandle
+            $FoundId.Value = $buttonId
         } else { $stage = 'native-not-foreground' }
     }
     if ($BusyResult -and $bodySeen -and $stage -cne 'ready') { return "busy-observed-$stage" }
@@ -197,17 +200,18 @@ function Invoke-PortableRestartPrompt($Desktop, [IntPtr] $Origin, [bool] $BusyRe
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $modal = [IntPtr]::Zero
     $button = [IntPtr]::Zero
+    $buttonId = 0
     $stage = 'origin-unavailable'
     try {
         while ($watch.Elapsed.TotalMilliseconds -lt 22000 -and -not $Desktop.HasExited) {
-            $stage = Find-PortableRestartPrompt $Desktop $Origin $BusyResult ([ref]$modal) ([ref]$button)
+            $stage = Find-PortableRestartPrompt $Desktop $Origin $BusyResult ([ref]$modal) ([ref]$button) ([ref]$buttonId)
             if ($stage -cin @('ready', 'owner-unavailable')) { break }
             Start-Sleep -Milliseconds 120
         }
         if ($stage -ceq 'ready') {
             # UIA independently proved the exact body. Use its witnessed
             # native Yes or Busy OK button once, outside the read loop.
-            $stage = [RelaiNativePortableMenu]::ClickRestartPrompt($Origin, $modal, $button, $Desktop.Handle,
+            $stage = [RelaiNativePortableMenu]::ClickRestartPrompt($Origin, $modal, $button, $buttonId, $Desktop.Handle,
                 [uint32]$Desktop.Id, $BusyResult, $watch)
             if ($stage -ceq 'native-click-delivered') { return }
             if ($BusyResult) { $stage = "busy-observed-$stage" }
@@ -276,6 +280,7 @@ function Invoke-NativePortableProof([string] $Outer, [string] $ExpectedHash, [ob
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 using System.Runtime.InteropServices;
@@ -294,6 +299,7 @@ public static class RelaiNativePortableMenu {
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumWindow callback, IntPtr data);
     [DllImport("user32.dll")] private static extern bool EnumDesktopWindows(IntPtr desktop, EnumWindow callback, IntPtr data);
     [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr hwnd);
+    [DllImport("user32.dll", ExactSpelling=true)] private static extern int GetWindowLongW(IntPtr hwnd, int index);
     [DllImport("user32.dll", ExactSpelling=true)] private static extern IntPtr SendMessageTimeoutW(
         IntPtr hwnd, uint message, UIntPtr w, IntPtr l, uint flags, uint milliseconds, out UIntPtr result);
     [DllImport("kernel32.dll")] private static extern uint GetProcessId(IntPtr process);
@@ -306,11 +312,65 @@ public static class RelaiNativePortableMenu {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder title, int max);
 
+    private static string ObserveBusyPushbutton(IntPtr modal, uint expected, uint thread,
+            out IntPtr control, out int controlId) {
+        control = IntPtr.Zero;
+        controlId = 0;
+        // MB_OK promises one standard OK pushbutton. The MessageBox return
+        // value IDOK is not used to look up its native child HWND.
+        var interactiveIds = new HashSet<int>();
+        var name = new StringBuilder(32);
+        IntPtr candidate = IntPtr.Zero;
+        int candidateId = 0, seen = 0, buttons = 0;
+        string refused = null;
+        EnumChildWindows(modal, (hwnd, ignored) => {
+            if (++seen > 64) { refused = "pushbutton-enumeration"; return false; }
+            if (GetParent(hwnd) != modal) return true;
+            if (GetClassName(hwnd, name, name.Capacity) == 0) {
+                refused = "pushbutton-enumeration";
+                return false;
+            }
+            string kind = name.ToString();
+            int style = GetWindowLongW(hwnd, -16 /* GWL_STYLE */);
+            if ((style & 0x40000000 /* WS_CHILD */) == 0) {
+                refused = "pushbutton-enumeration";
+                return false;
+            }
+            int id = GetDlgCtrlID(hwnd);
+            // Windows permits shared identifiers for passive static text/icons.
+            bool passive = String.Equals(kind, "Static", StringComparison.OrdinalIgnoreCase) &&
+                (style & 0x0100 /* SS_NOTIFY */) == 0;
+            if (!passive && !interactiveIds.Add(id)) {
+                refused = "pushbutton-id-ambiguous";
+                return false;
+            }
+            if (String.Equals(kind, "Button", StringComparison.OrdinalIgnoreCase) &&
+                (style & 0x000F /* BS_TYPEMASK */) <= 1 /* BS_PUSHBUTTON or BS_DEFPUSHBUTTON */) {
+                if (++buttons != 1) { refused = "pushbutton-ambiguous"; return false; }
+                candidate = hwnd;
+                candidateId = id;
+            }
+            return true;
+        }, IntPtr.Zero);
+        if (refused != null) return refused;
+        if (buttons != 1) return "pushbutton-missing";
+        uint pid;
+        if (GetParent(candidate) != modal ||
+            GetWindowThreadProcessId(candidate, out pid) != thread || pid != expected) return "pushbutton-owner";
+        if (!IsWindowVisible(candidate)) return "pushbutton-hidden";
+        if (!IsWindowEnabled(candidate)) return "pushbutton-disabled";
+        if (candidateId <= 0 || candidateId > 0xffff || GetDlgCtrlID(candidate) != candidateId) return "pushbutton-id";
+        control = candidate;
+        controlId = candidateId;
+        return "native-dialog";
+    }
+
     // Read-only witness for the original target of the one menu post.
     // An exact modal may be inspected even if its expected control is absent.
     public static string ObserveRestartPrompt(IntPtr origin, uint expected, bool busyResult,
-            out IntPtr modal, out IntPtr control) {
+            out IntPtr modal, out IntPtr control, out int controlId) {
         modal = control = IntPtr.Zero;
+        controlId = 0;
         uint pid;
         uint thread = GetWindowThreadProcessId(origin, out pid);
         if (thread == 0 || pid != expected) return "origin-unavailable";
@@ -337,8 +397,9 @@ public static class RelaiNativePortableMenu {
         if (GetWindowText(found, name, name.Capacity) == 0 ||
             name.ToString() != "Restart Rel.AI") return "owned-modal-title";
         modal = found;
-        int controlId = busyResult ? 1 /* IDOK */ : 6 /* IDYES */;
-        IntPtr button = GetDlgItem(found, controlId);
+        if (busyResult) return ObserveBusyPushbutton(found, expected, thread, out control, out controlId);
+        const int yesId = 6; /* IDYES */
+        IntPtr button = GetDlgItem(found, yesId);
         if (button == IntPtr.Zero || GetParent(button) != found ||
             GetWindowThreadProcessId(button, out pid) != thread || pid != expected ||
             !IsWindowVisible(button) || !IsWindowEnabled(button) ||
@@ -348,7 +409,7 @@ public static class RelaiNativePortableMenu {
         bool different = false;
         EnumChildWindows(found, (hwnd, ignored) => {
             if (++children > 64) return false;
-            if (GetParent(hwnd) == found && GetDlgCtrlID(hwnd) == controlId) {
+            if (GetParent(hwnd) == found && GetDlgCtrlID(hwnd) == yesId) {
                 count++;
                 if (hwnd != button) { different = true; return false; }
             }
@@ -356,6 +417,7 @@ public static class RelaiNativePortableMenu {
         }, IntPtr.Zero);
         if (children > 64 || count != 1 || different) return "owned-modal-button";
         control = button;
+        controlId = yesId;
         return "native-dialog";
     }
 
@@ -363,7 +425,7 @@ public static class RelaiNativePortableMenu {
         return modal != IntPtr.Zero && GetForegroundWindow() == modal && IsWindowEnabled(modal);
     }
 
-    public static string ClickRestartPrompt(IntPtr origin, IntPtr modal, IntPtr button,
+    public static string ClickRestartPrompt(IntPtr origin, IntPtr modal, IntPtr button, int buttonId,
             IntPtr process, uint expected, bool busyResult, Stopwatch watch) {
         // Only the current desktop, never AttachThreadInput or forced activation.
         int seen = 0;
@@ -376,8 +438,9 @@ public static class RelaiNativePortableMenu {
         }, IntPtr.Zero);
         if (!sawOrigin || !sawModal) return "native-desktop-unavailable";
         IntPtr currentModal, currentButton;
-        if (ObserveRestartPrompt(origin, expected, busyResult, out currentModal, out currentButton) != "native-dialog" ||
-            currentModal != modal || currentButton != button ||
+        int currentId;
+        if (ObserveRestartPrompt(origin, expected, busyResult, out currentModal, out currentButton, out currentId) != "native-dialog" ||
+            currentModal != modal || currentButton != button || currentId != buttonId ||
             GetProcessId(process) != expected || WaitForSingleObject(process, 0) != 0x102)
             return "owned-modal-changed";
         if (!ForegroundRestartPrompt(modal)) return "native-not-foreground";
@@ -575,7 +638,7 @@ public static class RelaiNativePortableMenu {
                 } catch {
                     if ($busyObservation -ceq 'owner-unavailable') {
                         $detail = ' reason=owner-unavailable'
-                    } elseif ($busyObservation -cmatch '\A(?:origin-unavailable|observation-unavailable|owned-modal-(?:not-observed|ambiguous|changed|title)|uia-(?:dialog|text)|busy-observed-(?:owned-modal-(?:button|changed)|uia-button|native-(?:not-foreground|desktop-unavailable|click-(?:deadline|unconfirmed))))\z') {
+                    } elseif ($busyObservation -cmatch '\A(?:origin-unavailable|observation-unavailable|owned-modal-(?:not-observed|ambiguous|changed|title)|uia-(?:dialog|text)|busy-observed-(?:owned-modal-changed|pushbutton-(?:enumeration|missing|ambiguous|id(?:-ambiguous)?|owner|hidden|disabled)|uia-button|native-(?:not-foreground|desktop-unavailable|click-(?:deadline|unconfirmed))))\z') {
                         $detail = " result=$busyObservation"
                     }
                     throw
