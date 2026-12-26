@@ -157,7 +157,19 @@ const handoff = smoke.slice(smoke.indexOf("$phase = 'restart-handoff-prior'"),
 assert.match(handoff, /restart-handoff-prior[\s\S]*GetProcessById\(\$child\.ProcessId\)[\s\S]*\[void\]\$priorService\.Handle/);
 assert.match(handoff, /restart-handoff-menu[\s\S]*Invoke-PortableRestartMenu \$desktop[\s\S]*restart-handoff-confirmation[\s\S]*Invoke-PortableRestartPrompt \$desktop \$restartOrigin \$false \(\[ref\]\$confirmationObservation\)[\s\S]*Get-PortableRestartConfirmationDetail \$confirmationObservation\s+throw/);
 assert.match(handoff, /restart-handoff-desktop[\s\S]*-not \$desktop\.WaitForExit\(22000\) -or \$desktop\.ExitCode -ne 118/);
-assert.match(handoff, /restart-handoff-drain[\s\S]*-not \$priorService\.HasExited -or \$owner\.HasExited -or \$wrapper\.HasExited[\s\S]*restart-handoff-successor[\s\S]*Get-NativePortableChild \$owner 'Rel\.AI MCP\.exe' \$Expected[\s\S]*\$next\.Id -eq \$priorDesktop[\s\S]*-ine \$extraction/);
+assert.match(handoff, /restart-handoff-drain[\s\S]*-not \$priorService\.HasExited -or \$owner\.HasExited -or \$wrapper\.HasExited[\s\S]*restart-handoff-successor[\s\S]*Get-NativePortableChild \$owner 'Rel\.AI MCP\.exe' \$Expected -SuccessorImage \(\[ref\]\$successorImage\)[\s\S]*\$next\.Id -eq \$priorDesktop -or \(Split-Path -Parent \$successorImage\) -ine \$extraction/);
+assert.doesNotMatch(handoff, /\.MainModule\b/);
+const childAdmission = smoke.slice(smoke.indexOf('function Get-NativePortableChild'), smoke.indexOf('function Invoke-PortableRestartWork'));
+assert.match(childAdmission, /TotalSeconds -lt 60[\s\S]*Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=\$\(\$Parent.Id\) AND Name='\$Name'"[\s\S]*\$rows\.Count -gt 1[\s\S]*GetProcessById\(\$row\.ProcessId\)/);
+assert.match(childAdmission, /\[void\]\$child\.Handle[\s\S]*if \(\$SuccessorImage\) \{[\s\S]*ReadOwnedExecutable\(\$child\.Handle, \[uint32\]\$row\.ProcessId\)[\s\S]*IsNullOrEmpty\(\$path\)[\s\S]*\} else \{\s*\$path = \$child\.MainModule\.FileName/);
+assert.match(childAdmission, /\$child\.SessionId -ne \$Parent\.SessionId -or \$child\.StartTime -lt \$Parent\.StartTime[\s\S]*\$path -ine \$row\.ExecutablePath[\s\S]*\(Split-Path -Leaf \$path\) -cne \$Name[\s\S]*-not \$command\.Success[\s\S]*Normalize-InstalledServicePath \$command\.Groups\[1\]\.Value\) -ine \$path/);
+assert.match(childAdmission, /Assert-PortableExtraction \(Split-Path -Parent \$path\) \$Expected[\s\S]*\$child\.HasExited -or \$Parent\.HasExited[\s\S]*\$SuccessorImage\.Value = \$path[\s\S]*return \$child[\s\S]*\$child\.Dispose\(\); throw/);
+assert.equal((childAdmission.match(/ReadOwnedExecutable\(/g) ?? []).length, 1);
+assert.equal((smoke.match(/-SuccessorImage \(\[ref\]/g) ?? []).length, 1, 'only the successor opts in');
+const imageWitness = smoke.slice(smoke.indexOf('public static string ReadOwnedExecutable'), smoke.indexOf('private static string ObserveBusyPushbutton'));
+assert.match(imageWitness, /expected == 0 \|\| GetProcessId\(process\) != expected\) return null/);
+assert.match(imageWitness, /StringBuilder\(32768\)[\s\S]*!QueryFullProcessImageNameW\(process, 0[^,]*, path, ref length\)[\s\S]*length == 0 \|\| length >= \(uint\)path\.Capacity \|\| length != \(uint\)path\.Length\) return null/);
+assert.doesNotMatch(imageWitness, /OpenProcess|EnumProcess|GetModule|while \(|Thread\.Sleep|Console\./);
 for (const entry of ['Invoke-PortableRestartMenu', 'Invoke-PortableRestartPrompt', 'Get-NativePortableChild', 'WaitForExit']) {
   assert.equal(handoff.split(entry).length, 2, entry + ' remains a single existing action or wait');
 }

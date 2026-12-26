@@ -22,7 +22,7 @@ function Assert-PortableExtraction([string] $Path, [object[]] $Expected) {
     Assert-PortableRecords $Expected (Get-PayloadFiles $Path)
 }
 
-function Get-NativePortableChild($Parent, [string] $Name, [object[]] $Expected) {
+function Get-NativePortableChild($Parent, [string] $Name, [object[]] $Expected, [ref] $SuccessorImage) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     while ($watch.Elapsed.TotalSeconds -lt 60) {
         if ($Parent.HasExited) { throw 'The portable parent exited before child admission.' }
@@ -33,7 +33,14 @@ function Get-NativePortableChild($Parent, [string] $Name, [object[]] $Expected) 
             $child = [Diagnostics.Process]::GetProcessById($row.ProcessId)
             try {
                 [void]$child.Handle
-                $path = $child.MainModule.FileName
+                if ($SuccessorImage) {
+                    # The launcher can still be verifying the suspended child.
+                    # Read its kernel executable image, not its loader module list.
+                    $path = [RelaiNativePortableMenu]::ReadOwnedExecutable($child.Handle, [uint32]$row.ProcessId)
+                    if ([string]::IsNullOrEmpty($path)) { throw 'The successor executable image is unavailable.' }
+                } else {
+                    $path = $child.MainModule.FileName
+                }
                 $command = [regex]::Match($row.CommandLine.Trim(), '^"([^"]+)"$')
                 if ($child.SessionId -ne $Parent.SessionId -or $child.StartTime -lt $Parent.StartTime -or
                     $path -ine $row.ExecutablePath -or (Split-Path -Leaf $path) -cne $Name -or
@@ -43,6 +50,7 @@ function Get-NativePortableChild($Parent, [string] $Name, [object[]] $Expected) 
                 }
                 Assert-PortableExtraction (Split-Path -Parent $path) $Expected
                 if ($child.HasExited -or $Parent.HasExited) { throw 'The portable ownership chain ended early.' }
+                if ($SuccessorImage) { $SuccessorImage.Value = $path }
                 return $child
             } catch { $child.Dispose(); throw }
         }
@@ -399,6 +407,8 @@ public static class RelaiNativePortableMenu {
     [DllImport("user32.dll", ExactSpelling=true)] private static extern IntPtr SendMessageTimeoutW(
         IntPtr hwnd, uint message, UIntPtr w, IntPtr l, uint flags, uint milliseconds, out UIntPtr result);
     [DllImport("kernel32.dll")] private static extern uint GetProcessId(IntPtr process);
+    [DllImport("kernel32.dll", ExactSpelling=true, CharSet=CharSet.Unicode)]
+    private static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder path, ref uint length);
     [DllImport("kernel32.dll")] private static extern uint WaitForSingleObject(IntPtr process, uint milliseconds);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint relation);
     [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr dialog, int id);
@@ -407,6 +417,15 @@ public static class RelaiNativePortableMenu {
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder title, int max);
+
+    public static string ReadOwnedExecutable(IntPtr process, uint expected) {
+        if (expected == 0 || GetProcessId(process) != expected) return null;
+        var path = new StringBuilder(32768);
+        uint length = (uint)path.Capacity;
+        if (!QueryFullProcessImageNameW(process, 0 /* Win32 path */, path, ref length) ||
+            length == 0 || length >= (uint)path.Capacity || length != (uint)path.Length) return null;
+        return path.ToString();
+    }
 
     private static string ObserveBusyPushbutton(IntPtr modal, uint expected, uint thread,
             out IntPtr control, out int controlId) {
@@ -778,8 +797,9 @@ public static class RelaiNativePortableMenu {
                         throw 'The original service and desktop did not retire under the same wrapper.'
                     }
                     $phase = 'restart-handoff-successor'
-                    $next = Get-NativePortableChild $owner 'Rel.AI MCP.exe' $Expected
-                    if ($next.Id -eq $priorDesktop -or (Split-Path -Parent $next.MainModule.FileName) -ine $extraction) {
+                    $successorImage = ''
+                    $next = Get-NativePortableChild $owner 'Rel.AI MCP.exe' $Expected -SuccessorImage ([ref]$successorImage)
+                    if ($next.Id -eq $priorDesktop -or (Split-Path -Parent $successorImage) -ine $extraction) {
                         $next.Dispose()
                         throw 'The measured replacement is not a distinct desktop in the same extraction.'
                     }
