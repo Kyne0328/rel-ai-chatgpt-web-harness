@@ -270,7 +270,8 @@ def prove_appimage_update_check(pid, pidfd, atspi):
         link = smoke["wait_for_accessible_control"](pid, pidfd, name, 15, role=atspi.Role.LINK)
         smoke["click_accessible_control"](link)
     button = smoke["wait_for_accessible_control"](pid, pidfd, "Check for updates", 15)
-    smoke["wait_for_ui"](pid, pidfd, {"Check the official stable release channel for a native AppImage listing"}, 10)
+    idle = "Check the official stable release channel for a native AppImage listing"
+    smoke["wait_for_ui"](pid, pidfd, {idle}, 10)
     smoke["click_accessible_control"](button)
     # A failed transport is NOT a passing smoke. A future official native
     # role can be listed without ever making it verified or installable.
@@ -279,7 +280,11 @@ def prove_appimage_update_check(pid, pidfd, atspi):
         "No newer native AppImage is listed on this channel.",
         "its release proof has not been verified. No download is available here.",
     }
-    smoke["wait_for_ui"](pid, pidfd, release_results, 25, match_any=True)
+    smoke["wait_for_ui"](pid, pidfd, release_results, 25, match_any=True, timeout_readback={
+        idle: "idle",
+        "Checking official release listings…": "checking",
+        "The official release channel could not be checked. Try again later.": "unavailable",
+    })
     action_roles = (atspi.Role.PUSH_BUTTON, atspi.Role.LINK, atspi.Role.CHECK_BOX, atspi.Role.TOGGLE_BUTTON)
     for label in ("Download", "Install", "Restart and install"):
         require(not any(smoke["find_accessible_control"](pid, label, role, prefix=True)

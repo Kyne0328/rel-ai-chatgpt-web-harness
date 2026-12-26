@@ -176,14 +176,17 @@ def visible_control(pid, pidfd, label, timeout, *, role=roles.PUSH_BUTTON):
     return label
 
 
-def observe_status(pid, pidfd, expected, timeout, *, match_any=False):
+def observe_status(pid, pidfd, expected, timeout, *, match_any=False, timeout_readback=None):
     assert (pid, pidfd) == (100, 101) and timeout > 0
     if match_any:
+        assert timeout == 25
         assert "Native AppImage updates are not available through this channel." in expected
         assert any("has not been verified" in state for state in expected)
-        assert not any("could not be checked" in state for state in expected)
+        assert not set(timeout_readback) & expected
+        assert set(timeout_readback.values()) == {"idle", "checking", "unavailable"}
         assert calls[-1] == "Check for updates"
     else:
+        assert timeout_readback is None
         assert calls == ["Settings", "Application"]
 
 
@@ -197,6 +200,90 @@ with patch.dict(proof.__globals__["smoke"], wait_for_accessible_control=visible_
         "bad control" if prefix and "Install update".startswith(label) else None
     )):
         refused("exposed a download or install control", lambda: proof(100, 101, SimpleNamespace(Role=roles)))
+
+# Exercise the actual wait logic. Failure readback comes from the same PID's
+# bounded snapshots and cannot satisfy the terminal success predicate.
+ui_wait = proof.__globals__["smoke"]["wait_for_ui"]
+ui = ui_wait.__globals__
+owned_app = SimpleNamespace(get_process_id=lambda: 100)
+other_app = SimpleNamespace(get_process_id=lambda: 200)
+readback = {"Idle label": "idle", "Pending label": "checking", "Failed label": "unavailable"}
+success = "Accepted label"
+
+
+def ui_wait_case(owned_text, expected_state):
+    nodes = [other_app] if owned_text is None else [other_app, owned_app]
+    desktop = SimpleNamespace(get_child_count=lambda: len(nodes), get_child_at_index=nodes.__getitem__)
+    ticks = iter(range(8))
+    with patch.dict(ui, app_is_alive=lambda fd: fd == 101,
+                    Atspi=SimpleNamespace(get_desktop=lambda _: desktop),
+                    time=SimpleNamespace(monotonic=lambda: next(ticks), sleep=lambda _: None),
+                    visible_texts=lambda node, allowed, **_options: (
+                        {success} if node is other_app else owned_text & allowed
+                    )):
+        try:
+            ui_wait(100, 101, {success}, 3, match_any=True, timeout_readback=readback)
+        except RuntimeError as error:
+            assert expected_state is not None
+            assert str(error) == "The installed WebView did not show the expected native dashboard state."
+            assert error.__notes__ == [f"Last mounted Settings readback: {expected_state}."]
+        else:
+            assert expected_state is None
+
+
+ui_wait_case({success}, None)
+ui_wait_case({"Idle label"}, "idle")
+ui_wait_case({"Pending label"}, "checking")
+ui_wait_case({"Failed label"}, "unavailable")
+ui_wait_case({"Idle label", "Failed label"}, "ambiguous")
+ui_wait_case({"opaque fixture text never to be logged"}, "unclassified")
+ui_wait_case(None, "not-observed")
+
+
+# Differential control: the original success set is complete before a
+# later volatile node. Asking for timeout-only text must not reach it.
+class StaleAccessible(Exception):
+    pass
+
+
+def volatile_states():
+    raise StaleAccessible()
+
+
+def accessible(name, children=()):
+    return SimpleNamespace(
+        get_process_id=lambda: 100, get_name=lambda: name,
+        get_state_set=lambda: SimpleNamespace(contains=lambda _: True),
+        get_text_iface=lambda: None, get_child_count=lambda: len(children),
+        get_child_at_index=children.__getitem__,
+    )
+
+
+volatile = SimpleNamespace(get_state_set=volatile_states)
+tree = accessible("Idle label", (volatile, accessible(success)))
+screen = SimpleNamespace(get_child_count=lambda: 1, get_child_at_index=lambda _: tree)
+
+
+def unexpected_retry(_delay):
+    raise AssertionError("a complete success snapshot must not be retried")
+
+
+with patch.dict(ui,
+                app_is_alive=lambda fd: fd == 101,
+                Atspi=SimpleNamespace(get_desktop=lambda _: screen,
+                                      StateType=SimpleNamespace(VISIBLE=1, SHOWING=2)),
+                GLib=SimpleNamespace(Error=StaleAccessible),
+                time=SimpleNamespace(monotonic=lambda: 0, sleep=unexpected_retry)):
+    assert ui["visible_texts"](tree, {success}) == {success}
+    try:
+        ui["visible_texts"](tree, {success} | readback.keys())
+    except StaleAccessible:
+        pass
+    else:
+        raise AssertionError("the union without its old stop boundary missed the volatile control")
+    ui_wait(100, 101, {success}, 3, match_any=True)
+    ui_wait(100, 101, {success}, 3, match_any=True, timeout_readback=readback)
+
 
 def release_input_fixture(runtime_path, feed_owner):
     # The Type 2 prefix is the real pinned release input and the packager

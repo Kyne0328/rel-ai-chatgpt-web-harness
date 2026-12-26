@@ -7584,7 +7584,10 @@ def terminate(process):
         process.wait(timeout=5)
 
 
-def visible_texts(app, expected=EXPECTED_TEXT):
+def visible_texts(app, expected=EXPECTED_TEXT, *, stop_after=None):
+    # Timeout readback can match extra text during the existing traversal;
+    # it must never visit an additional node after the original stop point.
+    stop_after = expected if stop_after is None else stop_after
     seen = set()
     pending = [app]
     for _ in range(400):
@@ -7605,14 +7608,17 @@ def visible_texts(app, expected=EXPECTED_TEXT):
                 if length > 0:
                     content = Atspi.Text.get_text(text, 0, min(length, 4096)) or ""
                     seen.update(match_ui(content, expected))
-        if seen == expected:
+        if stop_after <= seen:
             break
         pending.extend(node.get_child_at_index(i) for i in range(min(node.get_child_count(), 64)))
     return seen
 
 
-def wait_for_ui(pid, pidfd, expected=EXPECTED_TEXT, timeout=45, *, match_any=False):
+def wait_for_ui(pid, pidfd, expected=EXPECTED_TEXT, timeout=45, *, match_any=False, timeout_readback=None):
     deadline = time.monotonic() + timeout
+    readback_text = timeout_readback or {}
+    observed_text = expected | readback_text.keys() if readback_text else expected
+    last_readback = "not-observed"
     while time.monotonic() < deadline:
         require(app_is_alive(pidfd), "Installed desktop exited before the dashboard rendered.")
         try:
@@ -7623,13 +7629,27 @@ def wait_for_ui(pid, pidfd, expected=EXPECTED_TEXT, timeout=45, *, match_any=Fal
             for i in range(desktop.get_child_count()):
                 app = desktop.get_child_at_index(i)
                 if app and app.get_process_id() == pid:
-                    visible = visible_texts(app, expected)
-                    if (match_any and visible) or (not match_any and visible == expected):
+                    if readback_text:
+                        visible = visible_texts(app, observed_text, stop_after=expected)
+                    else:
+                        visible = visible_texts(app, expected)
+                    matched = visible & expected
+                    if (match_any and matched) or (not match_any and matched == expected):
                         return
+                    if readback_text:
+                        states = {readback_text[text] for text in visible & readback_text.keys()}
+                        last_readback = next(iter(states)) if len(states) == 1 else (
+                            "ambiguous" if states else "unclassified"
+                        )
         except GLib.Error:
             pass  # a widget may have changed during a refresh; retry within the deadline
         time.sleep(0.25)
-    raise RuntimeError("The installed WebView did not show the expected native dashboard state.")
+    failure = RuntimeError("The installed WebView did not show the expected native dashboard state.")
+    if readback_text:
+        # Only fixed caller-provided labels from the same bounded PID-scoped
+        # scan. Never log accessible names, text, URLs or diagnostics verbatim.
+        failure.add_note(f"Last mounted Settings readback: {last_readback}.")
+    raise failure
 
 
 def prepare_directory_handler(home, env):
