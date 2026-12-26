@@ -302,14 +302,60 @@ function Invoke-InstalledSettingsControl($Process, [IntPtr] $Handle, [string] $L
     throw "The installed dashboard did not expose the expected Settings control: $Label."
 }
 
-function Assert-InstalledNsisUpdateListing($Process, [IntPtr] $Handle) {
+function Get-InstalledNsisSettingsFailure($Process, [IntPtr] $Handle) {
+    # Only observe the same still-owned window, without scrolling, retrying or
+    # exporting the UI tree. The fixed fallback text is not a route assertion.
+    try {
+        if ($Process.HasExited -or -not [RelaiInstalledWindow]::IsOwnedVisibleWindow($Handle, $Process.Id)) {
+            return 'window-unavailable'
+        }
+        $window = [System.Windows.Automation.AutomationElement]::FromHandle($Handle)
+        if (-not $window -or $window.Current.ProcessId -ne $Process.Id) { return 'window-unavailable' }
+        $exact = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::NameProperty, 'Check for updates')
+        $matches = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $exact) |
+            Where-Object { $_.Current.Name -ceq 'Check for updates' })
+        if ($matches.Count -gt 1) { return 'ambiguous' }
+        if ($matches.Count -eq 1) {
+            $current = $matches[0].Current
+            if ($current.ControlType -ne [System.Windows.Automation.ControlType]::Button) { return 'wrong-type' }
+            if (-not $current.IsEnabled) { return 'disabled' }
+            if ($current.IsOffscreen -or $current.BoundingRectangle.IsEmpty) { return 'offscreen' }
+            $invoke = $null
+            if (-not $matches[0].TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+                return 'invoke-unavailable'
+            }
+            return 'visible-after-failure'
+        }
+        if (Test-VisibleName $window 'This page is not connected to the native backend yet.') { return 'fallback-visible' }
+        if (Test-VisibleName $window 'App updates') { return 'panel-visible-button-missing' }
+        return 'button-missing'
+    } catch {
+        return 'observation-unavailable'
+    }
+}
+
+function Assert-InstalledNsisUpdateListing($Process, [IntPtr] $Handle, [string] $ExactExe) {
     # Observe only the installer-reopened dashboard; no WebView script, fake
     # feed, environment gate, or download/install invocation.
     $link = [System.Windows.Automation.ControlType]::Hyperlink
     $button = [System.Windows.Automation.ControlType]::Button
     Invoke-InstalledSettingsControl $Process $Handle 'Settings' $link
     Invoke-InstalledSettingsControl $Process $Handle 'Application' $link
-    Invoke-InstalledSettingsControl $Process $Handle 'Check for updates' $button
+    try { Invoke-InstalledSettingsControl $Process $Handle 'Check for updates' $button }
+    catch {
+        $observation = Get-InstalledNsisSettingsFailure $Process $Handle
+        $imageSpelling = 'unknown'
+        $owners = 'directory-owner=unknown desktop-owner=unknown uninstaller-owner=unknown'
+        try {
+            if (-not $Process.HasExited) {
+                $imageSpelling = if ($Process.MainModule.FileName -ceq $ExactExe) { 'match' } else { 'mismatch' }
+                $owners = [RelaiEmptyWebviewScaffold]::ObserveInstalledNsisOwners($Process.Handle)
+            }
+        } catch { }
+        Write-Host "RELAI_WINDOWS_NATIVE_NSIS_SETTINGS_FAILURE=ui=$observation observed-image-spelling=$imageSpelling $owners"
+        throw
+    }
     $deadline = [Diagnostics.Stopwatch]::StartNew()
     while ($deadline.Elapsed.TotalSeconds -lt 25 -and -not $Process.HasExited) {
         $window = [System.Windows.Automation.AutomationElement]::FromHandle($Handle)
@@ -1677,9 +1723,11 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
+using System.Security.Principal;
 
 public static class RelaiEmptyWebviewScaffold {
     private const uint ListDirectory = 1, ReadAttributes = 0x80, DeleteAccess = 0x10000;
+    private const uint ReadControl = 0x20000, TokenQuery = 8;
     private const uint ShareRead = 1, ShareWrite = 2, GenericRead = 0x80000000;
     private const uint OpenExisting = 3, OpenReparsePoint = 0x00200000, BackupSemantics = 0x02000000;
     private const uint DirectoryAttribute = 0x10, ReparseAttribute = 0x400;
@@ -1740,11 +1788,22 @@ public static class RelaiEmptyWebviewScaffold {
     private static extern bool ReadFile(SafeFileHandle handle, [Out] byte[] buffer, uint length,
         out uint bytesRead, IntPtr overlapped);
 
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr process, uint access, out SafeFileHandle token);
+
+    [DllImport("advapi32.dll")]
+    private static extern uint GetSecurityInfo(SafeFileHandle handle, uint objectType, uint information,
+        out IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl, out IntPtr descriptor);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr memory);
+
     private static void ReleasePins(Stack<SafeFileHandle> pins) {
         while (pins.Count > 0) pins.Pop().Dispose();
     }
 
-    private static Stack<SafeFileHandle> PinDirectories(DirectoryInfo directory, uint ancestorSharing) {
+    private static Stack<SafeFileHandle> PinDirectories(DirectoryInfo directory, uint ancestorSharing,
+        uint leafAccess = DeleteAccess) {
         string root = directory.Root.FullName;
         if (root.Length != 3 || root[1] != ':' || root[2] != '\\' || directory.Parent == null) {
             throw new IOException("Expected a local, non-root fixture directory.");
@@ -1762,7 +1821,7 @@ public static class RelaiEmptyWebviewScaffold {
             // never share delete (which includes renames).
             while (segments.Count > 0) {
                 bool leaf = segments.Count == 1;
-                var handle = CreateFileW(segments.Pop(), ListDirectory | ReadAttributes | (leaf ? DeleteAccess : 0),
+                var handle = CreateFileW(segments.Pop(), ListDirectory | ReadAttributes | (leaf ? leafAccess : 0),
                     leaf ? ShareRead : ancestorSharing, IntPtr.Zero, OpenExisting,
                     OpenReparsePoint | BackupSemantics, IntPtr.Zero);
                 if (handle.IsInvalid) {
@@ -1782,6 +1841,50 @@ public static class RelaiEmptyWebviewScaffold {
             return pins;
         } finally {
             if (!pinned) ReleasePins(pins);
+        }
+    }
+
+    private static string OwnerMatches(SafeFileHandle handle, SecurityIdentifier user) {
+        IntPtr owner, descriptor;
+        uint status = GetSecurityInfo(handle, 1, 1, out owner, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out descriptor);
+        try {
+            if (status != 0 || owner == IntPtr.Zero || descriptor == IntPtr.Zero) return "unknown";
+            return user.Equals(new SecurityIdentifier(owner)) ? "match" : "mismatch";
+        } finally { if (descriptor != IntPtr.Zero) LocalFree(descriptor); }
+    }
+
+    private static string InstalledOwnerMatches(string path, SecurityIdentifier user) {
+        using (var file = CreateFileW(path, GenericRead, ShareRead, IntPtr.Zero, OpenExisting,
+            OpenReparsePoint, IntPtr.Zero)) {
+            AttributeTag attributes;
+            StandardInfo info;
+            if (file.IsInvalid || !GetFileInformationByHandleEx(file, FileAttributeTagInfo, out attributes, 8)
+                || (attributes.Attributes & (DirectoryAttribute | ReparseAttribute)) != 0
+                || !GetFileInformationByHandleEx(file, FileStandardInfo, out info, (uint)Marshal.SizeOf(typeof(StandardInfo)))
+                || info.Directory != 0 || info.DeletePending != 0 || info.NumberOfLinks != 1) return "unknown";
+            return OwnerMatches(file, user);
+        }
+    }
+
+    // Read only owner equality on the exact three fixed, pinned install
+    // objects. This does not validate their DACLs or confer any authority.
+    public static string ObserveInstalledNsisOwners(IntPtr process) {
+        const string unknown = "directory-owner=unknown desktop-owner=unknown uninstaller-owner=unknown";
+        SafeFileHandle token;
+        if (!OpenProcessToken(process, TokenQuery, out token)) return unknown;
+        using (token)
+        using (var identity = new WindowsIdentity(token.DangerousGetHandle())) {
+            SecurityIdentifier user = identity.User;
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (user == null || String.IsNullOrEmpty(local)) return unknown;
+            var directory = new DirectoryInfo(Path.Combine(local, "Programs", "Rel.AI MCP"));
+            var pins = PinDirectories(directory, ShareRead | ShareWrite, ReadControl);
+            if (pins == null) return unknown;
+            try {
+                return "directory-owner=" + OwnerMatches(pins.Peek(), user)
+                    + " desktop-owner=" + InstalledOwnerMatches(Path.Combine(directory.FullName, "Rel.AI MCP.exe"), user)
+                    + " uninstaller-owner=" + InstalledOwnerMatches(Path.Combine(directory.FullName, "Uninstall Rel.AI MCP.exe"), user);
+            } finally { ReleasePins(pins); }
         }
     }
 
@@ -2411,7 +2514,7 @@ try {
             $effectsVerified = $true
         }
         Assert-InstalledDuplicateActivation $process $verifiedHandle $launch $homeDir $labels
-        if ($stockReopenEffects) { Assert-InstalledNsisUpdateListing $process $verifiedHandle }
+        if ($stockReopenEffects) { Assert-InstalledNsisUpdateListing $process $verifiedHandle $exactExe }
         if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(15000) -or $process.ExitCode -ne 0) {
             throw 'Installed app did not close normally through its Windows window.'
         }

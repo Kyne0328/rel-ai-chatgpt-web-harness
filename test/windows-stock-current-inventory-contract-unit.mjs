@@ -323,9 +323,24 @@ assert.match(verifier, /RELAI_WINDOWS_SAME_INSTALLER_LIFECYCLE=/);
 assert.match(verifier, /stock-electron-removed no-recovery-tree authorized-mcp profile-unchanged/);
 assert.match(verifier, /System\.Windows\.Automation|UIAutomationClient/);
 assert.match(stdio, /serverInfo[\s\S]*?\$identity\['version'\] -cne \$ExpectedReleaseVersion/);
-assert.match(verifier, /if \(\$stockReopenEffects\) \{ Assert-InstalledNsisUpdateListing \$process \$verifiedHandle \}/);
+assert.match(verifier, /if \(\$stockReopenEffects\) \{ Assert-InstalledNsisUpdateListing \$process \$verifiedHandle \$exactExe \}/);
 assert.match(verifier, /'Settings' \$link[\s\S]*?'Application' \$link[\s\S]*?'Check for updates' \$button[\s\S]*?Native Windows installer updates are not available through this channel\./);
 assert.match(verifier, /RELAI_WINDOWS_NATIVE_NSIS_SETTINGS=installer-reopened official-stable-stock-denied no-download-or-install/);
+const settingsObservation = verifier.slice(verifier.indexOf('function Get-InstalledNsisSettingsFailure'),
+  verifier.indexOf('function Assert-InstalledNsisUpdateListing'));
+assert.match(settingsObservation, /IsOwnedVisibleWindow\(\$Handle, \$Process\.Id\)/);
+assert.match(settingsObservation, /ControlType\]::Button[\s\S]*?IsOffscreen[\s\S]*?return 'offscreen'/);
+assert.match(settingsObservation, /This page is not connected to the native backend yet\.[\s\S]*?return 'fallback-visible'/);
+assert.doesNotMatch(settingsObservation, /\.Invoke\(|ScrollIntoView|Write-(?:Host|Warning)/);
+assert.match(verifier, /RELAI_WINDOWS_NATIVE_NSIS_SETTINGS_FAILURE=ui=\$observation observed-image-spelling=\$imageSpelling \$owners"\s+throw/);
+const ownershipObservation = verifier.slice(verifier.indexOf('private static string OwnerMatches'),
+  verifier.indexOf('private static void MarkEmptyDirectoryForRemoval'));
+assert.match(ownershipObservation, /GetSecurityInfo\(handle, 1, 1, out owner/);
+assert.match(ownershipObservation, /user\.Equals\(new SecurityIdentifier\(owner\)\) \? "match" : "mismatch"/);
+assert.match(ownershipObservation, /OpenProcessToken\(process, TokenQuery[\s\S]*?identity\.User[\s\S]*?Path\.Combine\(local, "Programs", "Rel\.AI MCP"\)/);
+assert.match(ownershipObservation, /PinDirectories\(directory, ShareRead \| ShareWrite, ReadControl\)/);
+assert.match(ownershipObservation, /info\.NumberOfLinks != 1\) return "unknown"/);
+assert.doesNotMatch(ownershipObservation, /SetSecurityInfo|SetFileInformation|WriteFile|ReadFile\(|ReadAll|\.Value\b|\.Translate\(/);
 const nativeMain = await read('../crates/relai-desktop/src/main.rs');
 assert.match(nativeMain, /feature = "windows-nsis-release-check",[\s\S]*?not\(feature = "windows-portable-restart"\)/);
 assert.match(nativeMain, /fn desktop_check_windows_nsis_updates[\s\S]*?dashboard_document[\s\S]*?with_installed_role\([\s\S]*?Role::WindowsNsis/);
