@@ -93,7 +93,15 @@ assert.match(portableWorkflow, /--features custom-protocol,windows-local-setup,w
 assert.match(read('crates/relai-desktop/src/portable_restart.rs'), /on_menu_event[\s\S]*MessageBoxW[\s\S]*drain_for_restart\(&resources\)[\s\S]*finish_restart\(epoch\)/);
 assert.doesNotMatch(read('crates/relai-desktop/build.rs'), /desktop_restart|portable_restart/);
 assert.match(smoke, /AreAccessRulesProtected[\s\S]*GetOwner[\s\S]*Assert-PortableRecords \$Expected \(Get-PayloadFiles \$Path\)/);
-assert.match(smoke, /Wait-InstalledSetupButton[\s\S]*Assert-PristineServiceCredentials[\s\S]*Get-InstalledEffectOwner[\s\S]*Assert-InstalledNativeService[\s\S]*Assert-InstalledNativeClipboard[\s\S]*Assert-InstalledNativeComputer[\s\S]*Get-InstalledEffectOwner/);
+assert.match(smoke, /\$record\.PSObject\.Properties\['error'\]/);
+assert.doesNotMatch(smoke, /\$record\.error\b/);
+const generations = smoke.split("$phase = 'restart-handoff'");
+assert.equal(generations.length, 2);
+assert.match(generations[0], /Wait-InstalledSetupButton/);
+for (const generation of generations) {
+  assert.match(generation, /Wait-PortableSavedDashboard \$desktop \$owner \$wrapper \$alias[\s\S]*Assert-PristineServiceCredentials[\s\S]*Get-InstalledEffectOwner[\s\S]*Assert-InstalledNativeService[\s\S]*Assert-InstalledNativeClipboard \$token \$alias[\s\S]*Assert-PortableNativeComputer \$token \$alias[\s\S]*Get-InstalledEffectOwner/);
+}
+assert.match(generations[1], /\$wrapper\.HasExited -or \$owner\.HasExited -or \$same\.ProcessId -ne \$successor\.ProcessId[\s\S]*\$same\.CreationDate -ne \$successor\.CreationDate/);
 assert.match(smoke, /CloseMainWindow[\s\S]*Wait-InstalledServiceStopped[\s\S]*\$wrapper\.WaitForExit[\s\S]*Test-Path -LiteralPath \$extraction[\s\S]*Compare-Object \$before \$after/);
 assert.doesNotMatch(smoke, /Remove-Item|Stop-Process|\.Kill\(|Invoke-Installer/);
 

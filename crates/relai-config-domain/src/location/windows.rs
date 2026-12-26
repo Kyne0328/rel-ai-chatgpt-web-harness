@@ -129,10 +129,26 @@ fn nt_open(
 
 fn nt_open_with_sharing(
     root: Option<&OwnedHandle>,
-    mut name: Vec<u16>,
+    name: Vec<u16>,
     directory: bool,
     access: u32,
     share_delete: bool,
+) -> io::Result<OwnedHandle> {
+    let mut share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    if share_delete {
+        // File readers recheck the path after observing data. A persisted
+        // directory witness must not prevent unrelated workspace renames.
+        share |= FILE_SHARE_DELETE;
+    }
+    nt_open_shared(root, name, directory, access, share)
+}
+
+fn nt_open_shared(
+    root: Option<&OwnedHandle>,
+    mut name: Vec<u16>,
+    directory: bool,
+    access: u32,
+    share: u32,
 ) -> io::Result<OwnedHandle> {
     let size = u16::try_from(name.len() * 2).map_err(|_| invalid_path())?;
     let name = UNICODE_STRING {
@@ -150,12 +166,6 @@ fn nt_open_with_sharing(
     };
     let mut h: HANDLE = null_mut();
     let mut status = IO_STATUS_BLOCK::default();
-    let mut share = FILE_SHARE_READ | FILE_SHARE_WRITE;
-    if share_delete {
-        // File readers recheck the path after observing data. A persisted
-        // directory witness must not prevent unrelated workspace renames.
-        share |= FILE_SHARE_DELETE;
-    }
     // SAFETY: pointers refer to live storage, and the only disposition is
     // FILE_OPEN. Withholding delete sharing pins each open directory's name.
     let result = unsafe {
@@ -567,6 +577,30 @@ impl Observation {
     }
 }
 
+/// A short-lived Portable Restart fence, never a general profile lock.
+/// The successor holds it from before its claim through authenticated startup.
+pub struct WindowsPortableRestartHold {
+    observation: Observation,
+    files: Vec<(OwnedHandle, Stamp)>,
+    epoch: String,
+}
+
+impl WindowsPortableRestartHold {
+    pub fn epoch(&self) -> &str {
+        &self.epoch
+    }
+
+    pub fn verify(&self, location: &ConfigLocation) -> io::Result<()> {
+        self.observation.verify(location)?;
+        for (file, expected) in &self.files {
+            if stamp(file)? != *expected {
+                return Err(changed());
+            }
+        }
+        Ok(())
+    }
+}
+
 impl ConfigLocation {
     /// Borrow the same owner-checked primary through a desktop action. This
     /// checks local policy, *not* principal, Work, app or session approval.
@@ -625,6 +659,13 @@ impl ConfigLocation {
         &self,
         visit: impl FnOnce(&str) -> io::Result<T>,
     ) -> io::Result<T> {
+        let held = self.hold_windows_portable_restart_epoch()?;
+        let result = visit(held.epoch());
+        held.verify(self)?;
+        result
+    }
+
+    pub fn hold_windows_portable_restart_epoch(&self) -> io::Result<WindowsPortableRestartHold> {
         use std::fmt::Write;
         fn encode(stamp: &Stamp, out: &mut String) {
             let Stamp((volume, file), created, written, changed, length) = stamp;
@@ -646,35 +687,34 @@ impl ConfigLocation {
             return Err(refused());
         }
         let directory = held.directory.as_ref().ok_or_else(refused)?;
-        let mut files = Vec::new();
-        for name in [".env", "connection.json"] {
-            let leaf = nt_open(
-                Some(directory.leaf()), component(OsStr::new(name))?, false, READ_CONTROL,
+        let mut files = Vec::with_capacity(3);
+        let mut epoch = String::with_capacity(336);
+        for name in ["config.json", ".env", "connection.json"] {
+            // Only these restart pins deny write and delete sharing. Request
+            // read-data access so NTFS enforces file sharing even though we
+            // never read credential bytes. Startup readers can still coexist.
+            let leaf = nt_open_shared(
+                Some(directory.leaf()),
+                component(OsStr::new(name))?,
+                false,
+                FILE_READ_DATA | READ_CONTROL,
+                FILE_SHARE_READ,
             )?;
             controlled(&leaf)?;
             let expected = stamp(&leaf)?;
             if expected.4 == 0 {
                 return Err(refused());
             }
+            encode(&expected, &mut epoch);
             files.push((leaf, expected));
         }
-        held.verify(self)?;
-        let mut epoch = String::with_capacity(336);
-        encode(&held.slot.as_ref().ok_or_else(refused)?.expected, &mut epoch);
-        for (leaf, expected) in &files {
-            if stamp(leaf)? != *expected {
-                return Err(changed());
-            }
-            encode(expected, &mut epoch);
-        }
-        let result = visit(&epoch);
-        held.verify(self)?;
-        for (leaf, expected) in files {
-            if stamp(&leaf)? != expected {
-                return Err(changed());
-            }
-        }
-        result
+        let pins = WindowsPortableRestartHold {
+            observation: held,
+            files,
+            epoch,
+        };
+        pins.verify(self)?;
+        Ok(pins)
     }
 
     /// Read the explicitly configured Windows primary only after the same

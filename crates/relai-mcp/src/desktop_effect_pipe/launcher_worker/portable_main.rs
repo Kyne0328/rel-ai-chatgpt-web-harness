@@ -1,6 +1,6 @@
 //! Claim the measured native Portable launcher, never a public restart RPC.
 use super::{LauncherPeer, duplicate_stream, live_launcher, refused, same_object};
-use relai_config_domain::{ConfigLocation, PinnedWindowsDirectory};
+use relai_config_domain::{ConfigLocation, PinnedWindowsDirectory, WindowsPortableRestartHold};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsStr,
@@ -25,6 +25,7 @@ pub struct NativePortableMain {
     input: File,
     output: File,
     profile: ConfigLocation,
+    startup: Option<WindowsPortableRestartHold>,
 }
 
 impl NativePortableMain {
@@ -51,6 +52,7 @@ impl NativePortableMain {
                 input: duplicate_stream(peer.pipes[0])?,
                 output: duplicate_stream(peer.pipes[1])?,
                 profile: profile.clone(),
+                startup: None,
             })
         })?;
         let selection = format!(
@@ -82,10 +84,14 @@ impl NativePortableMain {
             }
             Some(std::str::from_utf8(id).map_err(|_| refused())?)
         };
-        if let Some(expected) = expected_epoch
-            && main.epoch()? != expected
-        {
-            return Err(refused());
+        if let Some(expected) = expected_epoch {
+            // Acquire before the launcher can acknowledge our claim and
+            // release its own pins. No gap is allowed before HTTP readiness.
+            let pins = profile.hold_windows_portable_restart_epoch()?;
+            if format!("{:x}", Sha256::digest(pins.epoch())) != expected {
+                return Err(refused());
+            }
+            main.startup = Some(pins);
         }
         main.send(
             format!("{{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"{selection}\"}}\n")
@@ -101,6 +107,18 @@ impl NativePortableMain {
             return Err(refused());
         }
         Ok(main)
+    }
+
+    pub fn finish_startup(&mut self, running: bool) -> io::Result<()> {
+        // A pristine first launch still needs explicit Start, not a bearer.
+        if let Some(pins) = self.startup.as_ref() {
+            if !running || !self.current() {
+                return Err(refused());
+            }
+            pins.verify(&self.profile)?;
+            self.startup = None;
+        }
+        Ok(())
     }
 
     pub fn current(&self) -> bool {

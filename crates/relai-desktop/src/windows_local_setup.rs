@@ -928,6 +928,47 @@ mod tests {
     }
 
     #[test]
+    fn portable_restart_holds_the_same_readable_inputs_through_service_start() {
+        use relai_config_domain::ConfigLocation;
+        use std::fs::{self, OpenOptions};
+
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path().to_owned();
+        let state = home.join(".rel-ai-mcp");
+        let source = ConfigLocation::from_parts(home.clone(), home, None, None).unwrap();
+        let receipt = initialize(source.absolute_path(), &state).unwrap();
+        write_connection_profile(&receipt, 3333).unwrap();
+        drop(receipt);
+        let original = source.windows_portable_restart_epoch().unwrap();
+        let launcher = source.hold_windows_portable_restart_epoch().unwrap();
+        let successor = source.hold_windows_portable_restart_epoch().unwrap();
+        assert!(launcher.epoch() == original && successor.epoch() == original);
+        drop(launcher);
+        relai_mcp::desktop_service::validate_saved_auth(&state).unwrap();
+        let names = ["config.json", ".env", "connection.json"];
+        for name in names {
+            let path = state.join(name);
+            assert!(!fs::read(&path).unwrap().is_empty());
+            assert!(OpenOptions::new().write(true).open(&path).is_err());
+            assert!(fs::rename(&path, state.join("held")).is_err());
+        }
+        successor.verify(&source).unwrap();
+        drop(successor);
+        let mut descriptor = super::SecurityDescriptor::current_user_private().unwrap();
+        for name in names {
+            let path = state.join(name);
+            let writer = OpenOptions::new().write(true).open(&path).unwrap();
+            assert!(source.hold_windows_portable_restart_epoch().is_err());
+            drop(writer);
+            let previous = source.windows_portable_restart_epoch().unwrap();
+            let old = state.join(format!("{name}.old"));
+            fs::rename(&path, &old).unwrap();
+            super::create_exclusive_file(&path, &fs::read(&old).unwrap(), &mut descriptor).unwrap();
+            assert!(source.windows_portable_restart_epoch().unwrap() != previous);
+        }
+    }
+
+    #[test]
     fn setup_token_encoding_matches_the_existing_32_byte_contract() {
         let token = base64_url(&[0x5a; 32]);
         assert_eq!(token.len(), 43);

@@ -19,7 +19,7 @@ mod location;
 #[cfg(any(unix, windows))]
 pub use location::{ConfigLocation, ConfiguredProjectNames, ConfiguredProjectSummary, PrivacyPreferences, legacy_version};
 #[cfg(windows)]
-pub use location::PinnedWindowsDirectory;
+pub use location::{PinnedWindowsDirectory, WindowsPortableRestartHold};
 
 #[cfg(unix)]
 pub mod storage;

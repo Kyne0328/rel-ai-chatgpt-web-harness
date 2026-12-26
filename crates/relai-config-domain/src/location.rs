@@ -21,7 +21,7 @@ pub use doctor::{ConfiguredProjectNames, ConfiguredProjectSummary, PrivacyPrefer
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::PinnedWindowsDirectory;
+pub use windows::{PinnedWindowsDirectory, WindowsPortableRestartHold};
 
 #[derive(Clone)]
 pub struct ConfigLocation {

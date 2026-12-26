@@ -65,10 +65,48 @@ function Invoke-PortableRestartWork([string] $Token, [string] $Workspace, [int] 
     $http = Invoke-LocalServiceRequest 'POST' '/mcp' $Token $request 'tools/call' 'relai_work'
     if ($http.Status -ne 200) { throw 'Could not use authenticated Portable Work.' }
     $record = Convert-McpResponse $http.Body
-    if ($record.id -ne $Id -or $record.error -or $record.result.isError -or -not $record.result.structuredContent) {
+    # Successful JSON-RPC responses omit error; StrictMode rejects a direct
+    # member read. Do not accept error + result, or a missing success flag.
+    if ($null -eq $record -or $null -ne $record.PSObject.Properties['error'] -or
+        $null -eq $record.PSObject.Properties['id'] -or $record.id -ne $Id -or
+        $null -eq $record.PSObject.Properties['result'] -or $null -eq $record.result -or
+        $null -eq $record.result.PSObject.Properties['isError'] -or
+        $record.result.isError -isnot [bool] -or $record.result.isError -or
+        $null -eq $record.result.PSObject.Properties['structuredContent'] -or
+        -not $record.result.structuredContent) {
         throw 'Portable Work did not settle.'
     }
     return $record.result.structuredContent
+}
+
+function Wait-PortableSavedDashboard($desktop, $owner, $wrapper, [string] $alias) {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $ready = $false
+    while (-not $ready -and $watch.Elapsed.TotalSeconds -lt 45) {
+        $desktop.Refresh()
+        if ($wrapper.HasExited -or $owner.HasExited -or $desktop.HasExited) { throw 'Portable dashboard closed unexpectedly.' }
+        if ($desktop.MainWindowHandle -ne [IntPtr]::Zero) {
+            try {
+                $view = [System.Windows.Automation.AutomationElement]::FromHandle($desktop.MainWindowHandle)
+                $ready = $view -and $view.Current.ProcessId -eq $desktop.Id -and
+                    (Test-VisibleName $view 'Projects') -and (Test-VisibleName $view 'Configuration is healthy.') -and
+                    (Test-VisibleName $view '1 configured project') -and (Test-VisibleName $view $alias)
+            } catch [System.Windows.Automation.ElementNotAvailableException] { }
+        }
+        if (-not $ready) { Start-Sleep -Milliseconds 200 }
+    }
+    if (-not $ready) { throw 'The relocated Portable did not reuse its configured workspace.' }
+}
+
+function Assert-PortableNativeComputer([string] $token, [string] $alias) {
+    $testMarker = 'RELAI_NATIVE_PORTABLE_FRESH_BEARER'
+    $savedMarker = [Environment]::GetEnvironmentVariable($testMarker, 'Process')
+    try {
+        [Environment]::SetEnvironmentVariable($testMarker, '1', 'Process')
+        Assert-InstalledNativeComputer $token $alias
+    } finally {
+        [Environment]::SetEnvironmentVariable($testMarker, $savedMarker, 'Process')
+    }
 }
 
 function Invoke-PortableRestartDialog($Desktop, [string] $Text, [string] $Button) {
@@ -252,22 +290,7 @@ public static class RelaiNativePortableMenu {
                 $token = $match.Groups[1].Value
             } else {
                 $phase = 'saved-dashboard'
-                $watch = [Diagnostics.Stopwatch]::StartNew()
-                $ready = $false
-                while (-not $ready -and $watch.Elapsed.TotalSeconds -lt 45) {
-                    $desktop.Refresh()
-                    if ($wrapper.HasExited -or $desktop.HasExited) { throw 'Portable dashboard closed unexpectedly.' }
-                    if ($desktop.MainWindowHandle -ne [IntPtr]::Zero) {
-                        try {
-                            $view = [System.Windows.Automation.AutomationElement]::FromHandle($desktop.MainWindowHandle)
-                            $ready = $view -and $view.Current.ProcessId -eq $desktop.Id -and
-                                (Test-VisibleName $view 'Projects') -and (Test-VisibleName $view 'Configuration is healthy.') -and
-                                (Test-VisibleName $view '1 configured project') -and (Test-VisibleName $view $alias)
-                        } catch [System.Windows.Automation.ElementNotAvailableException] { }
-                    }
-                    if (-not $ready) { Start-Sleep -Milliseconds 200 }
-                }
-                if (-not $ready) { throw 'The relocated Portable did not reuse its configured workspace.' }
+                Wait-PortableSavedDashboard $desktop $owner $wrapper $alias
             }
             $phase = 'authenticated-owner'
             Assert-PristineServiceCredentials $bearer
@@ -282,18 +305,11 @@ public static class RelaiNativePortableMenu {
                 $phase = 'clipboard'
                 Assert-InstalledNativeClipboard $token $alias
                 $phase = 'computer'
-                $testMarker = 'RELAI_NATIVE_PORTABLE_FRESH_BEARER'
-                $savedMarker = [Environment]::GetEnvironmentVariable($testMarker, 'Process')
-                try {
-                    [Environment]::SetEnvironmentVariable($testMarker, '1', 'Process')
-                    Assert-InstalledNativeComputer $token $alias
-                } finally {
-                    [Environment]::SetEnvironmentVariable($testMarker, $savedMarker, 'Process')
-                }
+                Assert-PortableNativeComputer $token $alias
             }
             $phase = 'child-continuity'
             $same = Get-InstalledEffectOwner $desktop $node $entryPath
-            if ($wrapper.HasExited -or $same.ProcessId -ne $child.ProcessId -or $same.CreationDate -ne $child.CreationDate) {
+            if ($wrapper.HasExited -or $owner.HasExited -or $same.ProcessId -ne $child.ProcessId -or $same.CreationDate -ne $child.CreationDate) {
                 throw 'The original Portable service changed.'
             }
             Assert-PortableExtraction $extraction $Expected
@@ -328,15 +344,27 @@ public static class RelaiNativePortableMenu {
                     }
                     $desktop.Dispose()
                     $desktop = $next
-                    Assert-InstalledNativeService $desktop.Id $node $entryPath $token
+                    $phase = 'restart-dashboard'
+                    Wait-PortableSavedDashboard $desktop $owner $wrapper $alias
+                    Assert-PristineServiceCredentials $bearer
                     $successor = Get-InstalledEffectOwner $desktop $node $entryPath
+                    Assert-InstalledNativeService $desktop.Id $node $entryPath $token
                     if ($successor.ProcessId -eq $priorService.Id -or
                         (Compare-Object $before @($inputs | ForEach-Object { Get-Sha256 $_ }) -SyncWindow 0)) {
                         throw 'Restart did not preserve the unmodified original bearer and profile.'
                     }
+                    $phase = 'restart-clipboard'
                     Assert-InstalledNativeClipboard $token $alias
+                    $phase = 'restart-computer'
+                    Assert-PortableNativeComputer $token $alias
+                    $phase = 'restart-continuity'
+                    $same = Get-InstalledEffectOwner $desktop $node $entryPath
+                    if ($wrapper.HasExited -or $owner.HasExited -or $same.ProcessId -ne $successor.ProcessId -or
+                        $same.CreationDate -ne $successor.CreationDate) {
+                        throw 'The measured successor service changed during its effects.'
+                    }
                 } finally { $priorService.Dispose() }
-                Write-Host 'RELAI_WINDOWS_NATIVE_PORTABLE_RESTART=busy-refused explicit-idle same-wrapper distinct-main original-bearer'
+                Write-Host 'RELAI_WINDOWS_NATIVE_PORTABLE_RESTART=busy-refused explicit-idle same-wrapper distinct-main original-bearer successor-all-17'
             }
             $phase = 'normal-close'
             if (-not $desktop.CloseMainWindow() -or -not $desktop.WaitForExit(15000) -or $desktop.ExitCode -ne 0) {
