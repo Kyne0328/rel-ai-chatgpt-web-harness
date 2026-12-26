@@ -8,7 +8,7 @@
     "windows": [],
     "withGlobalTauri": false,
     "security": {
-      "capabilities": ["dashboard"],
+      "capabilities": ["dashboard", "appimage-update-check"],
       "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     }
   },

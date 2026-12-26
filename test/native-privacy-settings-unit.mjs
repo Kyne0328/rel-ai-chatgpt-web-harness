@@ -35,7 +35,11 @@ const dashboardCapability = JSON.parse(readFileSync(new URL('../crates/relai-des
 assert.match(nativeBuildSource, /"desktop_connection_service_status"/);
 assert.match(nativeBuildSource, /"desktop_check_appimage_updates"/);
 const updateCapability = JSON.parse(readFileSync(new URL('../crates/relai-desktop/capabilities/appimage-update-check.json', import.meta.url), 'utf8'));
+const desktopConfig = JSON.parse(readFileSync(new URL('../crates/relai-desktop/tauri.conf.json', import.meta.url), 'utf8'));
+assert.deepEqual(desktopConfig.app.security.capabilities,
+  [dashboardCapability.identifier, updateCapability.identifier], 'The explicit Tauri ACL must enroll the mounted Settings command.');
 assert.equal(updateCapability.local, true);
+assert.equal(updateCapability.remote, undefined);
 assert.deepEqual(updateCapability.windows, ['dashboard']);
 assert.deepEqual(updateCapability.platforms, ['linux']);
 assert.deepEqual(updateCapability.permissions, ['allow-desktop-check-appimage-updates']);
