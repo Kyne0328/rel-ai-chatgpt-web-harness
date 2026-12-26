@@ -346,13 +346,16 @@ function Assert-InstalledNsisUpdateListing($Process, [IntPtr] $Handle, [string] 
     catch {
         $observation = Get-InstalledNsisSettingsFailure $Process $Handle
         $imageSpelling = 'unknown'
-        $owners = 'directory-owner=unknown desktop-owner=unknown uninstaller-owner=unknown'
+        $owners = 'owner-probe=not-observed directory-owner=unknown desktop-owner=unknown uninstaller-owner=unknown'
         try {
-            if (-not $Process.HasExited) {
+            if ($observation -cnotin @('window-unavailable', 'observation-unavailable') -and
+                -not $Process.HasExited -and [RelaiInstalledWindow]::IsOwnedVisibleWindow($Handle, $Process.Id)) {
                 $imageSpelling = if ($Process.MainModule.FileName -ceq $ExactExe) { 'match' } else { 'mismatch' }
                 $owners = [RelaiEmptyWebviewScaffold]::ObserveInstalledNsisOwners($Process.Handle)
             }
-        } catch { }
+        } catch {
+            $owners = 'owner-probe=unavailable directory-owner=unknown desktop-owner=unknown uninstaller-owner=unknown'
+        }
         Write-Host "RELAI_WINDOWS_NATIVE_NSIS_SETTINGS_FAILURE=ui=$observation observed-image-spelling=$imageSpelling $owners"
         throw
     }
@@ -1713,7 +1716,9 @@ public static class RelaiInstalledWindow {
     }
 }
 '@
-if ($releaseFresh) {
+# The owner observation is also used after the exact stock-reopen Settings
+# failure; only the separate fresh branch below may run the cleanup tests.
+if ($releaseFresh -or $stockReopenEffects) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -1871,21 +1876,27 @@ public static class RelaiEmptyWebviewScaffold {
     public static string ObserveInstalledNsisOwners(IntPtr process) {
         const string unknown = "directory-owner=unknown desktop-owner=unknown uninstaller-owner=unknown";
         SafeFileHandle token;
-        if (!OpenProcessToken(process, TokenQuery, out token)) return unknown;
-        using (token)
-        using (var identity = new WindowsIdentity(token.DangerousGetHandle())) {
-            SecurityIdentifier user = identity.User;
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (user == null || String.IsNullOrEmpty(local)) return unknown;
-            var directory = new DirectoryInfo(Path.Combine(local, "Programs", "Rel.AI MCP"));
-            var pins = PinDirectories(directory, ShareRead | ShareWrite, ReadControl);
-            if (pins == null) return unknown;
+        if (!OpenProcessToken(process, TokenQuery, out token)) return "owner-probe=process-token " + unknown;
+        SecurityIdentifier user;
+        using (token) {
             try {
-                return "directory-owner=" + OwnerMatches(pins.Peek(), user)
-                    + " desktop-owner=" + InstalledOwnerMatches(Path.Combine(directory.FullName, "Rel.AI MCP.exe"), user)
-                    + " uninstaller-owner=" + InstalledOwnerMatches(Path.Combine(directory.FullName, "Uninstall Rel.AI MCP.exe"), user);
-            } finally { ReleasePins(pins); }
+                using (var identity = new WindowsIdentity(token.DangerousGetHandle())) { user = identity.User; }
+            } catch (System.Security.SecurityException) { return "owner-probe=token-user " + unknown; }
+              catch (ArgumentException) { return "owner-probe=token-user " + unknown; }
         }
+        if (user == null) return "owner-probe=token-user " + unknown;
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (String.IsNullOrEmpty(local)) return "owner-probe=known-folder " + unknown;
+        var directory = new DirectoryInfo(Path.Combine(local, "Programs", "Rel.AI MCP"));
+        Stack<SafeFileHandle> pins;
+        try { pins = PinDirectories(directory, ShareRead | ShareWrite, ReadControl); }
+        catch (IOException) { return "owner-probe=install-anchor " + unknown; }
+        if (pins == null) return "owner-probe=install-anchor " + unknown;
+        try {
+            return "owner-probe=objects directory-owner=" + OwnerMatches(pins.Peek(), user)
+                + " desktop-owner=" + InstalledOwnerMatches(Path.Combine(directory.FullName, "Rel.AI MCP.exe"), user)
+                + " uninstaller-owner=" + InstalledOwnerMatches(Path.Combine(directory.FullName, "Uninstall Rel.AI MCP.exe"), user);
+        } finally { ReleasePins(pins); }
     }
 
     private static void MarkEmptyDirectoryForRemoval(SafeFileHandle handle) {
@@ -2058,6 +2069,8 @@ public static class RelaiEmptyWebviewScaffold {
     }
 }
 '@
+}
+if ($releaseFresh) {
     # Exercise the same handle operation only in an inert, newly created Work
     # subtree. Genuine browser data and both kinds of redirects must survive.
     $fixtureRoot = Join-Path $Work ('scaffold-boundary-' + [Guid]::NewGuid().ToString('N'))

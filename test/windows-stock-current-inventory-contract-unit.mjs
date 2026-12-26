@@ -332,13 +332,16 @@ assert.match(settingsObservation, /IsOwnedVisibleWindow\(\$Handle, \$Process\.Id
 assert.match(settingsObservation, /ControlType\]::Button[\s\S]*?IsOffscreen[\s\S]*?return 'offscreen'/);
 assert.match(settingsObservation, /This page is not connected to the native backend yet\.[\s\S]*?return 'fallback-visible'/);
 assert.doesNotMatch(settingsObservation, /\.Invoke\(|ScrollIntoView|Write-(?:Host|Warning)/);
+assert.match(verifier, /\[RelaiInstalledWindow\]::IsOwnedVisibleWindow\(\$Handle, \$Process\.Id\)\) \{\s+\$imageSpelling[\s\S]*?\[RelaiEmptyWebviewScaffold\]::ObserveInstalledNsisOwners\(\$Process\.Handle\)/);
 assert.match(verifier, /RELAI_WINDOWS_NATIVE_NSIS_SETTINGS_FAILURE=ui=\$observation observed-image-spelling=\$imageSpelling \$owners"\s+throw/);
+assert.match(verifier, /if \(\$releaseFresh -or \$stockReopenEffects\) \{\s+Add-Type -TypeDefinition @'[\s\S]*?class RelaiEmptyWebviewScaffold[\s\S]*?public static string ObserveInstalledNsisOwners[\s\S]*?^'@\s+\}\s+if \(\$releaseFresh\) \{\s+# Exercise the same handle operation/m);
 const ownershipObservation = verifier.slice(verifier.indexOf('private static string OwnerMatches'),
   verifier.indexOf('private static void MarkEmptyDirectoryForRemoval'));
 assert.match(ownershipObservation, /GetSecurityInfo\(handle, 1, 1, out owner/);
 assert.match(ownershipObservation, /user\.Equals\(new SecurityIdentifier\(owner\)\) \? "match" : "mismatch"/);
 assert.match(ownershipObservation, /OpenProcessToken\(process, TokenQuery[\s\S]*?identity\.User[\s\S]*?Path\.Combine\(local, "Programs", "Rel\.AI MCP"\)/);
 assert.match(ownershipObservation, /PinDirectories\(directory, ShareRead \| ShareWrite, ReadControl\)/);
+assert.match(ownershipObservation, /owner-probe=process-token[\s\S]*?owner-probe=token-user[\s\S]*?owner-probe=known-folder[\s\S]*?owner-probe=install-anchor[\s\S]*?owner-probe=objects/);
 assert.match(ownershipObservation, /info\.NumberOfLinks != 1\) return "unknown"/);
 assert.doesNotMatch(ownershipObservation, /SetSecurityInfo|SetFileInformation|WriteFile|ReadFile\(|ReadAll|\.Value\b|\.Translate\(/);
 const nativeMain = await read('../crates/relai-desktop/src/main.rs');
