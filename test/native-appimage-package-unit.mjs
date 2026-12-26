@@ -35,10 +35,12 @@ assert(packager.includes('RUNTIME_SHA = "' + type2.sha256 + '"') && packager.inc
 assert.equal(type2.licenseSha256, crypto.createHash('sha256').update(license).digest('hex'));
 assert.match(workflow, /scripts\/build-native-appimage-runtime\.py/);
 assert.doesNotMatch(workflow, /type2-runtime\/releases\/download/);
-assert.equal(workflow.match(/scripts\/smoke-native-appimage-linux\.py/g)?.length, 2);
-assert.match(workflow, /my-desktop\.AppImage/);
-assert.match(workflow, /cmp -- "\$RELAI_APPIMAGE" "\$alternate"/);
-assert.match(workflow, /"\$alternate" "\$RELAI_APPIMAGE_DESKTOP_SHA" "\$RELAI_APPIMAGE_MCP_SHA"/);
+assert.equal(workflow.match(/scripts\/smoke-native-appimage-linux\.py/g)?.length, 1);
+assert.match(smoke, /my-desktop\.AppImage/);
+assert.match(workflow, /test\/native-appimage-readiness-unit\.py/);
+assert.match(workflow, /"\$feed_owner" "\$stage" "\$version"/);
+assert.match(workflow, /permissions:\n  contents: read\n\njobs:/);
+assert.doesNotMatch(workflow, /actions\/upload-artifact|attest-build-provenance/);
 
 assert.deepEqual(identity, {
   debianPackage: 'rel-ai-mcp-launcher',
@@ -62,7 +64,7 @@ assert.match(workflow, /mktemp -d "\$RUNNER_TEMP\/relai-fuse-probe\.XXXXXX"/);
 assert.match(workflow, /squashfuse -f -o ro/);
 assert.doesNotMatch(workflow, /rm -rf "\$fuse_probe"/);
 assert.match(workflow, /not an extraction\/run fallback/);
-assert.match(workflow, /image="\$RUNNER_TEMP\/Rel\.AI-MCP-\$version-linux-x64\.AppImage"/);
+assert.match(workflow, /image="\$stage\/Rel\.AI-MCP-\$version-linux-x64\.AppImage"/);
 assert.doesNotMatch(workflow, /electron:dist|electron-builder|release\.yml/);
 
 assert.match(packager, /Rel\.AI-MCP-\{version\}-linux-x64\.AppImage/);

@@ -1,22 +1,33 @@
 #!/usr/bin/env python3
 """Launch the exact native AppImage via its ordinary FUSE entry point on hosted CI."""
+import hashlib
+import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import re
 import runpy
 import secrets
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import time
 
-smoke = runpy.run_path(str(Path(__file__).with_name("smoke-installed-native-desktop-linux.py")))
+ROOT = Path(__file__).resolve().parents[1]
+smoke = runpy.run_path(str(ROOT / "scripts/smoke-installed-native-desktop-linux.py"))
 require = smoke["require"]
 RESOURCE_PATH = "usr/libexec/rel-ai-mcp-launcher/resources"
 DESKTOP_PATH = "usr/bin/rel-ai-mcp"
 MCP_PATH = "usr/libexec/rel-ai-mcp-launcher/relai-mcp"
-BACKEND_TESTS = Path(__file__).resolve().parents[1] / "rust-port/backend/tests"
+BACKEND_TESTS = ROOT / "rust-port/backend/tests"
+REPO = "Kyne0328/rel-ai-chatgpt-web-harness"
+WORKFLOW = ".github/workflows/rust-native-appimage.yml"
+REF = "refs/heads/rust-port"
+CANDIDATE_RECEIPT = "native-appimage-release-input.candidate.json"
+MAX_IMAGE = 1024 ** 3
+MAX_FEED = 16 * 1024
 EWMH_CLIENT_LIST_ERROR = "cannot get client list properties."
 APP_LOG_LIMIT = 16 * 1024
 APPIMAGE_STARTUP_STAGE_PREFIX = b"RELAI_APPIMAGE_STARTUP_FAILURE_STAGE="
@@ -266,7 +277,156 @@ def verify(image, expected_sha, mcp_sha):
           flush=True)
 
 
+def file_identity(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+@contextmanager
+def hold_candidate_file(path, limit, *, executable=False):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as held:
+        info = os.fstat(held.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid()
+                and not info.st_mode & 0o7022 and 0 < info.st_size <= limit
+                and (not executable or info.st_mode & 0o100),
+                "The candidate input is not a bounded, owned regular file.")
+        identity = file_identity(info)
+
+        def unchanged():
+            require(file_identity(os.fstat(held.fileno())) == identity
+                    and file_identity(path.stat(follow_symlinks=False)) == identity,
+                    "The candidate input changed during the release-input check.")
+
+        digest = hashlib.sha256()
+        remaining = info.st_size
+        while remaining:
+            chunk = held.read(min(remaining, 1024 * 1024))
+            require(chunk, "The candidate input was truncated while measuring it.")
+            digest.update(chunk)
+            remaining -= len(chunk)
+        descriptor = {"file": path.name, "size": info.st_size, "sha256": digest.hexdigest()}
+        unchanged()
+        held.seek(0)
+        yield held, descriptor, unchanged
+        unchanged()
+
+
+def native_candidate_prefix(held, runtime_bytes, runtime_sha):
+    runtime = held.read(runtime_bytes)
+    require(len(runtime) == runtime_bytes and hashlib.sha256(runtime).hexdigest() == runtime_sha
+            and runtime[:11] == b"\x7fELF\x02\x01\x01\x00AI\x02"
+            and runtime[18:20] == b"\x3e\x00" and held.read(4) == b"hsqs",
+            "The archive is not the pinned native Linux x64 AppImage.")
+    held.seek(0)
+
+
+def candidate_producer(env, commit):
+    require(re.fullmatch(r"[0-9a-f]{40}", commit) and env.get("GITHUB_SHA") == commit
+            and env.get("GITHUB_WORKFLOW_SHA") == commit and env.get("GITHUB_REPOSITORY") == REPO
+            and env.get("GITHUB_WORKFLOW_REF") == f"{REPO}/{WORKFLOW}@{REF}" and env.get("GITHUB_REF") == REF
+            and env.get("GITHUB_JOB") == "mounted-appimage"
+            and env.get("GITHUB_EVENT_NAME") in ("push", "workflow_dispatch"),
+            "The candidate receipt requires the exact checked-out native mounted workflow.")
+    return {"repository": REPO, "workflow": WORKFLOW, "ref": REF, "commit": commit}
+
+
+def candidate_record(producer, version, archive, feed, desktop_sha, mcp_sha, mounts):
+    variant = "my-desktop.AppImage"
+    expected_name = f"Rel.AI-MCP-{version}-linux-x64.AppImage"
+    # Each witness is measured against the same held input bytes. An omitted
+    # or repeated mount cannot certify a different layout.
+    require(re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version)
+            and archive["file"] == expected_name and feed["file"] == "latest-linux.yml"
+            and mounts == [(expected_name, archive["sha256"]), (variant, archive["sha256"])]
+            and all(re.fullmatch(r"[0-9a-f]{64}", value)
+                    for value in (archive["sha256"], feed["sha256"], desktop_sha, mcp_sha)),
+            "Native AppImage candidate identity or same-archive mount evidence is invalid.")
+    return {
+        "schemaVersion": 1,
+        "kind": "native-linux-appimage-release-input-candidate",
+        # This workflow has only contents:read. Even an exact matching record
+        # is not signed authorization to offer, download, install or publish.
+        "authorization": "none",
+        "producer": producer,
+        "platform": "linux",
+        "arch": "x64",
+        "version": version,
+        "archive": archive,
+        "feed": feed,
+        "desktopSha256": desktop_sha,
+        "mcpSha256": mcp_sha,
+        "mountedAndClosed": [{"file": name, "sha256": digest} for name, digest in mounts],
+    }
+
+
+def candidate_receipt_bytes(observed):
+    return (json.dumps(observed, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+
+
+def verify_candidate_record(path, observed):
+    expected = candidate_receipt_bytes(observed)
+    with hold_candidate_file(path, MAX_FEED) as (held, _, _):
+        require(held.read(MAX_FEED + 1) == expected,
+                "The unsigned candidate receipt differs from this job's observed release input.")
+    return expected
+
+
+def verify_release_input(image, image_sha, desktop_sha, mcp_sha, feed_owner):
+    smoke["require_disposable_ci"]()
+    producer = candidate_producer(os.environ, subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, timeout=10).strip())
+    version = json.loads((ROOT / "release-manifest.json").read_bytes())["applicationVersion"]
+    require(image.name == f"Rel.AI-MCP-{version}-linux-x64.AppImage",
+            "The native candidate requires the canonical installed AppImage filename.")
+    feed_path = image.with_name("latest-linux.yml")
+    receipt_path = image.with_name(CANDIDATE_RECEIPT)
+    require(image.parent.resolve() == image.parent and image.parent.stat().st_uid == os.geteuid()
+            and stat.S_IMODE(image.parent.stat().st_mode) == 0o700 and not os.path.lexists(receipt_path),
+            "Use a new private stage for native AppImage release input.")
+    pins = runpy.run_path(str(ROOT / "scripts/package-native-desktop-appimage.py"))
+    with hold_candidate_file(image, MAX_IMAGE, executable=True) as (held, archive, check_image):
+        require(archive["sha256"] == image_sha, "The AppImage is not the exact measured packager output.")
+        native_candidate_prefix(held, pins["RUNTIME_BYTES"], pins["RUNTIME_SHA"])
+        with hold_candidate_file(feed_path, MAX_FEED) as (_, feed, check_feed):
+            subprocess.run([feed_owner, image.parent, version, "--verify-native-appimage-feed"],
+                           check=True, timeout=60, cwd=ROOT)
+            check_image()
+            check_feed()
+            verify(image, desktop_sha, mcp_sha)
+            check_image()
+            with tempfile.TemporaryDirectory(prefix="renamed-test-", dir=image.parent) as temporary:
+                alternate = Path(temporary) / "my-desktop.AppImage"
+                with alternate.open("xb") as output:
+                    shutil.copyfileobj(held, output)
+                alternate.chmod(0o700)
+                with hold_candidate_file(alternate, MAX_IMAGE, executable=True) as (_, renamed, check_renamed):
+                    require((renamed["size"], renamed["sha256"]) == (archive["size"], archive["sha256"]),
+                            "The renamed AppImage is not an identical copy.")
+                    verify(alternate, desktop_sha, mcp_sha)
+                    check_renamed()
+                    check_image()
+                    check_feed()
+                    mounts = [(archive["file"], archive["sha256"]), (renamed["file"], renamed["sha256"])]
+                    observed = candidate_record(producer, version, archive, feed, desktop_sha, mcp_sha, mounts)
+            owned_info = None
+            try:
+                with os.fdopen(os.open(receipt_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as receipt:
+                    owned_info = os.fstat(receipt.fileno())
+                    receipt.write(candidate_receipt_bytes(observed))
+                verified = verify_candidate_record(receipt_path, observed)
+                check_image()
+                check_feed()
+            except BaseException:
+                # Delete only the candidate receipt that this run created.
+                if owned_info is not None and receipt_path.exists():
+                    present = receipt_path.stat(follow_symlinks=False)
+                    if (present.st_dev, present.st_ino) == (owned_info.st_dev, owned_info.st_ino):
+                        receipt_path.unlink()
+                raise
+    print("RELAI_NATIVE_APPIMAGE_RENAMED=identical-bytes mounted normal-close unmounted", flush=True)
+    print("RELAI_NATIVE_APPIMAGE_RELEASE_INPUT_CANDIDATE=" + verified.decode("ascii").strip(), flush=True)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        raise SystemExit("Usage: smoke-native-appimage-linux.py APPIMAGE DESKTOP_SHA256 MCP_SHA256")
-    verify(Path(sys.argv[1]), sys.argv[2], sys.argv[3])
+    if len(sys.argv) != 6:
+        raise SystemExit("Usage: smoke-native-appimage-linux.py APPIMAGE APPIMAGE_SHA256 DESKTOP_SHA256 MCP_SHA256 FEED_OWNER")
+    verify_release_input(Path(sys.argv[1]), *sys.argv[2:])

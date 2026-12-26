@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
-"""Exercise the AppImage smoke's bounded late-EWMH startup handling."""
+"""Exercise the AppImage smoke diagnostics and private release-input contract."""
+from contextlib import redirect_stdout
+import copy
+import hashlib
+import json
+import os
 import runpy
-from io import BytesIO
+import sys
+import tempfile
+from unittest.mock import patch
+from io import BytesIO, StringIO
 from pathlib import Path
 import subprocess
 
@@ -90,3 +98,138 @@ for payload, expected in (
     assert payload.decode() not in result
 
 print("Native AppImage late-EWMH readiness passed.")
+
+
+def refused(expected, action):
+    try:
+        action()
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+        assert expected in str(error), str(error)
+    else:
+        raise AssertionError(f"Accepted invalid candidate: {expected}")
+
+
+def release_input_fixture(runtime_path, feed_owner):
+    # The Type 2 prefix is the real pinned release input and the packager
+    # writes/independently extracts real SquashFS. The fixture binaries are
+    # inert data. Only the UI launch is replaced; never run this fixture.
+    packager = runpy.run_path(str(ROOT / "scripts/package-native-desktop-appimage.py"))
+    version = json.loads((ROOT / "release-manifest.json").read_bytes())["applicationVersion"]
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    repo, workflow, ref = (smoke[key] for key in ("REPO", "WORKFLOW", "REF"))
+    producer_env = {"GITHUB_REPOSITORY": repo, "GITHUB_WORKFLOW_REF": f"{repo}/{workflow}@{ref}",
+                    "GITHUB_REF": ref, "GITHUB_SHA": commit, "GITHUB_WORKFLOW_SHA": commit,
+                    "GITHUB_JOB": "mounted-appimage", "GITHUB_EVENT_NAME": "push"}
+    for key in producer_env:
+        refused("exact checked-out native mounted workflow",
+                lambda: smoke["candidate_producer"]({**producer_env, key: "foreign"}, commit))
+    basename = f"Rel.AI-MCP-{version}-linux-x64.AppImage"
+    sha256 = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+    with tempfile.TemporaryDirectory(prefix="native-appimage-receipt-fixture-") as temp:
+        work = Path(temp).resolve()
+        stage = work / "AppDir"
+        resources = {
+            "AppRun": packager["APP_RUN"].encode(),
+            smoke["DESKTOP_PATH"]: b"inert native relai-desktop",
+            smoke["MCP_PATH"]: b"inert canonical relai-mcp",
+            "com.relai.mcp.desktop": b"[Desktop Entry]\nName=Inert test desktop\n",
+        }
+        for entry, data in resources.items():
+            target = stage / entry
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            target.chmod(0o755 if entry in ("AppRun", smoke["DESKTOP_PATH"], smoke["MCP_PATH"]) else 0o644)
+        image = work / basename
+
+        def run(*command):
+            subprocess.run(command, check=True, capture_output=True, timeout=30)
+
+        runtime = packager["runtime_header"](runtime_path)
+        packager["write_image"](stage, image, runtime, work, run, sha256, epoch="0")
+        archive_sha = sha256(image)
+        desktop, mcp = (sha256(stage / smoke[key]) for key in ("DESKTOP_PATH", "MCP_PATH"))
+        run(feed_owner, work, version)
+        feed = work / "latest-linux.yml"
+        feed_bytes = feed.read_bytes()
+        receipt = work / smoke["CANDIDATE_RECEIPT"]
+        verified_mounts = []
+        reject_variant = None
+
+        def mounted(path, desktop_sha, mcp_sha):
+            assert (desktop_sha, mcp_sha, sha256(path)) == (desktop, mcp, archive_sha)
+            verified_mounts.append(path.name)
+            if reject_variant == path.name:
+                raise RuntimeError("inert mount refused")
+
+        execute = smoke["verify_release_input"]
+        expect = lambda: execute(image, archive_sha, desktop, mcp, str(feed_owner))
+        namespace = execute.__globals__
+        # A simulated window cannot emit a production smoke/receipt marker
+        # into the real workflow's log. Only the later live mounted run can.
+        with redirect_stdout(StringIO()), patch.dict(os.environ, producer_env), \
+                patch.dict(namespace, verify=mounted), patch.dict(namespace["smoke"], require_disposable_ci=lambda: None):
+            # Changing descriptor content/version/arch or adding a second
+            # artifact must fail in the real Rust checker before any launch.
+            for tampered in (
+                feed_bytes.replace(b"sha512: ", b"sha512: X", 1),
+                feed_bytes.replace(b"size: ", b"size: 9", 1),
+                feed_bytes.replace(b"linux-x64", b"linux-arm64"),
+                b"version: 0.0.0\n" + feed_bytes.split(b"\n", 1)[1],
+                feed_bytes.replace(b"releaseDate:", b"unknown: true\nreleaseDate:"),
+                feed_bytes + b"unexpected second document\n",
+            ):
+                feed.write_bytes(tampered)
+                refused("returned non-zero exit status", expect)
+                assert not verified_mounts and not receipt.exists()
+            feed.write_bytes(feed_bytes)
+            raw = image.read_bytes()
+            # Stock-shaped Type 2 same-name data with a different runtime,
+            # while recomputing the outer hash, cannot acquire a native role.
+            for byte in (100, 18):
+                counterfeit = bytearray(raw)
+                counterfeit[byte] ^= 1
+                image.write_bytes(counterfeit)
+                refused("not the pinned native Linux x64 AppImage",
+                        lambda: execute(image, sha256(image), desktop, mcp, str(feed_owner)))
+                assert not verified_mounts and not receipt.exists()
+            image.write_bytes(raw)
+            refused("not the exact measured packager output",
+                    lambda: execute(image, "0" * 64, desktop, mcp, str(feed_owner)))
+            for reject_variant in (basename, "my-desktop.AppImage"):
+                refused("inert mount refused", expect)
+                assert verified_mounts[-1] == reject_variant and not receipt.exists()
+            reject_variant = None
+            verified_mounts.clear()
+            expect()
+            assert verified_mounts == [basename, "my-desktop.AppImage"]
+
+        observed = json.loads(receipt.read_bytes())
+        assert observed["producer"] == smoke["candidate_producer"](producer_env, commit)
+        assert observed["authorization"] == "none" and observed["version"] == version
+        assert observed["archive"]["sha256"] == archive_sha and observed["feed"]["sha256"] == sha256(feed)
+        check = smoke["verify_candidate_record"]
+        check(receipt, observed)
+        for keys, value in (
+            (("authorization",), "trusted"),
+            (("kind",), "installed-release-input"),
+            (("platform",), "win32"),
+            (("arch",), "arm64"),
+            (("version",), "0.0.0"),
+            (("producer", "commit"), "0" * 40),
+            (("producer", "workflow"), ".github/workflows/release.yml"),
+            (("archive", "sha256"), "0" * 64),
+            (("feed", "sha256"), "0" * 64),
+            (("mountedAndClosed",), observed["mountedAndClosed"][:1]),
+        ):
+            forged = copy.deepcopy(observed)
+            target = forged if len(keys) == 1 else forged[keys[0]]
+            target[keys[-1]] = value
+            receipt.write_bytes(smoke["candidate_receipt_bytes"](forged))
+            refused("differs from this job", lambda: check(receipt, observed))
+        print("Inert native AppImage candidate release-input checks passed (no FUSE launch).")
+
+
+if len(sys.argv) == 3:
+    release_input_fixture(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True))
+elif len(sys.argv) != 1:
+    raise SystemExit("Usage: native-appimage-readiness-unit.py [PINNED_RUNTIME FEED_OWNER]")

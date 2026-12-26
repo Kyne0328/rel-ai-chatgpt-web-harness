@@ -157,25 +157,26 @@ jobs:
           runtime="$RUNNER_TEMP/relai-type2/runtime-x86_64"
           desktop="$CARGO_TARGET_DIR/release/relai-desktop"
           version="$(python3 -c 'import json; print(json.load(open("release-manifest.json"))["applicationVersion"])')"
-          image="$RUNNER_TEMP/Rel.AI-MCP-$version-linux-x64.AppImage"
+          stage="$(mktemp -d "$RUNNER_TEMP/relai-appimage-release-input.XXXXXX")"
+          image="$stage/Rel.AI-MCP-$version-linux-x64.AppImage"
           export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
-          /usr/bin/python3 scripts/package-native-desktop-appimage.py \
-            "$desktop" "$CARGO_TARGET_DIR/release/relai-mcp" "$runtime" "$image"
+          build_output="$(/usr/bin/python3 scripts/package-native-desktop-appimage.py \
+            "$desktop" "$CARGO_TARGET_DIR/release/relai-mcp" "$runtime" "$image")"
+          printf '%s\n' "$build_output"
+          archive_sha="$(printf '%s\n' "$build_output" | sed -nE 's/^RELAI_NATIVE_APPIMAGE_BUILT sha256=([0-9a-f]{64}) desktop=[0-9a-f]{64} mcp=[0-9a-f]{64} runtime=[0-9a-f]{64}$/\1/p')"
+          test "$archive_sha" = "$(sha256sum "$image" | cut -d ' ' -f1)"
           mcp="$CARGO_TARGET_DIR/release/relai-mcp"
-          printf 'RELAI_APPIMAGE=%s\nRELAI_APPIMAGE_DESKTOP_SHA=%s\nRELAI_APPIMAGE_MCP_SHA=%s\n' \
-            "$image" "$(sha256sum "$desktop" | cut -d ' ' -f1)" "$(sha256sum "$mcp" | cut -d ' ' -f1)" >> "$GITHUB_ENV"
-      - name: Launch the exact AppImage on FUSE and close normally
+          cargo build --locked --offline --release --manifest-path crates/relai-appimage-feed/Cargo.toml
+          feed_owner="$CARGO_TARGET_DIR/release/relai-appimage-feed"
+          /usr/bin/python3 test/native-appimage-readiness-unit.py "$runtime" "$feed_owner"
+          "$feed_owner" "$stage" "$version"
+          printf 'RELAI_APPIMAGE=%s\nRELAI_APPIMAGE_SHA=%s\nRELAI_APPIMAGE_DESKTOP_SHA=%s\nRELAI_APPIMAGE_MCP_SHA=%s\nRELAI_APPIMAGE_FEED_OWNER=%s\n' \
+            "$image" "$archive_sha" "$(sha256sum "$desktop" | cut -d ' ' -f1)" \
+            "$(sha256sum "$mcp" | cut -d ' ' -f1)" "$feed_owner" >> "$GITHUB_ENV"
+      - name: Launch canonical and renamed inputs and verify the unsigned candidate receipt
         env:
           GSETTINGS_BACKEND: memory
         run: |
           dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/smoke-native-appimage-linux.py \
-            "$RELAI_APPIMAGE" "$RELAI_APPIMAGE_DESKTOP_SHA" "$RELAI_APPIMAGE_MCP_SHA"
-          # Stock updates preserve a user's unversioned basename. Exercise the
-          # identical image again, not a renamed symlink to the canonical file.
-          alternate="$(mktemp -d "$RUNNER_TEMP/relai-rename.XXXXXX")/my-desktop.AppImage"
-          cp -- "$RELAI_APPIMAGE" "$alternate"
-          cmp -- "$RELAI_APPIMAGE" "$alternate"
-          dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/smoke-native-appimage-linux.py \
-            "$alternate" "$RELAI_APPIMAGE_DESKTOP_SHA" "$RELAI_APPIMAGE_MCP_SHA"
-          cmp -- "$RELAI_APPIMAGE" "$alternate"
-          echo "RELAI_NATIVE_APPIMAGE_RENAMED=identical-bytes mounted normal-close unmounted"
+            "$RELAI_APPIMAGE" "$RELAI_APPIMAGE_SHA" "$RELAI_APPIMAGE_DESKTOP_SHA" "$RELAI_APPIMAGE_MCP_SHA" \
+            "$RELAI_APPIMAGE_FEED_OWNER"

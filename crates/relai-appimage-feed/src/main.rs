@@ -283,6 +283,57 @@ fn write_assembled(dir: &Path, name: &'static str, contents: &[u8]) -> Result<()
     Ok(())
 }
 
+fn updater_prefix(version: &Version, image: &Artifact) -> String {
+    format!("version: {version}\nfiles:\n{}", image.entry())
+}
+
+fn updater_selection(image: &Artifact) -> String {
+    format!("path: {}\nsha512: {}\n", image.name, image.sha512)
+}
+
+// Private mounted-native release-input gate. Require the same exact one-
+// artifact metadata emitted by the ordinary feed producer, not a loose YAML
+// alias or a candidate supplied by the caller. This binds bytes, not role.
+#[cfg(target_os = "linux")]
+fn verify_linux_appimage_feed(dir: &Path, version: &Version) -> Result<()> {
+    if !version.pre.is_empty() || !version.build.is_empty() {
+        return Err("native AppImage release input requires a stable version".into());
+    }
+    let image = Artifact::inspect(dir, format!("Rel.AI-MCP-{version}-linux-x64.AppImage"))?;
+    let path = dir.join("latest-linux.yml");
+    let mut input = open_input(&path)?;
+    let before = identity(&input)?;
+    let mut raw = String::new();
+    if !input.metadata()?.is_file() {
+        return Err("native AppImage feed is not a regular file".into());
+    }
+    Read::by_ref(&mut input)
+        .take(16 * 1024 + 1)
+        .read_to_string(&mut raw)?;
+    let expected = updater_prefix(version, &image) + &updater_selection(&image);
+    let date = raw
+        .strip_prefix(&expected)
+        .and_then(|rest| rest.strip_prefix("releaseDate: '"))
+        .and_then(|rest| rest.strip_suffix("'\n"))
+        .ok_or("native AppImage feed does not describe the exact artifact")?;
+    let pattern = b"0000-00-00T00:00:00.000Z";
+    if raw.len() > 16 * 1024
+        || date.len() != pattern.len()
+        || !date.bytes().zip(pattern).all(|(actual, expected)| {
+            if *expected == b'0' {
+                actual.is_ascii_digit()
+            } else {
+                actual == *expected
+            }
+        })
+        || before != identity(&input)?
+        || before != identity(&open_input(&path)?)?
+    {
+        return Err("invalid or changed native AppImage feed".into());
+    }
+    Ok(())
+}
+
 fn generate(dir: &Path, version: &Version, target: &Target) -> Result<()> {
     let stem = format!("Rel.AI-MCP-{version}-linux-x64");
     let (name, metadata) = match target {
@@ -292,17 +343,16 @@ fn generate(dir: &Path, version: &Version, target: &Target) -> Result<()> {
         Target::ReleaseManifests => return manifests::generate(dir, version),
     };
     let image = Artifact::inspect(dir, name)?;
-    let mut contents = format!("version: {version}\nfiles:\n{}", image.entry());
+    let mut contents = updater_prefix(version, &image);
     // Only the combined local/stock-CI package still includes an Electron DEB.
     // The independent native DEB never enters the ordinary release feed.
     if matches!(target, Target::Linux { include_deb: true }) {
         contents.push_str(&Artifact::inspect(dir, format!("{stem}.deb"))?.entry());
     }
     let now = OffsetDateTime::now_utc();
+    contents.push_str(&updater_selection(&image));
     contents.push_str(&format!(
-        "path: {}\nsha512: {}\nreleaseDate: '{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z'\n",
-        image.name,
-        image.sha512,
+        "releaseDate: '{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z'\n",
         now.year(),
         now.month() as u8,
         now.day(),
@@ -322,6 +372,12 @@ fn generate(dir: &Path, version: &Version, target: &Target) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let target = match args.as_slice() {
+        #[cfg(target_os = "linux")]
+        [dir, version, flag] if flag == "--verify-native-appimage-feed" => {
+            let version = Version::parse(version.to_str().ok_or("invalid release version")?)?;
+            return verify_linux_appimage_feed(Path::new(dir), &version);
+        }
+
         #[cfg(target_os = "linux")]
         [flag, args @ ..] if flag == "--linux-collect" => {
             let [root, version, mode @ ..] = args else {
@@ -459,7 +515,7 @@ fn main() -> Result<()> {
         [_, _, flag] if flag == "--release-manifests" => Target::ReleaseManifests,
         _ => {
             return Err(
-                "usage: relai-appimage-feed --shipped-sbom | --linux-collect STAGING VERSION [--include-deb] | --linux-system-git-probe STAGING SHA256 | --linux-desktop-backend ROOT SHA256 | --windows-build-desktop-backend | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --windows-current-unpacked STAGING SLOT | --windows-release-stage STAGING NODE BUILDER [OPTIONS] | --windows-unpacked-stage TARGET NODE BUILDER [OPTIONS] | --windows-archives VERSION STAGING NODE BUILDER [OPTIONS] | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--include-deb|--windows-nsis|--windows-collect|--windows-dist|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
+                "usage: relai-appimage-feed --shipped-sbom | --linux-collect STAGING VERSION [--include-deb] | --linux-system-git-probe STAGING SHA256 | --linux-desktop-backend ROOT SHA256 | --windows-build-desktop-backend | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --windows-current-unpacked STAGING SLOT | --windows-release-stage STAGING NODE BUILDER [OPTIONS] | --windows-unpacked-stage TARGET NODE BUILDER [OPTIONS] | --windows-archives VERSION STAGING NODE BUILDER [OPTIONS] | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--verify-native-appimage-feed|--include-deb|--windows-nsis|--windows-collect|--windows-dist|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
                     .into(),
             );
         }
