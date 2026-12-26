@@ -51,52 +51,115 @@ function Get-NativePortableChild($Parent, [string] $Name, [object[]] $Expected) 
     throw 'The portable parent did not launch its exact child.'
 }
 
-function Invoke-PortableRestartWork([string] $Token, [string] $Workspace, [int] $Id, [string] $WorkId = '') {
+function Invoke-PortableRestartWork([string] $Token, [string] $Workspace, [int] $Id,
+    [ValidateSet('begin','cancel','status')][string] $Action = 'begin', [string] $WorkId = '',
+    [ref] $FailureDetail) {
     $cancelReason = 'Portable fixture complete.'
-    $arguments = if ($WorkId) { @{workspace=$Workspace; action='cancel'; work_id=$WorkId; reason=$cancelReason} }
-        else { @{workspace=$Workspace; action='begin'; mode='normal'; bootstrap='none'; objective='Check the isolated Portable fixture.'} }
-    $request = @{
-        jsonrpc='2.0'; id=$Id; method='tools/call'
-        params=@{name='relai_work'; arguments=$arguments; _meta=@{
-            'io.modelcontextprotocol/protocolVersion'='2026-07-28'
-            'io.modelcontextprotocol/clientInfo'=@{name='portable-restart-fixture'; version='1.0.0'}
-            'io.modelcontextprotocol/clientCapabilities'=@{}
-        }}
-    } | ConvertTo-Json -Depth 9 -Compress
-    $http = Invoke-LocalServiceRequest 'POST' '/mcp' $Token $request 'tools/call' 'relai_work'
-    if ($http.Status -ne 200) { throw 'Could not use authenticated Portable Work.' }
-    $record = Convert-McpResponse $http.Body
-    # Successful JSON-RPC responses omit error; StrictMode rejects a direct
-    # member read. Do not accept error + result, or a missing success flag.
-    if ($null -eq $record -or $null -ne $record.PSObject.Properties['error'] -or
-        $null -eq $record.PSObject.Properties['id'] -or $record.id -ne $Id -or
-        $null -eq $record.PSObject.Properties['result'] -or $null -eq $record.result -or
-        $null -eq $record.result.PSObject.Properties['isError'] -or
-        $record.result.isError -isnot [bool] -or $record.result.isError -or
-        $null -eq $record.result.PSObject.Properties['structuredContent'] -or
-        -not $record.result.structuredContent) {
-        throw 'Portable Work did not settle.'
-    }
-    $receipt = $record.result.structuredContent
-    $fields = if ($WorkId) { @('ok', 'work_id', 'status', 'duplicate', 'endReason', 'terminalReason') }
-        else { @('ok', 'work_id', 'status', 'identity') }
-    foreach ($field in $fields) {
-        if ($null -eq $receipt.PSObject.Properties[$field]) { throw 'Portable Work receipt was incomplete.' }
-    }
-    if ($receipt.ok -isnot [bool] -or -not $receipt.ok -or $receipt.work_id -isnot [string]) {
-        throw 'Portable Work receipt did not identify a successful session.'
-    }
-    if ($WorkId) {
-        if ($receipt.work_id -cne $WorkId -or $receipt.status -cne 'cancelled' -or
-            $receipt.duplicate -isnot [bool] -or $receipt.duplicate -or
-            $receipt.endReason -cne 'explicit_cancellation' -or $receipt.terminalReason -cne $cancelReason) {
-            throw 'Portable Work did not first cancel the exact original session.'
+    $workPattern = '\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z'
+    $stage = 'request-scope'
+    try {
+        if (($Action -ceq 'begin' -and $WorkId) -or
+            ($Action -cne 'begin' -and $WorkId -cnotmatch $workPattern)) {
+            throw 'Invalid Portable Work request scope.'
         }
-    } elseif ($receipt.status -cne 'planning' -or $receipt.identity -cne 'work_session' -or
-        $receipt.work_id -cnotmatch '\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z') {
-        throw 'Portable Work did not begin a live session.'
+        $arguments = @{workspace=$Workspace; action=$Action}
+        switch -CaseSensitive ($Action) {
+            'begin' {
+                $arguments.mode = 'normal'
+                $arguments.bootstrap = 'none'
+                $arguments.objective = 'Check the isolated Portable fixture.'
+            }
+            'cancel' {
+                $arguments.work_id = $WorkId
+                $arguments.reason = $cancelReason
+            }
+            'status' {
+                $arguments.work_id = $WorkId
+                $arguments.detail = 'compact'
+            }
+        }
+        $request = @{
+            jsonrpc='2.0'; id=$Id; method='tools/call'
+            params=@{name='relai_work'; arguments=$arguments; _meta=@{
+                'io.modelcontextprotocol/protocolVersion'='2026-07-28'
+                'io.modelcontextprotocol/clientInfo'=@{name='portable-restart-fixture'; version='1.0.0'}
+                'io.modelcontextprotocol/clientCapabilities'=@{}
+            }}
+        } | ConvertTo-Json -Depth 9 -Compress
+        $stage = 'transport'
+        $http = Invoke-LocalServiceRequest 'POST' '/mcp' $Token $request 'tools/call' 'relai_work'
+        $stage = 'http-status'
+        if ($http.Status -ne 200) { throw 'Could not use authenticated Portable Work.' }
+        $stage = 'rpc-envelope'
+        $record = Convert-McpResponse $http.Body
+        # Successful JSON-RPC responses omit error. Do not admit ambiguous
+        # envelopes or read an absent optional property under StrictMode.
+        if ($null -eq $record -or $null -ne $record.PSObject.Properties['error'] -or
+            $null -eq $record.PSObject.Properties['id'] -or $record.id -ne $Id -or
+            $null -eq $record.PSObject.Properties['result'] -or $null -eq $record.result) {
+            throw 'Portable Work did not return the admitted RPC result.'
+        }
+        $stage = 'tool-result'
+        if ($null -eq $record.result.PSObject.Properties['isError'] -or
+            $record.result.isError -isnot [bool] -or $record.result.isError -or
+            $null -eq $record.result.PSObject.Properties['structuredContent'] -or
+            -not $record.result.structuredContent) {
+            throw 'Portable Work did not settle.'
+        }
+        $stage = 'receipt-shape'
+        $receipt = $record.result.structuredContent
+        $fields = switch -CaseSensitive ($Action) {
+            'begin' { @('ok', 'work_id', 'status', 'identity') }
+            'cancel' { @('ok', 'work_id', 'status', 'duplicate', 'endReason', 'terminalReason') }
+            'status' { @('ok', 'work_id', 'workspace', 'task') }
+        }
+        foreach ($field in $fields) {
+            if ($null -eq $receipt.PSObject.Properties[$field]) { throw 'Portable Work receipt was incomplete.' }
+        }
+        $stage = 'receipt-scope'
+        if ($receipt.ok -isnot [bool] -or -not $receipt.ok -or $receipt.work_id -isnot [string] -or
+            ($Action -cne 'begin' -and $receipt.work_id -cne $WorkId)) {
+            throw 'Portable Work receipt did not identify the exact session.'
+        }
+        switch -CaseSensitive ($Action) {
+            'begin' {
+                if ($receipt.status -cne 'planning' -or $receipt.identity -cne 'work_session' -or
+                    $receipt.work_id -cnotmatch $workPattern) { throw 'Portable Work did not begin a live session.' }
+            }
+            'cancel' {
+                $stage = 'first-cancel-status'
+                if ($receipt.status -isnot [string] -or $receipt.status -cne 'cancelled' -or
+                    $receipt.duplicate -isnot [bool] -or $receipt.duplicate) {
+                    throw 'Portable Work did not first cancel the exact original session.'
+                }
+                # The public receipt pairs the settled status with the initial
+                # cleanup-held request's reason. The separate read-only status
+                # below must observe the same Work as terminal.
+                $stage = 'first-cancel-reason'
+                if ($receipt.endReason -isnot [string] -or $receipt.endReason -cne 'cancellation_requested' -or
+                    $receipt.terminalReason -isnot [string] -or $receipt.terminalReason -cne $cancelReason) {
+                    throw 'Portable Work did not record the exact cancellation request.'
+                }
+            }
+            'status' {
+                $stage = 'terminal-status'
+                if ($receipt.workspace.alias -isnot [string] -or $receipt.workspace.alias -cne $Workspace -or
+                    $receipt.task.status -isnot [string] -or $receipt.task.status -cne 'cancelled') {
+                    throw 'Portable Work did not report terminal cancellation in the original workspace.'
+                }
+                $stage = 'terminal-reason'
+                if ($receipt.task.current.activity -isnot [string] -or $receipt.task.current.activity -cne $cancelReason) {
+                    throw 'Portable Work did not retain the original cancellation reason.'
+                }
+            }
+        }
+        return $receipt
+    } catch {
+        # Only the fixed local predicate is reported; never copy an exception,
+        # HTTP body, workspace, work ID or reason into the hosted log.
+        if ($FailureDetail) { $FailureDetail.Value = " work=$stage" }
+        throw
     }
-    return $receipt
 }
 
 function Wait-PortableSavedDashboard($desktop, $owner, $wrapper, [string] $alias) {
@@ -650,8 +713,14 @@ public static class RelaiNativePortableMenu {
                     throw 'Busy Work did not keep the original generation.'
                 }
                 $phase = 'restart-busy-work-cancel'
-                $done = Invoke-PortableRestartWork $token $alias 6518 $work.work_id
-                if ($done.status -cne 'cancelled') { throw 'Portable Work was not cancelled.' }
+                [void](Invoke-PortableRestartWork $token $alias 6518 -Action cancel -WorkId $work.work_id -FailureDetail ([ref]$detail))
+                $phase = 'restart-busy-work-status'
+                [void](Invoke-PortableRestartWork $token $alias 6519 -Action status -WorkId $work.work_id -FailureDetail ([ref]$detail))
+                $still = Get-InstalledEffectOwner $desktop $node $entryPath
+                if ($desktop.HasExited -or $owner.HasExited -or $wrapper.HasExited -or
+                    $still.ProcessId -ne $child.ProcessId -or $still.CreationDate -ne $child.CreationDate) {
+                    throw 'The exact Portable service changed during cancellation settlement.'
+                }
                 Write-Host 'RELAI_WINDOWS_NATIVE_PORTABLE_BUSY=exact-dialog same-generation work-cancelled'
 
                 $phase = 'restart-handoff'

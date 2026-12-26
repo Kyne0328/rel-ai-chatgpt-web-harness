@@ -106,7 +106,9 @@ const prompts = smoke.slice(smoke.indexOf('function Find-PortableRestartPrompt')
 assert.match(smoke, /\$origin = \$Desktop\.MainWindowHandle[\s\S]*PostRestart\(\$origin, \[uint32\]\$Desktop\.Id\)[\s\S]*return \$origin/);
 assert.match(smoke, /\$restartOrigin = Invoke-PortableRestartMenu \$desktop[\s\S]*Invoke-PortableRestartPrompt \$desktop \$restartOrigin \$false \(\[ref\]\$confirmationObservation\)[\s\S]*-cmatch '\\A\(\?:origin-unavailable[^']+\\z'[\s\S]*\$detail = " confirmation=\$confirmationObservation"/);
 assert.match(smoke, /phase = 'restart-busy-result'[\s\S]*Invoke-PortableRestartPrompt \$desktop \$restartOrigin \$true \(\[ref\]\$busyObservation\)[\s\S]*\$busyObservation -ceq 'owner-unavailable'[\s\S]*\$detail = ' reason=owner-unavailable'[\s\S]*\$busyObservation -cmatch '\\A\(\?:origin-unavailable[^']+\\z'[\s\S]*\$detail = " result=\$busyObservation"/);
-assert.match(smoke, /phase = 'restart-busy-continuity'[\s\S]*Get-InstalledEffectOwner[\s\S]*\$still\.ProcessId -ne \$child\.ProcessId[\s\S]*\$still\.CreationDate -ne \$child\.CreationDate[\s\S]*Invoke-PortableRestartWork \$token \$alias 6518 \$work\.work_id[\s\S]*\$done\.status -cne 'cancelled'[\s\S]*RELAI_WINDOWS_NATIVE_PORTABLE_BUSY=exact-dialog same-generation work-cancelled/);
+assert.match(smoke, /phase = 'restart-busy-continuity'[\s\S]*Get-InstalledEffectOwner[\s\S]*\$still\.ProcessId -ne \$child\.ProcessId[\s\S]*\$still\.CreationDate -ne \$child\.CreationDate[\s\S]*Invoke-PortableRestartWork \$token \$alias 6518 -Action cancel -WorkId \$work\.work_id[\s\S]*phase = 'restart-busy-work-status'[\s\S]*Invoke-PortableRestartWork \$token \$alias 6519 -Action status -WorkId \$work\.work_id[\s\S]*Get-InstalledEffectOwner[\s\S]*\$still\.ProcessId -ne \$child\.ProcessId[\s\S]*\$still\.CreationDate -ne \$child\.CreationDate[\s\S]*RELAI_WINDOWS_NATIVE_PORTABLE_BUSY=exact-dialog same-generation work-cancelled/);
+assert.equal((smoke.match(/Invoke-PortableRestartWork \$token \$alias 6518 -Action cancel/g) ?? []).length, 1);
+assert.equal((smoke.match(/Invoke-PortableRestartWork \$token \$alias 6519 -Action status/g) ?? []).length, 1);
 assert.match(prompts, /ObserveRestartPrompt\(\$Origin, \[uint32\]\$Desktop\.Id, \$BusyResult[\s\S]*Finish or cancel active Work before restarting\.[\s\S]*Restart Rel\.AI and keep your current local data\?[\s\S]*FromHandle\(\$modal\)[\s\S]*ProcessId -eq \$Desktop\.Id[\s\S]*ClassName -ceq '#32770'[\s\S]*Name -ceq 'Restart Rel\.AI'/);
 assert.match(prompts, /Could not confirm a safe restart\. Close Rel\.AI normally\.[\s\S]*\$stage = 'owner-unavailable'[\s\S]*elseif \(Test-VisibleName \$window \$text\)[\s\S]*\$bodySeen = \$true[\s\S]*FromHandle\(\$buttonHandle\)[\s\S]*Name -ceq \$label[\s\S]*IsEnabled[\s\S]*IsOffscreen[\s\S]*BoundingRectangle\.IsEmpty[\s\S]*\$afterModal -ne \$modal[\s\S]*\$stage -ceq 'owner-unavailable'\) \{ return \$stage \}[\s\S]*\$afterButton -ne \$buttonHandle -or \$afterId -ne \$buttonId/);
 assert.equal((prompts.match(/::ClickRestartPrompt\(/g) ?? []).length, 1);
@@ -140,9 +142,13 @@ assert.match(smoke, /\$record\.PSObject\.Properties\['error'\]/);
 assert.doesNotMatch(smoke, /\$record\.error\b/);
 const workReceipt = smoke.slice(smoke.indexOf('function Invoke-PortableRestartWork'),
   smoke.indexOf('function Wait-PortableSavedDashboard'));
-assert.match(workReceipt, /Invoke-LocalServiceRequest 'POST' '\/mcp' \$Token \$request 'tools\/call' 'relai_work'[\s\S]*\$record\.id -ne \$Id[\s\S]*\$receipt\.ok -isnot \[bool\]/);
-assert.match(workReceipt, /\$receipt\.work_id -cne \$WorkId[\s\S]*\$receipt\.status -cne 'cancelled'[\s\S]*\$receipt\.duplicate -isnot \[bool\] -or \$receipt\.duplicate[\s\S]*\$receipt\.endReason -cne 'explicit_cancellation' -or \$receipt\.terminalReason -cne \$cancelReason/);
-assert.match(workReceipt, /\$receipt\.status -cne 'planning' -or \$receipt\.identity -cne 'work_session' -or[\s\S]*\$receipt\.work_id -cnotmatch/);
+assert.match(workReceipt, /ValidateSet\('begin','cancel','status'\)[\s\S]*'cancel' \{[\s\S]*\$arguments\.work_id = \$WorkId[\s\S]*\$arguments\.reason = \$cancelReason[\s\S]*'status' \{[\s\S]*\$arguments\.work_id = \$WorkId[\s\S]*\$arguments\.detail = 'compact'/);
+assert.match(workReceipt, /Invoke-LocalServiceRequest 'POST' '\/mcp' \$Token \$request 'tools\/call' 'relai_work'[\s\S]*\$record\.id -ne \$Id[\s\S]*\$receipt\.ok -isnot \[bool\][\s\S]*\$receipt\.work_id -cne \$WorkId/);
+assert.match(workReceipt, /\$receipt\.status -cne 'cancelled'[\s\S]*\$receipt\.duplicate -isnot \[bool\] -or \$receipt\.duplicate[\s\S]*\$receipt\.endReason -cne 'cancellation_requested'[\s\S]*\$receipt\.terminalReason -cne \$cancelReason/);
+assert.match(workReceipt, /\$receipt\.status -cne 'planning' -or \$receipt\.identity -cne 'work_session' -or[\s\S]*\$receipt\.work_id -cnotmatch \$workPattern/);
+assert.match(workReceipt, /\$receipt\.workspace\.alias -cne \$Workspace[\s\S]*\$receipt\.task\.status -cne 'cancelled'[\s\S]*\$receipt\.task\.current\.activity -cne \$cancelReason/);
+assert.match(workReceipt, /catch \{[\s\S]*\$FailureDetail\.Value = " work=\$stage"\s*\}\s*throw/);
+assert.doesNotMatch(workReceipt, /\$_.Exception|Start-Sleep|RELAI_WINDOWS_NATIVE_PORTABLE_BUSY|explicit_cancellation/);
 const generations = smoke.split("$phase = 'restart-handoff'");
 assert.equal(generations.length, 2);
 assert.match(generations[0], /Wait-InstalledSetupButton \$desktop -BringIntoView -FailureReason/);
