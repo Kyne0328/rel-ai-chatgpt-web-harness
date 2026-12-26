@@ -11,6 +11,7 @@ import {
   retireMacWindowsComputerAssets, retireMacWindowsJobArtifacts, sevenZipRuntimeDirectory, stagePinnedNode,
   targetKey, trimMacElectronHttpEntry, trimNativeNodeConnectorPublish, withoutLegacyGitAdmission
 } from './node-runtime-utils.mjs';
+import { stageNativeWindowsLocalMcpBearer } from './packaged-local-mcp-bearer.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(readFileSync(join(root, 'vendor/node-runtime/service-resources.json'), 'utf8'));
@@ -396,7 +397,10 @@ async function main() {
   if (selectedDebianLock) await retireDebianNodePtyWindowsJs(destination, selectedDebianLock);
   // Both native Windows packages consume this Windows-only service stage.
   // The Electron and npm packages do not use it.
-  if (platform === 'win32') await retireNativeNodeConnectorPublish(destination);
+  if (platform === 'win32') {
+    await retireNativeNodeConnectorPublish(destination);
+    stageNativeWindowsLocalMcpBearer(destination, {rootDir:root});
+  }
   if (platform === 'darwin' && process.env.RELAI_BUILD_MACOS_RELEASE_INPUT === '1') {
     await stageMacWorkspaceQueue(destination);
     await stageMacMutationHealth(destination);

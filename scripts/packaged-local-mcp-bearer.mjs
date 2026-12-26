@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildLocalMcpBearerWasm, verifyLocalMcpBearerWasm,
   LOCAL_MCP_BEARER_WASM_PATH, MAX_LOCAL_MCP_BEARER_WASM_BYTES } from './build-work-history-wasm.mjs';
+import { trimNativeNodeConnectorPublish } from './node-runtime-utils.mjs';
 
 export const LOCAL_MCP_BEARER_OWNER = 'src/http/configuredLocalBearerOwner.js';
 const UNSEALED = 'const LOCAL_MCP_BEARER_SHA256 = null;';
@@ -37,7 +38,7 @@ export function stageConfiguredLocalBearer(stagingRoot, options) {
   };
 }
 
-export function verifyPackagedWindowsLocalMcpBearer(stagingRoot, rootDir) {
+function verifyPackagedLocalMcpBearer(stagingRoot, rootDir, windowsUtility) {
   const root = fs.realpathSync(stagingRoot);
   const read = (relative, cap) => {
     const file = path.join(root, relative);
@@ -49,10 +50,88 @@ export function verifyPackagedWindowsLocalMcpBearer(stagingRoot, rootDir) {
   };
   const bytes = read(LOCAL_MCP_BEARER_WASM_PATH, MAX_LOCAL_MCP_BEARER_WASM_BYTES);
   const artifact = verifyLocalMcpBearerWasm(bytes);
-  const owner = sealedOwner(fs.readFileSync(path.join(rootDir, LOCAL_MCP_BEARER_OWNER), 'utf8'), artifact.sha256, true);
+  const owner = sealedOwner(fs.readFileSync(path.join(rootDir, LOCAL_MCP_BEARER_OWNER), 'utf8'), artifact.sha256, windowsUtility);
   if (!read(LOCAL_MCP_BEARER_OWNER, 4096).equals(owner)
       || fs.readdirSync(path.dirname(path.join(root, LOCAL_MCP_BEARER_WASM_PATH))).join('\n') !== 'project.wasm') {
     throw new Error('The installed Windows local bearer owner does not match its sealed Rust module.');
   }
   return {artifact, bytes, owner};
+}
+
+export function verifyPackagedWindowsLocalMcpBearer(stagingRoot, rootDir) {
+  return verifyPackagedLocalMcpBearer(stagingRoot, rootDir, true);
+}
+
+const NATIVE_WINDOWS_SERVER = 'src/httpServer.ts';
+const NATIVE_WINDOWS_AUTH = 'src/http/mcpAuth.ts';
+const REQUIRES_OWNER = "  throw new Error('Installed local MCP bearer owner unavailable.');";
+
+function replaceOnce(source, old, replacement) {
+  if (source.split(old).length !== 2) throw new Error('The native Windows standalone bearer source boundary changed.');
+  return source.replace(old, replacement);
+}
+
+export function nativeWindowsStandaloneBearerServer(source) {
+  const select = '  const admitConfiguredBearer = selectConfiguredBearer ? createConfiguredLocalBearerVerifier(token) : null;';
+  return replaceOnce(source, select, '  if (!selectConfiguredBearer) {\n  ' + REQUIRES_OWNER + '\n  }\n' + select);
+}
+
+function nativeWindowsStandaloneBearerAuth(source) {
+  let selected = source.replaceAll('\r\n', '\n');
+  const start = '  const desktop = options.admitDesktopConfiguredBearer;';
+  const end = '\n}\n\nfunction localAuthorization(';
+  if (selected.split(start).length !== 2 || selected.split(end).length !== 2 || selected.indexOf(start) >= selected.indexOf(end)) {
+    throw new Error('The native Windows standalone MCP fallback boundary changed.');
+  }
+  selected = selected.slice(0, selected.indexOf(start)) + REQUIRES_OWNER + selected.slice(selected.indexOf(end));
+  selected = replaceOnce(selected, 'createLocalMcpAuthorization, createTunnelMcpAuthorization,', 'createLocalMcpAuthorization,');
+  selected = replaceOnce(selected, 'import { isAuthorized, sendJson }', 'import { sendJson }');
+  if (/\bisAuthorized\b|\bcreateTunnelMcpAuthorization\b|options\.(?:admitDesktopConfiguredBearer|allowNoAuth|getTunnelIds)\b/u.test(selected)) {
+    throw new Error('The native Windows MCP package retained a fallback admission.');
+  }
+  return selected;
+}
+
+function nativeWindowsAdmissionFiles(stagingRoot, rootDir) {
+  const original = file => fs.readFileSync(path.join(rootDir, file), 'utf8');
+  const server = trimNativeNodeConnectorPublish(NATIVE_WINDOWS_SERVER, original(NATIVE_WINDOWS_SERVER));
+  const auth = original(NATIVE_WINDOWS_AUTH);
+  return [
+    [NATIVE_WINDOWS_SERVER, server, nativeWindowsStandaloneBearerServer(server)],
+    [NATIVE_WINDOWS_AUTH, auth, nativeWindowsStandaloneBearerAuth(auth)],
+    ...['src/core/nativeConfiguredLocalBearer.js', 'src/bridge/packagedProjection.js'].map(file => {
+      const source = original(file);
+      return [file, source, source];
+    })
+  ].map(([relative, source, selected]) => {
+    const file = path.join(stagingRoot, relative), info = fs.lstatSync(file);
+    if (!info.isFile() || info.nlink !== 1 || file !== fs.realpathSync(file)) {
+      throw new Error('Expected exact ordinary native Windows bearer modules.');
+    }
+    return {file, source, selected};
+  });
+}
+
+export function stageNativeWindowsLocalMcpBearer(stagingRoot, options) {
+  const root = fs.realpathSync(stagingRoot);
+  const files = nativeWindowsAdmissionFiles(root, options.rootDir);
+  if (files.some(({file, source}) => !fs.readFileSync(file).equals(Buffer.from(source)))
+      || fs.lstatSync(path.dirname(path.join(root, LOCAL_MCP_BEARER_WASM_PATH)), {throwIfNoEntry:false})) {
+    throw new Error('Expected unsealed native Windows bearer input.');
+  }
+  const { artifact } = stageConfiguredLocalBearer(root, options);
+  for (const {file, source, selected} of files) {
+    if (selected !== source) fs.writeFileSync(file, selected);
+  }
+  return artifact;
+}
+
+export function verifyNativeWindowsLocalMcpBearer(stagingRoot, rootDir) {
+  const root = fs.realpathSync(stagingRoot);
+  for (const {file, selected} of nativeWindowsAdmissionFiles(root, rootDir)) {
+    if (!fs.readFileSync(file).equals(Buffer.from(selected))) {
+      throw new Error('The native Windows MCP resource differs from its Rust-only local bearer route.');
+    }
+  }
+  return verifyPackagedLocalMcpBearer(root, rootDir, false);
 }

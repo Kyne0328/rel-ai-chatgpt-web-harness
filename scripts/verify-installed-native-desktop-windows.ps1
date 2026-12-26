@@ -683,6 +683,41 @@ function Assert-InstalledNativeService([int] $ParentId, [string] $NodePath, [str
     if ($authorized.Status -ne 200 -or $response.id -ne 1 -or $null -eq $response.result.capabilities.tools) {
         throw 'The installed service did not complete the authorized server/discover request.'
     }
+    # With the normal installed listener and saved bearer, the same inert
+    # tools/call must be rejected before SDK validation or reach that exact
+    # validation without performing a Read. No alternate test route owns it.
+    $probe = @{
+        jsonrpc = '2.0'
+        id = 3100
+        method = 'tools/call'
+        params = @{ name = 'relai_read'; arguments = @{ paths = $false }; _meta = @{
+            'io.modelcontextprotocol/protocolVersion' = '2026-07-28'
+            'io.modelcontextprotocol/clientInfo' = @{ name = 'native-installed-windows-fixture'; version = '1.0.0' }
+            'io.modelcontextprotocol/clientCapabilities' = @{}
+        } }
+    } | ConvertTo-Json -Depth 10 -Compress
+    foreach ($offer in @($null, ($Token + 'X'), ($Token + ', Bearer ' + $Token))) {
+        $rejected = Invoke-LocalServiceRequest 'POST' '/mcp' $offer $probe 'tools/call' 'relai_read'
+        if ($rejected.Status -ne 401 -or (Convert-McpResponse $rejected.Body).PSObject.Properties['result']) {
+            throw 'An unadmitted local bearer reached the installed SDK validation.'
+        }
+    }
+    $admitted = Invoke-LocalServiceRequest 'POST' '/mcp' $Token $probe 'tools/call' 'relai_read'
+    $toolResult = Convert-McpResponse $admitted.Body
+    $validation = $toolResult.result.structuredContent
+    $issues = @($validation.validation.issues)
+    $items = $validation.PSObject.Properties['items']
+    $timeline = $validation.PSObject.Properties['timeline']
+    $executed = if ($timeline -and $timeline.Value) { $timeline.Value.PSObject.Properties['executed'] }
+    if ($admitted.Status -ne 200 -or $toolResult.id -ne 3100 -or $toolResult.result.isError -ne $true -or
+        $validation.errorCode -cne 'INVALID_TOOL_ARGUMENTS' -or $issues.Count -ne 1 -or $issues[0].field -cne 'paths' -or
+        ($items -and $items.Value) -or ($executed -and $executed.Value)) {
+        throw 'The authorized bearer did not preserve installed SDK validation before effect.'
+    }
+    $same = Get-InstalledServiceChild $ParentId $NodePath $EntryPath
+    if ($same.ProcessId -ne $child.ProcessId -or $same.CreationDate -ne $child.CreationDate) {
+        throw 'The installed local bearer proof did not retain the original service child.'
+    }
     Write-Host "RELAI_WINDOWS_INSTALLED_NATIVE_SERVICE=owned-node child=$($child.ProcessId) bearer-required mcp-discover"
 }
 

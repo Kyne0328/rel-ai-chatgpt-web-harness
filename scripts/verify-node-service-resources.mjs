@@ -9,6 +9,7 @@ import {
   darwinNodePtySpawnHelper, linuxTypeScriptLibraries, NATIVE_NODE_CONNECTOR_PUBLISH_MODULES,
   omittedPackageResource, sevenZipRuntimeDirectory, targetKey, trimNativeNodeConnectorPublish, verifyStagedNode
 } from './node-runtime-utils.mjs';
+import { nativeWindowsStandaloneBearerServer, verifyNativeWindowsLocalMcpBearer } from './packaged-local-mcp-bearer.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const serviceManifestPath = join(root, 'vendor/node-runtime/service-resources.json');
@@ -110,11 +111,13 @@ async function verify(directory, platform, arch) {
     // A regenerated file receipt cannot put the stock connector mutations
     // back into the installed native NSIS or Portable resource payload.
     for (const file of Object.keys(NATIVE_NODE_CONNECTOR_PUBLISH_MODULES)) {
-      const expected = trimNativeNodeConnectorPublish(file, readFileSync(join(root, file), 'utf8'));
+      const reader = trimNativeNodeConnectorPublish(file, readFileSync(join(root, file), 'utf8'));
+      const expected = file === 'src/httpServer.ts' ? nativeWindowsStandaloneBearerServer(reader) : reader;
       if (!files.includes(file) || !readFileSync(join(directory, file)).equals(Buffer.from(expected))) {
         fail('native Windows connector resources differ from the reviewed reader-only modules');
       }
     }
+    verifyNativeWindowsLocalMcpBearer(directory, root);
   }
   const nodeExecutable = platform === 'win32' ? `${serviceManifest.nodeExecutable}.exe` : serviceManifest.nodeExecutable;
   const nodePath = join(directory, nodeExecutable);

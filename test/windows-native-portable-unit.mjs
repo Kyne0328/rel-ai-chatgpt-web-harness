@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NATIVE_NODE_CONNECTOR_PUBLISH_MODULES, trimNativeNodeConnectorPublish } from '../scripts/node-runtime-utils.mjs';
+import { nativeWindowsStandaloneBearerServer } from '../scripts/packaged-local-mcp-bearer.mjs';
 import { isInstalledFixtureBearer } from './fixtures/native-owned-all-effects.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -26,7 +27,7 @@ const electronPackage = JSON.parse(read('electron/package.json'));
 // npm service. Compare the exact transform (including Windows checkouts with
 // CRLF TypeScript) and prove the receipt verifier rejects restoring a writer.
 const serviceStager = read('scripts/stage-node-service-resources.mjs');
-assert.match(serviceStager, /if \(platform === 'win32'\) await retireNativeNodeConnectorPublish\(destination\)/);
+assert.match(serviceStager, /if \(platform === 'win32'\) \{\s+await retireNativeNodeConnectorPublish\(destination\);\s+stageNativeWindowsLocalMcpBearer\(destination,/);
 assert.match(portableScript, /verify-node-service-resources\.mjs[\s\S]*--root \$resourceRoot --platform win32 --arch x64/);
 const stockBinder = read('crates/relai-mcp/src/desktop_service.rs');
 assert.match(stockBinder, /launch\.arg\(&command\.entry\)\.args\(\["--host", LOOPBACK_HOST\]\)[\s\S]*\.arg\("--no-profile-write"\)/);
@@ -36,7 +37,7 @@ const transformed = new Map();
 for (const relative of archivedModules) {
   const source = read(relative);
   const trimmed = trimNativeNodeConnectorPublish(relative, source);
-  transformed.set(relative, trimmed);
+  transformed.set(relative, relative === 'src/httpServer.ts' ? nativeWindowsStandaloneBearerServer(trimmed) : trimmed);
   assert(trimmed.length < source.length);
   assert.doesNotMatch(trimmed, /legacy-connection-publish|writeConnectionProfile|writeLaunchEnv|clearConnectionState/);
   assert.match(trimmed, /readLaunchEnv/);
