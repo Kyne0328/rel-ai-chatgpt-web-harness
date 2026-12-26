@@ -373,12 +373,12 @@ impl NativeServiceOwner {
                     "previous native HTTP service is unavailable after an unclean stop".into(),
                 );
             }
-        }
-        if let Some(mut current) = active.take() {
-            let stopped = current.stop();
-            if !stopped.clean {
+            // Never discard a failed predecessor: a later Start must not
+            // interpret its absence as permission to replace the owner.
+            if !current.stop().clean {
                 return Err("previous native HTTP service did not stop cleanly".into());
             }
+            let _ = active.take();
         }
         let mut supervisor = ServiceSupervisor::start_with_options(
             resources.command,

@@ -53,16 +53,6 @@ pub struct ServiceStopResult {
 }
 
 impl ServiceStopResult {
-    fn clean() -> Self {
-        Self {
-            clean: true,
-            forced: false,
-            orphaned: false,
-            exit_code: None,
-            signaled: false,
-        }
-    }
-
     fn from_exit(status: Option<ExitStatus>, forced: bool, orphaned: bool) -> Self {
         let exit_code = status.and_then(|status| status.code());
         let signaled = status.is_some_and(|status| status.code().is_none());
@@ -225,7 +215,7 @@ pub struct ServiceSupervisor {
     status: Arc<Mutex<ServiceStatus>>,
     child: Option<Child>,
     stdin: Option<ChildStdin>,
-    stderr_reader: Option<JoinHandle<()>>,
+    stderr_reader: Option<JoinHandle<bool>>,
     last_stop: Option<ServiceStopResult>,
     #[cfg(all(windows, feature = "desktop-computer-observe"))]
     effect_pipe: Option<crate::desktop_effect_pipe::ChildEffectPipe>,
@@ -460,7 +450,9 @@ impl ServiceSupervisor {
     /// a clean stop.
     pub fn stop(&mut self) -> ServiceStopResult {
         if self.child.is_none() {
-            return self.last_stop.unwrap_or_else(ServiceStopResult::clean);
+            return self
+                .last_stop
+                .unwrap_or_else(|| ServiceStopResult::from_exit(None, false, true));
         }
         #[cfg(all(windows, feature = "desktop-computer-observe"))]
         if let Some(pipe) = self.effect_pipe.as_ref() {
@@ -469,10 +461,16 @@ impl ServiceSupervisor {
         let mut forced = false;
         let mut orphaned = false;
         let mut exit_status = None;
-        if let Some(mut stdin) = self.stdin.take() {
-            let _ = stdin.write_all(b"shutdown\n");
-            let _ = stdin.flush();
-        }
+        // A zero exit can predate our stop, or follow an unrelated EOF.
+        // Reap and join even on failure, but never use either as evidence
+        // that this supervisor issued a shutdown to its live generation.
+        let live = self.status().state == ServiceState::Running;
+        let requested = self.stdin.take().is_some_and(|mut stdin| {
+            stdin
+                .write_all(b"shutdown\n")
+                .and_then(|_| stdin.flush())
+                .is_ok()
+        });
         if let Some(mut child) = self.child.take() {
             let deadline = Instant::now() + STOP_TIMEOUT;
             loop {
@@ -494,43 +492,44 @@ impl ServiceSupervisor {
                 }
             }
         }
-        if !self.join_stderr_reader() {
+        let stderr_complete = self.join_stderr_reader();
+        if stderr_complete.is_none() {
             orphaned = true;
         }
         #[cfg(all(windows, feature = "desktop-computer-observe"))]
         if self.effect_pipe.take().is_some_and(|mut pipe| !pipe.stop()) {
             orphaned = true;
         }
+        let mut result = ServiceStopResult::from_exit(exit_status, forced, orphaned);
+        result.clean &= live && requested && stderr_complete == Some(true);
         if let Ok(mut current) = self.status.lock() {
-            current.state = if forced || orphaned {
-                ServiceState::Unavailable
-            } else {
+            current.state = if result.clean {
                 ServiceState::Stopped
+            } else {
+                ServiceState::Unavailable
             };
-            if !forced && !orphaned {
-                current.port = None;
-            }
+            current.port = None;
+        } else {
+            result.clean = false;
         }
-        let result = ServiceStopResult::from_exit(exit_status, forced, orphaned);
         self.last_stop = Some(result);
         result
     }
 
-    fn join_stderr_reader(&mut self) -> bool {
-        let Some(reader) = self.stderr_reader.take() else {
-            return true;
-        };
+    // None: a descendant may still hold the pipe. Some(false): the reader
+    // has terminated, but panicked or failed before observing EOF.
+    fn join_stderr_reader(&mut self) -> Option<bool> {
+        let reader = self.stderr_reader.take()?;
         let deadline = Instant::now() + STDERR_STOP_TIMEOUT;
         while !reader.is_finished() && Instant::now() < deadline {
             thread::sleep(POLL_INTERVAL);
         }
         if reader.is_finished() {
-            let _ = reader.join();
-            true
+            Some(reader.join().unwrap_or(false))
         } else {
             // A descendant can inherit stderr after the owned child exits. Do
             // not wait forever for that unrelated stream; report unclean.
-            false
+            None
         }
     }
 }
@@ -776,7 +775,7 @@ fn read_ready_receipt(
     stderr: impl io::Read,
     ready: mpsc::Sender<Option<u16>>,
     mut observer: Option<impl Write>,
-) {
+) -> bool {
     let mut receipt_sent = false;
     let mut reader = BufReader::new(stderr);
     let mut line = Vec::new();
@@ -799,14 +798,14 @@ fn read_ready_receipt(
                 }
                 break;
             }
-            Err(_) => break, // No end marker: incomplete evidence cannot pass.
+            Err(_) => return false, // No end marker: incomplete evidence cannot pass.
             Ok(_) => {}
         }
         if let Some(sink) = &mut observer {
             if line.len() as u64 == MAX_OBSERVED_LINE && !line.ends_with(b"\n") {
                 let _ = writeln!(sink, "{OBSERVED_READ}invalid");
                 if reader.skip_until(b'\n').is_err() {
-                    break;
+                    return false;
                 }
                 continue;
             }
@@ -850,6 +849,7 @@ fn read_ready_receipt(
     if !receipt_sent {
         let _ = ready.send(None);
     }
+    receipt_sent
 }
 
 fn parse_ready_receipt(line: &str) -> Option<u16> {
@@ -1508,6 +1508,85 @@ mod tests {
         assert!(!result.clean);
         assert_eq!(result.exit_code, Some(7));
         assert!(!result.signaled);
+    }
+
+    fn owned_stop_fixture(command: &str) -> ServiceSupervisor {
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!("printf '%s\\n' '{READY_PREFIX}127.0.0.1:3333' >&2; {command}"),
+            ])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let stderr = child.stderr.take().unwrap();
+        let reader = thread::spawn(move || read_ready_receipt(stderr, tx, None::<io::Sink>));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Some(3333));
+        ServiceSupervisor {
+            status: Arc::new(Mutex::new(ServiceStatus {
+                state: ServiceState::Running,
+                port: Some(3333),
+            })),
+            stdin: child.stdin.take(),
+            child: Some(child),
+            stderr_reader: Some(reader),
+            last_stop: None,
+        }
+    }
+
+    #[test]
+    fn previous_exit_zero_is_not_an_owned_drain() {
+        let mut service = owned_stop_fixture("exit 0");
+        assert!(service.child.as_mut().unwrap().wait().unwrap().success());
+        let result = service.stop();
+        assert_eq!(result.exit_code, Some(0));
+        assert!(!result.clean && !result.orphaned && !result.forced);
+        assert_eq!(service.status().state, ServiceState::Unavailable);
+        assert_eq!(service.stop(), result);
+    }
+
+    #[test]
+    fn nonzero_shutdown_stays_unavailable() {
+        let mut service = owned_stop_fixture(
+            "IFS= read -r request && [ \"$request\" = shutdown ] && exit 7; exit 8",
+        );
+        let result = service.stop();
+        assert_eq!(result.exit_code, Some(7));
+        assert!(!result.clean && !result.orphaned && !result.forced);
+        assert_eq!(service.status().state, ServiceState::Unavailable);
+        assert_eq!(service.stop(), result);
+    }
+
+    #[test]
+    fn parent_control_eof_is_not_a_requested_shutdown() {
+        let mut service = owned_stop_fixture("IFS= read -r request && exit 9; exit 0");
+        drop(service.stdin.take());
+        let result = service.stop();
+        assert_eq!(result.exit_code, Some(0));
+        assert!(!result.clean);
+        assert_eq!(service.status().state, ServiceState::Unavailable);
+    }
+
+    #[test]
+    fn ready_followed_by_stream_failure_is_not_a_complete_drain() {
+        struct Failed;
+        impl Read for Failed {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("inert fixture"))
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let ready = format!("{READY_PREFIX}127.0.0.1:3333\n");
+        let mut output = Vec::new();
+        assert!(!read_ready_receipt(
+            ready.as_bytes().chain(Failed),
+            tx,
+            Some(&mut output)
+        ));
+        assert_eq!(rx.recv().unwrap(), Some(3333));
+        assert!(output.is_empty());
     }
 
     #[test]
