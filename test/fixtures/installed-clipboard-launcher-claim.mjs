@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { EventEmitter, once } from 'node:events';
+import { errorMonitor, EventEmitter, once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createConnection, createServer, Socket } from 'node:net';
 import { PassThrough, Readable, Writable } from 'node:stream';
@@ -111,8 +111,32 @@ function fixture({
 // Inert child: actual inherited stdin and independent kernel connection.
 async function inertClaimPipeChild(endpointPath, { electronMain = false, recordStage } = {}) {
   const f = fixture();
-  f.options.stdin = () => process.stdin;
+  let verifierInvoked = false;
+  let inputLost = false;
+  const observeInputLoss = () => {
+    inputLost = true;
+    if (!verifierInvoked) recordStage('inherited-stdin-not-live');
+  };
+  // Observe the exact object the production claim receives. In particular,
+  // neither ask it for bytes nor substitute or recreate the underlying handle.
+  f.options.stdin = () => {
+    if (!electronMain) return process.stdin;
+    recordStage('inherited-stdin-access');
+    const input = process.stdin;
+    if (!input || input.fd !== 0 || input.isTTY) {
+      recordStage('inherited-stdin-shape');
+    } else if (!input.readable || input.destroyed) {
+      observeInputLoss();
+    } else {
+      recordStage('inherited-stdin-selected');
+      input.once('end', observeInputLoss);
+      input.once('close', observeInputLoss);
+      input.once(errorMonitor, observeInputLoss);
+    }
+    return input;
+  };
   f.options.spawnChild = (_file, _args, options) => {
+    verifierInvoked = true;
     recordStage?.('verifier-spawn');
     assert.deepEqual(options.stdio, [process.stdin, 'ignore', 'pipe']);
     // Only the inert receipt subprocess uses Node mode. The claimant
@@ -125,6 +149,11 @@ async function inertClaimPipeChild(endpointPath, { electronMain = false, recordS
   };
   if (electronMain) {
     f.options.selfPid = process.pid;
+    const realpath = f.options.files.realpathSync.native;
+    f.options.files.realpathSync.native = file => {
+      if (file === f.exePath && !inputLost && !verifierInvoked) recordStage('inert-backend-measure');
+      return realpath(file);
+    };
     f.options.connectOutput = options => {
       recordStage('pipe-connect');
       // Delegate the unmodified product options to the same builtin.
@@ -149,7 +178,9 @@ async function inertClaimPipeChild(endpointPath, { electronMain = false, recordS
     });
     return socket;
   };
+  recordStage?.('ordinary-stdout');
   process.stdout.write('ordinary stdout noise\n'); // not a control message
+  recordStage?.('inert-role-layout');
   const admitted = await claimInstalledClipboardLauncher(f.options);
   assert(admitted?.endpoint?.isLive());
   recordStage?.('inert-retirement');

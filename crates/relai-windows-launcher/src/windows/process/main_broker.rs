@@ -933,6 +933,13 @@ mod tests {
             Some(77) => "pipe-connected",
             Some(78) => "pipe-error",
             Some(79) => "inert-retirement",
+            Some(80) => "ordinary-stdout",
+            Some(81) => "inert-role-layout",
+            Some(82) => "inherited-stdin-access",
+            Some(83) => "inherited-stdin-shape",
+            Some(84) => "inherited-stdin-not-live",
+            Some(85) => "inherited-stdin-selected",
+            Some(86) => "inert-backend-measure",
             _ => "unclassified-exit",
         }
     }

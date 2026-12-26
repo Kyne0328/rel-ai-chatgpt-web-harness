@@ -15,7 +15,14 @@ const status = Object.freeze({
   'pipe-connect': 76,
   'pipe-connected': 77,
   'pipe-error': 78,
-  'inert-retirement': 79
+  'inert-retirement': 79,
+  'ordinary-stdout': 80,
+  'inert-role-layout': 81,
+  'inherited-stdin-access': 82,
+  'inherited-stdin-shape': 83,
+  'inherited-stdin-not-live': 84,
+  'inherited-stdin-selected': 85,
+  'inert-backend-measure': 86
 });
 let stage = 'entry-guard';
 const root = process.env.REL_AI_STOCK_CLAIM_INERT_ROOT;
