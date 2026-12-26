@@ -97,7 +97,18 @@ assert.match(smoke, /\$record\.PSObject\.Properties\['error'\]/);
 assert.doesNotMatch(smoke, /\$record\.error\b/);
 const generations = smoke.split("$phase = 'restart-handoff'");
 assert.equal(generations.length, 2);
-assert.match(generations[0], /Wait-InstalledSetupButton/);
+assert.match(generations[0], /Wait-InstalledSetupButton \$desktop -BringIntoView -FailureReason/);
+const installedVerifier = read('scripts/verify-installed-native-desktop-windows.ps1');
+const setupButton = installedVerifier.slice(installedVerifier.indexOf('function Wait-InstalledSetupButton('),
+  installedVerifier.indexOf('function Assert-PristineServiceCredentials'));
+assert.match(setupButton, /\$window\.Current\.ProcessId -eq \$Process\.Id[\s\S]*\$buttons\.Count -eq 1/);
+assert.match(setupButton, /\$current\.IsOffscreen[\s\S]*\$BringIntoView -and -not \$scrolled[\s\S]*ScrollItemPattern[\s\S]*\$scrolled = \$true[\s\S]*\$scroll\.ScrollIntoView\(\)/);
+assert.match(setupButton, /\$revealedHwnd = \$handle[\s\S]*\$revealedPid = \$window\.Current\.ProcessId[\s\S]*\$scroll\.ScrollIntoView\(\)/);
+assert.match(setupButton, /\$scrolled -and \(\$handle -ne \$revealedHwnd -or \$Process\.Id -ne \$revealedPid\)/);
+assert.match(setupButton, /\$scroll\.ScrollIntoView\(\)[\s\S]*continue[\s\S]*InvokePattern[\s\S]*\$Process\.MainWindowHandle -ne \$revealedHwnd[\s\S]*\$window\.Current\.ProcessId -ne \$revealedPid[\s\S]*return \$invoke/);
+assert.doesNotMatch(setupButton, /\.Invoke\(|SetFocus\(|SendKeys/);
+assert.match(installedVerifier, /\$button = Wait-InstalledSetupButton \$desktop\r?\n/,
+  'ordinary installed Setup never opts into the Portable reveal');
 const explicitStart = smoke.slice(smoke.indexOf("$phase = 'explicit-start-button'"), smoke.indexOf("$phase = 'saved-dashboard'"));
 assert.equal((explicitStart.match(/\$button\.Invoke\(\)/g) ?? []).length, 1, 'fresh Start is invoked exactly once');
 assert.match(explicitStart, /explicit-start-pristine[\s\S]*explicit-start-invoke[\s\S]*explicit-start-publication[\s\S]*explicit-start-profile[\s\S]*explicit-start-bearer/);

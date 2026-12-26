@@ -805,28 +805,79 @@ function Assert-InstalledNativeComputer([string] $Token, [string] $Workspace) {
     }
 }
 
-function Wait-InstalledSetupButton($Process) {
+function Wait-InstalledSetupButton($Process, [switch] $BringIntoView, [ref] $FailureReason) {
     $property = [System.Windows.Automation.AutomationElement]::NameProperty
     $condition = [System.Windows.Automation.PropertyCondition]::new($property, 'Start local service')
     $deadline = [Diagnostics.Stopwatch]::StartNew()
+    $scrolled = $false
+    $revealedHwnd = [IntPtr]::Zero
+    $revealedPid = $null
     while ($deadline.Elapsed.TotalSeconds -lt 35) {
+        if ($FailureReason) { $FailureReason.Value = 'no-window' }
         $Process.Refresh()
-        if ($Process.HasExited) { throw "Pristine desktop exited: $($Process.ExitCode)." }
+        if ($Process.HasExited) {
+            if ($FailureReason) { $FailureReason.Value = 'desktop-exited' }
+            throw "Pristine desktop exited: $($Process.ExitCode)."
+        }
         $handle = $Process.MainWindowHandle
+        if ($scrolled -and ($handle -ne $revealedHwnd -or $Process.Id -ne $revealedPid)) {
+            if ($FailureReason) { $FailureReason.Value = 'originating-window-changed' }
+            throw 'The Portable Start window changed after its control was revealed.'
+        }
         if ($handle -ne [IntPtr]::Zero) {
+            if ($FailureReason) { $FailureReason.Value = 'unverified-window' }
             try {
                 $window = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+                if ($scrolled -and (-not $window -or $window.Current.ProcessId -ne $revealedPid)) {
+                    if ($FailureReason) { $FailureReason.Value = 'originating-window-changed' }
+                    throw 'The revealed Portable Start window changed ownership.'
+                }
                 if ($window -and $window.Current.ProcessId -eq $Process.Id) {
-                    foreach ($button in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
-                        $current = $button.Current
-                        if ($current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
-                            $current.IsEnabled -and -not $current.IsOffscreen -and
-                            -not $current.BoundingRectangle.IsEmpty) {
+                    $buttons = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition))
+                    if ($FailureReason) { $FailureReason.Value = 'button-missing' }
+                    if (-not $BringIntoView -or $buttons.Count -eq 1) {
+                        foreach ($button in $buttons) {
+                            $current = $button.Current
+                            if ($current.ControlType -ne [System.Windows.Automation.ControlType]::Button -or -not $current.IsEnabled) {
+                                if ($FailureReason) { $FailureReason.Value = 'button-not-enabled' }
+                                continue
+                            }
+                            if ($current.IsOffscreen -or $current.BoundingRectangle.IsEmpty) {
+                                if ($FailureReason) { $FailureReason.Value = 'button-offscreen' }
+                                # Portable supports short work areas. Reveal this
+                                # one verified control with the real UIA scroll
+                                # pattern, but never invoke until it is visible.
+                                if ($BringIntoView -and -not $scrolled) {
+                                    $scroll = $null
+                                    if ($button.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+                                        $revealedHwnd = $handle
+                                        $revealedPid = $window.Current.ProcessId
+                                        if ($Process.HasExited -or $revealedPid -ne $Process.Id) {
+                                            if ($FailureReason) { $FailureReason.Value = 'originating-window-changed' }
+                                            throw 'The owned Portable Start window changed before reveal.'
+                                        }
+                                        $scrolled = $true
+                                        $scroll.ScrollIntoView()
+                                    }
+                                }
+                                continue
+                            }
                             $invoke = $null
                             if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+                                if ($scrolled) {
+                                    $Process.Refresh()
+                                    if ($Process.HasExited -or $Process.Id -ne $revealedPid -or
+                                        $Process.MainWindowHandle -ne $revealedHwnd -or $window.Current.ProcessId -ne $revealedPid) {
+                                        if ($FailureReason) { $FailureReason.Value = 'originating-window-changed' }
+                                        throw 'The revealed Portable Start window changed before its control was acquired.'
+                                    }
+                                }
                                 return $invoke
                             }
+                            if ($FailureReason) { $FailureReason.Value = 'invoke-unavailable' }
                         }
+                    } elseif ($buttons.Count -gt 1 -and $FailureReason) {
+                        $FailureReason.Value = 'button-ambiguous'
                     }
                 }
             } catch [System.Windows.Automation.ElementNotAvailableException] { }

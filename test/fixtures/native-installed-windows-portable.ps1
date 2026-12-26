@@ -306,7 +306,16 @@ public static class RelaiNativePortableMenu {
             $entryPath = Join-Path $extraction 'resources/bin/rel-ai-mcp-http.js'
             if (-not $reopen) {
                 $phase = 'explicit-start-button'
-                $button = Wait-InstalledSetupButton $desktop
+                $buttonReason = ''
+                try { $button = Wait-InstalledSetupButton $desktop -BringIntoView -FailureReason ([ref]$buttonReason) }
+                catch {
+                    if ($buttonReason -cin @('no-window','desktop-exited','unverified-window','button-missing',
+                            'button-not-enabled','button-offscreen','invoke-unavailable','button-ambiguous',
+                            'originating-window-changed')) {
+                        $detail = " ui=$buttonReason"
+                    }
+                    throw
+                }
                 $phase = 'explicit-start-pristine'
                 if (@($inputs | Where-Object { Test-Path -LiteralPath $_ }).Count -or -not (Test-LocalPortClosed $servicePort)) {
                     throw 'Pristine portable created a service before Start.'
