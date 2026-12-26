@@ -65,6 +65,18 @@ assert.match(workflow, /squashfuse -f -o ro/);
 assert.doesNotMatch(workflow, /rm -rf "\$fuse_probe"/);
 assert.match(workflow, /not an extraction\/run fallback/);
 assert.match(workflow, /image="\$stage\/Rel\.AI-MCP-\$version-linux-x64\.AppImage"/);
+assert.match(smoke, /held\.samefile\(image\)/);
+assert.match(smoke, /flags & os\.O_CLOEXEC/);
+assert.match(smoke, /RELAI_NATIVE_APPIMAGE_SOURCE=held-bytes-after-clean-drain/);
+assert.match(desktopMain, /RunningImage::capture\(&resource_root\)/);
+assert.match(desktopMain, /let stopped = self\.service\.close\(\)/);
+assert.match(desktopMain, /let clean = stopped\.clean/);
+assert.match(desktopMain, /image\.finish_once\(_clean\)/);
+assert.match(smoke, /daemon_fd = os\.pidfd_open\(daemon\)/);
+assert.match(smoke, /original_mount_present\(mount_ids\[0\], device=mounted_device\)/);
+assert.match(smoke, /verify\(stale, desktop_sha, mcp_sha, substitute=substitute\)/);
+assert.match(smoke, /RELAI_NATIVE_APPIMAGE_SOURCE_REJECTED=same-bytes-different-inode/);
+assert.match(smoke, /not original_mount_present\(mount_ids\[0\]\)/);
 assert.doesNotMatch(workflow, /electron:dist|electron-builder|release\.yml/);
 
 assert.match(packager, /Rel\.AI-MCP-\{version\}-linux-x64\.AppImage/);

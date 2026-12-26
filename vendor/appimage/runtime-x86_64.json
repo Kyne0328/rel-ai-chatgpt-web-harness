@@ -3,11 +3,11 @@
   "source": "https://github.com/AppImage/type2-runtime/commit/dd6cebedcbddde9c82f89b011e8e1d40b6e43868",
   "variant": "Rel.AI fixed mount ID (not an upstream binary)",
   "mountId": "Rel.AI-MCP-1.3.0-linux-x64.AppImage",
-  "sha256": "6361be7dd58b89480e82d3e6f4195aae0fe72e4b253a97e92c64a6ba5536c2d9",
+  "sha256": "a8ebc23c54e023948ede0f03aaff5aad61a8bde9be4f8f9e454d787b32cb9b0b",
   "size": 522720,
   "licenseSha256": "aa154fc9070614bbe7921f89db11efd1dba7a1f3a41685958110e2230f9c0ca1",
-  "patchSha256": "554a3e24f7c1e8c62868bac0238dcc51cb61ffad060aae6830681644d1538f52",
-  "resultingSourceSha256": "62494568d24525ec46dea6af982bd5cb0932af8d47957e8ceed382b199ae5020",
+  "patchSha256": "ade558fc4cdfe1252229a9d21b9a9d7d767bfcaf1d649f7d424349b114de749a",
+  "resultingSourceSha256": "028b162e0cb9036f07ed793a47bfef415120c4519a49c93ff29cdf892861b2d4",
   "headerSha256": "53540598b2318b322ecff812674e4f519b167cd69fc7b936c5e2aa8fd63ff4ad",
   "inputs": {
     "type2-runtime.tar.gz": {

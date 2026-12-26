@@ -8,8 +8,10 @@ from pathlib import Path
 import re
 import runpy
 import secrets
+import select
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -170,7 +172,24 @@ def mounted_executable(pid, expected_sha, mount_parent):
     return mount
 
 
-def verify(image, expected_sha, mcp_sha):
+def original_mount_present(mount_id, *, device=None):
+    # Kernel mount IDs avoid mistaking a path change for release of this mount.
+    with open("/proc/self/mountinfo", "rb") as source:
+        rows = source.read(4 * 1024 * 1024 + 1)
+    require(len(rows) <= 4 * 1024 * 1024 and rows.endswith(b"\n"),
+            "Cannot prove the original AppImage mount drained.")
+    matches = [row.split() for row in rows.splitlines() if row.startswith(mount_id + b" ")]
+    require(len(matches) <= 1, "The original AppImage mount ID is ambiguous.")
+    if not matches:
+        return False
+    if device is not None:
+        bound_device = f"{os.major(device)}:{os.minor(device)}".encode("ascii")
+        require(len(matches[0]) > 5 and matches[0][2] == bound_device,
+                "The mounted AppImage root is on a different device.")
+    return True
+
+
+def verify(image, expected_sha, mcp_sha, *, substitute=None):
     smoke["require_disposable_ci"]()
     require(all(re.fullmatch(r"[0-9a-f]{64}", value) for value in (expected_sha, mcp_sha)),
             "Supply the exact desktop and stdio SHA-256 values.")
@@ -198,7 +217,7 @@ def verify(image, expected_sha, mcp_sha):
                    GDK_BACKEND="x11", LC_ALL="C.UTF-8", REL_AI_MCP_LOCAL_ONLY="1")
         with tempfile.TemporaryFile() as log:
             wm = subprocess.Popen(["openbox"], env=env, cwd=home, stdout=log, stderr=log)
-            app = pidfd = None
+            app = pidfd = daemon_fd = None
             try:
                 # Openbox can answer `wmctrl -m` before publishing its EWMH
                 # client list.  Wait for both properties before launching the
@@ -225,6 +244,39 @@ def verify(image, expected_sha, mcp_sha):
                     time.sleep(0.25)
                 else:
                     raise RuntimeError("The ordinary AppImage entry did not create the mounted native window.")
+                # Bind the live desktop's inherited file to this exact
+                # image, including when the identical bytes have another name.
+                held = Path(f"/proc/{app.pid}/fd/1022")
+                require(held.samefile(image) and smoke["digest"](held) == smoke["digest"](image),
+                        "Desktop does not hold the launched outer AppImage.")
+                fdinfo = Path(f"/proc/{app.pid}/fdinfo/1022").read_text()
+                flags = next((int(line.split()[1], 8) for line in fdinfo.splitlines()
+                              if line.startswith("flags:")), None)
+                require(flags is not None and flags & os.O_ACCMODE == os.O_RDONLY
+                        and flags & os.O_CLOEXEC and not flags & os.O_PATH,
+                        "AppImage file is not private and read-only.")
+                mount_fd = Path(f"/proc/{app.pid}/fd/1023")
+                require(mount_fd.samefile(mount), "The desktop mount descriptor names a different root.")
+                record = os.getxattr(mount_fd, "user.relai.running-image-v1")
+                require(len(record) == 32, "The mount did not identify its original daemon.")
+                launcher, daemon, device, inode = struct.unpack("<4Q", record)
+                outer = image.stat()
+                require(launcher == app.pid and 1 < daemon <= 2**31 - 1 and daemon != launcher
+                        and (device, inode) == (outer.st_dev, outer.st_ino),
+                        "The FUSE daemon is not bound to the launched AppImage.")
+                daemon_fd = os.pidfd_open(daemon)
+                require(Path(f"/proc/{daemon}/exe").samefile(image),
+                        "The actual daemon is not executing the original image.")
+                departed = select.poll()
+                departed.register(daemon_fd, select.POLLIN)
+                require(not departed.poll(0), "The original daemon is already gone.")
+                fdinfo = Path(f"/proc/{app.pid}/fdinfo/1023").read_bytes()
+                mount_ids = re.findall(rb"(?m)^mnt_id:\t([1-9][0-9]*)$", fdinfo)
+                mounted_device = mount_fd.stat().st_dev
+                require(mounted_device == mount.stat().st_dev == (mount / DESKTOP_PATH).stat().st_dev
+                        and mounted_device != outer.st_dev and len(mount_ids) == 1
+                        and original_mount_present(mount_ids[0], device=mounted_device),
+                        "Cannot identify the exact AppImage mount in this namespace.")
                 resources = mount / RESOURCE_PATH
                 service_globals = smoke["prove_owned_http_service"].__globals__
                 service_globals.update(SERVICE_NODE=resources / "node-runtime/node",
@@ -258,23 +310,55 @@ def verify(image, expected_sha, mcp_sha):
                         "Openbox lost its EWMH client-list property before the close request.")
                 require(len(windows) == 1 and windows[0][1] == app.pid,
                         "Expected exactly one mounted AppImage window before the close request.")
+                if substitute is not None:
+                    # Separate disposable copies only. Neither of the two
+                    # receipt inputs can be the target of the negative test.
+                    require(image.name == "stale-slot.AppImage" and substitute.parent == image.parent
+                            and substitute.name == "same-bytes.AppImage"
+                            and stat.S_IMODE(image.parent.stat().st_mode) == 0o700,
+                            "The replacement probe requires its own private scratch files.")
+                    require(not held.samefile(substitute)
+                            and smoke["digest"](held) == smoke["digest"](substitute),
+                            "The replacement probe requires the same bytes on a distinct inode.")
+                    os.replace(substitute, image)
+                    require(not held.samefile(image)
+                            and smoke["digest"](held) == smoke["digest"](image),
+                            "The live AppImage did not retain the original inode.")
                 smoke["request_normal_close"](app.pid, pidfd, env, windows[0][0])
                 require(app.wait(timeout=23) == 0, "Mounted app did not close normally.")
+                log.flush()
+                log.seek(0)
+                report = log.read(APP_LOG_LIMIT + 1)
+                required = 1 if substitute is None else 0
+                lines = report.splitlines()
+                require(len(report) <= APP_LOG_LIMIT
+                        and lines.count(b"RELAI_NATIVE_APPIMAGE_SOURCE=held-at-start") == 1
+                        and lines.count(b"RELAI_NATIVE_APPIMAGE_SOURCE=held-bytes-after-clean-drain") == required,
+                        "Native AppImage custody did not match the ordinary or replaced slot.")
                 smoke["require_service_port_closed"]()
                 require(all(path.read_bytes() == data for path, data in fixtures.items()),
                         "Mounted app changed the saved synthetic profile.")
                 deadline = time.monotonic() + 10
-                while os.path.ismount(mount) and time.monotonic() < deadline:
+                death = departed.poll(10_000)
+                require(len(death) == 1 and death[0][1] & select.POLLIN,
+                        "The original AppImage daemon did not exit after normal close.")
+                while (original_mount_present(mount_ids[0]) or os.path.ismount(mount)) and time.monotonic() < deadline:
                     time.sleep(0.1)
-                require(not os.path.ismount(mount), "The AppImage mount did not drain after normal close.")
+                require(not original_mount_present(mount_ids[0]) and not os.path.ismount(mount),
+                        "The original AppImage mount did not drain after normal close.")
             finally:
+                if daemon_fd is not None:
+                    os.close(daemon_fd)
                 if pidfd is not None:
                     os.close(pidfd)
                 if app is not None and app.poll() is None:
                     smoke["terminate"](app)
                 smoke["terminate"](wm)
-    print("RELAI_NATIVE_APPIMAGE_MOUNTED=desktop-sha256 gui bundled-service bearer-required stdio-metadata authorized-read normal-close unmounted",
-          flush=True)
+    if substitute is None:
+        print("RELAI_NATIVE_APPIMAGE_MOUNTED=desktop-sha256 gui bundled-service bearer-required stdio-metadata authorized-read normal-close unmounted",
+              flush=True)
+    else:
+        print("RELAI_NATIVE_APPIMAGE_SOURCE_REJECTED=same-bytes-different-inode", flush=True)
 
 
 def file_identity(info):
@@ -407,6 +491,17 @@ def verify_release_input(image, image_sha, desktop_sha, mcp_sha, feed_owner):
                     check_feed()
                     mounts = [(archive["file"], archive["sha256"]), (renamed["file"], renamed["sha256"])]
                     observed = candidate_record(producer, version, archive, feed, desktop_sha, mcp_sha, mounts)
+            with tempfile.TemporaryDirectory(prefix="replacement-test-", dir=image.parent) as temporary:
+                stale = Path(temporary) / "stale-slot.AppImage"
+                substitute = Path(temporary) / "same-bytes.AppImage"
+                for target in (stale, substitute):
+                    held.seek(0)
+                    with target.open("xb") as output:
+                        shutil.copyfileobj(held, output)
+                    target.chmod(0o700)
+                verify(stale, desktop_sha, mcp_sha, substitute=substitute)
+                check_image()
+                check_feed()
             owned_info = None
             try:
                 with os.fdopen(os.open(receipt_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as receipt:

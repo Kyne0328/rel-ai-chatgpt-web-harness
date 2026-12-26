@@ -657,9 +657,9 @@ impl NativeServiceOwner {
     /// Mark the owner closed before stopping it. Future command calls fail
     /// before they can spawn the packaged process, including a command racing
     /// with Tauri's final Exit event.
-    pub fn close(&self) {
+    pub fn close(&self) -> ServiceStopResult {
         self.shutting_down.store(true, Ordering::Release);
-        let _ = self.stop();
+        self.stop()
     }
 
     pub fn status(&self) -> ServiceStatus {

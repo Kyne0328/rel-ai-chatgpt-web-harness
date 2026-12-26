@@ -155,8 +155,13 @@ def release_input_fixture(runtime_path, feed_owner):
         verified_mounts = []
         reject_variant = None
 
-        def mounted(path, desktop_sha, mcp_sha):
+        def mounted(path, desktop_sha, mcp_sha, *, substitute=None):
             assert (desktop_sha, mcp_sha, sha256(path)) == (desktop, mcp, archive_sha)
+            if substitute is not None:
+                assert path.name == "stale-slot.AppImage" and path.parent == substitute.parent
+                assert not path.samefile(substitute) and sha256(substitute) == archive_sha
+            else:
+                assert path.name in (basename, "my-desktop.AppImage")
             verified_mounts.append(path.name)
             if reject_variant == path.name:
                 raise RuntimeError("inert mount refused")
@@ -195,13 +200,13 @@ def release_input_fixture(runtime_path, feed_owner):
             image.write_bytes(raw)
             refused("not the exact measured packager output",
                     lambda: execute(image, "0" * 64, desktop, mcp, str(feed_owner)))
-            for reject_variant in (basename, "my-desktop.AppImage"):
+            for reject_variant in (basename, "my-desktop.AppImage", "stale-slot.AppImage"):
                 refused("inert mount refused", expect)
                 assert verified_mounts[-1] == reject_variant and not receipt.exists()
             reject_variant = None
             verified_mounts.clear()
             expect()
-            assert verified_mounts == [basename, "my-desktop.AppImage"]
+            assert verified_mounts == [basename, "my-desktop.AppImage", "stale-slot.AppImage"]
 
         observed = json.loads(receipt.read_bytes())
         assert observed["producer"] == smoke["candidate_producer"](producer_env, commit)

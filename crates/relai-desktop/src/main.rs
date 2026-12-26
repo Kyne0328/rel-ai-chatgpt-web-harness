@@ -3,6 +3,8 @@
     windows_subsystem = "windows"
 )]
 
+#[cfg(all(target_os = "linux", feature = "linux-appimage"))]
+mod appimage_update;
 #[cfg(all(windows, feature = "desktop-smoke"))]
 mod credential_fixture;
 mod git_status;
@@ -92,17 +94,26 @@ impl NativeConnectionServiceStatus {
 }
 
 impl Backend {
-    fn close(&self) {
+    fn close(&self) -> bool {
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-        {
-            self.service.close();
-            let stopped = self.service.status();
-            if stopped.state == ServiceState::Unavailable {
+        let clean = {
+            let stopped = self.service.close();
+            let clean = stopped.clean
+                && !stopped.forced
+                && !stopped.orphaned
+                && !stopped.signaled
+                && stopped.exit_code.is_none_or(|code| code == 0)
+                && self.service.status().state == ServiceState::Stopped;
+            if !clean {
                 eprintln!("[relai-desktop] native HTTP service shutdown was not clean");
             }
-        }
+            clean
+        };
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        let clean = false;
         #[cfg(any(unix, windows))]
         self.embedded.close();
+        clean
     }
 }
 
@@ -284,6 +295,8 @@ fn report_appimage_startup_failure(stage: &'static str) {
 fn report_appimage_startup_failure(_stage: &'static str) {}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(all(target_os = "linux", feature = "linux-appimage"))]
+    appimage_update::restrict_inheritance();
     let builder = tauri::Builder::default();
     #[cfg(any(windows, target_os = "linux"))]
     let builder = builder.plugin(single_instance::plugin());
@@ -339,6 +352,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     #[cfg(target_os = "macos")]
                     let resource_root = service_runtime::macos_installed_resource_root()
                         .map_err(std::io::Error::other)?;
+                    #[cfg(all(target_os = "linux", feature = "linux-appimage"))]
+                    if let Ok(image) = appimage_update::RunningImage::capture(&resource_root)
+                        && app.manage(image)
+                    {
+                        eprintln!("RELAI_NATIVE_APPIMAGE_SOURCE=held-at-start");
+                    }
                     let resources = service_runtime::ServiceResources::from_package(
                         &resource_root,
                         source,
@@ -465,7 +484,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if matches!(event, tauri::RunEvent::Exit)
                 && let Some(backend) = app.try_state::<Backend>()
             {
-                backend.close();
+                let _clean = backend.close();
+                #[cfg(all(target_os = "linux", feature = "linux-appimage"))]
+                if let Some(image) = app.try_state::<appimage_update::RunningImage>()
+                    && image.finish_once(_clean).is_ok()
+                {
+                    eprintln!("RELAI_NATIVE_APPIMAGE_SOURCE=held-bytes-after-clean-drain");
+                }
             }
         });
     Ok(())

@@ -11,7 +11,7 @@ description = "Rel.AI MCP native desktop application"
 default = ["custom-protocol", "windows-primary-credential", "windows-local-setup", "windows-native-effects"]
 custom-protocol = ["tauri/custom-protocol"]
 # Compiled only into the mounted portable Linux distribution.
-linux-appimage = []
+linux-appimage = ["dep:sha2"]
 # Dedicated CI build. Refuses to launch without an explicit isolated fixture.
 desktop-smoke = ["relai-mcp/desktop-credential-owner"]
 desktop-lifecycle-smoke = ["desktop-smoke"]
@@ -40,6 +40,8 @@ tauri-plugin-single-instance = { version = "=2.5.5", default-features = false }
 relai-git-system-probe = { path = "../relai-git-system-probe" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+sha2 = { version = "0.10.9", optional = true }
 # Use the same main-context scheduler as the pinned GTK/Tao runtime.
 glib = { version = "=0.22.11", default-features = false }
 
