@@ -760,7 +760,11 @@ ${clipboardRefusalMarker}
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $prefix = 'REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL='
-foreach ($stage in @('claim-pipe-connect', 'claim-pipe-peer', 'claim-pipe-probe',
+foreach ($stage in @('claim-pipe-connect', 'claim-pipe-peer',
+    'claim-pipe-probe-pipe-state', 'claim-pipe-probe-early-bytes', 'claim-pipe-probe-accept-write',
+    'claim-pipe-probe-read', 'claim-pipe-probe-shape', 'claim-pipe-probe-extra-bytes',
+    'claim-pipe-probe-echo-write', 'claim-pipe-probe-main', 'claim-pipe-probe-deadline',
+    'claim-pipe-probe-package', 'claim-pipe-probe-peer',
     'claim-frame', 'claim-profile-selection', 'claim-profile-mismatch',
     'claim-decode-encoding', 'claim-decode-prefix', 'claim-decode-syntax', 'claim-decode-schema',
     'claim-decode-protocol', 'claim-decode-digest',
@@ -772,6 +776,8 @@ foreach ($stage in @('claim-pipe-connect', 'claim-pipe-peer', 'claim-pipe-probe'
 foreach ($line in @($null, '', ($prefix + 'CLAIM-FRAME'), ($prefix + 'claim-frame extra'), ('text ' + $prefix + 'claim-frame'),
     ($prefix + 'claim-frame' + [char]10 + $prefix + 'claim-decode-prefix'), ($prefix + 'claim-profile'),
     ($prefix + 'claim-decode'), ($prefix + 'claim-decode-schema wire'), ($prefix + 'claim-decode-x'),
+    ($prefix + 'claim-pipe-probe'), ($prefix + 'claim-pipe-probe-read detail'),
+    ($prefix + 'claim-pipe-probe-package' + [char]10 + $prefix + 'claim-pipe-probe-deadline'),
     ($prefix + 'opaque'), 'not a private witness')) {
     if ((Get-StockClipboardLauncherRefusal $line) -cne 'not-observed') {
         throw 'An untrusted Clipboard diagnostic was admitted.'

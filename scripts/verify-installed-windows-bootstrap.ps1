@@ -1091,7 +1091,11 @@ function Get-StockClipboardWriteFailureStep($Reply) {
 function Get-StockClipboardLauncherRefusal([string] $Line) {
     $prefix = 'REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL='
     foreach ($stage in @(
-        'claim-startup', 'claim-pipe-connect', 'claim-pipe-peer', 'claim-pipe-probe',
+        'claim-startup', 'claim-pipe-connect', 'claim-pipe-peer',
+        'claim-pipe-probe-pipe-state', 'claim-pipe-probe-early-bytes', 'claim-pipe-probe-accept-write',
+        'claim-pipe-probe-read', 'claim-pipe-probe-shape', 'claim-pipe-probe-extra-bytes',
+        'claim-pipe-probe-echo-write', 'claim-pipe-probe-main', 'claim-pipe-probe-deadline',
+        'claim-pipe-probe-package', 'claim-pipe-probe-peer',
         'claim-frame', 'claim-profile-selection', 'claim-profile-mismatch',
         'claim-decode-encoding', 'claim-decode-prefix', 'claim-decode-syntax', 'claim-decode-schema',
         'claim-decode-protocol', 'claim-decode-digest',

@@ -56,7 +56,7 @@ pub(in crate::windows) enum ClipboardRefusalStage {
     #[cfg(not(feature = "native-portable-main"))]
     ClaimPipePeer,
     #[cfg(not(feature = "native-portable-main"))]
-    ClaimPipeProbe,
+    ClaimPipeProbe(ClaimProbeRefusal),
     ClaimFrame,
     ClaimProfileSelection,
     ClaimDecodeEncoding,
@@ -94,7 +94,7 @@ impl ClipboardRefusalStage {
                 Self::ClaimStartup => "claim-startup",
                 Self::ClaimPipeConnect => "claim-pipe-connect",
                 Self::ClaimPipePeer => "claim-pipe-peer",
-                Self::ClaimPipeProbe => "claim-pipe-probe",
+                Self::ClaimPipeProbe(phase) => phase.selector(),
                 Self::ClaimFrame => "claim-frame",
                 Self::ClaimProfileSelection => "claim-profile-selection",
                 Self::ClaimDecodeEncoding => "claim-decode-encoding",
@@ -122,6 +122,44 @@ impl ClipboardRefusalStage {
                 io::stderr().lock(),
                 "REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL={phase}"
             );
+        }
+    }
+}
+
+#[cfg(not(feature = "native-portable-main"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::windows) enum ClaimProbeRefusal {
+    PipeState,
+    EarlyBytes,
+    AcceptWrite,
+    Read,
+    Shape,
+    ExtraBytes,
+    EchoWrite,
+    MainIdentity,
+    Deadline,
+    PackageIdentity,
+    PeerIdentity,
+}
+
+#[cfg(all(
+    not(feature = "native-portable-main"),
+    not(feature = "portable-clipboard-turn")
+))]
+impl ClaimProbeRefusal {
+    fn selector(self) -> &'static str {
+        match self {
+            Self::PipeState => "claim-pipe-probe-pipe-state",
+            Self::EarlyBytes => "claim-pipe-probe-early-bytes",
+            Self::AcceptWrite => "claim-pipe-probe-accept-write",
+            Self::Read => "claim-pipe-probe-read",
+            Self::Shape => "claim-pipe-probe-shape",
+            Self::ExtraBytes => "claim-pipe-probe-extra-bytes",
+            Self::EchoWrite => "claim-pipe-probe-echo-write",
+            Self::MainIdentity => "claim-pipe-probe-main",
+            Self::Deadline => "claim-pipe-probe-deadline",
+            Self::PackageIdentity => "claim-pipe-probe-package",
+            Self::PeerIdentity => "claim-pipe-probe-peer",
         }
     }
 }
@@ -185,40 +223,53 @@ impl ElectronClaimPipe {
             .map_err(|_| ClipboardRefusalStage::ClaimPipeConnect)?;
         self.verify_peer(expected_pid)
             .map_err(|_| ClipboardRefusalStage::ClaimPipePeer)?;
-        if !available(&self.read).is_ok_and(|bytes| bytes == 0) {
-            return Err(ClipboardRefusalStage::ClaimPipeProbe);
+        self.require_empty(ClaimProbeRefusal::EarlyBytes)
+    }
+
+    fn require_empty(&self, nonempty: ClaimProbeRefusal) -> Result<(), ClipboardRefusalStage> {
+        use ClipboardRefusalStage::ClaimPipeProbe;
+        match available(&self.read) {
+            Ok(0) => Ok(()),
+            Ok(_) => Err(ClaimPipeProbe(nonempty)),
+            Err(_) => Err(ClaimPipeProbe(ClaimProbeRefusal::PipeState)),
         }
-        Ok(())
     }
 
     fn bind(
         &self,
         input: &File,
         expected_pid: u32,
-        check: &dyn Fn() -> io::Result<()>,
+        check: &dyn Fn() -> Result<(), ClaimProbeRefusal>,
     ) -> Result<(), ClipboardRefusalStage> {
+        use ClaimProbeRefusal::*;
+        use ClipboardRefusalStage::ClaimPipeProbe;
         // Do not authorize any client write until the kernel confirms the
         // original Main. Only the attested inbound can convey acceptance.
-        self.accept(expected_pid, check)?;
+        self.accept(expected_pid, &|| check().map_err(|_| refused()))?;
+        let first_rejection = Cell::new(None);
         let attached = || {
-            check()?;
-            self.verify_peer(expected_pid)
+            check()
+                .and_then(|()| self.verify_peer(expected_pid).map_err(|_| PeerIdentity))
+                .map_err(|reason| {
+                    // Keep the exact failing predicate in the I/O callback.
+                    // Do not resample a deadline or the live owner on error.
+                    if first_rejection.get().is_none() {
+                        first_rejection.set(Some(reason));
+                    }
+                    refused()
+                })
         };
-        let empty = || {
-            attached()?;
-            (available(&self.read)? == 0)
-                .then_some(())
-                .ok_or_else(refused)
-        };
-        (|| {
-            empty()?;
-            overlapped::write(input, b"claim-pipe accepted\n", &attached)?;
-            let probe = read_frame(&self.read, PROBE_BYTES, &attached)?;
-            let echo = claim_pipe_echo(&probe)?;
-            empty()?;
-            overlapped::write(input, &echo, &attached)
-        })()
-        .map_err(|_| ClipboardRefusalStage::ClaimPipeProbe)
+        let phase = |fallback| ClaimPipeProbe(first_rejection.get().unwrap_or(fallback));
+
+        attached().map_err(|_| phase(PipeState))?;
+        self.require_empty(EarlyBytes)?;
+        overlapped::write(input, b"claim-pipe accepted\n", &attached)
+            .map_err(|_| phase(AcceptWrite))?;
+        let probe = read_frame(&self.read, PROBE_BYTES, &attached).map_err(|_| phase(Read))?;
+        let echo = claim_pipe_echo(&probe).map_err(|_| ClaimPipeProbe(Shape))?;
+        attached().map_err(|_| phase(PipeState))?;
+        self.require_empty(ExtraBytes)?;
+        overlapped::write(input, &echo, &attached).map_err(|_| phase(EchoWrite))
     }
 }
 
@@ -469,6 +520,22 @@ impl Child {
         current_package: &dyn Fn() -> bool,
     ) -> io::Result<()> {
         let deadline = Instant::now() + CLAIM_TIME;
+        #[cfg(not(feature = "native-portable-main"))]
+        let claim_gate = || {
+            self.verify_original_main()
+                .map_err(|_| ClaimProbeRefusal::MainIdentity)?;
+            if Instant::now() >= deadline {
+                return Err(ClaimProbeRefusal::Deadline);
+            }
+            // The existing package callback remains opaque here. Its
+            // rejection is distinct from the preceding handle/deadline checks.
+            current_package()
+                .then_some(())
+                .ok_or(ClaimProbeRefusal::PackageIdentity)
+        };
+        #[cfg(not(feature = "native-portable-main"))]
+        let check = || claim_gate().map_err(|_| refused());
+        #[cfg(feature = "native-portable-main")]
         let check = || {
             self.verify_original_main()?;
             (Instant::now() < deadline && current_package())
@@ -509,7 +576,7 @@ impl Child {
         };
         #[cfg(not(feature = "native-portable-main"))]
         self.electron_claim_pipe()?
-            .bind(&self.stdin, self.child_id, &check)
+            .bind(&self.stdin, self.child_id, &claim_gate)
             .map_err(|stage| {
                 stage.record();
                 refused()
@@ -839,7 +906,9 @@ mod tests {
             let expected_result = if foreign {
                 Err(ClipboardRefusalStage::ClaimPipePeer)
             } else if early {
-                Err(ClipboardRefusalStage::ClaimPipeProbe)
+                Err(ClipboardRefusalStage::ClaimPipeProbe(
+                    ClaimProbeRefusal::EarlyBytes,
+                ))
             } else {
                 Ok(())
             };
@@ -863,6 +932,82 @@ mod tests {
                 drop(client);
                 super::super::clipboard::require_broken_pipe(&pipe.read)?;
             }
+        }
+        assert_first_probe_refusal_without_echo()
+    }
+
+    #[cfg(not(feature = "native-portable-main"))]
+    fn assert_first_probe_refusal_without_echo() -> io::Result<()> {
+        use std::{
+            fs::OpenOptions,
+            io::{Read as _, Write as _},
+            os::windows::fs::OpenOptionsExt,
+            sync::atomic::{AtomicBool, Ordering},
+            thread,
+        };
+        use windows_sys::Win32::{
+            Foundation::GENERIC_WRITE, Storage::FileSystem::FILE_READ_ATTRIBUTES,
+        };
+
+        use ClaimProbeRefusal::*;
+        const ACCEPTED: &[u8] = b"claim-pipe accepted\n";
+        for (wire, gate, expected) in [
+            (b"invalid\n".as_slice(), None, Shape),
+            (
+                b"claim-pipe probe 0123456789abcdef0123456789abcdef\n!",
+                None,
+                ExtraBytes,
+            ),
+            (b"", Some(MainIdentity), MainIdentity),
+            (b"", Some(Deadline), Deadline),
+            (b"", Some(PackageIdentity), PackageIdentity),
+        ] {
+            let id = super::super::private_nonce()?;
+            let server = ElectronClaimPipe::listen(id.clone())?;
+            let (inlet, inherited) =
+                super::super::pipe(&format!(r"\\.\pipe\RelAiDesktop-{id}-checks"), false, true)?;
+            let mut reply = OpenOptions::new()
+                .write(true)
+                .access_mode(GENERIC_WRITE | FILE_READ_ATTRIBUTES)
+                .share_mode(0)
+                .open(format!(r"\\.\pipe\RelAiDesktop-{id}-claim"))?;
+            let activated = AtomicBool::new(false);
+            let deadline = Instant::now() + INPUT_TIME;
+            thread::scope(|scope| -> io::Result<()> {
+                let on_acceptance = &activated;
+                let peer = scope.spawn(move || {
+                    let mut input = File::from(inherited);
+                    let mut accepted = [0; ACCEPTED.len()];
+                    input.read_exact(&mut accepted)?;
+                    assert_eq!(accepted, ACCEPTED);
+                    on_acceptance.store(true, Ordering::SeqCst);
+                    if !wire.is_empty() {
+                        reply.write_all(wire)?;
+                    }
+                    // Keep the same connected peer until broker rejection
+                    // closes its inlet. A refusal sends no further bytes.
+                    match input.read(&mut [0]) {
+                        Ok(0) => Ok(()),
+                        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+                        _ => Err(io::Error::other("Refused probe emitted an echo.")),
+                    }
+                });
+                let rejected = Cell::new(false);
+                let result = server.bind(&inlet, std::process::id(), &|| {
+                    if let Some(reason) = gate.filter(|_| activated.load(Ordering::SeqCst)) {
+                        assert!(
+                            !rejected.replace(true),
+                            "must not resample a failed owner gate"
+                        );
+                        return Err(reason);
+                    }
+                    (Instant::now() < deadline).then_some(()).ok_or(Deadline)
+                });
+                drop(inlet);
+                peer.join().map_err(|_| refused())??;
+                assert_eq!(result, Err(ClipboardRefusalStage::ClaimPipeProbe(expected)));
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -1003,11 +1148,15 @@ mod tests {
                     &check,
                 )
                 .map_err(|_| io::Error::other("Inert claim offer did not reach Main."))?;
-                claim.bind(&input, pid, &check).map_err(|stage| {
-                    io::Error::other(format!(
-                        "Inert directional connection refused at {stage:?}."
-                    ))
-                })?;
+                claim
+                    .bind(&input, pid, &|| {
+                        check().map_err(|_| ClaimProbeRefusal::MainIdentity)
+                    })
+                    .map_err(|stage| {
+                        io::Error::other(format!(
+                            "Inert directional connection refused at {stage:?}."
+                        ))
+                    })?;
                 let attached = || {
                     check()?;
                     claim.verify_peer(pid)
