@@ -10,6 +10,7 @@ import runpy
 import secrets
 import select
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -189,6 +190,62 @@ def original_mount_present(mount_id, *, device=None):
     return True
 
 
+def cleanup_without_masking(action, note):
+    failure = sys.exception()
+    try:
+        action()
+    except Exception:
+        if failure is None:
+            raise
+        failure.add_note(note)
+
+
+@contextmanager
+def private_mount_parent():
+    # Keep the FUSE subtree outside the recursively cleaned profile. The
+    # pinned runtime unmounts and removes its own mountpoint. Never traverse
+    # that subtree, even before the launched mount can be authenticated.
+    parent = Path(tempfile.mkdtemp(prefix="relai-appimage-mounts-")).resolve()
+    try:
+        yield parent
+    finally:
+        cleanup_without_masking(parent.rmdir, "The private AppImage mount directory did not empty.")
+
+
+def wait_for_owned_mount_drain(mount, mount_id, departed):
+    deadline = time.monotonic() + 10
+    death = departed.poll(10_000)
+    require(len(death) == 1 and death[0][1] & select.POLLIN,
+            "The original AppImage daemon did not exit.")
+    while (original_mount_present(mount_id) or os.path.ismount(mount)) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    require(not original_mount_present(mount_id) and not os.path.ismount(mount),
+            "The original AppImage mount did not drain.")
+
+
+def drain_failed_launch(app, pidfd, env, window, owned_mount):
+    if app is None:
+        return
+    if app.poll() is None and window is not None and pidfd is not None:
+        try:
+            smoke["request_normal_close"](app.pid, pidfd, env, window)
+            app.wait(timeout=23)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            pass  # proceed to bounded failed-launch cleanup, never a passing proof
+    smoke["terminate"](app)
+    if owned_mount is not None:
+        mount, mount_id, mounted_device, daemon_fd, departed = owned_mount
+        # The pinned Type 2 runtime normally notices the dead launcher through
+        # its keepalive pipe and exits its FUSE loop. If needed, send it the
+        # same graceful signal, only via the already verified daemon pidfd.
+        if not departed.poll(1_000) and original_mount_present(mount_id, device=mounted_device):
+            try:
+                signal.pidfd_send_signal(daemon_fd, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        wait_for_owned_mount_drain(mount, mount_id, departed)
+
+
 def prepare_update_accessibility(env):
     # Observe only the disposable hosted session. Use the same external
     # AT-SPI controls as the installed Debian gate, not WebView IPC hooks.
@@ -241,9 +298,9 @@ def verify(image, expected_sha, mcp_sha, *, substitute=None, check_updates=False
     require(stat.S_ISCHR(Path("/dev/fuse").stat().st_mode) and os.access("/dev/fuse", os.R_OK | os.W_OK),
             "Hosted runner has no usable FUSE device; extraction is not a substitute.")
     smoke["require_service_port_closed"]()
-    with tempfile.TemporaryDirectory(prefix="relai-mounted-ci-") as tmp:
+    with private_mount_parent() as mount_parent, tempfile.TemporaryDirectory(prefix="relai-mounted-ci-") as tmp:
         home = Path(tmp).resolve()
-        for leaf in ("mounts", "config", "data", "run", "state", "cache", ".rel-ai-mcp"):
+        for leaf in ("config", "data", "run", "state", "cache", ".rel-ai-mcp"):
             (home / leaf).mkdir(mode=0o700)
         profile = home / ".rel-ai-mcp"
         token = secrets.token_hex(32)
@@ -254,14 +311,14 @@ def verify(image, expected_sha, mcp_sha, *, substitute=None, check_updates=False
                 stream.write(data)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("REL_AI_", "NODE_", "APPIMAGE", "APPDIR"))
                and k != "TARGET_APPIMAGE"}
-        env.update(HOME=str(home), TMPDIR=str(home / "mounts"), XDG_RUNTIME_DIR=str(home / "run"),
+        env.update(HOME=str(home), TMPDIR=str(mount_parent), XDG_RUNTIME_DIR=str(home / "run"),
                    XDG_CONFIG_HOME=str(home / "config"), XDG_DATA_HOME=str(home / "data"),
                    XDG_STATE_HOME=str(home / "state"), XDG_CACHE_HOME=str(home / "cache"),
                    GDK_BACKEND="x11", LC_ALL="C.UTF-8", REL_AI_MCP_LOCAL_ONLY="1")
         atspi = prepare_update_accessibility(env) if check_updates else None
         with tempfile.TemporaryFile() as log:
             wm = subprocess.Popen(["openbox"], env=env, cwd=home, stdout=log, stderr=log)
-            app = pidfd = daemon_fd = None
+            app = pidfd = daemon_fd = window = owned_mount = None
             try:
                 # Openbox can answer `wmctrl -m` before publishing its EWMH
                 # client list.  Wait for both properties before launching the
@@ -282,8 +339,9 @@ def verify(image, expected_sha, mcp_sha, *, substitute=None, check_updates=False
                         time.sleep(0.1)
                         continue
                     if len(windows) == 1 and windows[0][1] == app.pid:
-                        mount = mounted_executable(app.pid, expected_sha, home / "mounts")
+                        mount = mounted_executable(app.pid, expected_sha, mount_parent)
                         if mount:
+                            window = windows[0][0]
                             break
                     time.sleep(0.25)
                 else:
@@ -321,6 +379,7 @@ def verify(image, expected_sha, mcp_sha, *, substitute=None, check_updates=False
                         and mounted_device != outer.st_dev and len(mount_ids) == 1
                         and original_mount_present(mount_ids[0], device=mounted_device),
                         "Cannot identify the exact AppImage mount in this namespace.")
+                owned_mount = (mount, mount_ids[0], mounted_device, daemon_fd, departed)
                 resources = mount / RESOURCE_PATH
                 service_globals = smoke["prove_owned_http_service"].__globals__
                 service_globals.update(SERVICE_NODE=resources / "node-runtime/node",
@@ -384,24 +443,19 @@ def verify(image, expected_sha, mcp_sha, *, substitute=None, check_updates=False
                 smoke["require_service_port_closed"]()
                 require(all(path.read_bytes() == data for path, data in fixtures.items()),
                         "Mounted app changed the saved synthetic profile.")
-                deadline = time.monotonic() + 10
-                death = departed.poll(10_000)
-                require(len(death) == 1 and death[0][1] & select.POLLIN,
-                        "The original AppImage daemon did not exit after normal close.")
-                while (original_mount_present(mount_ids[0]) or os.path.ismount(mount)) and time.monotonic() < deadline:
-                    time.sleep(0.1)
-                require(not original_mount_present(mount_ids[0]) and not os.path.ismount(mount),
-                        "The original AppImage mount did not drain after normal close.")
+                wait_for_owned_mount_drain(mount, mount_ids[0], departed)
+            except BaseException:
+                cleanup_without_masking(lambda: drain_failed_launch(app, pidfd, env, window, owned_mount),
+                                        "Failed-launch AppImage drain could not be verified.")
+                raise
             finally:
                 if daemon_fd is not None:
                     os.close(daemon_fd)
                 if pidfd is not None:
                     os.close(pidfd)
-                if app is not None and app.poll() is None:
-                    smoke["terminate"](app)
-                smoke["terminate"](wm)
+                cleanup_without_masking(lambda: smoke["terminate"](wm), "The private window manager did not stop.")
                 if atspi is not None:
-                    atspi.exit()
+                    cleanup_without_masking(atspi.exit, "The private accessibility observer did not stop.")
     if check_updates:
         print("RELAI_NATIVE_APPIMAGE_UPDATE_CHECK=mounted-settings explicit official-metadata-only", flush=True)
     if substitute is None:

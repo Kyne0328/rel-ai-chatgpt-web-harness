@@ -76,7 +76,8 @@ assert.match(smoke, /daemon_fd = os\.pidfd_open\(daemon\)/);
 assert.match(smoke, /original_mount_present\(mount_ids\[0\], device=mounted_device\)/);
 assert.match(smoke, /verify\(stale, desktop_sha, mcp_sha, substitute=substitute\)/);
 assert.match(smoke, /RELAI_NATIVE_APPIMAGE_SOURCE_REJECTED=same-bytes-different-inode/);
-assert.match(smoke, /not original_mount_present\(mount_ids\[0\]\)/);
+assert.match(smoke, /wait_for_owned_mount_drain\(mount, mount_ids\[0\], departed\)/);
+assert.match(smoke, /not original_mount_present\(mount_id\) and not os\.path\.ismount\(mount\)/);
 assert.doesNotMatch(workflow, /electron:dist|electron-builder|release\.yml/);
 
 assert.match(packager, /Rel\.AI-MCP-\{version\}-linux-x64\.AppImage/);

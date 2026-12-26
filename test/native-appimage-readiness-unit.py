@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import runpy
+import select
+import signal
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -109,6 +111,55 @@ def refused(expected, action):
     else:
         raise AssertionError(f"Accepted invalid candidate: {expected}")
 
+
+# Failed launcher cleanup is separate from acquisition and cannot change or
+# mask the preceding production-path failure. The mount parent never walks
+# even an ordinary nested fixture, much less mounted read-only contents.
+with tempfile.TemporaryDirectory() as scratch, patch.dict(os.environ, TMPDIR=scratch), \
+        patch.object(tempfile, "tempdir", scratch):
+    inside = None
+    try:
+        with smoke["private_mount_parent"]() as mount_parent:
+            fake_mount = mount_parent / "inert"
+            fake_mount.mkdir()
+            inside = fake_mount / "AppRun"
+            inside.write_bytes(b"inert read-only payload")
+            inside.chmod(0o400)
+            raise RuntimeError("the real Settings failure")
+    except RuntimeError as error:
+        assert str(error) == "the real Settings failure"
+        assert error.__notes__ == ["The private AppImage mount directory did not empty."]
+    else:
+        raise AssertionError("AppImage cleanup masked the first failure")
+    assert inside.read_bytes() == b"inert read-only payload"
+
+
+# The failed-launch fallback signals only the already proven daemon pidfd,
+# never a recycled PID/path. With no custody proof it only stops its child.
+drain = smoke["drain_failed_launch"]
+namespace = drain.__globals__
+app = SimpleNamespace(pid=100, poll=lambda: None)
+calls = []
+with patch.dict(namespace["smoke"],
+                request_normal_close=lambda *args: calls.append(("close", *args)),
+                terminate=lambda process: calls.append(("terminate", process))), \
+        patch.dict(namespace, original_mount_present=lambda mount_id, *, device: (
+            mount_id == b"11" and device == 12
+        ), wait_for_owned_mount_drain=lambda *args: calls.append(("drain", *args))), \
+        patch.object(signal, "pidfd_send_signal", side_effect=lambda *args: calls.append(("signal", *args))):
+    app.wait = lambda *, timeout: calls.append(("wait", timeout))
+    departed = SimpleNamespace(poll=lambda milliseconds: [] if milliseconds == 1_000 else [(31, select.POLLIN)])
+    mounted = (Path("/inert"), b"11", 12, 31, departed)
+    drain(app, 22, {}, 101, mounted)
+    assert calls == [("close", 100, 22, {}, 101), ("wait", 23), ("terminate", app),
+                     ("signal", 31, signal.SIGTERM), ("drain", Path("/inert"), b"11", departed)]
+    calls.clear()
+    drain(app, 22, {}, None, None)
+    assert calls == [("terminate", app)]
+    calls.clear()
+    departed.poll = lambda _milliseconds: [(31, select.POLLIN)]
+    drain(app, 22, {}, None, mounted)
+    assert calls == [("terminate", app), ("drain", Path("/inert"), b"11", departed)]
 
 
 # The outside observer must click visible, PID-bound controls and insist on a
