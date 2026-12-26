@@ -113,13 +113,9 @@ function createClipboardExecutor(endpoint, backendSha256) {
 
       function failed() {
         if (settled) return;
-        const nudge = !cancelled && !terminalReceived && endpoint.isLive();
+        // Dispose closes the sole private writer. Launcher revokes even
+        // when no cancellation bytes are delivered; never retry the effect.
         settle(retirementProved ? { retired: true, outcome: null } : LOST, false);
-        if (nudge) {
-          // Any out-of-phase bytes revoke the launcher turn. Do not request
-          // another effect or reopen the carrier to recover its outcome.
-          try { output.write(frame({ phase: 'cancel', requestId }), () => {}); } catch {}
-        }
       }
 
       function cancel() {
@@ -206,7 +202,7 @@ function createClipboardExecutor(endpoint, backendSha256) {
     // No next operation on this channel even if the acknowledgement fails.
     revoked = true;
     const accepted = await acknowledgePortableClose(endpoint, intent);
-    if (!accepted) endpoint.dispose();
+    endpoint.dispose();
     return accepted;
   }
 

@@ -142,6 +142,21 @@ pub(super) fn connect_opened_client(server: &OwnedHandle) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn connect(
+    server: &impl AsRawHandle,
+    check: &dyn Fn() -> io::Result<()>,
+) -> io::Result<()> {
+    operation(
+        server,
+        check,
+        |handle, overlap| unsafe { ConnectNamedPipe(handle, overlap) },
+        true,
+    )?;
+    // ERROR_PIPE_CONNECTED may be returned before an overlapped request
+    // existed. Do not bypass the current process/deadline check in that case.
+    check()
+}
+
 pub(super) fn read(
     file: &File,
     bytes: &mut [u8],

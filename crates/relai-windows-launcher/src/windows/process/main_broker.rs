@@ -1,11 +1,14 @@
 //! The single measured Electron Main generation, not a public listener.
-//! Both client handles originate in this launcher. Never reconnect or use a
-//! PID, pipe name, path, or authorization callback supplied by a frame.
+//! The launcher creates both servers. It measures the inherited inbound
+//! client and binds Electron's non-inherited reply to the same live process.
+//! Never reconnect or use a PID, pipe name, or path supplied by Main.
 use super::{
     Child, PinnedImage,
     clipboard::{ClipboardChallenge, REQUEST_BYTES, checked_request, read_frame, run_clipboard},
     overlapped, refused, verify_pipe_endpoint,
 };
+#[cfg(not(feature = "native-portable-main"))]
+use super::{PIPE_BYTES, owned, wide};
 use serde::Deserialize;
 #[cfg(not(feature = "portable-clipboard-turn"))]
 use std::io::Write;
@@ -18,11 +21,23 @@ use std::{
     ptr::null_mut,
     time::{Duration, Instant},
 };
+#[cfg(not(feature = "native-portable-main"))]
+use std::{ffi::OsStr, ptr::null};
 use windows_sys::Win32::{
     Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
         Pipes::{DisconnectNamedPipe, PeekNamedPipe},
         Threading::{GetProcessId, WaitForSingleObject},
+    },
+};
+#[cfg(not(feature = "native-portable-main"))]
+use windows_sys::Win32::{
+    Storage::FileSystem::{
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_INBOUND,
+    },
+    System::Pipes::{
+        CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+        PIPE_WAIT,
     },
 };
 use zeroize::Zeroizing;
@@ -102,16 +117,99 @@ impl ClipboardRefusalStage {
     }
 }
 
+#[cfg(not(feature = "native-portable-main"))]
+pub(super) struct ElectronClaimPipe {
+    read: File,
+    id: String,
+}
+
+#[cfg(not(feature = "native-portable-main"))]
+impl ElectronClaimPipe {
+    pub(super) fn listen(id: String) -> io::Result<Self> {
+        let name = wide(OsStr::new(&format!(r"\\.\pipe\RelAiDesktop-{id}-claim")))?;
+        // One overlapped, byte-mode, read-only instance. Null security
+        // attributes also make the server handle non-inheritable.
+        let server = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                PIPE_BYTES,
+                PIPE_BYTES,
+                0,
+                null(),
+            )
+        };
+        Ok(Self {
+            read: File::from(owned(server)?),
+            id,
+        })
+    }
+
+    fn verify_peer(&self, expected_pid: u32) -> io::Result<()> {
+        let mut actual = 0;
+        // SAFETY: ask the kernel about this held connection, not the name,
+        // nonce or a PID from an untrusted frame. Never accept another client.
+        if expected_pid == 0
+            || unsafe { GetNamedPipeClientProcessId(self.read.as_raw_handle(), &mut actual) } == 0
+            || actual != expected_pid
+        {
+            return Err(refused());
+        }
+        Ok(())
+    }
+
+    fn accept(&self, expected_pid: u32, check: &dyn Fn() -> io::Result<()>) -> io::Result<()> {
+        overlapped::connect(&self.read, check)?;
+        self.verify_peer(expected_pid)?;
+        (available(&self.read)? == 0)
+            .then_some(())
+            .ok_or_else(refused)
+    }
+}
+
+#[cfg(not(feature = "native-portable-main"))]
+const CLAIM_PIPE_PROBE: &[u8] = b"claim-pipe probe ";
+#[cfg(not(feature = "native-portable-main"))]
+const PROBE_BYTES: usize = CLAIM_PIPE_PROBE.len() + 32 + 1;
+
+#[cfg(not(feature = "native-portable-main"))]
+fn claim_pipe_echo(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    let nonce = bytes
+        .strip_prefix(CLAIM_PIPE_PROBE)
+        .and_then(|tail| tail.strip_suffix(b"\n"))
+        .filter(|nonce| {
+            nonce.len() == 32
+                && nonce
+                    .iter()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+        })
+        .ok_or_else(refused)?;
+    Ok([b"claim-pipe bound ".as_slice(), nonce, b"\n"].concat())
+}
+
 pub(super) struct MainGeneration {
     input: OwnedHandle,
+    #[cfg(feature = "native-portable-main")]
     output: OwnedHandle,
+    #[cfg(not(feature = "native-portable-main"))]
+    output: ElectronClaimPipe,
 }
 
 impl MainGeneration {
-    pub(super) fn retain(input: OwnedHandle, output: OwnedHandle) -> io::Result<Self> {
+    pub(super) fn retain(
+        input: OwnedHandle,
+        #[cfg(feature = "native-portable-main")] output: OwnedHandle,
+        #[cfg(not(feature = "native-portable-main"))] output: ElectronClaimPipe,
+    ) -> io::Result<Self> {
         // Preserve witnesses after CreateProcess, never as inheritable ends
         // of the worker or any later process spawned by this launcher.
-        for handle in [&input, &output] {
+        #[cfg(feature = "native-portable-main")]
+        let handles = [&input, &output];
+        #[cfg(not(feature = "native-portable-main"))]
+        let handles = [&input];
+        for handle in handles {
             if unsafe { SetHandleInformation(handle.as_raw_handle(), HANDLE_FLAG_INHERIT, 0) } == 0
             {
                 return Err(refused());
@@ -122,9 +220,8 @@ impl MainGeneration {
 
     fn verify(&self, child: &Child) -> io::Result<()> {
         let process = child.process.as_raw_handle();
-        // Refer to the original retained process and its two exact inherited
-        // kernel object entries. A PID, role frame, or stdout alone is not
-        // issuer evidence, and the local copies cannot be used to infer EOF.
+        // Refer to the original retained process and exact inherited input.
+        // The ordinary reply is independently bound to this live process.
         if child.thread.is_some()
             || unsafe {
                 GetProcessId(process) != child.child_id
@@ -134,7 +231,9 @@ impl MainGeneration {
             return Err(refused());
         }
         verify_pipe_endpoint(&child.process, self.input.as_raw_handle(), &self.input)?;
-        verify_pipe_endpoint(&child.process, self.output.as_raw_handle(), &self.output)
+        #[cfg(feature = "native-portable-main")]
+        verify_pipe_endpoint(&child.process, self.output.as_raw_handle(), &self.output)?;
+        Ok(())
     }
 }
 
@@ -271,8 +370,29 @@ fn available(file: &File) -> io::Result<u32> {
 }
 
 impl Child {
+    #[cfg(feature = "native-portable-main")]
     fn main_output(&self) -> io::Result<&File> {
         self.stdout.as_ref().ok_or_else(refused)
+    }
+
+    #[cfg(not(feature = "native-portable-main"))]
+    fn electron_claim_pipe(&self) -> io::Result<&ElectronClaimPipe> {
+        self.main_generation
+            .as_ref()
+            .map(|generation| &generation.output)
+            .ok_or_else(refused)
+    }
+
+    #[cfg(not(feature = "native-portable-main"))]
+    fn main_output(&self) -> io::Result<&File> {
+        Ok(&self.electron_claim_pipe()?.read)
+    }
+
+    fn verify_control_main(&self) -> io::Result<()> {
+        self.verify_original_main()?;
+        #[cfg(not(feature = "native-portable-main"))]
+        self.electron_claim_pipe()?.verify_peer(self.child_id)?;
+        Ok(())
     }
 
     fn verify_original_main(&self) -> io::Result<()> {
@@ -302,9 +422,9 @@ impl Child {
                 .then_some(())
                 .ok_or_else(refused)
         };
-        // This is still the existing diagnostic, not a capability offer;
-        // measured Main separately verifies its numeric stdio duplicate via
-        // the pinned backend before sending a claim. Parent pins stay held.
+        // The offer has no authority. Main first attests inherited stdin
+        // with the measured backend, and this launcher keeps its package
+        // and original process witnesses pinned through the claim.
         #[cfg(feature = "native-portable-main")]
         let role = "windows-portable-native";
         #[cfg(all(
@@ -316,8 +436,9 @@ impl Child {
         let role = "windows-installed-electron";
         #[cfg(not(feature = "native-portable-main"))]
         let startup = format!(
-            "{{\"version\":1,\"installedBootstrap\":{{\"role\":\"{role}\",\"electronPid\":{}}}}}\n",
+            "{{\"version\":1,\"installedBootstrap\":{{\"role\":\"{role}\",\"electronPid\":{},\"claimPipe\":\"{}\"}}}}\n",
             self.child_id,
+            self.electron_claim_pipe()?.id,
         );
         #[cfg(feature = "native-portable-main")]
         let startup = format!(
@@ -331,17 +452,46 @@ impl Child {
             ClipboardRefusalStage::ClaimProfileSelection.record();
             refused()
         })?;
-        let claim = read_frame(self.main_output()?, CONTROL_BYTES, &check)
+        let attached = || {
+            check()?;
+            #[cfg(not(feature = "native-portable-main"))]
+            self.electron_claim_pipe()?.verify_peer(self.child_id)?;
+            Ok(())
+        };
+        #[cfg(not(feature = "native-portable-main"))]
+        {
+            // Do not authorize a client write on an unproved listener.
+            // Only the original attested input can convey acceptance.
+            self.electron_claim_pipe()?
+                .accept(self.child_id, &check)
+                .inspect_err(|_| ClipboardRefusalStage::ClaimFrame.record())?;
+            (|| {
+                let empty = || {
+                    attached()?;
+                    (available(self.main_output()?)? == 0)
+                        .then_some(())
+                        .ok_or_else(refused)
+                };
+                empty()?;
+                overlapped::write(&self.stdin, b"claim-pipe accepted\n", &attached)?;
+                let probe = read_frame(self.main_output()?, PROBE_BYTES, &attached)?;
+                let echo = claim_pipe_echo(&probe)?;
+                empty()?;
+                overlapped::write(&self.stdin, &echo, &attached)
+            })()
+            .inspect_err(|_| ClipboardRefusalStage::ClaimFrame.record())?;
+        }
+        let claim = read_frame(self.main_output()?, CONTROL_BYTES, &attached)
             .inspect_err(|_| ClipboardRefusalStage::ClaimFrame.record())?;
         check_claim(&claim, profile_sha).map_err(|stage| {
             stage.record();
             refused()
         })?;
-        check().inspect_err(|_| ClipboardRefusalStage::ClaimAck.record())?;
+        attached().inspect_err(|_| ClipboardRefusalStage::ClaimAck.record())?;
         overlapped::write(
             &self.stdin,
             b"{\"phase\":\"claimed\",\"version\":1}\n",
-            &check,
+            &attached,
         )
         .inspect_err(|_| ClipboardRefusalStage::ClaimAck.record())
     }
@@ -385,7 +535,7 @@ impl Child {
                 _ => return Err(refused()),
             }
             if available(input)? != 0 {
-                self.verify_original_main()?;
+                self.verify_control_main()?;
                 return Ok(true);
             }
         }
@@ -406,7 +556,7 @@ impl Child {
         let initial_deadline = Instant::now() + INPUT_TIME;
         let input = self.main_output()?;
         let check = || {
-            self.verify_original_main()?;
+            self.verify_control_main()?;
             if !current_package() {
                 return Err(refused());
             }
@@ -577,18 +727,24 @@ impl Child {
             self.wait()?;
             return Err(refused());
         }
+        #[cfg(feature = "native-portable-main")]
         if available(self.main_output()?)? != 0 {
             return Err(refused());
         }
+        // The Electron writer is not inherited. A genuine broken pipe
+        // rejects any remaining writer or buffered terminal tail.
+        #[cfg(not(feature = "native-portable-main"))]
+        super::clipboard::require_broken_pipe(self.main_output()?)?;
         self.wait()
     }
 
     pub(in crate::windows) fn close_main_carrier(&mut self) {
         self.main_generation.take();
-        // End only launcher→Main control channel. Electron's process.stdout
-        // still has unrelated logging call sites; discard bytes until exact
-        // exit without parsing, reconnecting, or logging them ourselves.
+        // The Electron generation's dedicated reply has just closed above;
+        // no arbitrary log stream is read or parsed. Native Portable keeps
+        // its original stdout lifecycle untouched.
         unsafe { DisconnectNamedPipe(self.stdin.as_raw_handle()) };
+        #[cfg(feature = "native-portable-main")]
         if let (Some(output), Ok(process)) = (self.stdout.take(), self.process.try_clone()) {
             let _ = std::thread::Builder::new()
                 .name("installed-electron-closed-carrier".into())
@@ -608,6 +764,69 @@ impl Child {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(feature = "native-portable-main"))]
+    #[test]
+    fn claim_pipe_has_one_local_known_peer_and_no_preaccepted_bytes() -> io::Result<()> {
+        use std::{fs::OpenOptions, io::Write, os::windows::fs::OpenOptionsExt};
+        use windows_sys::Win32::Foundation::{GENERIC_WRITE, GetHandleInformation};
+        use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
+
+        for (foreign, early) in [(false, false), (true, false), (false, true)] {
+            let id = super::super::private_nonce()?;
+            let pipe = ElectronClaimPipe::listen(id.clone())?;
+            assert!(
+                ElectronClaimPipe::listen(id.clone()).is_err(),
+                "not a shared listener"
+            );
+            let path = format!(r"\\.\pipe\RelAiDesktop-{id}-claim");
+            let mut flags = 0;
+            assert_ne!(
+                unsafe { GetHandleInformation(pipe.read.as_raw_handle(), &mut flags) },
+                0
+            );
+            assert_eq!(flags & HANDLE_FLAG_INHERIT, 0);
+            let mut client = OpenOptions::new()
+                .write(true)
+                .access_mode(GENERIC_WRITE | FILE_READ_ATTRIBUTES)
+                .share_mode(0)
+                .open(path)?;
+            let nonce = "0123456789abcdef0123456789abcdef";
+            let probe = format!("claim-pipe probe {nonce}\n");
+            if early {
+                client.write_all(probe.as_bytes())?;
+            }
+            let deadline = Instant::now() + INPUT_TIME;
+            let check = || {
+                (Instant::now() < deadline)
+                    .then_some(())
+                    .ok_or_else(refused)
+            };
+            let actual_pid = std::process::id();
+            let expected = if foreign { actual_pid ^ 1 } else { actual_pid };
+            assert_eq!(pipe.accept(expected, &check).is_ok(), !foreign && !early);
+            if !foreign && !early {
+                client.write_all(probe.as_bytes())?;
+                let frame = read_frame(&pipe.read, PROBE_BYTES, &check)?;
+                assert_eq!(
+                    claim_pipe_echo(&frame)?,
+                    format!("claim-pipe bound {nonce}\n").as_bytes()
+                );
+                for malformed in [
+                    &probe.as_bytes()[..probe.len() - 1],
+                    b"claim-pipe probe ABCDEF0123456789abcdef0123456789\n",
+                    b"claim-pipe probe x\n",
+                    b"{\"phase\":\"claim\"}\n",
+                    b"claim-pipe probe 0123456789abcdef0123456789abcdef\nextra",
+                ] {
+                    assert!(claim_pipe_echo(malformed).is_err());
+                }
+                drop(client);
+                super::super::clipboard::require_broken_pipe(&pipe.read)?;
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn claim_and_callback_must_match_exact_profile_and_phase() {
         // SHA-256 over win32.resolve(serviceCwd, override) in the stock

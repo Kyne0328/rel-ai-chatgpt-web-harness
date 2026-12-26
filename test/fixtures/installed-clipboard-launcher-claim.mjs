@@ -1,17 +1,24 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { EventEmitter, once } from 'node:events';
+import { createConnection, createServer, Socket } from 'node:net';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import { mock } from 'node:test';
 import { claimInstalledClipboardLauncher } from '../../electron/installed-clipboard-launcher.js';
 import { verifyInstalledClipboardExecutor } from './installed-clipboard-actor.mjs';
 
 const probeLine = 'RELAI_WINDOWS_CLIPBOARD_LAUNCHER_PROVENANCE=verified\n';
+const pipeId = '7'.repeat(32);
+const acceptedLine = 'claim-pipe accepted\n';
 const claimedLine = '{"phase":"claimed","version":1}\n';
 
 function sha256(bytes) { return createHash('sha256').update(bytes).digest('hex'); }
 
-function fixture({ receipt = probeLine, closed = true, code = 0, claimed = claimedLine, pid = 4321, portable = false } = {}) {
+function fixture({
+  receipt = probeLine, closed = true, code = 0, claimed = claimedLine, pid = 4321, portable = false,
+  id = pipeId, accepted = acceptedLine, echoRelay = false, wrongEcho = false
+} = {}) {
   const root = 'C:\\RelaiTest\\Programs\\Rel.AI MCP';
   const resourcesPath = root + '\\resources';
   const exePath = resourcesPath + '\\bin\\relai-native\\desktop-backend\\relai-mcp.exe';
@@ -21,17 +28,29 @@ function fixture({ receipt = probeLine, closed = true, code = 0, claimed = claim
     nlink: 1n, dev: 7n, ino: 19n, size: BigInt(syntheticImage.length), mtimeNs: 3n, ctimeNs: 5n,
     isFile: () => true
   };
-  const checked = { opens: 0, closes: 0, kills: 0, calls: [], writes: [] };
+  const checked = { opens: 0, closes: 0, kills: 0, calls: [], connects: [], writes: [] };
   const input = new PassThrough();
+  const stdout = new PassThrough();
   const output = new Writable({
     write(bytes, _encoding, callback) {
-      checked.writes.push(bytes.toString('utf8'));
-      if (claimed) queueMicrotask(() => input.write(claimed));
+      const text = bytes.toString('utf8');
+      checked.writes.push(text);
+      if (text.startsWith('claim-pipe probe ')) {
+        const echo = wrongEcho ? 'claim-pipe bound ' + '0'.repeat(32) + '\n' : text.replace('probe ', 'bound ');
+        queueMicrotask(() => {
+          if (echoRelay) {
+            stdout.write(echo);
+            input.end();
+          } else input.write(echo);
+        });
+      } else if (claimed) queueMicrotask(() => input.write(claimed));
       callback();
     }
   });
   input.fd = 0;
-  output.fd = 1;
+  output.unref = () => {};
+  stdout.fd = 1;
+  stdout.write('ordinary stdout noise\n');
   const app = { isPackaged: true, getAppPath: () => resourcesPath + '\\app.asar' };
   const options = {
     app, platform: 'win32', env: {}, execPath: root + '\\Rel.AI MCP Electron.exe', resourcesPath,
@@ -51,7 +70,18 @@ function fixture({ receipt = probeLine, closed = true, code = 0, claimed = claim
         };
       } }
     },
-    stdio: () => [input, output],
+    stdin: () => input,
+    connectOutput(connect) {
+      checked.connects.push(connect);
+      output.connecting = true;
+      queueMicrotask(() => {
+        output.connecting = false;
+        output.emit('connect');
+        if (accepted) input.write(accepted);
+        else input.end();
+      });
+      return output;
+    },
     spawnChild(executable, args, launch) {
       checked.calls.push({ executable, args, launch });
       const child = new EventEmitter();
@@ -72,9 +102,111 @@ function fixture({ receipt = probeLine, closed = true, code = 0, claimed = claim
     }
   };
   input.write(JSON.stringify({ version: 1, installedBootstrap: {
-    role: portable ? 'windows-portable-electron' : 'windows-installed-electron', electronPid: pid
+    role: portable ? 'windows-portable-electron' : 'windows-installed-electron', electronPid: pid, claimPipe: id
   } }) + '\n');
-  return { input, output, options, checked, exePath, utilityConfigPath };
+  return { input, output, stdout, options, checked, exePath, utilityConfigPath };
+}
+
+// Inert child: actual inherited stdin and independent kernel connection.
+async function inertClaimPipeChild(endpointPath) {
+  const f = fixture();
+  f.options.stdin = () => process.stdin;
+  f.options.spawnChild = (_file, _args, options) => {
+    assert.deepEqual(options.stdio, [process.stdin, 'ignore', 'pipe']);
+    return spawn(process.execPath, ['-e', `process.stderr.write(${JSON.stringify(probeLine)})`], options);
+  };
+  f.options.connectOutput = options => {
+    if (endpointPath) return createConnection({ ...options, path: endpointPath });
+    // An anonymous OS pipe is enough on POSIX. Only the inert fixture
+    // inherits fd 3; the Windows product never exports its reply socket.
+    const socket = new Socket({ fd: 3, readable: false, writable: true });
+    socket.connecting = true;
+    queueMicrotask(() => {
+      socket.connecting = false;
+      socket.write('!', error => {
+        if (error) socket.destroy(error);
+        else socket.emit('connect');
+      });
+    });
+    return socket;
+  };
+  process.stdout.write('ordinary stdout noise\n'); // not a control message
+  const admitted = await claimInstalledClipboardLauncher(f.options);
+  assert(admitted?.endpoint?.isLive());
+  const closed = once(admitted.endpoint.output, 'close');
+  admitted.endpoint.dispose();
+  await closed;
+  process.stdin.destroy();
+}
+
+async function verifySeparateKernelPipe() {
+  const id = randomBytes(16).toString('hex');
+  const windows = process.platform === 'win32';
+  const endpointPath = windows ? String.raw`\\.\pipe\RelAiDesktop-${id}-claim` : '';
+  const server = windows ? createServer({ allowHalfOpen: true }) : null;
+  let child;
+  let writer;
+  let timer;
+  try {
+    if (server) await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(endpointPath, resolve);
+    });
+    child = spawn(process.execPath, ['--input-type=module', '-e',
+      `import { inertClaimPipeChild } from ${JSON.stringify(import.meta.url)}; await inertClaimPipeChild(process.argv[1])`,
+      endpointPath], { stdio: ['pipe', 'pipe', 'inherit', ...(windows ? [] : ['pipe'])], windowsHide: true });
+    child.stdin.on('error', () => {});
+    const childExited = once(child, 'close');
+    let noise = '';
+    child.stdout.on('data', chunk => { noise += String(chunk); });
+    const paired = new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('inert claim timed out')), 12_000);
+      const attach = stream => {
+        writer = stream;
+        let frame = '';
+        let phase = 0;
+        let connecting = !windows;
+        if (windows) child.stdin.write(acceptedLine);
+        stream.on('error', reject);
+        stream.on('data', bytes => {
+          if (connecting) {
+            connecting = false;
+            if (String(bytes) !== '!') { reject(new Error('invalid fixture readiness')); return; }
+            child.stdin.write(acceptedLine);
+            return;
+          }
+          frame += bytes;
+          if (frame.length > 150) { reject(new Error('unexpected inert frame length')); return; }
+          if (!frame.endsWith('\n')) return;
+          const probe = /^claim-pipe probe ([0-9a-f]{32})\n$/.exec(frame);
+          const claim = JSON.stringify({ phase: 'claim', version: 1, profileSha256: sha256(fixture().utilityConfigPath) }) + '\n';
+          if (phase === 0 && probe) child.stdin.write(`claim-pipe bound ${probe[1]}\n`);
+          else if (phase === 1 && frame === claim) child.stdin.write(claimedLine);
+          else { reject(new Error('unexpected inert frame')); return; }
+          phase++;
+          frame = '';
+        });
+        stream.once('end', () => {
+          if (windows) stream.end();
+          if (phase === 2 && frame === '') resolve();
+          else reject(new Error('inert connection closed without exact transcript'));
+        });
+      };
+      if (server) server.once('connection', attach);
+      else attach(child.stdio[3]);
+    });
+    child.stdin.write(JSON.stringify({ version: 1, installedBootstrap: {
+      role: 'windows-installed-electron', electronPid: 4321, claimPipe: id
+    } }) + '\n');
+    await Promise.all([paired, childExited.then(status => assert.deepEqual(status, [0, null]))]);
+    assert.equal(noise, 'ordinary stdout noise\n');
+  } finally {
+    clearTimeout(timer);
+    child?.stdin.destroy();
+    child?.kill();
+    writer?.destroy();
+    if (server?.listening) await new Promise(resolve => server.close(resolve));
+  }
 }
 
 async function verifyInstalledClipboardLauncherClaim() {
@@ -112,6 +244,7 @@ async function verifyInstalledClipboardLauncherClaim() {
   const portable = await claimInstalledClipboardLauncher(moved.options);
   assert.equal(portable.endpoint.isLive(), true);
   portable.endpoint.dispose();
+  assert.equal(moved.output.destroyed, true);
   const nsis = portableFixture(false);
   assert.deepEqual(await claimInstalledClipboardLauncher(nsis.options), { required:true });
   assert.equal(nsis.checked.writes.length, 0, 'another role must not receive the portable claim');
@@ -129,6 +262,8 @@ async function verifyInstalledClipboardLauncherClaim() {
   for (const settings of [
     { receipt: 'bad frame\n' }, { receipt: '' }, { receipt: probeLine + probeLine },
     { receipt: probeLine.slice(0, -1) }, { code: 1 }, { pid: 1111 },
+    { id: 'other' }, { id: 'g'.repeat(32) }, { accepted: null }, { accepted: acceptedLine + acceptedLine },
+    { wrongEcho: true }, { echoRelay: true },
     { claimed: claimedLine + claimedLine }, { claimed: '{"phase":"claimed","version":2}\n' }
   ]) {
     const f = fixture(settings);
@@ -136,8 +271,14 @@ async function verifyInstalledClipboardLauncherClaim() {
     assert.equal(f.checked.opens, f.checked.closes, 'failure must release the measured backend descriptor');
     assert.equal(f.input.listenerCount('data'), 0, 'failed proof must not retain a decoder');
     assert.equal(f.input.listenerCount('error'), 0, 'failed proof disposes its stream listeners');
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(f.output.listenerCount('error'), 0);
-    if (!Object.hasOwn(settings, 'claimed')) assert.equal(f.checked.writes.length, 0, 'do not claim until the verifier and startup both pass');
+    if (Object.hasOwn(settings, 'claimed')) assert.equal(f.checked.writes.length, 2);
+    else if (settings.wrongEcho || settings.echoRelay) assert.match(f.checked.writes.join(''), /^claim-pipe probe [0-9a-f]{32}\n$/);
+    else assert.deepEqual(f.checked.writes, [], 'a foreign or lost listener sees no bytes before the fixed acceptance');
+    if (settings.receipt !== undefined || settings.code || settings.pid || settings.id) {
+      assert.equal(f.checked.connects.length, 0, 'no pipe opens before an exact authenticated offer');
+    } else assert.equal(f.output.destroyed, true, 'the one attempted connection is retired');
   }
 
   const missingClose = fixture({ closed: false });
@@ -162,17 +303,25 @@ async function verifyInstalledClipboardLauncherClaim() {
   assert.equal(live.checked.closes, 1);
   assert.deepEqual(live.checked.calls, [{
     executable: live.exePath, args: ['--desktop-clipboard-verify-launcher'],
-    launch: { shell: false, windowsHide: true, stdio: [0, 1, 'pipe'], env: {} }
+    launch: { shell: false, windowsHide: true, stdio: [live.input, 'ignore', 'pipe'], env: {} }
   }]);
-  assert.deepEqual(live.checked.writes, [JSON.stringify({
+  assert.deepEqual(live.checked.connects, [{
+    path: String.raw`\\.\pipe\RelAiDesktop-${pipeId}-claim`, allowHalfOpen: true
+  }]);
+  assert.equal(live.checked.writes.length, 2);
+  assert.match(live.checked.writes[0], /^claim-pipe probe [0-9a-f]{32}\n$/);
+  assert.equal(live.checked.writes[1], JSON.stringify({
     phase: 'claim', version: 1, profileSha256: sha256(live.utilityConfigPath)
-  }) + '\n'], 'the only Main write is the real profile equality claim, not a Clipboard request');
+  }) + '\n', 'only the paired client may carry a real profile equality claim');
+  assert.equal(String(live.stdout.read()), 'ordinary stdout noise\n');
   assert.deepEqual(await claimInstalledClipboardLauncher(live.options), { required: true },
     'the same stream pair cannot admit a second launcher session or replay its receipt');
   assert.equal(live.checked.calls.length, 1);
   proof.endpoint.dispose();
   proof.endpoint.dispose();
   assert.equal(proof.endpoint.isLive(), false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(live.output.destroyed, true);
   assert.equal(live.output.listenerCount('error'), 0);
   assert.equal(live.input.listenerCount('error'), 0);
 
@@ -181,7 +330,8 @@ async function verifyInstalledClipboardLauncherClaim() {
   severed.output.emit('close');
   assert.equal(severedProof.endpoint.isLive(), false);
   severedProof.endpoint.dispose();
+  await verifySeparateKernelPipe();
   await verifyInstalledClipboardExecutor();
 }
 
-export { verifyInstalledClipboardLauncherClaim };
+export { inertClaimPipeChild, verifyInstalledClipboardLauncherClaim };

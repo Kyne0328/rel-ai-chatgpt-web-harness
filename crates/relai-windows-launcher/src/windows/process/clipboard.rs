@@ -210,7 +210,7 @@ pub(super) fn read_frame(
     }
 }
 
-fn require_broken_pipe(file: &File) -> io::Result<()> {
+pub(super) fn require_broken_pipe(file: &File) -> io::Result<()> {
     let ok = unsafe {
         PeekNamedPipe(
             file.as_raw_handle(),

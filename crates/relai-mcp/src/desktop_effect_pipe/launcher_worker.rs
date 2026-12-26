@@ -162,7 +162,12 @@ fn open_launcher(root: &Path, leaf: &str) -> io::Result<(File, Vec<u16>)> {
     Ok((image, native))
 }
 
-fn live_launcher(process: &OwnedHandle, expected: &[u16], pid: u32, pipes: [HANDLE; 2]) -> bool {
+fn live_launcher<const N: usize>(
+    process: &OwnedHandle,
+    expected: &[u16],
+    pid: u32,
+    pipes: [HANDLE; N],
+) -> bool {
     let handle = process.as_raw_handle();
     // SAFETY: our owned exact process handle cannot be rebound to a reused PID.
     if unsafe { GetProcessId(handle) } != pid
@@ -202,15 +207,15 @@ fn live_launcher(process: &OwnedHandle, expected: &[u16], pid: u32, pipes: [HAND
     matches && unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT
 }
 
-struct LauncherPeer {
+struct LauncherPeer<const N: usize = 2> {
     _image: File,
     process: OwnedHandle,
     native: Vec<u16>,
     pid: u32,
-    pipes: [HANDLE; 2],
+    pipes: [HANDLE; N],
 }
 
-impl LauncherPeer {
+impl LauncherPeer<2> {
     fn open(root: &Path, leaf: &str) -> io::Result<Self> {
         // SAFETY: no process standard handles are changed or closed here.
         let pipes = unsafe {
@@ -219,8 +224,20 @@ impl LauncherPeer {
                 GetStdHandle(STD_OUTPUT_HANDLE),
             ]
         };
-        let pid = client_server_id(pipes[0])?;
-        if client_server_id(pipes[1])? != pid || same_object(pipes[0], pipes[1]) {
+        if same_object(pipes[0], pipes[1]) {
+            return Err(refused());
+        }
+        Self::with_streams(root, leaf, pipes)
+    }
+}
+
+impl<const N: usize> LauncherPeer<N> {
+    fn with_streams(root: &Path, leaf: &str, pipes: [HANDLE; N]) -> io::Result<Self> {
+        let pid = client_server_id(*pipes.first().ok_or_else(refused)?)?;
+        if pipes[1..]
+            .iter()
+            .any(|&pipe| client_server_id(pipe).ok() != Some(pid))
+        {
             return Err(refused());
         }
         let (image, native) = open_launcher(root, leaf)?;
@@ -255,18 +272,22 @@ fn same_object(a: HANDLE, b: HANDLE) -> bool {
     a == b || unsafe { CompareObjectHandles(a, b) != 0 }
 }
 
-fn with_launcher_peer<T>(visit: impl FnOnce(LauncherPeer) -> io::Result<T>) -> io::Result<T> {
+fn with_launcher_package<T>(visit: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
     let exe = std::env::current_exe()?;
     let root = package_root(&exe).ok_or_else(refused)?;
     let backend_dir = exe.parent().ok_or_else(refused)?;
     // Hold the installed package ancestry while deriving the peer.
-    PinnedWindowsDirectory::with_named_directory(backend_dir, || visit(LauncherPeer::open(root, LAUNCHER)?))?
+    PinnedWindowsDirectory::with_named_directory(backend_dir, || visit(root))?
 }
 
-fn receipt_stream(diagnostic: HANDLE, pipes: [HANDLE; 2], launcher_pid: u32) -> io::Result<File> {
+fn with_launcher_peer<T>(visit: impl FnOnce(LauncherPeer) -> io::Result<T>) -> io::Result<T> {
+    with_launcher_package(|root| visit(LauncherPeer::open(root, LAUNCHER)?))
+}
+
+fn receipt_stream(diagnostic: HANDLE, pipes: &[HANDLE], launcher_pid: u32) -> io::Result<File> {
     if diagnostic.is_null()
         || diagnostic == INVALID_HANDLE_VALUE
-        || pipes.into_iter().any(|pipe| same_object(diagnostic, pipe))
+        || pipes.iter().any(|&pipe| same_object(diagnostic, pipe))
     {
         return Err(refused());
     }
@@ -283,14 +304,18 @@ fn receipt_stream(diagnostic: HANDLE, pipes: [HANDLE; 2], launcher_pid: u32) -> 
     duplicate_stream(diagnostic)
 }
 
-/// Only provenance. Do not consume either of Main's borrowed control streams,
-/// open its profile, accept wire input, or enter the native effect receiver.
+/// Only provenance. The Electron proof borrows the original read end, never
+/// the connected write end. Do not consume wire bytes or enter the receiver.
 pub fn verify_launcher() -> io::Result<()> {
-    let (peer, mut receipt) = with_launcher_peer(|peer| {
-        // SAFETY: only borrow the extra stdio pipe set by the local checker
-        // caller. It must not alias either of the protected control endpoints.
+    let (peer, mut receipt) = with_launcher_package(|root| {
+        // SAFETY: borrow the two standards; their lifetime is this child.
+        let peer = LauncherPeer::with_streams(
+            root,
+            LAUNCHER,
+            [unsafe { GetStdHandle(STD_INPUT_HANDLE) }],
+        )?;
         let diagnostic = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
-        let receipt = receipt_stream(diagnostic, peer.pipes, peer.pid)?;
+        let receipt = receipt_stream(diagnostic, &peer.pipes, peer.pid)?;
         Ok((peer, receipt))
     })?;
     // Publish nothing until the package directory fence has also closed cleanly.
@@ -474,9 +499,9 @@ mod tests {
         let alias = duplicate_stream(pipes[1]).unwrap();
         assert_ne!(pipes[1], alias.as_raw_handle());
         assert!(same_object(pipes[1], alias.as_raw_handle()));
-        assert!(receipt_stream(alias.as_raw_handle(), pipes, u32::MAX).is_err());
-        assert!(receipt_stream(null_mut(), pipes, u32::MAX).is_err());
-        assert!(receipt_stream(diagnostic.as_raw_handle(), pipes, std::process::id()).is_err());
-        assert!(receipt_stream(diagnostic.as_raw_handle(), pipes, u32::MAX).is_ok());
+        assert!(receipt_stream(alias.as_raw_handle(), &pipes, u32::MAX).is_err());
+        assert!(receipt_stream(null_mut(), &pipes, u32::MAX).is_err());
+        assert!(receipt_stream(diagnostic.as_raw_handle(), &pipes, std::process::id()).is_err());
+        assert!(receipt_stream(diagnostic.as_raw_handle(), &pipes, u32::MAX).is_ok());
     }
 }

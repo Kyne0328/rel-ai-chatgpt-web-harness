@@ -60,6 +60,11 @@ mod overlapped;
     not(feature = "portable-clipboard-turn")
 ))]
 pub(super) use main_broker::ClipboardRefusalStage;
+#[cfg(all(
+    feature = "clipboard-launcher-turn",
+    not(feature = "native-portable-main")
+))]
+use main_broker::ElectronClaimPipe;
 #[cfg(feature = "clipboard-launcher-turn")]
 use main_broker::MainGeneration;
 
@@ -378,11 +383,28 @@ impl Child {
             false,
             asynchronous,
         )?;
-        let (read, child_out) = pipe(
-            &format!(r"\\.\pipe\RelAiDesktop-{nonce}-out"),
-            true,
-            asynchronous,
-        )?;
+        let electron_main = cfg!(all(
+            feature = "clipboard-launcher-turn",
+            not(feature = "native-portable-main")
+        )) && retain_main;
+        // Electron's ordinary stdout is not a protocol source. Workers, the
+        // native Portable Main, and inert launch paths retain original stdio.
+        let standard_out = if electron_main {
+            None
+        } else {
+            Some(pipe(
+                &format!(r"\\.\pipe\RelAiDesktop-{nonce}-out"),
+                true,
+                asynchronous,
+            )?)
+        };
+        #[cfg(all(
+            feature = "clipboard-launcher-turn",
+            not(feature = "native-portable-main")
+        ))]
+        let claim_pipe = electron_main
+            .then(|| ElectronClaimPipe::listen(nonce))
+            .transpose()?;
         let nul = wide(OsStr::new(r"\\.\NUL"))?;
         let app = wide(image.launch_path()?.as_os_str())?;
         let cwd = wide(root.as_os_str())?;
@@ -415,16 +437,26 @@ impl Child {
                 0,
                 null_mut(),
             ))?;
-            let handles = [
+            let standard_output = standard_out
+                .as_ref()
+                .map_or(ignored.as_raw_handle(), |(_, handle)| {
+                    handle.as_raw_handle()
+                });
+            let main_handles = [child_in.as_raw_handle(), ignored.as_raw_handle()];
+            let stdio_handles = [
                 child_in.as_raw_handle(),
-                child_out.as_raw_handle(),
+                standard_output,
                 ignored.as_raw_handle(),
             ];
             let jobs = job.map(|handle| [handle.as_raw_handle()]);
             // The attribute list is declared last and destroyed before its
             // borrowed payload arrays or any of the live handles.
             let attrs = Attributes::new(if jobs.is_some() { 2 } else { 1 })?;
-            attrs.put(PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, &handles)?;
+            if electron_main {
+                attrs.put(PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, &main_handles)?;
+            } else {
+                attrs.put(PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, &stdio_handles)?;
+            }
             if let Some(jobs) = &jobs {
                 attrs.put(
                     windows_sys::Win32::System::Threading::PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
@@ -435,9 +467,9 @@ impl Child {
             si.lpAttributeList = attrs.ptr;
             si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
             si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-            si.StartupInfo.hStdInput = handles[0];
-            si.StartupInfo.hStdOutput = handles[1];
-            si.StartupInfo.hStdError = handles[2];
+            si.StartupInfo.hStdInput = stdio_handles[0];
+            si.StartupInfo.hStdOutput = stdio_handles[1];
+            si.StartupInfo.hStdError = stdio_handles[2];
             let mut pi: PROCESS_INFORMATION = zeroed();
             let creation = CREATE_SUSPENDED
                 | EXTENDED_STARTUPINFO_PRESENT
@@ -465,12 +497,16 @@ impl Child {
                     return Err(error);
                 }
             };
+            let (stdout, child_out) = match standard_out {
+                Some((parent, client)) => (Some(parent), Some(client)),
+                None => (None, None),
+            };
             let child = Self {
                 process,
                 thread: Some(thread),
                 child_id: pi.dwProcessId,
                 stdin: write,
-                stdout: Some(read),
+                stdout,
                 complete: false,
                 #[cfg(feature = "clipboard-launcher-turn")]
                 main_generation: None,
@@ -482,12 +518,18 @@ impl Child {
             if GetProcessId(child.process.as_raw_handle()) != child.child_id {
                 return Err(refused());
             }
-            verify_pipe_endpoint(&child.process, handles[0], &child_in)?;
-            verify_pipe_endpoint(&child.process, handles[1], &child_out)?;
+            verify_pipe_endpoint(&child.process, stdio_handles[0], &child_in)?;
+            if let Some(output) = &child_out {
+                verify_pipe_endpoint(&child.process, stdio_handles[1], output)?;
+            }
             #[cfg(feature = "clipboard-launcher-turn")]
             if retain_main {
                 let mut child = child;
-                child.main_generation = Some(MainGeneration::retain(child_in, child_out)?);
+                #[cfg(feature = "native-portable-main")]
+                let output = child_out.ok_or_else(refused)?;
+                #[cfg(not(feature = "native-portable-main"))]
+                let output = claim_pipe.ok_or_else(refused)?;
+                child.main_generation = Some(MainGeneration::retain(child_in, output)?);
                 return Ok(child);
             }
             Ok(child)

@@ -1,19 +1,21 @@
 import { spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { createConnection } from 'node:net';
 import path from 'node:path';
 
 import { installedWindowsActivationPath } from './desktop-lifecycle.js';
 
 const PROBE_MODE = '--desktop-clipboard-verify-launcher';
 const PROBE_RECEIPT = Buffer.from('RELAI_WINDOWS_CLIPBOARD_LAUNCHER_PROVENANCE=verified\n');
+const PIPE_ACCEPTED = Buffer.from('claim-pipe accepted\n');
 const CLAIM_RECEIPT = Buffer.from('{"phase":"claimed","version":1}\n');
 const SELECTED_UNAVAILABLE = Object.freeze({ required: true });
 const MAX_BACKEND_BYTES = 512 * 1024 * 1024;
 const PROBE_MS = 8_000;
 const CLAIM_MS = 4_000;
 const PROBE_KILL_GRACE_MS = 750;
-const usedStreams = new WeakSet();
+const usedInputs = new WeakSet();
 
 function sameOpenFile(before, after) {
   return after.isFile() && after.nlink === 1n
@@ -57,10 +59,10 @@ async function verifyInheritedEndpoint(executable, spawnChild, retain) {
   return new Promise(resolve => {
     let probe;
     try {
-      // Do not use 'pipe' for 0 or 1. Windows libuv duplicates these
-      // descriptor objects; only the verifier's diagnostic fd 2 is new.
+      // Borrow the original readable stream object, not an ambient CRT
+      // slot. No child, including this verifier, receives the reply socket.
       probe = spawnChild(executable, [PROBE_MODE], {
-        shell: false, windowsHide: true, stdio: [0, 1, 'pipe'], env: {}
+        shell: false, windowsHide: true, stdio: [retain.input, 'ignore', 'pipe'], env: {}
       });
     } catch { resolve(false); return; }
     let off = 0;
@@ -106,6 +108,7 @@ function retainOriginalStreams(input, output) {
     if (!live) return;
     live = false;
     input.pause();
+    output.destroy();
   };
   input.once('end', revoke);
   input.once('close', revoke);
@@ -123,12 +126,14 @@ function retainOriginalStreams(input, output) {
       input.removeListener('error', revoke);
       output.removeListener('finish', revoke);
       output.removeListener('close', revoke);
-      output.removeListener('error', revoke);
+      // Pending writes may complete with an error during destroy.
+      if (output.closed) output.removeListener('error', revoke);
+      else output.once('close', () => output.removeListener('error', revoke));
     }
   });
 }
 
-function expectExactFrame(endpoint, expected, write) {
+function expectFrame(endpoint, length, acceptChunk, write) {
   return new Promise(resolve => {
     const { input, output } = endpoint;
     let offset = 0;
@@ -143,33 +148,32 @@ function expectExactFrame(endpoint, expected, write) {
       input.removeListener('end', failed);
       input.removeListener('close', failed);
       input.removeListener('error', failed);
-      output.removeListener('close', failed);
-      output.removeListener('error', failed);
+      output?.removeListener('close', failed);
+      output?.removeListener('error', failed);
       resolve(ok && endpoint.isLive());
     };
     const failed = () => finish(false);
     const consume = bytes => {
-      if (!Buffer.isBuffer(bytes) || offset + bytes.length > expected.length
-        || !bytes.equals(expected.subarray(offset, offset + bytes.length))) {
+      if (!Buffer.isBuffer(bytes) || offset + bytes.length > length || !acceptChunk(bytes, offset)) {
         failed();
         return;
       }
       offset += bytes.length;
-      if (offset === expected.length && wrote) finish(true);
+      if (offset === length && wrote) finish(true);
     };
     const timer = setTimeout(failed, CLAIM_MS);
     if (!endpoint.isLive()) { failed(); return; }
     input.once('end', failed);
     input.once('close', failed);
     input.once('error', failed);
-    output.once('close', failed);
-    output.once('error', failed);
+    output?.once('close', failed);
+    output?.once('error', failed);
     if (write) {
       try {
         output.write(write, error => {
           if (error) { failed(); return; }
           wrote = true;
-          if (offset === expected.length) finish(true);
+          if (offset === length) finish(true);
         });
       } catch { failed(); return; }
     }
@@ -177,6 +181,45 @@ function expectExactFrame(endpoint, expected, write) {
       input.on('data', consume);
       input.resume();
     }
+  });
+}
+
+function expectExactFrame(endpoint, expected, write) {
+  return expectFrame(endpoint, expected.length,
+    (bytes, offset) => bytes.equals(expected.subarray(offset, offset + bytes.length)), write);
+}
+
+async function readPipeOffer(endpoint, role, pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  const start = Buffer.from(`{"version":1,"installedBootstrap":{"role":"${role}","electronPid":${pid},"claimPipe":"`);
+  const end = Buffer.from('"}}\n');
+  const frame = Buffer.alloc(start.length + 32 + end.length);
+  if (!(await expectFrame(endpoint, frame.length, (bytes, offset) => { bytes.copy(frame, offset); return true; }))
+      || !frame.subarray(0, start.length).equals(start)
+      || !frame.subarray(-end.length).equals(end)) return null;
+  const id = frame.subarray(start.length, start.length + 32).toString('latin1');
+  // The attested launcher sends only an ID for a local, fixed role endpoint.
+  // No environment, arbitrary path, UNC host, or JavaScript PID is authority.
+  return /^[0-9a-f]{32}$/.test(id) ? String.raw`\\.\pipe\RelAiDesktop-${id}-claim` : null;
+}
+
+function waitConnected(endpoint) {
+  const { output } = endpoint;
+  return new Promise(resolve => {
+    const finish = value => {
+      clearTimeout(timer);
+      output.removeListener('connect', connected);
+      output.removeListener('close', failed);
+      output.removeListener('error', failed);
+      resolve(value && endpoint.isLive());
+    };
+    const connected = () => finish(true);
+    const failed = () => finish(false);
+    const timer = setTimeout(failed, CLAIM_MS);
+    if (output.connecting !== true || !endpoint.isLive()) { failed(); return; }
+    output.once('connect', connected);
+    output.once('close', failed);
+    output.once('error', failed);
   });
 }
 
@@ -219,7 +262,7 @@ async function acknowledgePortableClose(endpoint, intent) {
 async function claimInstalledClipboardLauncher({
   app, packagedPin, utilityConfigPath, portable = false, platform = process.platform, env = process.env,
   execPath = process.execPath, resourcesPath = process.resourcesPath, files = fs,
-  spawnChild = spawn, stdio = () => [process.stdin, process.stdout], selfPid = process.pid
+  spawnChild = spawn, stdin = () => process.stdin, connectOutput = createConnection, selfPid = process.pid
 } = {}) {
   if (!packagedPin || platform !== 'win32' || app?.isPackaged !== true) return null;
   let stable;
@@ -231,29 +274,41 @@ async function claimInstalledClipboardLauncher({
   if (!stable) return portable ? SELECTED_UNAVAILABLE : null;
   if (typeof utilityConfigPath !== 'string' || !path.win32.isAbsolute(utilityConfigPath)) return SELECTED_UNAVAILABLE;
 
+  let input;
+  let alive = true;
+  const inputFailed = () => { alive = false; };
   let endpoint;
   let backend;
   let claimed = false;
   try {
-    const [input, output] = stdio();
-    if (!input || !output || input === output || input.fd !== 0 || output.fd !== 1
-      || input.isTTY || output.isTTY || usedStreams.has(input) || usedStreams.has(output)) return SELECTED_UNAVAILABLE;
-    usedStreams.add(input);
-    usedStreams.add(output);
-    endpoint = retainOriginalStreams(input, output);
-    if (!endpoint.isLive()) return SELECTED_UNAVAILABLE;
-
+    input = stdin();
+    if (!input || input.fd !== 0 || input.isTTY || usedInputs.has(input)) return SELECTED_UNAVAILABLE;
+    usedInputs.add(input);
+    input.on('error', inputFailed);
+    const inherited = { input, isLive: () => alive && input.readable && !input.destroyed };
     const file = path.win32.join(resourcesPath, 'bin', 'relai-native', 'desktop-backend', 'relai-mcp.exe');
     backend = await measuredBackend(file, packagedPin, files);
-    if (!backend || !endpoint.isLive() || !(await verifyInheritedEndpoint(file, spawnChild, endpoint))
+    if (!backend || !inherited.isLive() || !(await verifyInheritedEndpoint(file, spawnChild, inherited))
       || !(await backend.unchanged())) return SELECTED_UNAVAILABLE;
 
-    // The old startup frame is diagnostic only. It is consumed only after
-    // the exact executable attested both actual inherited kernel endpoints.
-    const startup = Buffer.from(JSON.stringify({
-      version: 1, installedBootstrap: { role: portable ? 'windows-portable-electron' : 'windows-installed-electron', electronPid: selfPid }
-    }) + '\n');
-    if (!(await expectExactFrame(endpoint, startup))) return SELECTED_UNAVAILABLE;
+    const role = portable ? 'windows-portable-electron' : 'windows-installed-electron';
+    const claimPath = await readPipeOffer(inherited, role, selfPid);
+    if (!claimPath || !inherited.isLive()) return SELECTED_UNAVAILABLE;
+
+    // libuv opens the named client with null security attributes. Do not pass
+    // this socket to any child or use stdout as a fallback. A write-only
+    // server has immediate read EOF; keep the writable half alive.
+    const output = connectOutput({ path: claimPath, allowHalfOpen: true });
+    endpoint = retainOriginalStreams(input, output);
+    if (!(await waitConnected(endpoint)) || !(await expectExactFrame(endpoint, PIPE_ACCEPTED))) {
+      return SELECTED_UNAVAILABLE;
+    }
+    // No write precedes acceptance from the independently attested input.
+    // Bind this exact client to that channel before exposing profile bytes.
+    const probe = randomBytes(16).toString('hex');
+    if (!(await expectExactFrame(endpoint, Buffer.from(`claim-pipe bound ${probe}\n`),
+      Buffer.from(`claim-pipe probe ${probe}\n`))) || !(await backend.unchanged())) return SELECTED_UNAVAILABLE;
+    output.unref();
     const profileSha256 = createHash('sha256').update(utilityConfigPath, 'utf8').digest('hex');
     const claim = Buffer.from(JSON.stringify({ phase: 'claim', version: 1, profileSha256 }) + '\n');
     if (!(await expectExactFrame(endpoint, CLAIM_RECEIPT, claim))) return SELECTED_UNAVAILABLE;
@@ -262,8 +317,9 @@ async function claimInstalledClipboardLauncher({
   } catch {
     return SELECTED_UNAVAILABLE;
   } finally {
-    await backend?.close().catch(() => {});
+    input?.removeListener('error', inputFailed);
     if (!claimed) endpoint?.dispose();
+    await backend?.close().catch(() => {});
   }
 }
 
