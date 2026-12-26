@@ -2,6 +2,13 @@
 // Pure and self-contained checks share one process; tests requiring process/global isolation remain standalone.
 // Add related regression checks here instead of creating another one-off test file.
 
+const localDeviceActions = new Map([
+  ['device.serial', { list: 'repository:read', open: 'process:manage', read: 'repository:read',
+    write: 'process:manage', status: 'repository:read', close: 'process:manage' }],
+  ['device.ssh', { open: 'process:manage', read: 'repository:read', write: 'process:manage',
+    status: 'repository:read', resize: 'process:manage', close: 'process:manage' }]
+]);
+
 // Formerly authorization-policy-unit.mjs
 async function case_authorization_policy_unit() {
   const __m0 = await import("node:assert/strict");
@@ -49,6 +56,46 @@ async function case_authorization_policy_unit() {
     () => assertAuthorizedToolCall({ principal, operationName: 'relai_unknown_operation', workspace: 'repo-a' }),
     error => error.code === 'AUTHORIZATION_DENIED' && error.details?.reason === 'unclassified_operation'
   );
+  // Exercise the actual transport preflight without running a handler or
+  // opening a device session. Both device features may be locally enabled
+  // without turning existing repository/process consent into remote custody.
+  const { resolveFallbackExecutionScope } = await import('../src/tools/callTool.js');
+  const { callNativeDevice } = await import('../src/deviceNativeBridge.js');
+  const config = { workspaces: {}, deviceAccess: { serial: { enabled: true }, ssh: { enabled: true } } };
+  const restricted = capabilities => ({ clientId: 'fixture-client', authMode: 'oauth',
+    authorizationPolicy: createConsentPolicy({ capabilities, workspaces: ['repo-a'] }) });
+  const readOnly = restricted([CAPABILITIES.REPOSITORY_READ]);
+  const processOnly = restricted([CAPABILITIES.PROCESS_MANAGE]);
+  const both = restricted([CAPABILITIES.REPOSITORY_READ, CAPABILITIES.PROCESS_MANAGE]);
+  assert.equal(assertAuthorizedToolCall({ principal: readOnly, operationName: OP.PROCESS_READ, workspace: 'repo-a' }).kind, 'client_grant');
+  assert.throws(() => assertAuthorizedToolCall({ principal: readOnly, operationName: OP.PROCESS_WRITE, workspace: 'repo-a' }),
+    error => error.code === 'AUTHORIZATION_DENIED' && error.details.capability === CAPABILITIES.PROCESS_MANAGE);
+  assert.equal(assertAuthorizedToolCall({ principal: processOnly, operationName: OP.PROCESS_WRITE, workspace: 'repo-a' }).kind, 'client_grant');
+  for (const [kind, tool, operationName, readArgs, writeArgs] of [
+    ['serial', 'relai_serial', OP.DEVICE_SERIAL, { action: 'list' },
+      { action: 'write', sessionId: 'ser_' + '1'.repeat(32), dataBase64: 'eA==' }],
+    ['ssh', 'relai_ssh', OP.DEVICE_SSH, { action: 'status', sessionId: 'ssh_' + '1'.repeat(32) },
+      { action: 'write', sessionId: 'ssh_' + '1'.repeat(32), dataBase64: 'eA==' }]
+  ]) {
+    assert.equal(requiredCapability(operationName), '', 'local-device operations have no operation-wide client grant');
+    for (const principal of [readOnly, processOnly, both, { authorizationPolicy: createLocalAdminPolicy() }]) {
+      for (const args of [readArgs, writeArgs]) {
+        await assert.rejects(() => resolveFallbackExecutionScope(config, tool, args, { publicHttpOnly: true, principal }),
+          error => error.code === 'AUTHORIZATION_DENIED' && error.details.reason === 'unclassified_operation');
+      }
+    }
+    for (const principal of ['local:trusted', stdioPrincipal]) {
+      for (const args of [readArgs, writeArgs]) {
+        assert.deepEqual(await resolveFallbackExecutionScope(config, tool, args, { principal }), args);
+      }
+    }
+    for (const args of [{}, { action: 'not-a-device-action' }]) {
+      await assert.rejects(() => resolveFallbackExecutionScope(config, tool, args, { principal: 'local:trusted' }),
+        /Unsupported action/);
+    }
+    await assert.rejects(() => callNativeDevice(tool, { deviceAccess: { [kind]: { enabled: false } } }, readArgs),
+      error => error.code === 'DEVICE_ACCESS_DISABLED', 'the disabled guard must refuse before the native owner starts');
+  }
   console.log('Client capability and workspace authorization policy tests passed.');
 }
 await case_authorization_policy_unit();
@@ -1106,6 +1153,10 @@ async function case_tool_action_catalog_parity_unit() {
     }))
   );
   
+  for (const [operationName, actions] of localDeviceActions) {
+    assert.deepEqual(catalog.filter(entry => entry.operationName === operationName).map(entry => entry.action).sort(),
+      Object.keys(actions).sort(), 'the canonical local-device action shape must not change');
+  }
   for (const entry of catalog) {
     assert.equal(ACTION_REGISTRY[entry.publicTool][entry.action].operationName, entry.operationName);
   
@@ -1121,7 +1172,14 @@ async function case_tool_action_catalog_parity_unit() {
     assert.deepEqual(entry.dashboard, operation.dashboard);
     assert.deepEqual(entry.groups, operation.groups);
     assert.equal(entry.handlerName, operation.handlerName);
-    assert.equal(entry.capability, requiredCapability(entry.operationName));
+    const deviceActions = localDeviceActions.get(entry.operationName);
+    if (deviceActions) {
+      assert.ok(Object.hasOwn(deviceActions, entry.action), 'every device action must be explicitly classified');
+      assert.equal(entry.capability, deviceActions[entry.action]);
+      assert.equal(requiredCapability(entry.operationName), '');
+    } else {
+      assert.equal(entry.capability, requiredCapability(entry.operationName));
+    }
   
     const args = sampleArgs(entry);
     assert.equal(getCatalogAction(entry.publicTool, args), entry);
@@ -1384,7 +1442,10 @@ async function case_tool_action_contract_unit() {
     assert.equal(resolved.operationName, entry.operationName);
     assert.equal(resolved.executionDefinition.handlerName, entry.handlerName);
     assert.equal(typeof resolved.executionDefinition.handler, 'function');
-    assert.equal(requiredCapability(resolved.operationName), entry.capability);
+    assert.equal(resolved.action || 'default', entry.action);
+    const deviceActions = localDeviceActions.get(resolved.operationName);
+    if (deviceActions) assert.equal(entry.capability, deviceActions[entry.action]);
+    assert.equal(requiredCapability(resolved.operationName), deviceActions ? '' : entry.capability);
     assert.deepEqual(resolved.executionDefinition.behavior, entry.behavior);
     assert.deepEqual(resolved.executionDefinition.execution, entry.execution);
   

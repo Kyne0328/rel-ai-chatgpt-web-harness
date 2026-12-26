@@ -8,6 +8,8 @@ import {
 } from './actionDefinitions.ts';
 import type { ActionMapping, ActionRegistry, CatalogToolDefinition, PublicActionContract } from './actionDefinitions.ts';
 import { ACTION_REGISTRY as RAW_ACTION_REGISTRY } from './actionRegistry.js';
+import { AUTHORIZATION_CAPABILITY } from './contracts.ts';
+import { OPERATION_IDS as OP } from './operationIds.js';
 
 const TOOL_SURFACE_VERSION = 95;
 const ACTION_REGISTRY = RAW_ACTION_REGISTRY as unknown as ActionRegistry;
@@ -217,6 +219,16 @@ function getOperationCapability(operationName: string): string {
   const entries = TOOL_ACTION_CATALOG.filter(entry => entry.operationName === name);
   if (!entries.length) return '';
   const capabilities = new Set(entries.map(entry => entry.capability));
+  if (name === OP.DEVICE_SERIAL || name === OP.DEVICE_SSH) {
+    // Device capabilities describe individual actions, not a connector grant.
+    // Keep the existing trusted-local owner; an operation-only client grant
+    // must not select an action or inherit access to a device session.
+    if (capabilities.size !== 2 || !capabilities.has(AUTHORIZATION_CAPABILITY.REPOSITORY_READ)
+        || !capabilities.has(AUTHORIZATION_CAPABILITY.PROCESS_MANAGE)) {
+      throw new Error(`Operation '${name}' has unexpected device action capabilities.`);
+    }
+    return '';
+  }
   if (capabilities.size !== 1) throw new Error(`Operation '${name}' has conflicting action capabilities.`);
   return entries[0]?.capability || '';
 }
