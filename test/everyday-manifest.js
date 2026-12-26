@@ -43,6 +43,8 @@ export const EVERYDAY_TEST_FILES = [
   "connector-read-result-unit.mjs",
   "controller-runtime-unit.mjs",
   "dashboard-actions-hard-cutover-unit.mjs",
+  // Native device HTTP routes use a dedicated authenticated server and global settings.
+  "dashboard-device-integration-unit.mjs",
   "dashboard-diagnostics-reset-unit.mjs",
   "dashboard-events-visibility-unit.mjs",
   "dashboard-live-events-smoke.mjs",
@@ -102,6 +104,9 @@ export const EVERYDAY_TEST_FILES = [
   "output-spill-failure-unit.mjs",
   // Package-owner loader hooks, process.arch probes and startup caches require process isolation.
   "packaged-read-ownership-unit.mjs",
+  // These require isolated native sidecars, exact machine scope and process-global config.
+  "projectless-device-integration-unit.mjs",
+  "projectless-machine-unit.mjs",
   "process-list-projection-unit.mjs",
   "process-manager-unit.mjs",
   "process-lifetime-unit.mjs",

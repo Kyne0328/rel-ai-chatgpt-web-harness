@@ -49,11 +49,11 @@ assert.deepEqual(
   'flat desktop and grouped mobile navigation must keep the same reachable destinations'
 );
 assert.deepEqual(MOBILE_PRIMARY_NAV_ITEMS.map(item => item.id), ['home', 'tasks', 'workspaces', 'activity']);
-assert.deepEqual(MOBILE_MORE_NAV_ITEMS.map(item => item.id), ['browser', 'processes', 'usage', 'diagnostics', 'settings']);
+assert.deepEqual(MOBILE_MORE_NAV_ITEMS.map(item => item.id), ['browser', 'devices', 'processes', 'usage', 'diagnostics', 'settings']);
 assert.equal(new Set(desktopNavIds).size, desktopNavIds.length, 'primary navigation destinations must be unique');
-for (const required of ['home', 'tasks', 'workspaces', 'activity', 'browser', 'processes', 'diagnostics', 'usage', 'settings']) assert.ok(desktopNavIds.includes(required), `${required} must remain reachable`);
+for (const required of ['home', 'tasks', 'workspaces', 'activity', 'browser', 'devices', 'processes', 'diagnostics', 'usage', 'settings']) assert.ok(desktopNavIds.includes(required), `${required} must remain reachable`);
 assert.ok(!desktopNavIds.includes('tools'), 'ChatGPT tools must be available only through Developer options');
-assert.deepEqual(desktopNavIds, ['home', 'tasks', 'workspaces', 'browser', 'activity', 'processes', 'usage', 'diagnostics', 'settings']);
+assert.deepEqual(desktopNavIds, ['home', 'tasks', 'workspaces', 'devices', 'browser', 'activity', 'processes', 'usage', 'diagnostics', 'settings']);
 assert.ok(!desktopNavIds.includes('code') && !desktopNavIds.includes('connection'), 'Changes and Connection stay contextual rather than duplicating sidebar entries');
 assert.equal(routeMetadata('code').id, 'tasks', 'legacy Changes metadata must resolve to Tasks');
 assert.ok(!navigationCommands().some(item => item.id === 'code'), 'retired Changes must not appear in quick navigation');
