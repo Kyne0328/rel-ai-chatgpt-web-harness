@@ -38,7 +38,12 @@ pub(in crate::windows) enum ClipboardRefusalStage {
     ClaimStartup,
     ClaimFrame,
     ClaimProfileSelection,
-    ClaimDecode,
+    ClaimDecodeEncoding,
+    ClaimDecodePrefix,
+    ClaimDecodeSyntax,
+    ClaimDecodeSchema,
+    ClaimDecodeProtocol,
+    ClaimDecodeDigest,
     ClaimProfileMismatch,
     ClaimAck,
     #[cfg(not(feature = "portable-clipboard-turn"))]
@@ -68,7 +73,12 @@ impl ClipboardRefusalStage {
                 Self::ClaimStartup => "claim-startup",
                 Self::ClaimFrame => "claim-frame",
                 Self::ClaimProfileSelection => "claim-profile-selection",
-                Self::ClaimDecode => "claim-decode",
+                Self::ClaimDecodeEncoding => "claim-decode-encoding",
+                Self::ClaimDecodePrefix => "claim-decode-prefix",
+                Self::ClaimDecodeSyntax => "claim-decode-syntax",
+                Self::ClaimDecodeSchema => "claim-decode-schema",
+                Self::ClaimDecodeProtocol => "claim-decode-protocol",
+                Self::ClaimDecodeDigest => "claim-decode-digest",
                 Self::ClaimProfileMismatch => "claim-profile-mismatch",
                 Self::ClaimAck => "claim-ack",
                 Self::TurnPackage => "turn-package",
@@ -193,17 +203,35 @@ struct Claim<'a> {
 }
 
 fn check_claim(bytes: &[u8], profile: &str) -> Result<(), ClipboardRefusalStage> {
-    let claim = serde_json::from_slice::<Claim<'_>>(bytes)
-        .map_err(|_| ClipboardRefusalStage::ClaimDecode)?;
-    if claim.phase != "claim"
-        || claim.version != 1
-        || claim.profile_sha256.len() != 64
+    let claim = serde_json::from_slice::<Claim<'_>>(bytes).map_err(|error| {
+        // Classify only an already rejected line. Never publish the Serde
+        // error, frame bytes, digest, path, or any field names from the wire.
+        if std::str::from_utf8(bytes).is_err() {
+            ClipboardRefusalStage::ClaimDecodeEncoding
+        } else if !matches!(
+            bytes
+                .iter()
+                .copied()
+                .find(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n')),
+            Some(b'{' | b'[')
+        ) {
+            ClipboardRefusalStage::ClaimDecodePrefix
+        } else if error.is_data() {
+            ClipboardRefusalStage::ClaimDecodeSchema
+        } else {
+            ClipboardRefusalStage::ClaimDecodeSyntax
+        }
+    })?;
+    if claim.phase != "claim" || claim.version != 1 {
+        return Err(ClipboardRefusalStage::ClaimDecodeProtocol);
+    }
+    if claim.profile_sha256.len() != 64
         || !claim
             .profile_sha256
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     {
-        return Err(ClipboardRefusalStage::ClaimDecode);
+        return Err(ClipboardRefusalStage::ClaimDecodeDigest);
     }
     if claim.profile_sha256 != profile {
         return Err(ClipboardRefusalStage::ClaimProfileMismatch);
@@ -279,7 +307,10 @@ impl Child {
         // the pinned backend before sending a claim. Parent pins stay held.
         #[cfg(feature = "native-portable-main")]
         let role = "windows-portable-native";
-        #[cfg(all(feature = "portable-clipboard-turn", not(feature = "native-portable-main")))]
+        #[cfg(all(
+            feature = "portable-clipboard-turn",
+            not(feature = "native-portable-main")
+        ))]
         let role = crate::portable::ROLE;
         #[cfg(not(feature = "portable-clipboard-turn"))]
         let role = "windows-installed-electron";
@@ -324,18 +355,23 @@ impl Child {
         let deadline = Instant::now() + INPUT_TIME;
         let check = || {
             self.verify_original_main()?;
-            (current() && Instant::now() < deadline).then_some(()).ok_or_else(refused)
+            (current() && Instant::now() < deadline)
+                .then_some(())
+                .ok_or_else(refused)
         };
         let output = self.main_output()?;
         let request = read_frame(output, CONTROL_BYTES, &check)?;
         let owned_epoch = epoch().ok_or_else(refused)?;
-        if request.as_slice() != format!("restart {owned_epoch}\n").as_bytes() || available(output)? != 0 {
+        if request.as_slice() != format!("restart {owned_epoch}\n").as_bytes()
+            || available(output)? != 0
+        {
             return Err(refused());
         }
         overlapped::write(&self.stdin, b"restart accepted\n", &|| {
             check()?;
             (epoch().as_deref() == Some(owned_epoch.as_str()) && available(output)? == 0)
-                .then_some(()).ok_or_else(refused)
+                .then_some(())
+                .ok_or_else(refused)
         })?;
         Ok(owned_epoch)
     }
@@ -604,19 +640,21 @@ mod tests {
             ),
             Err(ClipboardRefusalStage::ClaimProfileMismatch)
         );
-        for bad in [
-            b"not a claim\n".as_slice(),
-            b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"opaque\"}",
-            b"{\"phase\":\"claimed\",\"version\":1,\"profileSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
-            b"{\"phase\":\"claim\",\"version\":2,\"profileSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
-            b"{\"phase\":\"claim\",\"version\":1,\"profile_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
-            b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"config\":\"fixture\"}",
-            b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"profileSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
-        ] {
-            assert_eq!(
-                check_claim(bad, &profile),
-                Err(ClipboardRefusalStage::ClaimDecode)
-            );
+        use ClipboardRefusalStage::*;
+        let bad: &[(&[u8], ClipboardRefusalStage)] = &[
+            (b"\xff\n", ClaimDecodeEncoding),
+            (b"\r\n", ClaimDecodePrefix),
+            (b"not a claim\n", ClaimDecodePrefix),
+            (b"{\"phase\":\n", ClaimDecodeSyntax),
+            (b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"opaque\"}\n", ClaimDecodeDigest),
+            (b"{\"phase\":\"claimed\",\"version\":1,\"profileSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n", ClaimDecodeProtocol),
+            (b"{\"phase\":\"claim\",\"version\":2,\"profileSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n", ClaimDecodeProtocol),
+            (b"{\"phase\":\"claim\",\"version\":1,\"profile_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n", ClaimDecodeSchema),
+            (b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"config\":\"fixture\"}\n", ClaimDecodeSchema),
+            (b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"profileSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n", ClaimDecodeSchema),
+        ];
+        for (line, stage) in bad {
+            assert_eq!(check_claim(line, &profile), Err(*stage));
         }
         assert!(matches_reply(
             b"{\"phase\":\"started\",\"requestId\":\"a\",\"ok\":true}",
