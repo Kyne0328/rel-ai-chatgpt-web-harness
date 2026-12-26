@@ -760,13 +760,15 @@ ${clipboardRefusalMarker}
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $prefix = 'REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL='
-foreach ($stage in @('claim-frame', 'claim-profile', 'worker-launch', 'owner-recheck', 'worker-precheck', 'worker-drain')) {
+foreach ($stage in @('claim-frame', 'claim-profile-selection', 'claim-decode', 'claim-profile-mismatch',
+    'worker-launch', 'owner-recheck', 'worker-precheck', 'worker-drain')) {
     if ((Get-StockClipboardLauncherRefusal ($prefix + $stage)) -cne $stage) {
         throw 'Exact private Clipboard phase not admitted.'
     }
 }
 foreach ($line in @($null, '', ($prefix + 'CLAIM-FRAME'), ($prefix + 'claim-frame extra'), ('text ' + $prefix + 'claim-frame'),
-    ($prefix + 'claim-frame' + [char]10 + $prefix + 'claim-profile'), ($prefix + 'opaque'), 'not a private witness')) {
+    ($prefix + 'claim-frame' + [char]10 + $prefix + 'claim-decode'), ($prefix + 'claim-profile'),
+    ($prefix + 'opaque'), 'not a private witness')) {
     if ((Get-StockClipboardLauncherRefusal $line) -cne 'not-observed') {
         throw 'An untrusted Clipboard diagnostic was admitted.'
     }

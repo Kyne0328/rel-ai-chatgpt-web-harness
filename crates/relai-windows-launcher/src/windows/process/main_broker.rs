@@ -33,11 +33,13 @@ const INPUT_TIME: Duration = Duration::from_secs(3);
 const DELIVERY_TIME: Duration = Duration::from_secs(2);
 
 // Diagnostic stages carry no request, identity, payload, OS error or path.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::windows) enum ClipboardRefusalStage {
     ClaimStartup,
     ClaimFrame,
-    ClaimProfile,
+    ClaimProfileSelection,
+    ClaimDecode,
+    ClaimProfileMismatch,
     ClaimAck,
     #[cfg(not(feature = "portable-clipboard-turn"))]
     TurnPackage,
@@ -65,7 +67,9 @@ impl ClipboardRefusalStage {
             let phase = match self {
                 Self::ClaimStartup => "claim-startup",
                 Self::ClaimFrame => "claim-frame",
-                Self::ClaimProfile => "claim-profile",
+                Self::ClaimProfileSelection => "claim-profile-selection",
+                Self::ClaimDecode => "claim-decode",
+                Self::ClaimProfileMismatch => "claim-profile-mismatch",
                 Self::ClaimAck => "claim-ack",
                 Self::TurnPackage => "turn-package",
                 Self::TurnFrame => "turn-frame",
@@ -188,10 +192,23 @@ struct Claim<'a> {
     profile_sha256: &'a str,
 }
 
-fn matches_claim(bytes: &[u8], profile: &str) -> bool {
-    serde_json::from_slice::<Claim<'_>>(bytes).is_ok_and(|claim| {
-        claim.phase == "claim" && claim.version == 1 && claim.profile_sha256 == profile
-    })
+fn check_claim(bytes: &[u8], profile: &str) -> Result<(), ClipboardRefusalStage> {
+    let claim = serde_json::from_slice::<Claim<'_>>(bytes)
+        .map_err(|_| ClipboardRefusalStage::ClaimDecode)?;
+    if claim.phase != "claim"
+        || claim.version != 1
+        || claim.profile_sha256.len() != 64
+        || !claim
+            .profile_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(ClipboardRefusalStage::ClaimDecode);
+    }
+    if claim.profile_sha256 != profile {
+        return Err(ClipboardRefusalStage::ClaimProfileMismatch);
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -270,15 +287,15 @@ impl Child {
         overlapped::write(&self.stdin, startup.as_bytes(), &check)
             .inspect_err(|_| ClipboardRefusalStage::ClaimStartup.record())?;
         let profile_sha = profile_sha.ok_or_else(|| {
-            ClipboardRefusalStage::ClaimProfile.record();
+            ClipboardRefusalStage::ClaimProfileSelection.record();
             refused()
         })?;
         let claim = read_frame(self.main_output()?, CONTROL_BYTES, &check)
             .inspect_err(|_| ClipboardRefusalStage::ClaimFrame.record())?;
-        if !matches_claim(&claim, profile_sha) {
-            ClipboardRefusalStage::ClaimProfile.record();
-            return Err(refused());
-        }
+        check_claim(&claim, profile_sha).map_err(|stage| {
+            stage.record();
+            refused()
+        })?;
         check().inspect_err(|_| ClipboardRefusalStage::ClaimAck.record())?;
         overlapped::write(
             &self.stdin,
@@ -522,17 +539,49 @@ mod tests {
     use super::*;
     #[test]
     fn claim_and_callback_must_match_exact_profile_and_phase() {
-        assert!(matches_claim(
-            b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"match\"}",
-            "match"
-        ));
+        // SHA-256 over win32.resolve(serviceCwd, override) in the stock
+        // fixture shape. The ASCII hash and JSON are Main's actual wire format.
+        use relai_config_domain::ConfigLocation;
+        use sha2::{Digest, Sha256};
+        let fixture = r"D:\a\_temp\relai-release-install-fixture\bootstrap-state\config.json";
+        let selected = ConfigLocation::from_parts(
+            r"C:\Users\fixture".into(),
+            r"D:\a\_temp\relai-release-install-fixture".into(),
+            Some(fixture.into()),
+            None,
+        )
+        .unwrap();
+        let profile = format!(
+            "{:x}",
+            Sha256::digest(selected.absolute_path().to_str().unwrap().as_bytes())
+        );
+        assert_eq!(
+            check_claim(
+                b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"22355dad378d72b5e1753b538f30cc4f36368c6c61ee17114bca679b8232f1e4\"}\n",
+                &profile,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            check_claim(
+                b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n",
+                &profile,
+            ),
+            Err(ClipboardRefusalStage::ClaimProfileMismatch)
+        );
         for bad in [
-            b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"other\"}".as_slice(),
-            b"{\"phase\":\"claimed\",\"version\":1,\"profileSha256\":\"match\"}",
-            b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"match\",\"config\":\"fixture\"}",
-            b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"match\",\"profileSha256\":\"match\"}",
+            b"not a claim\n".as_slice(),
+            b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"opaque\"}",
+            b"{\"phase\":\"claimed\",\"version\":1,\"profileSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+            b"{\"phase\":\"claim\",\"version\":2,\"profileSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+            b"{\"phase\":\"claim\",\"version\":1,\"profile_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+            b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"config\":\"fixture\"}",
+            b"{\"phase\":\"claim\",\"version\":1,\"profileSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"profileSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
         ] {
-            assert!(!matches_claim(bad, "match"));
+            assert_eq!(
+                check_claim(bad, &profile),
+                Err(ClipboardRefusalStage::ClaimDecode)
+            );
         }
         assert!(matches_reply(
             b"{\"phase\":\"started\",\"requestId\":\"a\",\"ok\":true}",
