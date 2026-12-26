@@ -278,7 +278,24 @@ async function createDesktopHost(options = {}) {
   });
   const serviceCwd = path.dirname(electronRoot);
   const utilityConfigPath = path.resolve(serviceCwd, configModule.getConfigPath());
-  const installedClipboard = createInstalledClipboardOwner({ app, activationExecPath, utilityConfigPath, portable });
+  const observeClipboardPreAccept = process.platform === 'win32' && app.isPackaged === true
+    && activationExecPath && !portable
+    && process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1'
+    && process.env.REL_AI_RELEASE_INSTALL_TEST === '1'
+    && process.env.REL_AI_INSTALLER_TEST_ISOLATED === '1'
+    && process.env.REL_AI_ALLOW_PRODUCTION_INSTALLER_TEST === '1'
+    && process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted'
+    && process.env.GITHUB_REF === 'refs/heads/rust-port'
+    && process.env.GITHUB_REPOSITORY === 'Kyne0328/rel-ai-chatgpt-web-harness';
+  const installedClipboard = createInstalledClipboardOwner({
+    app, activationExecPath, utilityConfigPath, portable,
+    onPreAcceptFailure: observeClipboardPreAccept ? ({ stage, reason }) => {
+      runtimeLogs.append('Installed Clipboard carrier refused before acceptance.', {
+        source: 'desktop-clipboard', level: 'warning', code: 'installed_clipboard_pre_accept_refusal',
+        details: { stage, reason }
+      });
+    } : undefined
+  });
   serviceProcessClient = createServiceProcessClient({
     utilityProcess,
     modulePath: path.join(electronRoot, 'service-process.js'),

@@ -347,6 +347,58 @@ async function verifyInstalledClipboardLauncherClaim() {
     } else assert.equal(f.output.destroyed, true, 'the one attempted connection is retired');
   }
 
+  // Exercise the actual producer claim/retirement branches without a profile
+  // or Clipboard. The observer must see a finite reason only after disposal.
+  const rejectedPreAccept = async (f, expected, beforeAwait = () => {}) => {
+    const observed = [];
+    f.options.onPreAcceptFailure = value => {
+      observed.push({ value, retired: f.output.destroyed, pinClosed: f.checked.closes === 1 });
+      throw new Error('inert observer error cannot affect refusal');
+    };
+    const admission = claimInstalledClipboardLauncher(f.options);
+    await beforeAwait();
+    assert.deepEqual(await admission, { required: true });
+    assert.deepEqual(observed, [{ value: expected, retired: true, pinClosed: true }]);
+    assert.equal(f.checked.connects.length, 1);
+    assert.deepEqual(f.checked.writes, [], 'pre-accept refusal carries no probe or profile');
+  };
+  await rejectedPreAccept(fixture({ accepted: null }), { stage: 'accept', reason: 'inlet-end' });
+  await rejectedPreAccept(fixture({ accepted: 'inert wrong acceptance\n' }), { stage: 'accept', reason: 'bad-frame' });
+  const lostReply = fixture();
+  lostReply.options.connectOutput = connect => {
+    lostReply.checked.connects.push(connect);
+    lostReply.output.connecting = true;
+    queueMicrotask(() => {
+      lostReply.output.connecting = false;
+      lostReply.output.emit('connect');
+      setImmediate(() => lostReply.output.destroy(new Error('inert socket error never projected')));
+    });
+    return lostReply.output;
+  };
+  await rejectedPreAccept(lostReply, { stage: 'accept', reason: 'reply-error' });
+  for (const stage of ['connect', 'accept']) {
+    const f = fixture();
+    f.options.connectOutput = connect => {
+      f.checked.connects.push(connect);
+      f.output.connecting = true;
+      if (stage === 'accept') queueMicrotask(() => {
+        f.output.connecting = false;
+        f.output.emit('connect');
+      });
+      return f.output;
+    };
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      await rejectedPreAccept(f, { stage, reason: 'timeout' }, async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(f.checked.connects.length, 1);
+        mock.timers.tick(3_999);
+        assert.equal(f.output.destroyed, false, 'the original deadline was not shortened');
+        mock.timers.tick(1);
+      });
+    } finally { mock.timers.reset(); }
+  }
+
   const missingClose = fixture({ closed: false });
   mock.timers.enable({ apis: ['setTimeout'] });
   try {
@@ -360,6 +412,8 @@ async function verifyInstalledClipboardLauncherClaim() {
   } finally { mock.timers.reset(); }
 
   const live = fixture();
+  let unexpectedRefusals = 0;
+  live.options.onPreAcceptFailure = () => { unexpectedRefusals++; };
   const proof = await claimInstalledClipboardLauncher(live.options);
   assert.equal(proof.required, true);
   assert.equal(proof.endpoint.isLive(), true);
@@ -390,6 +444,7 @@ async function verifyInstalledClipboardLauncherClaim() {
   assert.equal(live.output.destroyed, true);
   assert.equal(live.output.listenerCount('error'), 0);
   assert.equal(live.input.listenerCount('error'), 0);
+  assert.equal(unexpectedRefusals, 0, 'success and deliberate final disposal are not early refusals');
 
   const severed = fixture();
   const severedProof = await claimInstalledClipboardLauncher(severed.options);

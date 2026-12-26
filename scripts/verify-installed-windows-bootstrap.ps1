@@ -1115,6 +1115,53 @@ function Get-StockClipboardLauncherRefusal([string] $Line) {
     return 'not-observed'
 }
 
+function Select-StockClipboardMainRefusal([string] $Tail, [DateTimeOffset] $Since, [DateTimeOffset] $Until) {
+    # Match the exact six-field JSON.stringify row written by the fixed Main event.
+    # Do not deserialize foreign rows; a parser could silently accept duplicate keys.
+    $pattern = [regex]::new(
+        '\A\{"ts":"(?<ts>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z)",' +
+        '"level":"warning","source":"desktop-clipboard","code":"installed_clipboard_pre_accept_refusal",' +
+        '"message":"Installed Clipboard carrier refused before acceptance\.","details":\{"stage":"(?<stage>connect|accept)",' +
+        '"reason":"(?<reason>not-pending|not-live|timeout|stream-closed|bad-frame|inlet-end|inlet-close|' +
+        'inlet-error|reply-finish|reply-close|reply-error)"\}\}\z',
+        [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+    $selected = 'main_phase=not-observed'
+    foreach ($line in $Tail.Split([char]10)) {
+        $match = $pattern.Match($line)
+        if (-not $match.Success) { continue }
+        $when = [DateTimeOffset]::MinValue
+        if (-not [DateTimeOffset]::TryParseExact($match.Groups['ts'].Value, "yyyy-MM-dd'T'HH:mm:ss.fff'Z'",
+                [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal,
+                [ref] $when) -or $when -lt $Since -or $when -gt $Until) { continue }
+        $stage = $match.Groups['stage'].Value
+        $reason = $match.Groups['reason'].Value
+        # Only the frame parser can reject the bytes; only connect can be not pending.
+        if (($stage -ceq 'connect' -and $reason -ceq 'bad-frame') -or
+            ($stage -ceq 'accept' -and $reason -ceq 'not-pending')) { continue }
+        if ($selected -cne 'main_phase=not-observed') { return 'main_phase=not-observed' }
+        $selected = "main_phase=$stage main_reason=$reason"
+    }
+    return $selected
+}
+
+function Get-StockClipboardMainRefusal([Diagnostics.Process] $Runtime) {
+    try {
+        if ($Runtime.HasExited -or $Runtime.MainModule.FileName -ine $electron) { return 'main_phase=not-observed' }
+        $since = [DateTimeOffset]::new($Runtime.StartTime.ToUniversalTime())
+        foreach ($path in @($profile, (Join-Path $profile 'diagnostics'))) {
+            $item = Get-Item -LiteralPath $path -Force
+            if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                return 'main_phase=not-observed'
+            }
+        }
+        # Existing disposable startup evidence reader: bounded, complete lines,
+        # already constrained to the exact live installed Main's fixture profile.
+        $tail = Read-InstalledLogoutStartupFile (Join-Path $profile 'diagnostics\service.log') 16384 -Tail
+        if ($tail) { return Select-StockClipboardMainRefusal $tail $since ([DateTimeOffset]::UtcNow) }
+    } catch { }
+    return 'main_phase=not-observed'
+}
+
 function Assert-StockClipboardValue($Reply, [string] $Action, [string] $Expected) {
     $body = $Reply['structuredContent']
     if (($Reply.Contains('isError') -and ($Reply['isError'] -isnot [bool] -or $Reply['isError'])) -or
@@ -1314,6 +1361,9 @@ function Assert-StockInstalledClipboard([Diagnostics.Process] $Launcher, [Diagno
                     $launcherPhase = Get-StockClipboardLauncherRefusal $line
                 } catch { }
                 $detail += " launcher_phase=$launcherPhase"
+                if ($launcherPhase -ceq 'claim-pipe-probe-pipe-state pipe_peek=after-peer pipe_error=broken-pipe') {
+                    $detail += " $(Get-StockClipboardMainRefusal $Runtime)"
+                }
             }
         }
         throw "Installed stock Clipboard proof failed (phase=$stage$detail cleanup=$cleanup)."

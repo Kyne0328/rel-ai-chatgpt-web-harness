@@ -280,7 +280,15 @@ assert.match(stockClipboard, /\$writeStep = 'receipt-read'\s+\$writeLine = \[Rel
 assert.match(stockClipboard, /if \(\$stage -ceq 'write'\) \{\s+if \(\$writeStep -ceq 'reply'\) \{ \$writeStep = Get-StockClipboardWriteFailureStep \$writeReply \}/);
 assert.match(stockClipboard, /throw "Installed stock Clipboard proof failed \(phase=\$stage\$detail cleanup=\$cleanup\)\."/);
 const clipboardRefusalMarker = stockClipboard.slice(stockClipboard.indexOf('function Get-StockClipboardLauncherRefusal'),
+  stockClipboard.indexOf('function Select-StockClipboardMainRefusal'));
+const clipboardMainRefusalMarker = stockClipboard.slice(stockClipboard.indexOf('function Select-StockClipboardMainRefusal'),
+  stockClipboard.indexOf('function Get-StockClipboardMainRefusal'));
+const clipboardMainRefusalReader = stockClipboard.slice(stockClipboard.indexOf('function Get-StockClipboardMainRefusal'),
   stockClipboard.indexOf('function Assert-StockClipboardValue'));
+assert.match(clipboardMainRefusalReader, /\$Runtime\.HasExited[\s\S]+?\$Runtime\.MainModule\.FileName[\s\S]+?\$Runtime\.StartTime/);
+assert.match(clipboardMainRefusalReader, /ReparsePoint[\s\S]+?Read-InstalledLogoutStartupFile[\s\S]+?16384 -Tail/);
+assert.match(stockClipboard, /launcherPhase -ceq 'claim-pipe-probe-pipe-state pipe_peek=after-peer pipe_error=broken-pipe'[\s\S]+?Get-StockClipboardMainRefusal \$Runtime/);
+assert.doesNotMatch(clipboardMainRefusalMarker, /(?:return\s+\$(?:row|line|Tail)|Write-(?:Host|Output))/);
 const measuredLauncher = read('crates/relai-windows-launcher/src/windows/process/main_broker.rs');
 assert.match(measuredLauncher, /REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL=/);
 assert.match(clipboardRefusalMarker, /\[StringComparison\]::Ordinal/);
@@ -812,6 +820,52 @@ foreach ($line in @($null, '', ($prefix + 'CLAIM-FRAME'), ($prefix + 'claim-fram
 }
 Write-Output 'RELAI_WINDOWS_CLIPBOARD_REFUSAL_PHASES=verified'
 `, 'RELAI_WINDOWS_CLIPBOARD_REFUSAL_PHASES=verified');
+
+  runStrictControl(`
+${clipboardMainRefusalMarker}
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$since = [DateTimeOffset]'2026-01-01T00:00:00Z'
+$until = $since.AddSeconds(5)
+$stamp = "yyyy-MM-dd'T'HH:mm:ss.fff'Z'"
+$row = [ordered]@{
+    ts = $since.AddSeconds(1).ToString($stamp); level = 'warning'; source = 'desktop-clipboard'
+    code = 'installed_clipboard_pre_accept_refusal'; message = 'Installed Clipboard carrier refused before acceptance.'
+    details = [ordered]@{ stage = 'accept'; reason = 'timeout' }
+}
+function Assert-EarlyWitness([string] $Tail, [string] $Expected) {
+    if ((Select-StockClipboardMainRefusal $Tail $since $until) -cne $Expected) {
+        throw 'The isolated Clipboard Main refusal projection changed.'
+    }
+}
+$absent = 'main_phase=not-observed'
+$valid = ($row | ConvertTo-Json -Depth 3 -Compress)
+Assert-EarlyWitness $valid 'main_phase=accept main_reason=timeout'
+Assert-EarlyWitness ($valid + [char]10 + $valid) $absent
+Assert-EarlyWitness ($valid.Replace('timeout','139')) $absent
+Assert-EarlyWitness ($valid.Replace('timeout','Timeout')) $absent
+Assert-EarlyWitness ($valid.Replace('"timeout"','"timeout unexpected"')) $absent
+Assert-EarlyWitness ($valid.Replace('accept"','claim"')) $absent
+Assert-EarlyWitness ($valid.Replace('desktop-clipboard','unknown')) $absent
+Assert-EarlyWitness ($valid.Replace('"level":"warning"','"level":["warning"]')) $absent
+Assert-EarlyWitness ($valid.Replace('"level":"warning"','"level":"warning","level":"warning"')) $absent
+Assert-EarlyWitness ($valid.Replace('"reason":"timeout"','"reason":"timeout","reason":"timeout"')) $absent
+Assert-EarlyWitness ($valid.Replace('"stage":"accept","reason":"timeout"','"stage":"connect","reason":"bad-frame"')) $absent
+Assert-EarlyWitness ($valid.Replace('"reason":"timeout"','"reason":"not-pending"')) $absent
+Assert-EarlyWitness ($valid.Replace('"stage":"accept","reason":"timeout"','"stage":"connect","reason":"not-pending"')) 'main_phase=connect main_reason=not-pending'
+$row['unexpected'] = 'inert surplus field'
+Assert-EarlyWitness ($row | ConvertTo-Json -Depth 3 -Compress) $absent
+$row.Remove('unexpected')
+Assert-EarlyWitness ($valid.Replace($row.ts,$since.AddSeconds(-1).ToString($stamp))) $absent
+Assert-EarlyWitness ($valid.Replace($row.ts,$until.AddSeconds(1).ToString($stamp))) $absent
+Assert-EarlyWitness ($valid.Replace($row.ts,'2026-02-31T00:00:01.000Z')) $absent
+$row['repeatCount'] = 2
+Assert-EarlyWitness ($row | ConvertTo-Json -Depth 3 -Compress) $absent
+$row.Remove('repeatCount')
+$row['details']['raw'] = 'inert private-looking text'
+Assert-EarlyWitness ($row | ConvertTo-Json -Depth 3 -Compress) $absent
+Write-Output 'RELAI_WINDOWS_CLIPBOARD_MAIN_REFUSAL=verified'
+`, 'RELAI_WINDOWS_CLIPBOARD_MAIN_REFUSAL=verified');
 
   // Admit only fresh, current-user-owned directories and primary files.
   // Exercise the same Set-Content rewrite as the isolated installer does.

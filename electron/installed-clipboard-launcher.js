@@ -121,7 +121,7 @@ async function verifyInheritedEndpoint(executable, spawnChild, retain) {
   });
 }
 
-function retainOriginalStreams(input, output, ownsInput) {
+function retainOriginalStreams(input, output, ownsInput, observeLoss) {
   let live = true;
   const revoke = () => {
     if (!live) return;
@@ -130,36 +130,46 @@ function retainOriginalStreams(input, output, ownsInput) {
     if (ownsInput) input.destroy();
     output.destroy();
   };
-  input.once('end', revoke);
-  input.once('close', revoke);
-  input.on('error', revoke);
-  output.once('finish', revoke);
-  output.once('close', revoke);
-  output.on('error', revoke);
+  const retire = reason => !observeLoss ? revoke : () => {
+    if (live) observeLoss(reason);
+    revoke();
+  };
+  const inletEnd = retire('inlet-end');
+  const inletClose = retire('inlet-close');
+  const inletError = retire('inlet-error');
+  const replyFinish = retire('reply-finish');
+  const replyClose = retire('reply-close');
+  const replyError = retire('reply-error');
+  input.once('end', inletEnd);
+  input.once('close', inletClose);
+  input.on('error', inletError);
+  output.once('finish', replyFinish);
+  output.once('close', replyClose);
+  output.on('error', replyError);
   return Object.freeze({
     input, output,
     isLive: () => live && input.readable && output.writable && !input.destroyed && !output.destroyed,
     dispose() {
       revoke();
-      input.removeListener('end', revoke);
-      input.removeListener('close', revoke);
-      if (ownsInput) removeErrorAfterClose(input, revoke);
-      else input.removeListener('error', revoke);
-      output.removeListener('finish', revoke);
-      output.removeListener('close', revoke);
+      input.removeListener('end', inletEnd);
+      input.removeListener('close', inletClose);
+      if (ownsInput) removeErrorAfterClose(input, inletError);
+      else input.removeListener('error', inletError);
+      output.removeListener('finish', replyFinish);
+      output.removeListener('close', replyClose);
       // Pending I/O may complete with an error during destroy.
-      removeErrorAfterClose(output, revoke);
+      removeErrorAfterClose(output, replyError);
     }
   });
 }
 
-function expectFrame(endpoint, length, acceptChunk, write) {
+function expectFrame(endpoint, length, acceptChunk, write, onFailure) {
   return new Promise(resolve => {
     const { input, output } = endpoint;
     let offset = 0;
     let wrote = !write;
     let settled = false;
-    const finish = ok => {
+    const finish = (ok, reason) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -170,19 +180,21 @@ function expectFrame(endpoint, length, acceptChunk, write) {
       input.removeListener('error', failed);
       output?.removeListener('close', failed);
       output?.removeListener('error', failed);
-      resolve(ok && endpoint.isLive());
+      const accepted = ok && endpoint.isLive();
+      if (!accepted) onFailure?.(reason ?? 'not-live');
+      resolve(accepted);
     };
-    const failed = () => finish(false);
+    const failed = () => finish(false, 'stream-closed');
     const consume = bytes => {
       if (!Buffer.isBuffer(bytes) || offset + bytes.length > length || !acceptChunk(bytes, offset)) {
-        failed();
+        finish(false, 'bad-frame');
         return;
       }
       offset += bytes.length;
       if (offset === length && wrote) finish(true);
     };
-    const timer = setTimeout(failed, CLAIM_MS);
-    if (!endpoint.isLive()) { failed(); return; }
+    const timer = setTimeout(() => finish(false, 'timeout'), CLAIM_MS);
+    if (!endpoint.isLive()) { finish(false, 'not-live'); return; }
     input.once('end', failed);
     input.once('close', failed);
     input.once('error', failed);
@@ -204,9 +216,9 @@ function expectFrame(endpoint, length, acceptChunk, write) {
   });
 }
 
-function expectExactFrame(endpoint, expected, write) {
+function expectExactFrame(endpoint, expected, write, onFailure) {
   return expectFrame(endpoint, expected.length,
-    (bytes, offset) => bytes.equals(expected.subarray(offset, offset + bytes.length)), write);
+    (bytes, offset) => bytes.equals(expected.subarray(offset, offset + bytes.length)), write, onFailure);
 }
 
 async function readPipeOffer(endpoint, role, pid) {
@@ -223,20 +235,26 @@ async function readPipeOffer(endpoint, role, pid) {
   return /^[0-9a-f]{32}$/.test(id) ? String.raw`\\.\pipe\RelAiDesktop-${id}-claim` : null;
 }
 
-function waitConnected(endpoint) {
+function waitConnected(endpoint, onFailure) {
   const { output } = endpoint;
   return new Promise(resolve => {
-    const finish = value => {
+    const finish = (value, reason) => {
       clearTimeout(timer);
       output.removeListener('connect', connected);
       output.removeListener('close', failed);
       output.removeListener('error', failed);
-      resolve(value && endpoint.isLive());
+      const connectedAndLive = value && endpoint.isLive();
+      if (!connectedAndLive) onFailure?.(reason ?? 'not-live');
+      resolve(connectedAndLive);
     };
     const connected = () => finish(true);
-    const failed = () => finish(false);
-    const timer = setTimeout(failed, CLAIM_MS);
-    if (output.connecting !== true || !endpoint.isLive()) { failed(); return; }
+    const failed = () => finish(false, 'stream-closed');
+    const timer = setTimeout(() => finish(false, 'timeout'), CLAIM_MS);
+    const pending = output.connecting === true;
+    if (!pending || !endpoint.isLive()) {
+      finish(false, pending ? 'not-live' : 'not-pending');
+      return;
+    }
     output.once('connect', connected);
     output.once('close', failed);
     output.once('error', failed);
@@ -282,7 +300,7 @@ async function acknowledgePortableClose(endpoint, intent) {
 async function claimInstalledClipboardLauncher({
   app, packagedPin, utilityConfigPath, portable = false, platform = process.platform, env = process.env,
   execPath = process.execPath, resourcesPath = process.resourcesPath, files = fs,
-  spawnChild = spawn, stdin, connectOutput = createConnection, selfPid = process.pid
+  spawnChild = spawn, stdin, connectOutput = createConnection, selfPid = process.pid, onPreAcceptFailure
 } = {}) {
   if (!packagedPin || platform !== 'win32' || app?.isPackaged !== true) return null;
   let stable;
@@ -301,6 +319,12 @@ async function claimInstalledClipboardLauncher({
   let endpoint;
   let backend;
   let claimed = false;
+  let carrierLoss;
+  let preAcceptFailure;
+  const observeLoss = onPreAcceptFailure ? reason => { carrierLoss ??= reason; } : undefined;
+  const failedAt = stage => onPreAcceptFailure ? reason => {
+    preAcceptFailure ??= { stage, reason: carrierLoss ?? reason };
+  } : undefined;
   try {
     input = ownsInput ? openInheritedWindowsMainInput() : stdin();
     if (!input) return SELECTED_UNAVAILABLE;
@@ -323,8 +347,9 @@ async function claimInstalledClipboardLauncher({
     // this socket to any child or use stdout as a fallback. A write-only
     // server has immediate read EOF; keep the writable half alive.
     const output = connectOutput({ path: claimPath, allowHalfOpen: true });
-    endpoint = retainOriginalStreams(input, output, ownsInput);
-    if (!(await waitConnected(endpoint)) || !(await expectExactFrame(endpoint, PIPE_ACCEPTED))) {
+    endpoint = retainOriginalStreams(input, output, ownsInput, observeLoss);
+    if (!(await waitConnected(endpoint, failedAt('connect')))
+        || !(await expectExactFrame(endpoint, PIPE_ACCEPTED, undefined, failedAt('accept')))) {
       return SELECTED_UNAVAILABLE;
     }
     // No write precedes acceptance from the independently attested input.
@@ -348,6 +373,10 @@ async function claimInstalledClipboardLauncher({
     } else input?.removeListener('error', inputFailed);
     if (!claimed) endpoint?.dispose();
     await backend?.close().catch(() => {});
+    if (preAcceptFailure) {
+      // Observation only, after carrier disposal and backend pin cleanup.
+      try { onPreAcceptFailure(preAcceptFailure); } catch {}
+    }
   }
 }
 

@@ -225,7 +225,8 @@ function packagedClipboardPin(app, files) {
 }
 
 function createInstalledClipboardOwner({
-  app, activationExecPath, utilityConfigPath, portable = false, files = fs, claim = claimInstalledClipboardLauncher
+  app, activationExecPath, utilityConfigPath, portable = false, files = fs, claim = claimInstalledClipboardLauncher,
+  onPreAcceptFailure
 }) {
   // Existing unpacked/unsplit and non-Windows roles stay outside selection.
   // A distinct portable split can never downgrade to the old Electron bridge.
@@ -236,7 +237,7 @@ function createInstalledClipboardOwner({
   try { pin = packagedClipboardPin(app, files); }
   catch { return refused; }
   if (!pin) return portable ? refused : null;
-  const admitted = Promise.resolve().then(() => claim({ app, packagedPin: pin, utilityConfigPath, portable }))
+  const admitted = Promise.resolve().then(() => claim({ app, packagedPin: pin, utilityConfigPath, portable, onPreAcceptFailure }))
     .then(result => result?.endpoint ? createClipboardExecutor(result.endpoint, pin.sha256) : null, () => null);
   return Object.freeze({
     ...(portable ? {
