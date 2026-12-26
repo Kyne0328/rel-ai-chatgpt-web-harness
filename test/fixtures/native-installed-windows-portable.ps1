@@ -109,8 +109,7 @@ function Assert-PortableNativeComputer([string] $token, [string] $alias) {
     }
 }
 
-function Invoke-PortableRestartDialog($Desktop, [string] $Text, [string] $Button,
-    [ref] $BusyObservation, [ref] $InvokeWindow) {
+function Invoke-PortableRestartDialog($Desktop, [string] $Text, [string] $Button, [ref] $BusyObservation) {
     $root = [System.Windows.Automation.AutomationElement]::RootElement
     $processId = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $Desktop.Id)
@@ -136,7 +135,6 @@ function Invoke-PortableRestartDialog($Desktop, [string] $Text, [string] $Button
                 $control = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $name)
                 if ($control -and $control.Current.ProcessId -eq $Desktop.Id) {
                     $invoke = $control.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-                    if ($InvokeWindow) { $InvokeWindow.Value = $window }
                     break
                 }
             }
@@ -158,7 +156,7 @@ function Invoke-PortableRestartMenu($Desktop) {
     return $origin
 }
 
-function Get-PortableRestartConfirmationObservation($Desktop, [IntPtr] $Origin, $InvokeWindow) {
+function Find-PortableRestartConfirmation($Desktop, [IntPtr] $Origin, [ref] $ModalHandle, [ref] $YesHandle) {
     if ($Desktop.HasExited) { return 'origin-unavailable' }
     $modal = [IntPtr]::Zero
     $yes = [IntPtr]::Zero
@@ -177,14 +175,7 @@ function Get-PortableRestartConfirmationObservation($Desktop, [IntPtr] $Origin, 
                 if ($button -and $button.Current.ProcessId -eq $Desktop.Id -and
                     $button.Current.Name -ceq 'Yes' -and $button.Current.IsEnabled -and
                     -not $button.Current.IsOffscreen -and -not $button.Current.BoundingRectangle.IsEmpty) {
-                    $stage = 'uia-invoke-pattern'
-                    $pattern = $null
-                    if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
-                        $stage = 'uia-ready-at-failure'
-                        if ($InvokeWindow -and [IntPtr]$InvokeWindow.Current.NativeWindowHandle -eq $modal) {
-                            $stage = 'invoke-not-completed'
-                        }
-                    }
+                    $stage = 'ready'
                 }
             }
         }
@@ -194,23 +185,38 @@ function Get-PortableRestartConfirmationObservation($Desktop, [IntPtr] $Origin, 
     if ($Desktop.HasExited -or
         [RelaiNativePortableMenu]::ObserveConfirmation($Origin, [uint32]$Desktop.Id, [ref]$afterModal, [ref]$afterYes) -cne 'native-dialog' -or
         $afterModal -ne $modal -or $afterYes -ne $yes) { return 'owned-modal-changed' }
+    if ($stage -ceq 'ready') {
+        if (-not [RelaiNativePortableMenu]::ForegroundConfirmation($modal)) { return 'native-not-foreground' }
+        $ModalHandle.Value = $modal
+        $YesHandle.Value = $yes
+    }
     return $stage
 }
 
 function Confirm-PortableRestartMenu($Desktop, [IntPtr] $Origin, [ref] $Observation) {
-    if (-not $Observation) {
-        Invoke-PortableRestartDialog $Desktop 'Restart Rel.AI and keep your current local data?' 'Yes'
-        return
-    }
-    $invokeWindow = $null
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $modal = [IntPtr]::Zero
+    $yes = [IntPtr]::Zero
+    $stage = 'origin-unavailable'
     try {
-        Invoke-PortableRestartDialog $Desktop 'Restart Rel.AI and keep your current local data?' 'Yes' -InvokeWindow ([ref]$invokeWindow)
+        while ($watch.Elapsed.TotalMilliseconds -lt 22000 -and -not $Desktop.HasExited) {
+            $stage = Find-PortableRestartConfirmation $Desktop $Origin ([ref]$modal) ([ref]$yes)
+            if ($stage -ceq 'ready') { break }
+            Start-Sleep -Milliseconds 120
+        }
+        if ($stage -ceq 'ready') {
+            # The standard Win32 Yes button does not provide UIA Invoke on the
+            # hosted runner. One targeted native click, outside the read loop.
+            $stage = [RelaiNativePortableMenu]::ClickConfirmation($Origin, $modal, $yes, $Desktop.Handle,
+                [uint32]$Desktop.Id, $watch)
+            if ($stage -ceq 'native-click-delivered') { return }
+        }
     } catch {
-        # Existing failed wait/Invoke only. Never turn observation into a gesture.
-        $Observation.Value = 'observation-unavailable'
-        try { $Observation.Value = Get-PortableRestartConfirmationObservation $Desktop $Origin $invokeWindow } catch { }
+        if ($Observation) { $Observation.Value = 'observation-unavailable' }
         throw
     }
+    if ($Observation) { $Observation.Value = $stage }
+    throw 'The exact native Portable Restart confirmation was not completed.'
 }
 
 # Fault observation only. No credential reads, raw child output, or extra Start.
@@ -269,6 +275,7 @@ function Invoke-NativePortableProof([string] $Outer, [string] $ExpectedHash, [ob
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     Add-Type -TypeDefinition @'
 using System;
+using System.Diagnostics;
 using System.Text;
 using System.Runtime.InteropServices;
 public static class RelaiNativePortableMenu {
@@ -283,6 +290,13 @@ public static class RelaiNativePortableMenu {
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint message, UIntPtr w, IntPtr l);
     private delegate bool EnumWindow(IntPtr hwnd, IntPtr data);
     [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint threadId, EnumWindow callback, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumWindow callback, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumDesktopWindows(IntPtr desktop, EnumWindow callback, IntPtr data);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr hwnd);
+    [DllImport("user32.dll", ExactSpelling=true)] private static extern IntPtr SendMessageTimeoutW(
+        IntPtr hwnd, uint message, UIntPtr w, IntPtr l, uint flags, uint milliseconds, out UIntPtr result);
+    [DllImport("kernel32.dll")] private static extern uint GetProcessId(IntPtr process);
+    [DllImport("kernel32.dll")] private static extern uint WaitForSingleObject(IntPtr process, uint milliseconds);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint relation);
     [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr dialog, int id);
     [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr hwnd);
@@ -291,7 +305,7 @@ public static class RelaiNativePortableMenu {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder title, int max);
 
-    // Failure telemetry only, with the original target of the one menu post.
+    // Read-only confirmation witness for the original target of the one menu post.
     // No foreign window handles or window text leave this custody check.
     public static string ObserveConfirmation(IntPtr origin, uint expected, out IntPtr modal, out IntPtr yes) {
         modal = yes = IntPtr.Zero;
@@ -325,9 +339,53 @@ public static class RelaiNativePortableMenu {
             GetWindowThreadProcessId(button, out pid) != thread || pid != expected ||
             !IsWindowVisible(button) || !IsWindowEnabled(button) ||
             GetClassName(button, name, name.Capacity) == 0 || name.ToString() != "Button") return "owned-modal-yes";
+        int children = 0;
+        int yesCount = 0;
+        bool otherYes = false;
+        EnumChildWindows(found, (hwnd, ignored) => {
+            if (++children > 64) return false;
+            if (GetParent(hwnd) == found && GetDlgCtrlID(hwnd) == 6) {
+                yesCount++;
+                if (hwnd != button) { otherYes = true; return false; }
+            }
+            return true;
+        }, IntPtr.Zero);
+        if (children > 64 || yesCount != 1 || otherYes) return "owned-modal-yes";
         modal = found;
         yes = button;
         return "native-dialog";
+    }
+
+    public static bool ForegroundConfirmation(IntPtr modal) {
+        return modal != IntPtr.Zero && GetForegroundWindow() == modal && IsWindowEnabled(modal);
+    }
+
+    public static string ClickConfirmation(IntPtr origin, IntPtr modal, IntPtr yes,
+            IntPtr process, uint expected, Stopwatch watch) {
+        // Only the current desktop, never AttachThreadInput or forced activation.
+        int seen = 0;
+        bool sawOrigin = false, sawModal = false;
+        EnumDesktopWindows(IntPtr.Zero, (hwnd, ignored) => {
+            if (++seen > 512) return false;
+            if (hwnd == origin) sawOrigin = true;
+            if (hwnd == modal) sawModal = true;
+            return !sawOrigin || !sawModal;
+        }, IntPtr.Zero);
+        if (!sawOrigin || !sawModal) return "native-desktop-unavailable";
+        IntPtr currentModal, currentYes;
+        if (ObserveConfirmation(origin, expected, out currentModal, out currentYes) != "native-dialog" ||
+            currentModal != modal || currentYes != yes ||
+            GetProcessId(process) != expected || WaitForSingleObject(process, 0) != 0x102)
+            return "owned-modal-changed";
+        if (!ForegroundConfirmation(modal)) return "native-not-foreground";
+        long remaining = 22000 - watch.ElapsedMilliseconds;
+        if (remaining <= 0) return "native-click-deadline";
+        UIntPtr ignoredResult;
+        // BM_CLICK generates the button's real BN_CLICKED. Completion is not
+        // the restart proof; the Busy dialog or measured successor still is.
+        return SendMessageTimeoutW(yes, 0x00F5, UIntPtr.Zero, IntPtr.Zero,
+            0x0003 /* SMTO_BLOCK | SMTO_ABORTIFHUNG */, (uint)Math.Min(1000, remaining), out ignoredResult) != IntPtr.Zero
+            ? "native-click-delivered" : "native-click-unconfirmed";
     }
 
     public static bool PostRestart(IntPtr hwnd, uint expected) {
@@ -503,7 +561,7 @@ public static class RelaiNativePortableMenu {
                 try {
                     Confirm-PortableRestartMenu $desktop $restartOrigin ([ref]$confirmationObservation)
                 } catch {
-                    if ($confirmationObservation -cmatch '\A(?:origin-unavailable|observation-unavailable|owned-modal-(?:not-observed|ambiguous|changed|title|yes)|uia-(?:dialog|text|yes|invoke-pattern|ready-at-failure)|invoke-not-completed)\z') {
+                    if ($confirmationObservation -cmatch '\A(?:origin-unavailable|observation-unavailable|owned-modal-(?:not-observed|ambiguous|changed|title|yes)|uia-(?:dialog|text|yes)|native-(?:not-foreground|desktop-unavailable|click-(?:deadline|unconfirmed)))\z') {
                         $detail = " confirmation=$confirmationObservation"
                     }
                     throw
@@ -531,8 +589,8 @@ public static class RelaiNativePortableMenu {
                 $priorService = [Diagnostics.Process]::GetProcessById($child.ProcessId)
                 try {
                     [void]$priorService.Handle
-                    [void](Invoke-PortableRestartMenu $desktop)
-                    Confirm-PortableRestartMenu $desktop
+                    $restartOrigin = Invoke-PortableRestartMenu $desktop
+                    Confirm-PortableRestartMenu $desktop $restartOrigin
                     if (-not $desktop.WaitForExit(22000) -or $desktop.ExitCode -ne 118 -or
                         -not $priorService.HasExited -or $owner.HasExited -or $wrapper.HasExited) {
                         throw 'The original service and desktop did not retire under the same wrapper.'
