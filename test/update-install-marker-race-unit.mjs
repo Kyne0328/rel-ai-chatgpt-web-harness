@@ -148,16 +148,34 @@ export async function verifyUpdateHandoff(resources, profile, loadUpdateState = 
 
     // The owner admitted this observation at Guard; after the marker is gone
     // it can supply elapsed timing but must never recreate the marker.
-    const beforeLost = Date.now();
-    const lost = await completeUpdateInstallMarker(app, updated.marker);
-    const afterLost = Date.now();
-    const beganAt = Date.parse(created.startedAt), startingAt = Date.parse(updated.marker.events.starting);
-    assert.equal(lost.targetVersion, null);
-    assert.equal(lost.timing.completeMs, undefined);
-    assert(lost.timing.totalMs >= beforeLost - beganAt && lost.timing.totalMs <= afterLost - beganAt);
-    assert.equal(lost.timing.startingMs, lost.timing.totalMs - (startingAt - beganAt));
-    for (const phase of phases.slice(0, 4)) assert.equal(lost.timing[phase + 'Ms'], completed.timing[phase + 'Ms']);
-    assert.equal(fs.existsSync(file), false, 'a lost marker stays absent');
+    // Bracket the call with the same native clock, not V8's separately
+    // interpolated Windows Date.now(). The samples use a disposable sibling
+    // journal, leaving the marker under test absent throughout.
+    const clockProfile = fs.mkdtempSync(path.join(path.dirname(profile), 'relai-handoff-clock-'));
+    const clockApp = { getPath(name) { assert.equal(name, 'userData'); return clockProfile; } };
+    const sampleNativeClock = async () => {
+      const sample = await createUpdateInstallMarker(clockApp, { targetVersion:'1.1.0' });
+      const time = Date.parse(sample.startedAt);
+      assert(Number.isSafeInteger(time) && time >= 0);
+      assert.equal(await clearUpdateInstallMarker(clockApp), true);
+      return time;
+    };
+    try {
+      const beforeLost = await sampleNativeClock();
+      assert.equal(fs.existsSync(file), false);
+      const lost = await completeUpdateInstallMarker(app, updated.marker);
+      assert.equal(fs.existsSync(file), false, 'a lost marker stays absent');
+      const afterLost = await sampleNativeClock();
+      const beganAt = Date.parse(created.startedAt), startingAt = Date.parse(updated.marker.events.starting);
+      assert.equal(lost.targetVersion, null);
+      assert.equal(lost.timing.completeMs, undefined);
+      assert(lost.timing.totalMs >= beforeLost - beganAt && lost.timing.totalMs <= afterLost - beganAt);
+      assert.equal(lost.timing.startingMs, lost.timing.totalMs - (startingAt - beganAt));
+      for (const phase of phases.slice(0, 4)) assert.equal(lost.timing[phase + 'Ms'], completed.timing[phase + 'Ms']);
+      assert.equal(fs.existsSync(file), false);
+    } finally {
+      fs.rmSync(clockProfile, { recursive:true });
+    }
 
     // A stock v1 marker can outlive its original launcher. The source PID
     // disappears before installer ownership; afterward only the long TTL wins.
