@@ -95,6 +95,11 @@ assert.doesNotMatch(smoke, /WriteAllText\(\$bearer|RandomNumberGenerator|rotated
 assert.match(smoke, /Get-NativePortableChild \$wrapper 'relai-portable-owner\.exe' \$Expected/);
 assert.match(smoke, /Get-NativePortableChild \$owner 'Rel\.AI MCP\.exe' \$Expected/);
 assert.match(smoke, /restart-busy[\s\S]*Invoke-PortableRestartWork[\s\S]*restart-handoff[\s\S]*\$desktop\.ExitCode -ne 118[\s\S]*\$priorService\.HasExited[\s\S]*Get-NativePortableChild \$owner[\s\S]*Assert-InstalledNativeService \$desktop\.Id \$node \$entryPath \$token/);
+assert.match(smoke, /restart-busy-work-begin[\s\S]*restart-busy-menu[\s\S]*restart-busy-confirmation[\s\S]*restart-busy-result[\s\S]*restart-busy-continuity[\s\S]*restart-busy-work-cancel/);
+assert.equal((smoke.match(/Invoke-PortableRestartMenu \$desktop/g) ?? []).length, 2, 'one menu gesture per busy or idle proof');
+assert.equal((smoke.match(/Confirm-PortableRestartMenu \$desktop/g) ?? []).length, 2, 'each actual gesture keeps its one confirmation');
+assert.match(smoke, /\$window\.Current\.ProcessId -eq \$Desktop\.Id[\s\S]*ClassName -ceq '#32770'[\s\S]*\$BusyObservation\.Value = 'owner-unavailable'\s*throw/);
+assert.match(smoke, /\$busyObservation -ceq 'owner-unavailable'\) \{ \$detail = ' reason=owner-unavailable' \}/);
 assert.match(portableScript, /--features native-portable-main[\s\S]*relai-portable-owner\.exe/);
 assert.match(portableWorkflow, /--features custom-protocol,windows-local-setup,windows-portable-restart/);
 assert.match(read('crates/relai-desktop/src/portable_restart.rs'), /on_menu_event[\s\S]*MessageBoxW[\s\S]*drain_for_restart\(&resources\)[\s\S]*finish_restart\(epoch\)/);

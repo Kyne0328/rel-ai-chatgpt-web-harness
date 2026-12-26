@@ -109,7 +109,7 @@ function Assert-PortableNativeComputer([string] $token, [string] $alias) {
     }
 }
 
-function Invoke-PortableRestartDialog($Desktop, [string] $Text, [string] $Button) {
+function Invoke-PortableRestartDialog($Desktop, [string] $Text, [string] $Button, [ref] $BusyObservation) {
     $root = [System.Windows.Automation.AutomationElement]::RootElement
     $processId = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $Desktop.Id)
@@ -120,6 +120,14 @@ function Invoke-PortableRestartDialog($Desktop, [string] $Text, [string] $Button
     while ($watch.Elapsed.TotalSeconds -lt 22 -and -not $Desktop.HasExited) {
         try {
             $window = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $dialog)
+            if ($BusyObservation -and $window -and $window.Current.ProcessId -eq $Desktop.Id -and
+                $window.Current.ClassName -ceq '#32770' -and
+                (Test-VisibleName $window 'Could not confirm a safe restart. Close Rel.AI normally.')) {
+                # This is the application's existing fail-closed outcome, not
+                # proof of Busy or another attempt. Observe it without a click.
+                $BusyObservation.Value = 'owner-unavailable'
+                throw 'The exact Portable owner refused to confirm a safe restart.'
+            }
             if ($window -and (Test-VisibleName $window $Text)) {
                 $name = [System.Windows.Automation.PropertyCondition]::new(
                     [System.Windows.Automation.AutomationElement]::NameProperty, $Button)
@@ -141,6 +149,9 @@ function Invoke-PortableRestartMenu($Desktop) {
         -not [RelaiNativePortableMenu]::PostRestart($Desktop.MainWindowHandle, [uint32]$Desktop.Id)) {
         throw 'The native Portable Restart menu was unavailable.'
     }
+}
+
+function Confirm-PortableRestartMenu($Desktop) {
     Invoke-PortableRestartDialog $Desktop 'Restart Rel.AI and keep your current local data?' 'Yes'
 }
 
@@ -375,16 +386,28 @@ public static class RelaiNativePortableMenu {
             }
             Assert-PortableExtraction $extraction $Expected
             if ($reopen) {
-                $phase = 'restart-busy'
+                $phase = 'restart-busy-work-begin'
                 $work = Invoke-PortableRestartWork $token $alias 6517
                 if ([string]$work.work_id -notmatch '^[0-9a-f-]{36}$') { throw 'Missing live Portable Work scope.' }
+                $phase = 'restart-busy-menu'
                 Invoke-PortableRestartMenu $desktop
-                Invoke-PortableRestartDialog $desktop 'Finish or cancel active Work before restarting.' 'OK'
+                $phase = 'restart-busy-confirmation'
+                Confirm-PortableRestartMenu $desktop
+                $phase = 'restart-busy-result'
+                $busyObservation = ''
+                try {
+                    Invoke-PortableRestartDialog $desktop 'Finish or cancel active Work before restarting.' 'OK' ([ref]$busyObservation)
+                } catch {
+                    if ($busyObservation -ceq 'owner-unavailable') { $detail = ' reason=owner-unavailable' }
+                    throw
+                }
+                $phase = 'restart-busy-continuity'
                 $still = Get-InstalledEffectOwner $desktop $node $entryPath
                 if ($desktop.HasExited -or $owner.HasExited -or $wrapper.HasExited -or
                     $still.ProcessId -ne $child.ProcessId -or $still.CreationDate -ne $child.CreationDate) {
                     throw 'Busy Work did not keep the original generation.'
                 }
+                $phase = 'restart-busy-work-cancel'
                 $done = Invoke-PortableRestartWork $token $alias 6518 $work.work_id
                 if ($done.status -cne 'cancelled') { throw 'Portable Work was not cancelled.' }
 
@@ -394,6 +417,7 @@ public static class RelaiNativePortableMenu {
                 try {
                     [void]$priorService.Handle
                     Invoke-PortableRestartMenu $desktop
+                    Confirm-PortableRestartMenu $desktop
                     if (-not $desktop.WaitForExit(22000) -or $desktop.ExitCode -ne 118 -or
                         -not $priorService.HasExited -or $owner.HasExited -or $wrapper.HasExited) {
                         throw 'The original service and desktop did not retire under the same wrapper.'
