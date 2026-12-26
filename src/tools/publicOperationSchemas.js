@@ -3,13 +3,13 @@ function publicExecInputSchema(inputSchema) {
   const describe = (name, description) => ({ ...properties[name], description });
   return {
     ...inputSchema,
-    description: 'Forms: direct executable + argv, and shell command. Direct avoids shell parsing.',
+    description: 'Forms: direct executable + argv, and shell command.',
     properties: {
       ...properties,
-      command: describe('command', 'Shell command string. The command form does not accept argv or input.'),
-      executable: describe('executable', 'Executable launched directly with shell:false.'),
+      command: describe('command', 'Shell command; does not accept argv or input.'),
+      executable: describe('executable', 'Direct (shell:false).'),
       argv: describe('argv', 'Arguments passed without shell parsing; keep each logical argument separate.'),
-      input: describe('input', 'Literal stdin for direct executable + argv; supports multiline scripts or structured text and preserves quotes.'),
+      input: describe('input', 'Literal stdin for direct executable + argv: multiline scripts or structured text; keeps quotes.'),
       cwd: describe('cwd', 'Optional workspace-relative working directory.'),
       env: describe('env', 'Child environment variables. Tasks also receive REL_AI_EPHEMERAL_DIR scratch outside the project.'),
       ephemeralPaths: describe('ephemeralPaths', 'New disposable project paths; requires work_id. Excluded from default task commits; removed at task end only if still untracked and unchanged.'),
@@ -27,10 +27,10 @@ function publicProcessInputSchema(inputSchema) {
     ...inputSchema,
     properties: {
       ...properties,
-      command: describe('command', 'Shell command string for start. Direct startup uses executable + argv.'),
-      executable: describe('executable', 'Start executable directly with shell:false.'),
+      command: describe('command', 'Shell command for start.'),
+      executable: describe('executable', 'Direct start (shell:false).'),
       argv: describe('argv', 'Literal arguments passed directly to executable without shell parsing.'),
-      input: describe('input', 'UTF-8 input on start without closing the persistent stdin stream; PTYs get terminal input. Write sends input to the process or PTY.'),
+      input: describe('input', 'UTF-8 start input without closing the persistent stdin stream; write to process/PTY.'),
       pty: describe('pty', 'For start, allocate a real pseudo-terminal. Only valid with kind:interactive.'),
       columns: describe('columns', 'For PTY start or write, terminal width from 1 to 1000 columns.'),
       rows: describe('rows', 'For PTY start or write, terminal height from 1 to 1000 rows.')
@@ -43,7 +43,7 @@ function publicEditInputSchema(inputSchema, maxBatchEdits) {
   const describe = (name, description) => ({ ...properties[name], description });
   return {
     ...inputSchema,
-    description: 'One edit form per call, validated before workspace changes.',
+    description: 'One form; validate before write.',
     properties: {
       ...properties,
       workspace: describe('workspace', 'Configured project for this edit. Omit it only when direct filesystem access is enabled or a valid work_id already identifies a project.'),
@@ -56,10 +56,10 @@ function publicEditInputSchema(inputSchema, maxBatchEdits) {
       occurrence: describe('occurrence', 'One-based occurrence to replace when oldText is not unique.'),
       replacements: describe('replacements', 'Several exact oldText/newText replacements in one file.'),
       content: describe('content', 'Complete replacement content as text for one file. Large complete-file text writes are staged internally when needed.'),
-      file: describe('file', 'Native ChatGPT file reference to stream into path without overwrite.'),
-      expectedSha256: describe('expectedSha256', 'Stale-write guard for direct, batch, symbol and env edits.'),
-      updateText: describe('updateText', 'Git unified diff or structured OpenAI patch. One logical patch can contain repository-wide changes within transport limits.'),
-      envAction: describe('envAction', 'Secret-safe env: list, set, remove, compare.'),
+      file: describe('file', 'Native file to path; no overwrite.'),
+      expectedSha256: describe('expectedSha256', 'Rejects stale write.'),
+      updateText: describe('updateText', 'Git diff or OpenAI patch. One logical patch can contain repository-wide changes.'),
+      envAction: describe('envAction', 'Secret-safe env operations.'),
       key: describe('key', 'Environment key used by envAction set or remove.'),
       value: describe('value', 'Environment value used by envAction set. Values are never returned.'),
       templatePath: describe('templatePath', 'Public environment template used by envAction compare.'),

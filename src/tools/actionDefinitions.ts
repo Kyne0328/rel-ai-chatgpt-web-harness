@@ -189,7 +189,7 @@ function getOperationDefinitions(): readonly CatalogToolDefinition[] {
 const PUBLIC_TOOL_VALUES = [
   {
     name: 'relai_compose', title: 'Compose Tools',
-    description: 'JS: await tools.<name>(args); ALL_TOOLS schemas; text(value)/image(childImage) emit. Await calls and mutations. Scope, permissions, queues and receipts persist. Lifecycle/complete:true stay direct. No recursion or host access. Failure may leave effects; inspect calls/compositionOutputRef. LIMITS budgets.',
+    description: 'JS: await tools.<name>(args); ALL_TOOLS schemas; emit text(value)/image(childImage). Scope/auth/queues/receipts apply. No recursion/host access. Lifecycle/complete:true direct. Failure can leave effects: inspect calls/compositionOutputRef. LIMITS budgets.',
     annotations: annotations(false, true, false, true),
     behavior: { taskScope: 'optional', executionClass: EXECUTION_CLASS.BACKGROUND_FALLBACK_ELIGIBLE, longRunning: true },
     dashboard: { category: 'Workflow', capabilities: ['workflow'] }
@@ -197,7 +197,7 @@ const PUBLIC_TOOL_VALUES = [
   {
     name: 'relai_work',
     title: 'Manage Rel.AI Tasks',
-    description: 'Begin tasks with non-empty steps; normal is default. Goal/Loop only on user request. Normal never scans chats; finish closes it. Loop finish records an iteration; complete closes it. Carry work_id and update steps. status/history/context read; result(operationId) retrieves; stop(operationId) stops command; cancel stops task. Projectless utilities are taskless.',
+    description: 'Begin: non-empty steps; normal default/no chat scans; Goal/Loop by request only. Carry work_id, update steps. Stop operation; cancel task. finish closes normal, records Loop iteration; complete closes Loop. Projectless: taskless.',
     // stop/cancel can terminate running work; the aggregate descriptor covers every action.
     annotations: annotations(false, true, false, false),
     behavior: { taskScope: 'optional', executionClass: 'always_immediate' },
@@ -205,85 +205,85 @@ const PUBLIC_TOOL_VALUES = [
   },
   {
     name: 'relai_snapshot', title: 'Workspace Snapshot',
-    description: 'Read-only local workspace/repository bootstrap overview. An authorized workspace needs no work_id.'
+    description: 'Overview; authorized workspace needs no work_id.'
   },
   {
     name: 'relai_read', title: 'Read Local Workspace',
-    description: 'Batch-read local files/ranges, directories, skills or execution output. Host uploads stay host-owned. asResource:true returns one private resource_link for transfer or download.'
+    description: 'Read files/ranges, dirs, skills, output. Host owns uploads. asResource:true: private resource_link for transfer or download.'
   },
   {
     name: 'relai_search', title: 'Search Repository',
-    description: 'Lexical or semantic repository search. Batch same-mode queries[].',
+    description: 'Lexical/semantic; same-mode queries[].',
     annotations: annotations(true, false, true, false), behavior: { taskScope: 'optional' }
   },
   {
     name: 'relai_inspect', title: 'Inspect Code Relationships',
-    description: 'Read-only code intelligence. audit/architecture/diagnostics need no symbol or query; use related for query discovery and impact for symbol/paths.',
+    description: 'audit/architecture/diagnostics need no symbol or query. related finds queries; impact uses symbol/paths.',
     annotations: annotations(true, false, true, false), groups: ['audit'], behavior: { taskScope: 'optional' }
   },
   {
     name: 'relai_edit', title: 'Edit Local Workspace',
-    description: 'Mutates authorized workspace files or environment through semantic rename, structural symbol edits, exact replacement, full-file content, host file import, patch text, batch edits, or secret-safe environment operations.',
+    description: 'Authorized semantic rename, structural/exact/full-file edit, native file, patch, batch, secret-safe env.',
     dashboard: { capabilities: ['edit'] }
   },
   {
     name: 'relai_exec', title: 'Run Command',
-    description: 'One-shot workspace commands: direct executable + argv or command string. With work_id runs to exit/cancel; timeoutMs hard cap despite output. Taskless safety timeout. REL_AI_EPHEMERAL_DIR off-Git scratch; ephemeralPaths disposable new files. containerImage runs a dirty-workspace copy in Docker after releasing mutation lease.',
+    description: 'One-shot direct executable + argv or command string. Work: exit/cancel. timeoutMs hard cap; taskless safety timeout. Off-Git REL_AI_EPHEMERAL_DIR; new ephemeralPaths. Docker containerImage: dirty copy; release mutation lease.',
     dashboard: { capabilities: ['execute'] }
   },
   {
     name: 'relai_process', title: 'Manage Process',
-    description: 'Services/watchers. Start: direct executable + argv or command string. Persistent survives finish/cancel; lifecycle:task requires work_id and cleans only owned processes. Uncertain cleanup is reported. One-shot: relai_exec/relai_validate.',
+    description: 'Service/watcher: direct executable + argv or command string. Persistent survives finish/cancel. lifecycle:task needs work_id, only cleans owned processes; reports uncertainty. One-shot: relai_exec/relai_validate.',
     annotations: annotations(false, true, false, true),
     dashboard: { capabilities: ['execute'] }, behavior: { executionClass: 'persistent_process', taskScope: 'optional' }
   },
   {
     name: 'relai_serial', title: 'Local Serial Console',
-    description: 'CP2102 and other locally approved USB serial consoles without registering a project. Binary transfer is base64; capture is opt-in.',
+    description: 'Approved local USB serial (CP2102 etc.), projectless. Base64 binary; opt-in capture.',
     annotations: annotations(false, true, false, true),
     dashboard: { capabilities:['execute'] }, behavior: {taskScope:'optional'}
   },
   {
     name: 'relai_ssh', title: 'SSH Remote Console',
-    description: 'Locally approved SSH router/device connections through native OpenSSH, with strict host keys, PTY I/O and per-session custody.',
+    description: 'Locally approved OpenSSH; strict host keys, PTY, per-session custody.',
     annotations: annotations(false, true, false, true),
     dashboard: { capabilities:['execute'] }, behavior: {taskScope:'optional'}
   },
   {
     name: 'relai_ui', title: 'Test Local UI',
-    description: 'Bounded QA for an allowed localhost app: snapshots, interactions, screenshots, console/network capture, viewport changes, and reloads. General machine-local browsing belongs in relai_browser; public web stays host-owned.',
+    description: 'Allowed localhost QA: snapshot/interact/screenshot/console/network/viewport/reload. Other local: relai_browser; public web: host.',
     annotations: annotations(false, true, false, true), dashboard: { capabilities: ['execute'] }
   },
   {
     name: 'relai_browser', title: 'Use Local Browser',
-    description: 'Local browser: localhost/LAN/intranet/VPN, machine-authenticated sessions, workspace file transfer. profile:ephemeral is private. handoff gives passwords/MFA/CAPTCHA to the user; resume returns control. Snapshots show content; layout shows geometry. Public web stays host-owned.',
+    description: 'Authenticated localhost/LAN/intranet/VPN; workspace transfer. Ephemeral private. handoff/resume: user handles passwords/MFA/CAPTCHA. Snapshot content; layout geometry. Public web: host.',
     annotations: annotations(false, true, false, true), dashboard: { capabilities: ['execute'] }
   },
   {
     name: 'relai_desktop', title: 'Desktop & OS Operations',
-    description: 'Structured local OS actions without pointer/keyboard simulation: open or reveal workspace paths, open URIs, launch apps, and read/write bounded clipboard text. relai_computer is the UI fallback.',
+    description: 'Open/reveal workspace path, open URI, launch app, bounded clipboard text. No pointer/keys; UI: relai_computer.',
     annotations: annotations(false, true, false, true), dashboard: { capabilities: ['execute'] }
   },
   {
     name: 'relai_computer', title: 'Control Computer',
-    description: 'Desktop fallback after structured tools and relai_browser. Requires Computer control and per-app approval. Windows uses UIA, then verified app-window OCR/pixels; unavailable capture fails closed. Revalidate stale targets. Browsers are view-only; use relai_browser. Terminals/IDEs are click-only; use relai_desktop to type. One session drives input.',
+    description: 'Fallback after structured tools/browser. Computer control + per-app approval. Windows UIA then verified app-window OCR/pixels, else refuse. Revalidate stale targets. Browsers view-only (relai_browser); terminals/IDEs click-only (type: relai_desktop). One input session.',
     annotations: annotations(false, true, false, true), dashboard: { capabilities: ['execute'] }
   },
   {
     name: 'relai_validate', title: 'Validate Repository',
-    description: 'Runs repository checks, diagnostics, or local HTTP validation. work_id records task provenance; checks stay open by default and close only when complete:true succeeds.',
+    description: 'Checks/diagnostics/local HTTP. work_id records task; closes only when complete:true succeeds.',
     annotations: annotations(false, true, false, true), behavior: { longRunning: true, taskScope: 'optional' },
     dashboard: { capabilities: ['validate'] }
   },
   {
     name: 'relai_changes', title: 'Review or Restore Changes',
-    description: 'Review or tidy work. Checkpoints save reviews, not backups. Replay is read-only. Restore overwrites named tracked files from the Git index.',
+    description: 'Checkpoint saves review, not backup. Replay read-only; restore overwrites named tracked files from index.',
     annotations: annotations(false, true, false, false), dashboard: { capabilities: ['review', 'recover'] },
     groups: ['audit', 'cleanup'], behavior: { taskScope: 'optional' }
   },
   {
     name: 'relai_publish', title: 'Publish Repository Work',
-    description: 'Commits changes, pushes branches, or drafts PR text. Commit scope defaults to task-owned paths unless paths or addAll are supplied. Actions may use an authorized workspace directly. Push requires git:publish in the client grant, with no second per-push approval.',
+    description: 'Authorized workspace: commit/push/draft PR. Commit: task-owned unless paths/addAll. Push: client git:publish, no second approval.',
     annotations: annotations(false, false, false, true), dashboard: { capabilities: ['git'] }, groups: ['git'], behavior: { taskScope: 'optional' }
   }
 ] satisfies readonly PublicToolValue[];

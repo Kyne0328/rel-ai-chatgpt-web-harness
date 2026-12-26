@@ -17,8 +17,7 @@ const PUBLIC_INPUT_DESCRIPTIONS = Object.freeze({
     'description',
     'properties.file.description',
     'properties.expectedSha256.description',
-    'properties.updateText.description',
-    'properties.envAction.description'
+    'properties.updateText.description'
   ]),
   relai_exec: new Set([
     'description',
@@ -28,7 +27,6 @@ const PUBLIC_INPUT_DESCRIPTIONS = Object.freeze({
   ]),
   relai_process: new Set([
     'properties.command.description',
-    'properties.executable.description',
     'properties.input.description'
   ])
 });
@@ -71,16 +69,16 @@ function compactRepeatedDiscoveryStructures(name, schema) {
   const properties = { ...schema.properties };
   if (HIDDEN_INDEPENDENT_DISCOVERY_TOOLS.has(name)) delete properties.independent;
   if (properties.taskProgress) {
-    properties.taskProgress = { type: 'object', description: 'Plan step patch: id + status; optional detail.' };
+    properties.taskProgress = { type: 'object', description: 'id,status[,detail]' };
   }
   if (name === 'relai_edit' && properties.edits?.items) {
     properties.edits = {
       ...properties.edits,
-      items: { type: 'object', description: 'Batch item: path plus replacements, oldText/newText, content, or expectedSha256.' }
+      items: { type: 'object', description: 'path + replacements, oldText/newText, content, or expectedSha256.' }
     };
   }
   if (['relai_ui', 'relai_browser'].includes(name) && properties.target) {
-    properties.target = { type: 'object', description: 'Target: by + value; optional name, exact, index.' };
+    properties.target = { type: 'object', description: 'by,value[,name,exact,index]' };
   }
   return { ...schema, properties };
 }
@@ -141,7 +139,7 @@ function annotateActionGrammar(schema, catalogTool, name) {
         ...schema.properties.action,
         description: [
           actionGrammar,
-          name === 'relai_search' ? `text accepts pattern or queries (max ${actions.find(entry => entry.action === 'text')?.inputSchema?.properties?.queries?.maxItems || 'schema limit'}), glob, contextBefore/contextAfter; pathPrefix applies only to semantic. Omitted action infers text from pattern and semantic from query; queries alone requires action.` : '',
+          name === 'relai_search' ? `Text glob/contextBefore/contextAfter; semantic pathPrefix. pattern/query infer action; queries needs action.` : '',
           formHints.length ? `Forms: ${formHints.join('; ')}.` : ''
         ].filter(Boolean).join(' ')
       }
@@ -176,7 +174,8 @@ function inputFormAlternatives(schema) {
 
 function compactActionGrammar(actions, name) {
   const shared = sharedActionRequiredFieldHint(name, actions);
-  const parts = actions.map(entry => {
+  const byFields = new Map();
+  for (const entry of actions) {
     const required = new Set(entry.required || []);
     const fields = [...new Set([
       ...(entry.required || []),
@@ -184,11 +183,14 @@ function compactActionGrammar(actions, name) {
     ])]
       .filter(field => !['workspace', 'action', shared.field].includes(field))
       .map(field => `${field}${required.has(field) ? '!' : ''}`);
-    return fields.length ? `${entry.action}(${fields.join(',')})` : '';
-  }).filter(Boolean);
-  // The action enum already lists every action. Only repeat names here when
-  // they explain additional required fields or an optional operation target.
-  const grammar = parts.length ? `Fields: ${parts.join(', ')}. ! required.` : '';
+    if (!fields.length) continue;
+    const signature = fields.join(',');
+    if (!byFields.has(signature)) byFields.set(signature, []);
+    byFields.get(signature).push(entry.action);
+  }
+  const parts = [...byFields].map(([fields, names]) => `${names.join('/')}(${fields})`);
+  // Share identical signatures; the enum already lists every action.
+  const grammar = parts.length ? `${parts.join(' ')} (!=required).` : '';
   return [shared.hint, grammar].filter(Boolean).join(' ');
 }
 
