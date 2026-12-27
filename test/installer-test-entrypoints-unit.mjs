@@ -336,7 +336,17 @@ for (const invalid of ['', portableLine + '\n' + portableLine, portableLine + ' 
 const portableWindowsFixture = read('test/fixtures/stock-installed-windows-portable.ps1');
 assert.match(portableWindowsFixture, /\$state = New-StockClipboardProfile \$\(if \(\$Withhold\) \{ 'portable-withheld-state' \} else \{ 'portable-positive-state' \}\)/);
 assert.match(portableWindowsFixture, /Set-Content -LiteralPath \$config -Encoding utf8NoBOM\s+Assert-StockClipboardProfile \$state/);
-assert.match(portableWindowsFixture, /Invoke-ExactPortableWrapper \$relocated \$outerInput \$pins \$false\s+[\s\S]*Invoke-ExactPortableWrapper \$relocated \$outerInput \$pins \$true/);
+assert.match(portableWindowsFixture, /Invoke-ExactPortableWrapper \$relocated \$outerInput \$pins \$false \(\[ref\]\$failureStep\)\s+\$phase = 'withheld'\s+Invoke-ExactPortableWrapper \$relocated \$outerInput \$pins \$true \(\[ref\]\$failureStep\)/);
+const portableFailureOutput = portableWindowsFixture.slice(portableWindowsFixture.indexOf('function Get-StockPortableFailureDetail'));
+const portableFailureFilter = portableFailureOutput.slice(0, portableFailureOutput.indexOf('function Assert-ExactShippedPortable'));
+const portableFailureSteps = [...portableFailureFilter.matchAll(/'([a-z-]+)'/g)].map(match => match[1]);
+assert.equal(new Set(portableFailureSteps).size, portableFailureSteps.length);
+const trackedPortableSteps = [...portableWindowsFixture.matchAll(/\$(?:FailureStep\.Value|failureStep) = '([a-z-]+)'/g)].map(match => match[1]);
+assert.deepEqual([...new Set(trackedPortableSteps)].sort(), portableFailureSteps.sort());
+assert.match(portableFailureOutput, /catch \{ \$failed = \$true \}\s+finally \{ if \(\$pin\) \{ \$pin.Dispose\(\) \} \}\s+if \(\$failed\) \{\s*\$detail = Get-StockPortableFailureDetail \$failureStep\s*throw "The shipped Windows Portable proof failed \(phase=\$phase\$detail\)\."\s*\}\s*Write-Host "RELAI_WINDOWS_PORTABLE_CLIPBOARD=/);
+assert.doesNotMatch(portableFailureOutput, /\$_\.(?:Exception|ErrorDetails)|Write-Error/);
+assert.match(portableWindowsFixture, /if \(\$completed\) \{ \$FailureStep\.Value = 'clipboard-clear' \}\s+\$cleared = \[RelaiStockInstalledClipboard\]::ClearOwnedValue/);
+assert.match(portableWindowsFixture, /if \(\$attempted\) \{\s+if \(\$completed\) \{ \$FailureStep\.Value = 'clipboard-clear' \}/);
 assert.match(portableWindowsFixture, /Exec|Start\(\$start\)/);
 assert.match(portableWindowsFixture, /Invoke-InstalledLogoutUi \$Runtime \$Service/);
 assert.match(portableWindowsFixture, /\$Runtime\.ExitCode -ne 119 -or -not \$Service\.WaitForExit/);
@@ -819,6 +829,59 @@ ${replacementVerdict}
     assert.equal(result.stdout.trim(), expected);
   };
   runStrictControl(control, 'RELAI_WINDOWS_SETUP_MARKER_STRICT_MODE=verified');
+  const portableFailureControl = `
+${portableFailureOutput}
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$root = [IO.Directory]::CreateTempSubdirectory('relai-stock-portable-stage-unit-').FullName
+$private = 'PRIVATE SYNTHETIC PATH OR VALUE' + [char]10 + 'clipboard-withheld'
+$version = '1.3.0'
+$desktopAsarRelative = 'resources/app.asar'
+$backendInput = @{ Sha = ('b' * 64) }
+$desktopFiles = @{ ($desktopAsarRelative) = @{ Sha = ('c' * 64) } }
+function Get-ExactFile([string] $Path) {
+    @{ Sha = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+}
+function Assert-SameFile([string] $Path, $Expected) {
+    if ((Get-ExactFile $Path).Sha -cne $Expected.Sha) { throw 'Inert bad file.' }
+    if ($script:kind -ceq 'last' -and $Path -ceq $PortableArtifact) { throw $private }
+}
+function node { $global:LASTEXITCODE = 0; '{}' }
+function Stop-InertNativeTurn([ref] $Step, [string] $Value) { $Step.Value = $Value; throw $private }
+function Invoke-ExactPortableWrapper($Image, $InputProof, $Pins, [bool] $Withhold, [ref] $Step) {
+    $script:turns.Add($Withhold)
+    if ($script:kind -ceq 'first') { Stop-InertNativeTurn $Step 'observer-peer' }
+    if ($script:kind -ceq 'malformed') { Stop-InertNativeTurn $Step $private }
+    if ($script:kind -ceq 'withheld' -and $Withhold) { Stop-InertNativeTurn $Step 'clipboard-withheld' }
+}
+function Assert-InertFailure([string] $Kind, [string] $Expected, [int] $Count) {
+    $script:kind = $Kind
+    $script:turns = [Collections.Generic.List[bool]]::new()
+    $TestRoot = Join-Path $root $Kind
+    [void][IO.Directory]::CreateDirectory($TestRoot)
+    $Artifact = Join-Path $TestRoot 'inert-installer.exe'
+    $PortableArtifact = Join-Path $TestRoot "Rel.AI-MCP-Portable-$version.exe"
+    [IO.File]::WriteAllText($PortableArtifact, 'not an executable')
+    $PortableSha = (Get-ExactFile $PortableArtifact).Sha
+    $actual = ''
+    try { Assert-ExactShippedPortable } catch { $actual = $_.Exception.Message }
+    if ($actual -cne "The shipped Windows Portable proof failed ($Expected)." -or
+        $script:turns.Count -ne $Count -or $script:turns[0] -or ($Count -eq 2 -and -not $script:turns[1])) {
+        throw 'The inert Portable verifier changed the first failure or ran a later effect.'
+    }
+}
+try {
+    Assert-InertFailure 'first' 'phase=positive step=observer-peer' 1
+    Assert-InertFailure 'malformed' 'phase=positive' 1
+    Assert-InertFailure 'withheld' 'phase=withheld step=clipboard-withheld' 2
+    Assert-InertFailure 'last' 'phase=withheld step=archive-final-image' 2
+    foreach ($bad in @('', 'OBSERVER-PEER', 'observer-peer ', ('observer-peer' + [char]10), $private)) {
+        if (Get-StockPortableFailureDetail $bad) { throw 'Untrusted Portable diagnostic escaped.' }
+    }
+    Write-Output 'RELAI_STOCK_PORTABLE_FAILURE_DETAIL=fixed-first no-later-pass'
+} finally { [IO.Directory]::Delete($root, $true) }
+`;
+  runStrictControl(portableFailureControl, 'RELAI_STOCK_PORTABLE_FAILURE_DETAIL=fixed-first no-later-pass');
   const ordinaryPackageCoordinatorControl = `
 ${ordinaryPackageCoordinator}
 Set-StrictMode -Version Latest

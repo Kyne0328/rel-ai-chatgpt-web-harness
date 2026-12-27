@@ -68,7 +68,8 @@ function Test-PortableInnerFiles([string] $RootPath, $Pins) {
     }
 }
 
-function Invoke-PortableClipboardRound($Observer, $Wrapper, $Inner, $Runtime, $ServiceProcess, [bool] $Withhold) {
+function Invoke-PortableClipboardRound($Observer, $Wrapper, $Inner, $Runtime, $ServiceProcess, [bool] $Withhold, [ref] $FailureStep) {
+    $FailureStep.Value = 'clipboard-seed'
     $nonce = [Guid]::NewGuid().ToString('N')
     $seed = "relai-portable-$nonce-seed"
     $value = "relai-portable-$nonce-value-" + [char]0x03C0 + [char]0x4E2D +
@@ -87,25 +88,33 @@ function Invoke-PortableClipboardRound($Observer, $Wrapper, $Inner, $Runtime, $S
             if (-not [RelaiStockInstalledClipboard]::ContainsOwnedValue($seed)) {
                 throw 'The owned Portable Clipboard seed was lost.'
             }
+            $FailureStep.Value = 'clipboard-write-reply'
             Assert-StockClipboardValue (Get-StockClipboardReply 4711 'clipboard_write' $value) 'clipboard_write' $value
+            $FailureStep.Value = 'clipboard-write-dispatch'
             Read-PortableDispatch $Observer $Wrapper $Inner 'clipboard_write' $correlations $excluded
+            $FailureStep.Value = 'clipboard-write-value'
             if (-not [RelaiStockInstalledClipboard]::ContainsOwnedValue($value)) {
                 throw 'The actual Portable Write did not commit the owned value.'
             }
         }
+        $FailureStep.Value = 'clipboard-read-reply'
         Assert-StockClipboardValue (Get-StockClipboardReply 4712 'clipboard_read') 'clipboard_read' $value
+        $FailureStep.Value = 'clipboard-read-dispatch'
         Read-PortableDispatch $Observer $Wrapper $Inner 'clipboard_read' $correlations $excluded
+        $FailureStep.Value = 'clipboard-withheld'
         if ($Withhold) { Assert-StockClipboardOwnerWithheld $ServiceProcess $value }
         $completed = $true
     } finally {
         if ($attempted) {
+            if ($completed) { $FailureStep.Value = 'clipboard-clear' }
             $cleared = [RelaiStockInstalledClipboard]::ClearOwnedValue($seed, $value)
             if ($completed -and -not $cleared) { throw 'The Portable Clipboard fixture did not clean its owned value.' }
         }
     }
 }
 
-function Invoke-PortableKeepDataLogout($Wrapper, $Inner, $Runtime, $Service, [string[]] $ArgsToKeep, [string] $LifecycleFile) {
+function Invoke-PortableKeepDataLogout($Wrapper, $Inner, $Runtime, $Service, [string[]] $ArgsToKeep, [string] $LifecycleFile, [ref] $FailureStep) {
+    $FailureStep.Value = 'logout-profile-input'
     $config = Join-Path $state 'config.json'
     $localData = Join-Path $state 'portable-keep-data.txt'
     $local = [IO.File]::Open($localData, 'CreateNew', 'Write', 'None')
@@ -115,7 +124,9 @@ function Invoke-PortableKeepDataLogout($Wrapper, $Inner, $Runtime, $Service, [st
     $before = Get-Content -LiteralPath $LifecycleFile -Raw | ConvertFrom-Json
     $invoked = $null
     $phase = 'portable-ui'
+    $FailureStep.Value = 'logout-ui'
     Invoke-InstalledLogoutUi $Runtime $Service ([ref]$phase) ([ref]$invoked)
+    $FailureStep.Value = 'logout-old-drain'
     if (-not $Runtime.WaitForExit(95000) -or $Runtime.ExitCode -ne 119 -or -not $Service.WaitForExit(5000) -or
         $Wrapper.HasExited -or $Inner.HasExited) { throw 'The same Portable wrapper did not retire its former Main and Utility.' }
     Assert-PortClosed 'Portable Logout previous owner drained'
@@ -124,15 +135,18 @@ function Invoke-PortableKeepDataLogout($Wrapper, $Inner, $Runtime, $Service, [st
         $watch = [Diagnostics.Stopwatch]::StartNew()
         $last = $null
         do {
+            $FailureStep.Value = 'logout-successor-query'
             if ($Wrapper.HasExited -or $Inner.HasExited) { throw 'The original Portable wrapper closed before replacement.' }
             $row = Get-PortableChild $Inner 'Rel.AI MCP Portable Electron.exe' $electron
             if ($row) {
+                $FailureStep.Value = 'logout-successor-identity'
                 Assert-PortableArgv $row $electron $ArgsToKeep
                 if (-not $next) { $next = Open-PortableProcess $row $Inner $electron }
                 if ($next.Id -ne $row.ProcessId -or $next.Id -eq $Runtime.Id -or $next.HasExited -or
                     $next.StartTime.ToUniversalTime() -lt $invoked) {
                     throw 'Portable Logout did not create a distinct same-wrapper Main.'
                 }
+                $FailureStep.Value = 'logout-setup'
                 $view = Get-InstalledLogoutSetupState $next $invoked
                 if ($view.Step -ceq 'setup-ready') {
                     if ($last -and $last.Hwnd -eq $view.Hwnd -and $last.StartedAt -eq $view.StartedAt) { break }
@@ -141,9 +155,11 @@ function Invoke-PortableKeepDataLogout($Wrapper, $Inner, $Runtime, $Service, [st
             }
             Start-Sleep -Milliseconds 150
         } while ($watch.Elapsed.TotalSeconds -lt 40)
+        $FailureStep.Value = if ($next) { 'logout-setup' } else { 'logout-successor-query' }
         if (-not $next -or -not $last -or $watch.Elapsed.TotalSeconds -ge 40) {
             throw 'The actual Portable replacement did not reach stable unconfigured Setup.'
         }
+        $FailureStep.Value = 'logout-preservation'
         Assert-PortClosed 'Portable Logout replacement Setup'
         $saved = Get-Content -LiteralPath $LifecycleFile -Raw | ConvertFrom-Json
         if ($saved.running -ne $true -or -not $saved.launchId -or $saved.launchId -ceq $before.launchId -or
@@ -161,6 +177,7 @@ function Invoke-PortableKeepDataLogout($Wrapper, $Inner, $Runtime, $Service, [st
             $Wrapper.HasExited -or $Inner.HasExited) { throw 'Portable Logout replacement changed during proof.' }
         # Close the exact renderer-witnessed Setup HWND, not a process
         # MainWindowHandle guess that can identify a retired splash window.
+        $FailureStep.Value = 'logout-close'
         if (-not [RelaiStockInstalledClipboard]::ClosePortableSetupWindow($view.Hwnd, $next) -or
             -not $next.WaitForExit(95000) -or $next.ExitCode -ne 0) {
             throw 'The exact Portable Setup did not close normally.'
@@ -170,8 +187,9 @@ function Invoke-PortableKeepDataLogout($Wrapper, $Inner, $Runtime, $Service, [st
     }
 }
 
-function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool] $Withhold) {
+function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool] $Withhold, [ref] $FailureStep) {
     $phase = 'guard'
+    $FailureStep.Value = 'profile-guard'
     $failed = $false
     $ownedTemp = Join-Path $TestRoot $(if ($Withhold) { 'portable-withheld-temp' } else { 'portable-positive-temp' })
     $state = New-StockClipboardProfile $(if ($Withhold) { 'portable-withheld-state' } else { 'portable-positive-state' })
@@ -204,6 +222,7 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
         $beforeProfile | ConvertTo-Json -Compress | Set-Content -LiteralPath $lifecycle -Encoding utf8NoBOM
         Assert-PortClosed 'before exact Portable launch'
         $phase = 'outer'
+        $FailureStep.Value = 'observer-prepare'
         $observerNonce = [Guid]::NewGuid().ToString('N')
         $observer = [RelaiStockInstalledClipboard]::NewPortableObserver($observerNonce)
         $connected = $observer.WaitForConnectionAsync()
@@ -222,16 +241,19 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
         # passed through the real outer extractor via its original argv.
         $arguments = [string[]]@('--relai-portable-argv=space ' + [char]0x4E2D)
         foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
+        $FailureStep.Value = 'outer-launch'
         $outerProcess = [Diagnostics.Process]::Start($start)
         $outerHandle = $outerProcess.SafeHandle
         if ($outerHandle.IsInvalid -or $outerHandle.IsClosed -or $outerProcess.HasExited -or
             $outerProcess.MainModule.FileName -ine $Outer) { throw 'The exact relocated Portable wrapper was not retained.' }
         $phase = 'extraction'
+        $FailureStep.Value = 'extraction-child'
         $watch = [Diagnostics.Stopwatch]::StartNew()
         do {
             if ($outerProcess.HasExited) { throw 'The Portable wrapper exited before measured extraction.' }
             $row = Get-PortableChild $outerProcess 'Rel.AI MCP.exe'
             if ($row) {
+                $FailureStep.Value = 'extraction-identity'
                 $extracted = Split-Path -Parent $row.ExecutablePath
                 Assert-PortablePath $ownedTemp $extracted
                 $launcher = Join-Path $extracted 'Rel.AI MCP.exe'
@@ -242,6 +264,7 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
             Start-Sleep -Milliseconds 150
         } while ($watch.Elapsed.TotalSeconds -lt 40)
         if (-not $inner) { throw 'The exact Portable child did not start.' }
+        $FailureStep.Value = 'extraction-files'
         Test-PortableInnerFiles $extracted $Pins
         Assert-SameFile $Outer $OuterInput
         # Supply the independently pinned extracted layout to the existing,
@@ -251,6 +274,7 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
         $backendPath = Join-Path $extracted $desktopBackendRelative
         $backendInput = $Pins[$desktopBackendRelative]
         $phase = 'dashboard'
+        $FailureStep.Value = 'dashboard'
         do {
             if ($outerProcess.HasExited -or $inner.HasExited) { throw 'The ordinary Portable launcher exited before Dashboard.' }
             $row = Get-PortableChild $inner 'Rel.AI MCP Portable Electron.exe' $electron
@@ -265,9 +289,11 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
             Start-Sleep -Milliseconds 150
         } while ($watch.Elapsed.TotalSeconds -lt 40)
         if (-not $runtime -or $watch.Elapsed.TotalSeconds -ge 40) { throw 'The real Portable Dashboard was not ready.' }
+        $FailureStep.Value = 'observer-peer'
         if (-not $connected.Wait(5000) -or -not [RelaiStockInstalledClipboard]::IsPortableObserverPeer($observer, $inner)) {
             throw 'The private Portable observer was not joined to its exact original inner launcher.'
         }
+        $FailureStep.Value = 'service-owner'
         $ownedListener = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction Stop)
         if ($ownedListener.Count -ne 1) { throw 'The Portable service listener was not exclusive.' }
         $serviceRow = Get-CimInstance Win32_Process -Filter "ProcessId = $($ownedListener[0].OwningProcess)"
@@ -275,27 +301,33 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
             throw 'The listener was not the original Portable Utility.'
         }
         $serviceProcess = Open-PortableProcess $serviceRow $runtime $electron
+        $FailureStep.Value = 'service-auth'
         Assert-StockClipboardService $serviceProcess
         $phase = 'clipboard'
-        Invoke-PortableClipboardRound $observer $outerProcess $inner $runtime $serviceProcess $Withhold
+        Invoke-PortableClipboardRound $observer $outerProcess $inner $runtime $serviceProcess $Withhold $FailureStep
+        $FailureStep.Value = 'post-clipboard-files'
         Test-PortableInnerFiles $extracted $Pins
         if ($Withhold) {
             $phase = 'negative-close'
+            $FailureStep.Value = 'negative-close'
             if (-not $runtime.CloseMainWindow() -or -not $runtime.WaitForExit(95000) -or -not $serviceProcess.WaitForExit(5000)) {
                 throw 'The withheld Portable fixture did not drain on normal close.'
             }
         } else {
             $phase = 'logout'
-            Invoke-PortableKeepDataLogout $outerProcess $inner $runtime $serviceProcess $arguments $lifecycle
+            Invoke-PortableKeepDataLogout $outerProcess $inner $runtime $serviceProcess $arguments $lifecycle $FailureStep
         }
         $phase = 'cleanup'
+        $FailureStep.Value = 'wrapper-drain'
         if (-not $inner.WaitForExit(5000) -or -not $outerProcess.WaitForExit(8000) -or
             (-not $Withhold -and ($inner.ExitCode -ne 0 -or $outerProcess.ExitCode -ne 0)) -or
             $null -ne [RelaiStockInstalledClipboard]::ReadLauncherLine($observer, 2500) -or
             (Test-Path -LiteralPath $extracted)) {
             throw 'The Portable wrapper did not retire its extraction and exact observer.'
         }
+        $FailureStep.Value = 'wrapper-port'
         Assert-PortClosed 'after exact Portable wrapper drain'
+        $FailureStep.Value = 'wrapper-source-image'
         Assert-SameFile $Outer $OuterInput
     } catch { $failed = $true }
     finally {
@@ -314,8 +346,24 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
 }
 
 
+# The nested verifiers set these literals before their existing assertions.
+# Never surface their exceptions, file paths, arguments or private observations.
+function Get-StockPortableFailureDetail([string] $Step) {
+    if ($Step -cin @(
+        'profile-guard', 'observer-prepare', 'outer-launch', 'extraction-child', 'extraction-identity', 'extraction-files',
+        'dashboard', 'observer-peer', 'service-owner', 'service-auth',
+        'clipboard-seed', 'clipboard-write-reply', 'clipboard-write-dispatch', 'clipboard-write-value',
+        'clipboard-read-reply', 'clipboard-read-dispatch', 'clipboard-withheld', 'clipboard-clear',
+        'post-clipboard-files', 'negative-close', 'logout-profile-input', 'logout-ui', 'logout-old-drain',
+        'logout-successor-query', 'logout-successor-identity', 'logout-setup', 'logout-preservation',
+        'logout-close', 'wrapper-drain', 'wrapper-port', 'wrapper-source-image', 'archive-final-image'
+    )) { return " step=$Step" }
+    return ''
+}
+
 function Assert-ExactShippedPortable {
     $phase = 'archive'
+    $failureStep = ''
     $pin = $null
     $failed = $false
     try {
@@ -378,13 +426,17 @@ try {
         [IO.File]::Copy($PortableArtifact, $relocated, $false)
         Assert-SameFile $relocated $outerInput
         $phase = 'positive'
-        Invoke-ExactPortableWrapper $relocated $outerInput $pins $false
+        Invoke-ExactPortableWrapper $relocated $outerInput $pins $false ([ref]$failureStep)
         $phase = 'withheld'
-        Invoke-ExactPortableWrapper $relocated $outerInput $pins $true
+        Invoke-ExactPortableWrapper $relocated $outerInput $pins $true ([ref]$failureStep)
+        $failureStep = 'archive-final-image'
         Assert-SameFile $PortableArtifact $outerInput
     } catch { $failed = $true }
     finally { if ($pin) { $pin.Dispose() } }
-    if ($failed) { throw "The shipped Windows Portable proof failed (phase=$phase)." }
+    if ($failed) {
+        $detail = Get-StockPortableFailureDetail $failureStep
+        throw "The shipped Windows Portable proof failed (phase=$phase$detail)."
+    }
     Write-Host "RELAI_WINDOWS_PORTABLE_CLIPBOARD=rust portable=$PortableSha backend=$($backendInput.Sha) relocated-outer same-wrapper argv-profile keep-data-logout exact-unicode private-dispatch owner-withheld live-service no-fallback extracted-cleanup"
 }
 
