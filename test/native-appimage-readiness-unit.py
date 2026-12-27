@@ -193,13 +193,51 @@ def observe_status(pid, pidfd, expected, timeout, *, match_any=False, timeout_re
 with patch.dict(proof.__globals__["smoke"], wait_for_accessible_control=visible_control,
                 wait_for_ui=observe_status, click_accessible_control=lambda control: calls.append(control),
                 find_accessible_control=lambda _pid, _label, _role, *, prefix: None if prefix else "bad selector"):
-    proof(100, 101, SimpleNamespace(Role=roles))
+    proof(100, 101, SimpleNamespace(Role=roles), None)
     assert calls == ["Settings", "Application", "Check for updates"]
     calls.clear()
     with patch.dict(proof.__globals__["smoke"], find_accessible_control=lambda _pid, label, _role, *, prefix: (
         "bad control" if prefix and "Install update".startswith(label) else None
     )):
-        refused("exposed a download or install control", lambda: proof(100, 101, SimpleNamespace(Role=roles)))
+        refused("exposed a download or install control", lambda: proof(100, 101, SimpleNamespace(Role=roles), None))
+
+# A native lookup result only annotates an already failed UI observation.
+# No log read can change a success, write position or the original exception.
+prefix = b"RELAI_APPIMAGE_LISTING="
+marker = prefix + b"http-403\n"
+limit = smoke["APP_LOG_LIMIT"]
+exact = b"\n" * (limit - len(marker)) + marker
+for data, expected in (
+    (quoted_secret + b"\n" + marker, "http-403"),
+    (exact, "http-403"), (exact + b"x", "not-observed"),
+    (marker[:-1], "not-observed"), (marker + marker, "not-observed"),
+    (marker + prefix + b"bad", "not-observed"), (b"quoted " + marker, "not-observed"),
+    (prefix + b"transport-io\r\n", "not-observed"), (prefix + quoted_secret + b"\n", "not-observed"),
+):
+    with tempfile.TemporaryFile() as log:
+        log.write(data)
+        log.flush()
+        assert smoke["listing_readback"](log) == expected and log.tell() == len(data)
+    assert smoke["listing_readback"](log) == "not-observed"  # closed file must not mask the UI failure
+
+
+def failed_delivery(*args, **kwargs):
+    if kwargs.get("match_any"):
+        raise RuntimeError("unchanged UI failure")
+
+
+with patch.dict(proof.__globals__["smoke"], wait_for_accessible_control=visible_control,
+                wait_for_ui=failed_delivery, click_accessible_control=lambda _: None), tempfile.TemporaryFile() as log:
+    log.write(quoted_secret + b"\n" + prefix + b"checked\n")
+    log.flush()
+    try:
+        proof(100, 101, SimpleNamespace(Role=roles), log)
+    except RuntimeError as error:
+        assert str(error) == "unchanged UI failure"
+        assert error.__notes__ == ["Mounted Settings native lookup: checked."]
+    else:
+        raise AssertionError("A successful metadata check cannot replace the mounted UI result.")
+
 
 # Exercise the actual wait logic. Failure readback comes from the same PID's
 # bounded snapshots and cannot satisfy the terminal success predicate.

@@ -38,6 +38,12 @@ APPIMAGE_STARTUP_STAGE_RE = re.compile(
     rb"(?m)^RELAI_APPIMAGE_STARTUP_FAILURE_STAGE="
     rb"(resource-root|package-verification|owned-service-start|window-build)\n"
 )
+LISTING_PREFIX = b"RELAI_APPIMAGE_LISTING="
+LISTING_RESULT = re.compile(
+    rb"(?m)^RELAI_APPIMAGE_LISTING=(checked|busy|timeout|dns|tls|transport|transport-io|transport-data|"
+    rb"http-403|http-429|http-4xx|http-5xx|http-status|content-type|body-read|body-limit|"
+    rb"metadata-json|metadata-contract)\n"
+)
 APP_FAILURE_CATEGORIES = (
     "FUSE helper",
     "FUSE device access",
@@ -265,7 +271,19 @@ def prepare_update_accessibility(env):
     return Atspi
 
 
-def prove_appimage_update_check(pid, pidfd, atspi):
+def listing_readback(log):
+    """Read only one fixed outcome. Never advance the live writers' shared offset."""
+    try:
+        data = os.pread(log.fileno(), APP_LOG_LIMIT + 1, 0)
+    except (OSError, ValueError):
+        return "not-observed"
+    if len(data) > APP_LOG_LIMIT or data.count(LISTING_PREFIX) != 1:
+        return "not-observed"
+    match = LISTING_RESULT.search(data)
+    return match[1].decode("ascii") if match else "not-observed"
+
+
+def prove_appimage_update_check(pid, pidfd, atspi, log):
     for name in ("Settings", "Application"):
         link = smoke["wait_for_accessible_control"](pid, pidfd, name, 15, role=atspi.Role.LINK)
         smoke["click_accessible_control"](link)
@@ -280,11 +298,15 @@ def prove_appimage_update_check(pid, pidfd, atspi):
         "No newer native AppImage is listed on this channel.",
         "its release proof has not been verified. No download is available here.",
     }
-    smoke["wait_for_ui"](pid, pidfd, release_results, 25, match_any=True, timeout_readback={
-        idle: "idle",
-        "Checking official release listings…": "checking",
-        "The official release channel could not be checked. Try again later.": "unavailable",
-    })
+    try:
+        smoke["wait_for_ui"](pid, pidfd, release_results, 25, match_any=True, timeout_readback={
+            idle: "idle",
+            "Checking official release listings…": "checking",
+            "The official release channel could not be checked. Try again later.": "unavailable",
+        })
+    except RuntimeError as error:
+        error.add_note(f"Mounted Settings native lookup: {listing_readback(log)}.")
+        raise
     action_roles = (atspi.Role.PUSH_BUTTON, atspi.Role.LINK, atspi.Role.CHECK_BOX, atspi.Role.TOGGLE_BUTTON)
     for label in ("Download", "Install", "Restart and install"):
         require(not any(smoke["find_accessible_control"](pid, label, role, prefix=True)
@@ -408,7 +430,7 @@ def verify(image, expected_sha, mcp_sha, *, substitute=None, check_updates=False
                     subprocess.run([sys.executable, str(BACKEND_TESTS / script), str(canonical_mcp),
                                     "--sha256", mcp_sha, *flags], check=True, timeout=50, env=env, cwd=home)
                 if atspi is not None:
-                    prove_appimage_update_check(app.pid, pidfd, atspi)
+                    prove_appimage_update_check(app.pid, pidfd, atspi, log)
                 deadline = time.monotonic() + 5
                 windows = None
                 while time.monotonic() < deadline:

@@ -79,11 +79,15 @@ fn asset_listed(asset: &Asset, tag: &str, max: u64) -> bool {
             })
 }
 
-fn result(bytes: &[u8], installed: &str, role: Role) -> Option<Value> {
-    let release: Release = serde_json::from_slice(bytes).ok()?;
+// Only fixed categories may leave this module. Neither the HTTP library's
+// error text nor any part of a release response belongs in diagnostics.
+type Lookup<T> = Result<T, &'static str>;
+
+fn result(bytes: &[u8], installed: &str, role: Role) -> Lookup<Value> {
+    let release: Release = serde_json::from_slice(bytes).map_err(|_| "metadata-json")?;
     let tag = release.tag_name.as_str();
-    let latest = stable(tag.strip_prefix('v').unwrap_or(tag))?;
-    let current = stable(installed)?;
+    let latest = stable(tag.strip_prefix('v').unwrap_or(tag)).ok_or("metadata-contract")?;
+    let current = stable(installed).ok_or("metadata-contract")?;
     if release.id == 0
         || release.draft
         || release.prerelease
@@ -92,7 +96,7 @@ fn result(bytes: &[u8], installed: &str, role: Role) -> Option<Value> {
         || release.html_url != format!("{WEB}/tag/{tag}")
         || release.assets.len() > 100
     {
-        return None;
+        return Err("metadata-contract");
     }
     let pick = |name: &str| {
         let mut matches = release.assets.iter().filter(|asset| asset.name == name);
@@ -131,7 +135,7 @@ fn result(bytes: &[u8], installed: &str, role: Role) -> Option<Value> {
                 })
         }
     };
-    Some(if !listed {
+    Ok(if !listed {
         json!({"state":"channelUnavailable"})
     } else if latest <= current {
         // Do not claim that siblings/receipts have been fetched or verified.
@@ -141,7 +145,25 @@ fn result(bytes: &[u8], installed: &str, role: Role) -> Option<Value> {
     })
 }
 
-fn request_metadata() -> Option<Vec<u8>> {
+fn request_failure(error: ureq::Error) -> &'static str {
+    match error {
+        ureq::Error::StatusCode(403) => "http-403",
+        ureq::Error::StatusCode(429) => "http-429",
+        ureq::Error::StatusCode(400..=499) => "http-4xx",
+        ureq::Error::StatusCode(500..=599) => "http-5xx",
+        ureq::Error::Timeout(_) => "timeout",
+        ureq::Error::HostNotFound => "dns",
+        ureq::Error::Io(error) => match error.kind() {
+            std::io::ErrorKind::TimedOut => "timeout",
+            std::io::ErrorKind::InvalidData => "transport-data",
+            _ => "transport-io",
+        },
+        ureq::Error::Tls(_) | ureq::Error::Rustls(_) => "tls",
+        _ => "transport",
+    }
+}
+
+fn request_metadata() -> Lookup<Vec<u8>> {
     // One public request, no profile credentials or proxy from the process,
     // no redirects and no release asset links followed.
     let client: ureq::Agent = ureq::Agent::config_builder()
@@ -159,14 +181,20 @@ fn request_metadata() -> Option<Vec<u8>> {
         .header("Cache-Control", "no-cache")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .call()
-        .ok()?;
+        .map_err(request_failure)?;
+    read_metadata(response)
+}
+
+fn read_metadata(response: ureq::http::Response<ureq::Body>) -> Lookup<Vec<u8>> {
+    if response.status().as_u16() != 200 {
+        return Err("http-status");
+    }
     let mut types = response.headers().get_all(CONTENT_TYPE).iter();
-    let content_type = types.next()?.to_str().ok()?;
-    if response.status().as_u16() != 200
-        || types.next().is_some()
-        || content_type.split(';').next()? != "application/json"
+    let content_type = types.next().and_then(|header| header.to_str().ok());
+    if types.next().is_some()
+        || content_type.and_then(|value| value.split(';').next()) != Some("application/json")
     {
-        return None;
+        return Err("content-type");
     }
     let mut buffer = Vec::new();
     response
@@ -174,17 +202,27 @@ fn request_metadata() -> Option<Vec<u8>> {
         .into_reader()
         .take(MAX_METADATA + 1)
         .read_to_end(&mut buffer)
-        .ok()?;
-    ((buffer.len() as u64) <= MAX_METADATA).then_some(buffer)
+        .map_err(|_| "body-read")?;
+    ((buffer.len() as u64) <= MAX_METADATA)
+        .then_some(buffer)
+        .ok_or("body-limit")
+}
+
+fn lookup(role: Role) -> Lookup<Value> {
+    let _slot = CHECKING.try_lock().map_err(|_| "busy")?;
+    result(&request_metadata()?, env!("CARGO_PKG_VERSION"), role)
 }
 
 pub(super) fn check(role: Role) -> Value {
-    let Ok(_slot) = CHECKING.try_lock() else {
-        return json!({"state":"unavailable"});
-    };
-    request_metadata()
-        .and_then(|bytes| result(&bytes, env!("CARGO_PKG_VERSION"), role))
-        .unwrap_or_else(|| json!({"state":"unavailable"}))
+    let outcome = lookup(role);
+    #[cfg(target_os = "linux")]
+    if matches!(role, Role::AppImage) {
+        use std::io::Write;
+        // A checked listing is not proof of renderer delivery or update authority.
+        let code = outcome.as_ref().err().copied().unwrap_or("checked");
+        let _ = writeln!(std::io::stderr().lock(), "RELAI_APPIMAGE_LISTING={code}");
+    }
+    outcome.unwrap_or_else(|_| json!({"state":"unavailable"}))
 }
 
 #[cfg(test)]
@@ -206,7 +244,60 @@ mod tests {
     }
 
     fn check_fixture(doc: &Value, installed: &str) -> Option<Value> {
-        result(&serde_json::to_vec(doc).unwrap(), installed, Role::AppImage)
+        result(&serde_json::to_vec(doc).unwrap(), installed, Role::AppImage).ok()
+    }
+
+    #[test]
+    fn lookup_categories_are_fixed_and_fail_closed() {
+        use ureq::{Body, Error, http::Response};
+        for (error, code) in [
+            (Error::StatusCode(403), "http-403"),
+            (Error::StatusCode(429), "http-429"),
+            (Error::StatusCode(404), "http-4xx"),
+            (Error::StatusCode(503), "http-5xx"),
+            (Error::Timeout(ureq::Timeout::Global), "timeout"),
+            (Error::HostNotFound, "dns"),
+            (Error::Tls("private detail"), "tls"),
+            (
+                Error::Io(std::io::Error::other("private detail")),
+                "transport-io",
+            ),
+            (Error::BadUri("private detail".into()), "transport"),
+        ] {
+            assert_eq!(request_failure(error), code);
+        }
+        let read = |status: u16, ty: &str, bytes: Vec<u8>| {
+            read_metadata(
+                Response::builder()
+                    .status(status)
+                    .header(CONTENT_TYPE, ty)
+                    .body(Body::builder().data(bytes))
+                    .unwrap(),
+            )
+        };
+        let ty = "application/json; charset=utf-8";
+        assert_eq!(read(302, ty, vec![]), Err("http-status"));
+        assert_eq!(read(200, "text/html", vec![]), Err("content-type"));
+        assert_eq!(
+            read(200, ty, vec![0; MAX_METADATA as usize + 1]),
+            Err("body-limit")
+        );
+        assert_eq!(
+            read(200, ty, vec![0; MAX_METADATA as usize]).unwrap().len() as u64,
+            MAX_METADATA
+        );
+        assert_eq!(
+            result(b"private detail", "1.3.0", Role::AppImage),
+            Err("metadata-json")
+        );
+        let mut doc = fixture();
+        doc["draft"] = json!(true);
+        assert_eq!(
+            result(&serde_json::to_vec(&doc).unwrap(), "1.3.0", Role::AppImage),
+            Err("metadata-contract")
+        );
+        let _slot = CHECKING.lock().unwrap();
+        assert_eq!(check(Role::AppImage), json!({"state":"unavailable"}));
     }
 
     #[test]
@@ -257,6 +348,7 @@ mod tests {
                 current,
                 Role::WindowsNsis,
             )
+            .ok()
         };
         assert_eq!(
             check(&doc, "1.3.0"),
