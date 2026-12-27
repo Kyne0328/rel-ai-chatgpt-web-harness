@@ -245,6 +245,11 @@ function createInstalledClipboardOwner({
       async isPortableCurrent() {
         return (await admitted)?.isCurrent() === true;
       },
+      async portableInitialViewWitness() {
+        // No new turn, claim, or close authority. Let the local view recorder
+        // recheck this exact already-admitted generation at publication.
+        return (await admitted)?.isCurrent ?? null;
+      },
       async closePortableGeneration(intent) {
         const executor = await admitted;
         return executor ? executor.closePortableGeneration(intent) : false;

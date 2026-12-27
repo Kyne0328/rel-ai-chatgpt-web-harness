@@ -589,8 +589,11 @@ async function createDesktopHost(options = {}) {
       try { startupSplash.show(); startupSplash.update('Loading settings…'); }
       catch (error) { runtimeLogs.append(`Startup splash unavailable: ${formatError(error)}`, { level: 'warning', source: 'startup-splash' }); }
     }
+    // The extracted Main must already have its own measured launcher
+    // generation. Observe it without making the window wait for the claim.
+    const initialViewDiagnostics = portable ? installedClipboard?.portableInitialViewWitness : Boolean(activationExecPath);
     const [controllerLaunch, lifecycleStatus] = await Promise.all([
-      writeControllerRuntimeMarker(app, { initialViewDiagnostics: Boolean(activationExecPath) }),
+      writeControllerRuntimeMarker(app, { initialViewDiagnostics }),
       desktopLifecycle.start()
     ]);
     smokeLog('desktop lifecycle ready');
@@ -603,7 +606,7 @@ async function createDesktopHost(options = {}) {
     pulseWindowManager.update(currentStatus);
     serviceProcessClient.updateContext({ reducedBackgroundWork: lifecycleStatus.reducedBackgroundWork === true });
     desktopTray.setup();
-    const reportInitialView = activationExecPath ? (phase, hwnd) => {
+    const reportInitialView = initialViewDiagnostics ? (phase, hwnd) => {
       if (isQuitting) return;
       void recordControllerInitialView(controllerLaunch, phase, hwnd).catch(() => {
         runtimeLogs.append('Could not record the initial desktop view.', { level: 'warning', source: 'desktop-lifecycle' });

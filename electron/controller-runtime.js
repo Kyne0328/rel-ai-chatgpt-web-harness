@@ -44,15 +44,16 @@ async function writeControllerRuntimeMarker(app, { initialViewDiagnostics = fals
   }
   // The temporary name no longer exists after rename. Startup can use the
   // committed marker without waiting on another filesystem operation.
-  if (initialViewDiagnostics && marker.packaged && epoch === initialViewEpoch) {
-    activeInitialView = { markerPath, marker: Object.freeze(marker), revision: 0 };
+  const portableWitness = typeof initialViewDiagnostics === 'function' ? initialViewDiagnostics : null;
+  if ((initialViewDiagnostics === true || portableWitness) && marker.packaged && epoch === initialViewEpoch) {
+    activeInitialView = { markerPath, marker: Object.freeze(marker), revision: 0, portableWitness };
   }
   return marker;
 }
 
-// Local diagnostics for the ordinary split launch only. Prepare its small
-// payload independently of startup and shutdown, then commit only while this
-// exact owner and its most recent observation are still current.
+// Installed and measured Portable split diagnostics. Prepare the payload
+// independently of startup/shutdown and commit only while this exact owner
+// and its most recent observation are still current.
 async function recordControllerInitialView(launch, phase, hwnd = '') {
   const owner = activeInitialView;
   if (!owner || owner.marker !== launch) return false;
@@ -60,7 +61,11 @@ async function recordControllerInitialView(launch, phase, hwnd = '') {
     ? typeof hwnd !== 'string' || !/^[1-9][0-9]{0,18}$/.test(hwnd)
     : hwnd !== '')) throw new TypeError('Invalid initial desktop view.');
   const revision = ++owner.revision;
-  const isCurrent = () => activeInitialView === owner && owner.revision === revision;
+  const currentPortableMain = owner.portableWitness ? await owner.portableWitness() : null;
+  if (owner.portableWitness && typeof currentPortableMain !== 'function') return false;
+  const isCurrent = () => activeInitialView === owner && owner.revision === revision
+    && (!currentPortableMain || currentPortableMain() === true);
+  if (!isCurrent()) return false;
   const temporary = `${owner.markerPath}.${process.pid}.${randomUUID()}.view.tmp`;
   const payload = {
     ...launch,

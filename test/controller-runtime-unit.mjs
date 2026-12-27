@@ -10,6 +10,9 @@ import { recordControllerInitialView, removeControllerRuntimeMarker, writeContro
 import { installLocalProtocol, localRendererUrl } from '../electron/local-protocol.js';
 import { localWindowWebPreferences, secureLocalWindow } from '../electron/window-security.js';
 
+const hostSource = fs.readFileSync(new URL('../electron/desktop-host.js', import.meta.url), 'utf8');
+assert.match(hostSource, /const initialViewDiagnostics = portable \? installedClipboard\?\.portableInitialViewWitness : Boolean\(activationExecPath\)/);
+assert.match(hostSource, /writeControllerRuntimeMarker\(app, \{ initialViewDiagnostics \}\)[\s\S]*const reportInitialView = initialViewDiagnostics \?[\s\S]*routeInitialWindow\(lifecycleStatus, reportInitialView\)/);
 const managerSource = fs.readFileSync(new URL('../electron/setup-window.js', import.meta.url), 'utf8');
 const { createSetupWindowManager } = vm.runInNewContext(
   managerSource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\n({ createSetupWindowManager })',
@@ -315,6 +318,58 @@ try {
   fs.writeFileSync(markerPath, JSON.stringify({ ...installed, pid: process.pid + 1 }));
   assert.equal(await recordControllerInitialView(installed, 'normal-ready', '257'), false);
   assert.equal(JSON.parse(fs.readFileSync(markerPath, 'utf8')).pid, process.pid + 1);
+
+  // Portable reuses the exact controller marker and normal-Setup observation;
+  // only a live witness from the already-admitted launcher can add a view.
+  const unclaimed = await writeControllerRuntimeMarker(installedApp, { initialViewDiagnostics: async () => null });
+  assert.equal(await recordControllerInitialView(unclaimed, 'normal-ready', '257'), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(markerPath, 'utf8')), unclaimed);
+
+  const admission = Promise.withResolvers();
+  let portableLive = true;
+  const portable = await writeControllerRuntimeMarker(installedApp, { initialViewDiagnostics: () => admission.promise });
+  // The host reports loading once before the real setup manager starts.
+  const observations = [recordControllerInitialView(portable, 'normal-loading')];
+  const portableSetup = manager(fileURLToPath(new URL('../electron/renderer/', import.meta.url)));
+  const portableWindow = portableSetup.create({ reportInitialView: (phase, hwnd) => {
+    observations.push(recordControllerInitialView(portable, phase, hwnd));
+  } });
+  // The normal document loads while authorization telemetry is still pending.
+  assert.equal(portableWindow.webContents.getURL(), normal);
+  portableWindow.navigate((await portableWindow.protocol({ url: normal })).status, normal);
+  await Promise.resolve();
+  assert.equal(portableWindow.domChecks, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(markerPath, 'utf8')), portable);
+  admission.resolve(() => portableLive);
+  assert.deepEqual(await Promise.all(observations.splice(0)), [false, true],
+    'a delayed claim cannot publish loading after the later ready observation');
+  assert.deepEqual(view(), ready);
+  const { initialView: portableView, ...portableIdentity } = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+  assert.deepEqual(portableIdentity, portable);
+  assert.deepEqual(portableView, ready);
+
+  const openPortable = fs.promises.open;
+  try {
+    fs.promises.open = async (...args) => {
+      const file = await openPortable(...args);
+      if (args[1] === 'wx' && args[0].endsWith('.view.tmp')) portableLive = false;
+      return file;
+    };
+    assert.equal(await recordControllerInitialView(portable, 'normal-window-unavailable'), false,
+      'a live actor must still be current when the prepared publication reaches disk');
+    assert.deepEqual(view(), ready);
+  } finally { fs.promises.open = openPortable; }
+  assert.equal(await recordControllerInitialView(portable, 'normal-ready', '257'), false);
+  portableWindow.destroy();
+  assert.deepEqual(await Promise.all(observations), [false]);
+
+  const retiredAdmission = Promise.withResolvers();
+  const retiredPortable = await writeControllerRuntimeMarker(installedApp, { initialViewDiagnostics: () => retiredAdmission.promise });
+  const late = recordControllerInitialView(retiredPortable, 'normal-ready', '257');
+  const ordinarySuccessor = await writeControllerRuntimeMarker(installedApp);
+  retiredAdmission.resolve(() => true);
+  assert.equal(await late, false, 'a late valid actor cannot make an older controller generation current');
+  assert.deepEqual(JSON.parse(fs.readFileSync(markerPath, 'utf8')), ordinarySuccessor);
 
   const newer = await writeControllerRuntimeMarker(installedApp, { initialViewDiagnostics: true });
   assert.equal(await recordControllerInitialView(installed, 'normal-ready', '257'), false);

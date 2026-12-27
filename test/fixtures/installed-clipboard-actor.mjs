@@ -119,20 +119,28 @@ async function verifyInstalledClipboardExecutor() {
   assert.notEqual(f.records.find(msg => msg.action === 'clipboard_write').requestId, first.requestId);
   assert.equal(f.disposed(), false);
   assert.equal(f.owner.closePortableGeneration, undefined);
+  assert.equal(f.owner.portableInitialViewWitness, undefined);
   const withheld = fixture({ portable: true, pinBytes: Buffer.from('null\n') });
   assert.deepEqual(withheld.owner, { portable: true });
+  assert.equal(withheld.owner.portableInitialViewWitness, undefined);
   assert.equal(withheld.claims(), 0);
   const invalid = fixture({ portable: true, attested: false });
   assert.equal(await invalid.owner.isPortableCurrent(), false);
+  assert.equal(await invalid.owner.portableInitialViewWitness(), null);
   assert.equal(await invalid.owner.closePortableGeneration('restart'), false);
   assert.deepEqual(await invalid.owner.execute(read, grant), unavailable);
   assert.equal(invalid.records.length, 0);
   for (const mode of ['ok', 'close-intent', 'close-id', 'close-eof']) {
     const p = fixture({ portable: true, mode });
+    const witness = await p.owner.portableInitialViewWitness();
+    assert.equal(witness(), true);
+    assert.equal(p.records.length, 0, 'a view witness cannot send another claim, native turn or close');
+    assert.equal(p.claims(), 1, 'reuse the exact original claim');
     assert.equal((await p.owner.execute(read, grant)).outcome.ok, true);
     assert.equal(await p.owner.isPortableCurrent(), true);
     assert.equal(await p.owner.closePortableGeneration('logout'), mode === 'ok');
     assert.equal(await p.owner.isPortableCurrent(), false);
+    assert.equal(witness(), false, 'a witness for a consumed Portable generation never becomes valid again');
     const last = p.records.at(-1);
     assert.match(last.requestId, /^[a-f0-9-]{36}$/);
     assert.deepEqual(last, { phase:'portableClose', intent:'logout', requestId:last.requestId });
