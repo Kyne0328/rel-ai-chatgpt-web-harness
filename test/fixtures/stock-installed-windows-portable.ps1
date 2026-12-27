@@ -116,6 +116,22 @@ function Invoke-PortableClipboardRound($Observer, $Wrapper, $Inner, $Runtime, $S
     }
 }
 
+# Report only fixed observations of the same already-retained processes.
+# An inner status of 119 does not attest that a successor was admitted.
+function Set-PortableLogoutSuccessorWaitFailure($Wrapper, $Inner, [ref] $FailureStep) {
+    if ($Inner.HasExited) {
+        $FailureStep.Value = 'logout-successor-inner-exited'
+        try {
+            if ($Inner.ExitCode -eq 119) { $FailureStep.Value = 'logout-successor-inner-exit-119' }
+            elseif ($Inner.ExitCode -eq 78) { $FailureStep.Value = 'logout-successor-inner-exit-78' }
+        } catch { }
+    } elseif ($Wrapper.HasExited) {
+        $FailureStep.Value = 'logout-successor-outer-exited'
+    } else {
+        $FailureStep.Value = 'logout-successor-timeout-live'
+    }
+}
+
 function Invoke-PortableKeepDataLogout($Wrapper, $Inner, $Runtime, $Service, [string[]] $ArgsToKeep, [string] $LifecycleFile, [ref] $FailureStep) {
     $FailureStep.Value = 'logout-profile-input'
     $config = Join-Path $state 'config.json'
@@ -139,7 +155,10 @@ function Invoke-PortableKeepDataLogout($Wrapper, $Inner, $Runtime, $Service, [st
         $last = $null
         do {
             $FailureStep.Value = 'logout-successor-query'
-            if ($Wrapper.HasExited -or $Inner.HasExited) { throw 'The original Portable wrapper closed before replacement.' }
+            if ($Wrapper.HasExited -or $Inner.HasExited) {
+                Set-PortableLogoutSuccessorWaitFailure $Wrapper $Inner $FailureStep
+                throw 'The original Portable wrapper closed before replacement.'
+            }
             $row = Get-PortableChild $Inner 'Rel.AI MCP Portable Electron.exe' $electron
             if ($row) {
                 $FailureStep.Value = 'logout-successor-identity'
@@ -158,7 +177,8 @@ function Invoke-PortableKeepDataLogout($Wrapper, $Inner, $Runtime, $Service, [st
             }
             Start-Sleep -Milliseconds 150
         } while ($watch.Elapsed.TotalSeconds -lt 40)
-        $FailureStep.Value = if ($next) { 'logout-setup' } else { 'logout-successor-query' }
+        if ($next) { $FailureStep.Value = 'logout-setup' }
+        else { Set-PortableLogoutSuccessorWaitFailure $Wrapper $Inner $FailureStep }
         if (-not $next -or -not $last -or $watch.Elapsed.TotalSeconds -ge 40) {
             throw 'The actual Portable replacement did not reach stable unconfigured Setup.'
         }
@@ -405,7 +425,9 @@ function Get-StockPortableFailureDetail([string] $Step) {
         'clipboard-seed', 'clipboard-write-reply', 'clipboard-write-dispatch', 'clipboard-write-value',
         'clipboard-read-reply', 'clipboard-read-dispatch', 'clipboard-withheld', 'clipboard-clear',
         'post-clipboard-files', 'negative-close', 'logout-profile-input', 'logout-ui', 'logout-old-drain',
-        'logout-successor-query', 'logout-successor-identity', 'logout-setup', 'logout-preservation',
+        'logout-successor-query', 'logout-successor-outer-exited', 'logout-successor-inner-exited',
+        'logout-successor-inner-exit-119', 'logout-successor-inner-exit-78', 'logout-successor-timeout-live',
+        'logout-successor-identity', 'logout-setup', 'logout-preservation',
         'logout-close', 'wrapper-drain', 'wrapper-port', 'wrapper-source-image', 'archive-final-image'
     )) { return " step=$Step" }
     return ''

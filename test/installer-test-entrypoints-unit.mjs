@@ -1013,6 +1013,28 @@ try {
     Write-Output 'RELAI_STOCK_PORTABLE_EXTRACTION=held-wrapper fixed-first no-later-query'
 } finally { $self.Dispose() }
 `, 'RELAI_STOCK_PORTABLE_EXTRACTION=held-wrapper fixed-first no-later-query');
+  const portableSuccessorWait = portableWindowsFixture.slice(portableWindowsFixture.indexOf('function Set-PortableLogoutSuccessorWaitFailure'),
+    portableWindowsFixture.indexOf('function Invoke-PortableKeepDataLogout'));
+  runStrictControl(`
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+${portableSuccessorWait}
+${portableFailureFilter}
+function Assert-InertSuccessorWait($Wrapper, $Inner, [string] $Expected) {
+    $step = 'logout-successor-query'
+    Set-PortableLogoutSuccessorWaitFailure $Wrapper $Inner ([ref]$step)
+    if ((Get-StockPortableFailureDetail $step) -cne " step=$Expected") { throw 'Unmatched Portable failure.' }
+}
+$alive = @{ HasExited = $false }
+$exited = @{ HasExited = $true }
+Assert-InertSuccessorWait $alive $alive 'logout-successor-timeout-live'
+Assert-InertSuccessorWait $exited $alive 'logout-successor-outer-exited'
+Assert-InertSuccessorWait $exited @{ HasExited = $true; ExitCode = 119 } 'logout-successor-inner-exit-119'
+Assert-InertSuccessorWait $alive @{ HasExited = $true; ExitCode = 78 } 'logout-successor-inner-exit-78'
+Assert-InertSuccessorWait $alive @{ HasExited = $true; ExitCode = 12345 } 'logout-successor-inner-exited'
+Assert-InertSuccessorWait $alive $exited 'logout-successor-inner-exited'
+Write-Output 'RELAI_STOCK_PORTABLE_SUCCESSOR_WAIT=fixed-held-exit no-private-data'
+`, 'RELAI_STOCK_PORTABLE_SUCCESSOR_WAIT=fixed-held-exit no-private-data');
   const portableOuterImageControl = `
 ${portableLaunchAccessDenied}
 Set-StrictMode -Version Latest
