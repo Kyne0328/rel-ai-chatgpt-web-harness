@@ -151,6 +151,10 @@ async function createDesktopHost(options = {}) {
     rendererRoot,
     runtimeLogs,
     isQuitting: () => isQuitting,
+    // Honor the same explicit nonresident policy on normal Portable Setup.
+    // A window close must use the regular application shutdown coordinator.
+    shouldQuitOnClose: () => portable && desktopLifecycle.getStatus().keepRunningOnClose === false,
+    requestQuit: () => app.quit(),
     startupSplash
   });
   const pulseWindowManager = createPulseWindowManager({

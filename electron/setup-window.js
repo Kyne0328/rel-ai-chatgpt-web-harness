@@ -4,7 +4,10 @@ import { localWindowWebPreferences, secureLocalWindow } from './window-security.
 import { STARTUP_BACKGROUND_COLOR } from './startup-background.js';
 
 function createSetupWindowManager(deps) {
-  const { BrowserWindow, iconPath = '', preloadPath, rendererRoot, runtimeLogs, isQuitting, startupSplash } = deps;
+  const {
+    BrowserWindow, iconPath = '', preloadPath, rendererRoot, runtimeLogs, isQuitting, startupSplash,
+    shouldQuitOnClose = () => false, requestQuit
+  } = deps;
   let window = null;
   let recoveryMode = false;
   let updateMode = false;
@@ -58,7 +61,12 @@ function createSetupWindowManager(deps) {
       runtimeLogs.append(`Setup renderer failed to load: ${formatError(error)}`, { level: 'error', source: 'electron-renderer' });
     });
     created.webContents.on('did-finish-load', () => fitWindowToContent(created, { type: 'wizard' }));
-    window.on('closed', () => reset());
+    created.on('close', event => {
+      if (window !== created || recoveryMode || updateMode || isQuitting() || !shouldQuitOnClose()) return;
+      event.preventDefault();
+      requestQuit();
+    });
+    created.on('closed', () => reset());
     return window;
   }
 

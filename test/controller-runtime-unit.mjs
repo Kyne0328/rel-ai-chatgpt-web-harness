@@ -13,6 +13,7 @@ import { localWindowWebPreferences, secureLocalWindow } from '../electron/window
 const hostSource = fs.readFileSync(new URL('../electron/desktop-host.js', import.meta.url), 'utf8');
 assert.match(hostSource, /const initialViewDiagnostics = portable \? installedClipboard\?\.portableInitialViewWitness : Boolean\(activationExecPath\)/);
 assert.match(hostSource, /writeControllerRuntimeMarker\(app, \{ initialViewDiagnostics \}\)[\s\S]*const reportInitialView = initialViewDiagnostics \?[\s\S]*routeInitialWindow\(lifecycleStatus, reportInitialView\)/);
+assert.match(hostSource, /shouldQuitOnClose: \(\) => portable && desktopLifecycle\.getStatus\(\)\.keepRunningOnClose === false,\s*requestQuit: \(\) => app\.quit\(\)/);
 const managerSource = fs.readFileSync(new URL('../electron/setup-window.js', import.meta.url), 'utf8');
 const { createSetupWindowManager } = vm.runInNewContext(
   managerSource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\n({ createSetupWindowManager })',
@@ -229,6 +230,37 @@ try {
     BrowserWindow: FakeWindow, rendererRoot, runtimeLogs: { append: () => {} },
     isQuitting: () => false
   });
+  let quitRequested = 0;
+  let closing = false;
+  let quitOnClose = true;
+  const nonresident = createSetupWindowManager({
+    BrowserWindow: FakeWindow, rendererRoot: stateDir, runtimeLogs: { append: () => {} },
+    isQuitting: () => closing, shouldQuitOnClose: () => quitOnClose, requestQuit: () => { quitRequested++; },
+    startupSplash: { show() {}, update() {} }
+  });
+  const closeUserWindow = window => {
+    let prevented = false;
+    window.emit('close', { preventDefault() { prevented = true; } });
+    if (!prevented) window.destroy();
+    return prevented;
+  };
+  assert.equal(closeUserWindow(nonresident.create()), true, 'normal nonresident Setup goes through app shutdown');
+  assert.equal(quitRequested, 1);
+  assert.equal(nonresident.getWindow().isDestroyed(), false, 'shutdown owns the window and the process');
+  nonresident.close();
+  assert.equal(nonresident.getWindow(), null);
+  assert.equal(quitRequested, 1, 'programmatic wizard destruction cannot request quit');
+  for (const options of [{ recovery: true }, { update: true }]) {
+    assert.equal(closeUserWindow(nonresident.create(options)), false);
+    assert.equal(quitRequested, 1);
+  }
+  quitOnClose = false;
+  assert.equal(closeUserWindow(nonresident.create()), false, 'resident Setup still closes without quitting');
+  quitOnClose = true;
+  closing = true;
+  assert.equal(closeUserWindow(nonresident.create()), false, 'an active shutdown is not restarted');
+  assert.equal(quitRequested, 1);
+  assert.equal(closeUserWindow(manager(stateDir).create()), false, 'default Setup mode remains unchanged');
   const missingWizard = manager(stateDir).create();
   const missingStatus = (await missingWizard.protocol({ url: missingWizard.webContents.getURL() })).status;
   assert.equal(missingStatus, 404);
