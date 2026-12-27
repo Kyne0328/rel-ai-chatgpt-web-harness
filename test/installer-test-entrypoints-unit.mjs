@@ -363,6 +363,8 @@ const portableLaunchAccessDenied = portableWindowsFixture.slice(portableWindowsF
   portableWindowsFixture.indexOf('# The nested verifiers set these literals'));
 assert.match(portableFailureOutput, /catch \{ \$failed = \$true \}\s+finally \{ if \(\$pin\) \{ \$pin.Dispose\(\) \} \}\s+if \(\$failed\) \{\s*\$detail = Get-StockPortableFailureDetail \$failureStep\s*throw "The shipped Windows Portable proof failed \(phase=\$phase\$detail\)\."\s*\}\s*Write-Host "RELAI_WINDOWS_PORTABLE_CLIPBOARD=/);
 assert.doesNotMatch(portableFailureOutput, /\$_\.(?:Exception|ErrorDetails)|Write-Error/);
+assert.match(portableWindowsFixture, /\$extractionLimitSeconds = 120\s+\$extractionWatch = \[Diagnostics.Stopwatch\]::StartNew\(\)/);
+assert.match(portableWindowsFixture, /\$phase = 'dashboard'\s+\$FailureStep.Value = 'dashboard'\s+\$watch = \[Diagnostics.Stopwatch\]::StartNew\(\)[\s\S]*?\} while \(\$watch.Elapsed.TotalSeconds -lt 40\)\s+if \(-not \$runtime -or \$watch.Elapsed.TotalSeconds -ge 40\)/);
 assert.match(portableWindowsFixture, /if \(\$completed\) \{ \$FailureStep\.Value = 'clipboard-clear' \}\s+\$cleared = \[RelaiStockInstalledClipboard\]::ClearOwnedValue/);
 assert.match(portableWindowsFixture, /if \(\$attempted\) \{\s+if \(\$completed\) \{ \$FailureStep\.Value = 'clipboard-clear' \}/);
 assert.match(portableWindowsFixture, /Exec|Start\(\$start\)/);
@@ -900,8 +902,8 @@ try {
 } finally { [IO.Directory]::Delete($root, $true) }
 `;
   runStrictControl(portableFailureControl, 'RELAI_STOCK_PORTABLE_FAILURE_DETAIL=fixed-first no-later-pass');
-  // Drive the real held-wrapper loop with inert rows and one simulated poll
-  // interval reaching the deadline. No fixture may supply an accepted child.
+  // Drive the held-wrapper loop with inert rows and simulated time at
+  // the deadline and just before it. No fixture supplies an accepted child.
   const extractionLoop = portableWindowsFixture.slice(portableWindowsFixture.indexOf("$phase = 'extraction'"),
     portableWindowsFixture.indexOf("$FailureStep.Value = 'extraction-files'"));
   runStrictControl(`
@@ -916,13 +918,18 @@ function Get-CimInstance($ClassName, $Filter) {
     if ($kind -ceq 'error') { throw 'PRIVATE INERT QUERY ERROR' }
     $hit = @{ Name = 'Rel.AI MCP.exe'; ExecutablePath = [Environment]::ProcessPath }
     if ($kind -ceq 'duplicate') { return $hit, $hit }
-    if ($kind -ceq 'match') { return $hit }
+    if ($kind -ceq 'match' -or ($kind -ceq 'near-cap' -and $script:queries -eq 2)) { return $hit }
+    if ($kind -ceq 'query-overrun' -and $script:queries -eq 2) {
+        $extractionWatch.Elapsed = [TimeSpan]::FromSeconds(120)
+        return $hit
+    }
     return @{ Name = 'other.exe' }
 }
 function Assert-PortablePath { throw 'Stop at identity check.' }
 function Start-Sleep([int] $Milliseconds) {
     if ($Milliseconds -ne 150 -or $script:queries -ne 1) { throw 'Unexpected polling.' }
-    Set-Variable -Scope 1 -Name watch -Value @{ Elapsed = [TimeSpan]::FromSeconds(40) }
+    $time = if ($kind -cin @('near-cap', 'query-overrun')) { 119 } else { 120 }
+    Set-Variable -Scope 1 -Name extractionWatch -Value @{ Elapsed = [TimeSpan]::FromSeconds($time) }
     if ($kind -ceq 'late-exit') { Set-Variable -Scope 1 -Name outerProcess -Value @{ HasExited = $true } }
 }
 function Assert-ExtractionFailure($Kind, $Expected, $Count) {
@@ -947,6 +954,8 @@ try {
     Assert-ExtractionFailure 'miss' 'extraction-timeout-live' 1
     Assert-ExtractionFailure 'late-exit' 'extraction-outer-exited' 1
     Assert-ExtractionFailure 'match' 'extraction-identity' 1
+    Assert-ExtractionFailure 'near-cap' 'extraction-identity' 2
+    Assert-ExtractionFailure 'query-overrun' 'extraction-timeout-live' 2
     Write-Output 'RELAI_STOCK_PORTABLE_EXTRACTION=held-wrapper fixed-first no-later-query'
 } finally { $self.Dispose() }
 `, 'RELAI_STOCK_PORTABLE_EXTRACTION=held-wrapper fixed-first no-later-query');

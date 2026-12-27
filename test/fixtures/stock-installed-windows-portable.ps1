@@ -274,7 +274,11 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
         }
         $phase = 'extraction'
         $FailureStep.Value = 'extraction-child'
-        $watch = [Diagnostics.Stopwatch]::StartNew()
+        # The stock wrapper unpacks app-64.7z and copies the staged tree
+        # before it launches the child. Give that work its own bounded
+        # window, separate from the Dashboard readiness deadline.
+        $extractionLimitSeconds = 120
+        $extractionWatch = [Diagnostics.Stopwatch]::StartNew()
         do {
             if ($outerProcess.HasExited) {
                 $FailureStep.Value = 'extraction-outer-exited'
@@ -282,7 +286,7 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
             }
             $FailureStep.Value = 'extraction-child-query'
             $row = Get-PortableChild $outerProcess 'Rel.AI MCP.exe' -FailureStep $FailureStep
-            if ($row) {
+            if ($row -and $extractionWatch.Elapsed.TotalSeconds -lt $extractionLimitSeconds) {
                 $FailureStep.Value = 'extraction-identity'
                 $extracted = Split-Path -Parent $row.ExecutablePath
                 Assert-PortablePath $ownedTemp $extracted
@@ -292,8 +296,8 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
                 break
             }
             $FailureStep.Value = 'extraction-child'
-            Start-Sleep -Milliseconds 150
-        } while ($watch.Elapsed.TotalSeconds -lt 40)
+            if ($extractionWatch.Elapsed.TotalSeconds -lt $extractionLimitSeconds) { Start-Sleep -Milliseconds 150 }
+        } while ($extractionWatch.Elapsed.TotalSeconds -lt $extractionLimitSeconds)
         if (-not $inner) {
             # No row was admitted before the deadline. Observe only the held
             # wrapper; never infer that a child did not run between samples.
@@ -312,6 +316,7 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
         $backendInput = $Pins[$desktopBackendRelative]
         $phase = 'dashboard'
         $FailureStep.Value = 'dashboard'
+        $watch = [Diagnostics.Stopwatch]::StartNew()
         do {
             if ($outerProcess.HasExited -or $inner.HasExited) { throw 'The ordinary Portable launcher exited before Dashboard.' }
             $row = Get-PortableChild $inner 'Rel.AI MCP Portable Electron.exe' $electron
