@@ -849,6 +849,60 @@ ${replacementVerdict}
     assert.equal(result.stdout.trim(), expected);
   };
   runStrictControl(control, 'RELAI_WINDOWS_SETUP_MARKER_STRICT_MODE=verified');
+  const encodePortablePins = portableWindowsFixture.split(/\r?\n/).find(line => line.startsWith('  process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(pins)'));
+  assert.ok(encodePortablePins, 'the inert control must exercise the actual archive-to-PowerShell serializer');
+  const portablePins = Object.fromEntries([
+    'Rel.AI MCP.exe', 'Rel.AI MCP Portable Electron.exe',
+    'resources/bin/relai-native/desktop-backend/relai-mcp.exe', 'resources/app.asar',
+    'resources/relai-windows-portable-bootstrap.json'
+  ].map(name => [name, { bytes: 3, sha: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' }]));
+  let encodedPortablePins;
+  runInNewContext(encodePortablePins, {
+    pins: portablePins, process: { stdout: { write(value) { encodedPortablePins = value; } } }
+  });
+  assert.deepEqual(JSON.parse(encodedPortablePins), Object.fromEntries(Object.entries(portablePins)
+    .map(([name, pin]) => [name.replaceAll('/', '\\'), { Bytes: pin.bytes, Sha: pin.sha }])));
+  const portableFileAssertions = stockClipboard.slice(stockClipboard.indexOf('function Get-ExactFile'),
+    stockClipboard.indexOf('foreach ($directory in @($Install, $Unpacked, $TestRoot))'));
+  const portableFileGate = portableWindowsFixture.slice(portableWindowsFixture.indexOf('function Test-PortableInnerFiles'),
+    portableWindowsFixture.indexOf('function Invoke-PortableClipboardRound'));
+  runStrictControl(`
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+${portableFileAssertions}
+${portableFileGate}
+$pins = ConvertFrom-Json -AsHashtable -InputObject '${encodedPortablePins}'
+$root = [IO.Directory]::CreateTempSubdirectory('relai-stock-portable-files-unit-').FullName
+function Assert-InertFileRefused([string] $Expected) {
+    $message = ''
+    try { Test-PortableInnerFiles $root $pins } catch { $message = $_.Exception.Message }
+    if ($message -cne $Expected) { throw 'The inert Portable file did not reach its expected refusal.' }
+}
+try {
+    foreach ($name in $pins.Keys) {
+        $path = Join-Path $root $name
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
+        [IO.File]::WriteAllText($path, 'abc')
+    }
+    Test-PortableInnerFiles $root $pins
+    foreach ($name in $pins.Keys) {
+        $path = Join-Path $root $name
+        foreach ($replacement in @('xyz', 'abcd')) {
+            [IO.File]::WriteAllText($path, $replacement)
+            Assert-InertFileRefused 'Installed image differs from its exact package input.'
+        }
+        [IO.File]::WriteAllText($path, 'abc')
+    }
+    foreach ($name in @('resources/app-update.yml', 'resources/relai-windows-bootstrap.json', 'Rel.AI MCP Electron.exe', 'latest.yml')) {
+        $path = Join-Path $root $name
+        [IO.File]::WriteAllText($path, 'abc')
+        Assert-InertFileRefused 'The actual Portable extraction contains installer or updater metadata.'
+        [IO.File]::Delete($path)
+    }
+    Test-PortableInnerFiles $root $pins
+    Write-Output 'RELAI_STOCK_PORTABLE_FILES=exact-envelope bytes-digest role-refusals'
+} finally { [IO.Directory]::Delete($root, $true) }
+`, 'RELAI_STOCK_PORTABLE_FILES=exact-envelope bytes-digest role-refusals');
   const portableFailureControl = `
 ${portableFailureOutput}
 Set-StrictMode -Version Latest

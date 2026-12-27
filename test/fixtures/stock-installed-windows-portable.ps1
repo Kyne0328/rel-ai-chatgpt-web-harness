@@ -466,7 +466,8 @@ try {
     assert.equal(record[key].sha256,pins[name].sha);
     assert.equal(record[key].size,pins[name].bytes);
   }
-  process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(pins).map(([name,pin])=>[name.replaceAll('/','\\'),pin]))));
+  // The strict PowerShell consumer uses case-sensitive ordered hashtables.
+  process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(pins).map(([name,pin])=>[name.replaceAll('/','\\'), { Bytes: pin.bytes, Sha: pin.sha }]))));
 } catch { process.exitCode = 1; }
 '@
         $pinsEncoded = & node --input-type=module --eval $members $PortableArtifact $TestRoot $version $backendInput.Sha $desktopFiles[$desktopAsarRelative].Sha 2>$null
