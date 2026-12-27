@@ -40,7 +40,7 @@ function createTaskbarCompletionBadge(options = {}) {
   let count = 0;
   const seenTaskIds = new Set();
   const seenOrder = [];
-  const knownWindows = new Set();
+  const overlayTargets = new Set();
   const badgeImages = new Map();
 
   function markCompleted(task = {}) {
@@ -61,11 +61,9 @@ function createTaskbarCompletionBadge(options = {}) {
     count = 0;
     if (usesApplicationBadge) applyApplicationBadge();
     if (!usesWindowOverlay) return snapshot();
-    const primary = getWindow();
-    if (primary) knownWindows.add(primary);
-    for (const win of [...knownWindows]) {
+    for (const win of [...overlayTargets]) {
       if (!win || win.isDestroyed?.()) {
-        knownWindows.delete(win);
+        overlayTargets.delete(win);
         continue;
       }
       clearWindowOverlay(win);
@@ -87,18 +85,20 @@ function createTaskbarCompletionBadge(options = {}) {
   }
 
   function clearWindowOverlay(win) {
-    if (!win || win.isDestroyed?.() || typeof win.setOverlayIcon !== 'function') return false;
-    knownWindows.add(win);
+    // New windows need nothing cleared. Even a null overlay invokes the
+    // Windows taskbar synchronously, including before a taskbar button exists.
+    if (!overlayTargets.has(win) || win.isDestroyed?.() || typeof win.setOverlayIcon !== 'function') return false;
     win.setOverlayIcon(null, '');
     return true;
   }
 
   function applyWindowOverlay(win) {
     if (!win || win.isDestroyed?.() || typeof win.setOverlayIcon !== 'function') return false;
-    knownWindows.add(win);
     if (count === 0) return clearWindowOverlay(win);
     const image = badgeImage(count);
     if (!image || image.isEmpty?.()) return false;
+    // Track the attempted native update even if it later throws.
+    overlayTargets.add(win);
     const noun = count === 1 ? 'task' : 'tasks';
     win.setOverlayIcon(image, String(count) + ' completed ' + noun + ' waiting to be viewed');
     return true;

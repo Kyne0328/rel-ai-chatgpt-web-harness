@@ -2201,6 +2201,11 @@ async function case_taskbar_completion_badge_unit() {
     isDestroyed() { return this.destroyed; },
     setOverlayIcon(image, description) { overlays.push({ image, description }); }
   };
+  const freshWindow = {
+    isDestroyed: () => false,
+    setOverlayIcon() { assert.fail('startup must not contact the Windows taskbar to clear a nonexistent badge'); }
+  };
+  let mainWindow = win;
   const nativeImage = {
     createFromDataURL(dataUrl) {
       legacyDataUrlCalls += 1;
@@ -2224,11 +2229,17 @@ async function case_taskbar_completion_badge_unit() {
   const badge = createTaskbarCompletionBadge({
     nativeImage,
     platform: 'win32',
-    getWindow: () => win,
+    getWindow: () => mainWindow,
     isApplicationOpen: () => applicationOpen
   });
   
   assert.deepEqual(badge.getStatus(), { count: 0, visible: false, supported: true });
+  // Main calls apply on browser-window-created and clear on browser-window-focus.
+  assert.equal(badge.apply(freshWindow), false);
+  mainWindow = freshWindow;
+  badge.clear();
+  assert.deepEqual(overlays, []);
+  mainWindow = win;
   badge.markCompleted({ taskId: 'task-1' });
   assert.equal(badge.getStatus().count, 1);
   assert.equal(overlays.at(-1).description, '1 completed task waiting to be viewed');
@@ -2247,10 +2258,20 @@ async function case_taskbar_completion_badge_unit() {
   assert.equal(badge.getStatus().count, 2);
   assert.notEqual(Buffer.compare(badgeBuffers[0], badgeBuffers.at(-1)), 0, 'different counts must render different badge images');
   
+  const secondOverlays = [];
+  const secondWindow = {
+    isDestroyed: () => false,
+    setOverlayIcon(image, description) { secondOverlays.push({ image, description }); }
+  };
+  assert.equal(badge.apply(secondWindow), true);
+  assert.ok(secondOverlays.at(-1).image);
+  mainWindow = freshWindow;
   badge.clear();
   assert.equal(badge.getStatus().count, 0);
   assert.equal(overlays.at(-1).image, null);
   assert.equal(overlays.at(-1).description, '');
+  assert.deepEqual(secondOverlays.at(-1), { image: null, description: '' });
+  mainWindow = win;
   badge.markCompleted({ taskId: 'task-2' });
   assert.equal(badge.getStatus().count, 0, 'a duplicate event must not recreate a cleared badge');
   
