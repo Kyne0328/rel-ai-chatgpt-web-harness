@@ -303,6 +303,26 @@ const previousLocalOnlyState = process.env.REL_AI_MCP_STATE_DIR;
 process.env.REL_AI_MCP_STATE_DIR = localOnlyState;
 const connectionProfile = await import(pathToFileURL(path.join(root, 'src', 'connectionProfile.js')).href);
 try {
+  // The deferred updater emits immediately, including on a fresh process
+  // after keep-data Logout. Its service context must not require a tunnel
+  // to have been configured or authorize leftover peers before Setup.
+  const publications = [];
+  const updaterStatus = [];
+  const updateSource = desktopHostSource.slice(desktopHostSource.indexOf('  function pushUpdateStatus('),
+    desktopHostSource.indexOf('  function assertInstallerSettled()'));
+  const pushUpdateStatus = runInNewContext(updateSource + '\npushUpdateStatus', {
+    pendingLogout: null, installedActivationDrainPending: false, currentStatus: {}, lastServiceContextKey: '',
+    combinedUpdateStatus: status => status,
+    desktopNotifications: { handleUpdateStatus: status => updaterStatus.push(status.state) },
+    dashboardWindowManager: { getWindow: () => null }, desktopTray: { update() {} },
+    readGuiConfig: launcherUtils.readGuiConfig,
+    tunnelConnections: { list: () => [{ tunnelId: 'tunnel_peer12345', label: 'Peer', enabled: true }] },
+    updateRuntimeAccess: () => ({ blocked: true }),
+    serviceProcessClient: { updateContext: value => publications.push(value) }
+  });
+  const publishedTunnels = () => Array.from(publications.at(-1).tunnelConnections, row => row.tunnelId);
+  pushUpdateStatus({ state: 'idle' });
+  assert.deepEqual(publishedTunnels(), [], 'fresh Setup has no authorized service connections');
   for (const fixture of [
     { localOnly: true, key: false, configured: true },
     { localOnly: false, key: false, configured: true },
@@ -313,6 +333,9 @@ try {
       REL_AI_MCP_TUNNEL_ID: fixture.localOnly ? '' : 'tunnel_12345678' }, { replace: true });
     connectionProfile.writeConnectionProfile({ port: 3333,
       tunnelId: fixture.localOnly ? '' : 'tunnel_12345678' }, { replace: true });
+    pushUpdateStatus({ state: 'idle' });
+    assert.deepEqual(publishedTunnels(), fixture.localOnly
+      ? ['tunnel_peer12345'] : ['tunnel_12345678', 'tunnel_peer12345']);
     let setupCalls = 0;
     let dashboardCalls = 0;
     let launches = 0;
@@ -344,6 +367,22 @@ try {
     assert.equal(focusOpens, fixture.configured ? 1 : 0, 'focusing a stopped/closed dashboard must honor local-only configuration');
     assert.equal(setupCalls, fixture.configured ? 0 : 3, 'persisted configuration must open the dashboard so a missing key can be repaired');
   }
+  connectionProfile.clearConnectionState();
+  assert.throws(() => launcherUtils.readGuiConfig(), /Tunnel ID/, 'service launch still requires a real configuration');
+  updaterStatus.length = 0;
+  pushUpdateStatus({ state: 'idle' });
+  assert.deepEqual(updaterStatus, ['idle']);
+  assert.equal(publications.at(-1).runtimeAccess.blocked, true);
+  assert.deepEqual(publishedTunnels(), [], 'Logout must clear service connections without breaking update status');
+  for (const name of ['.env', 'connection.json']) fs.writeFileSync(path.join(localOnlyState, name), '');
+  assert.equal(launcherUtils.readGuiConfig({ allowUnconfigured: true }), null, 'Logout may truncate locked files');
+  fs.writeFileSync(path.join(localOnlyState, 'connection.json'), '{broken');
+  assert.throws(() => pushUpdateStatus({ state: 'idle' }), /Tunnel ID/, 'corrupt files are not an empty profile');
+  connectionProfile.clearConnectionState();
+  connectionProfile.writeLaunchEnv({ REL_AI_MCP_PORT: '3333' }, { replace: true });
+  assert.throws(() => pushUpdateStatus({ state: 'idle' }), /Tunnel ID/, 'partial configuration is not first run');
+  connectionProfile.writeLaunchEnv({ REL_AI_MCP_TUNNEL_ID: 'invalid' }, { replace: true });
+  assert.throws(() => pushUpdateStatus({ state: 'idle' }), /Tunnel ID/, 'malformed tunnel IDs are not an empty profile');
   connectionProfile.clearConnectionState();
   assert.equal(runInNewContext(configuredSource + '\nhasConfiguredDesktop()', {
     hasExistingConfig: launcherUtils.hasExistingConfig, readGuiConfig: launcherUtils.readGuiConfig,

@@ -1124,10 +1124,16 @@ async function createDesktopHost(options = {}) {
     // Logout can remove connection files before a later cleanup step fails.
     // Recovery stays local and must not reread partial state or wake the service.
     if (pendingLogout || installedActivationDrainPending) return false;
-    const additional = readAdditionalTunnelSettings(readGuiConfig().tunnelId);
-    currentStatus = { ...currentStatus, additionalTunnelError: additional.error };
+    // The updater publishes before Setup has saved a connection. Keep the
+    // access policy current without admitting any leftover tunnel identities.
+    const config = readGuiConfig({ allowUnconfigured: true });
+    const additional = config && readAdditionalTunnelSettings(config.tunnelId);
+    currentStatus = { ...currentStatus, additionalTunnelError: additional?.error || '' };
     const { taskActivity: _taskActivity, ...status } = currentStatus;
-    const context = { status, runtimeAccess: updateRuntimeAccess(), tunnelConnections: configuredGoalConnections(additional.connections) };
+    const context = {
+      status, runtimeAccess: updateRuntimeAccess(),
+      tunnelConnections: config ? configuredGoalConnections(additional.connections, config.tunnelId) : []
+    };
     const key = JSON.stringify(context);
     if (key === lastServiceContextKey) return false;
     lastServiceContextKey = key;
@@ -1144,8 +1150,7 @@ async function createDesktopHost(options = {}) {
     }
   }
 
-  function configuredGoalConnections(connections) {
-    const primary = readGuiConfig().tunnelId;
+  function configuredGoalConnections(connections, primary = readGuiConfig().tunnelId) {
     const additional = connections || readAdditionalTunnelSettings(primary).connections;
     return [
       ...(primary ? [{ tunnelId: primary, label: readAdditionalTunnelSettings(primary).tunnelLabel, enabled: true }] : []),

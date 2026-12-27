@@ -73,9 +73,18 @@ function isManualUpdateInstall({ lifecycleStatus = {}, hasConfig = false } = {})
   return isReturningUserLifecycle(lifecycleStatus) || (Boolean(lifecycleStatus?.updated) && hasPriorConfigEvidence());
 }
 
-function readGuiConfig() {
+function readGuiConfig({ allowUnconfigured = false } = {}) {
   const profile = connection.readConnectionProfile();
   const env = connection.readLaunchEnv();
+  // Logout removes both files or truncates them if removal fails. A parser
+  // can also return {} for corrupt input, so don't treat that as first run.
+  if (allowUnconfigured && !Object.keys(profile).length && !Object.keys(env).length) {
+    const empty = ['connection.json', '.env'].every(name => {
+      const file = fs.lstatSync(path.join(connection.stateDir(), name), { throwIfNoEntry: false });
+      return !file || (file.isFile() && file.size === 0);
+    });
+    if (empty) return null;
+  }
   return {
     port: normalizePort(env.REL_AI_MCP_PORT || profile.port || 3333),
     token: String(env.REL_AI_MCP_TOKEN || '').trim(),
