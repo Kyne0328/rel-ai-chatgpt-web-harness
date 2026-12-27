@@ -49,10 +49,34 @@ public static class RelaiStockInstalledClipboard
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint client);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint GetProcessId(SafeProcessHandle process);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool QueryFullProcessImageNameW(SafeProcessHandle process, uint flags, StringBuilder path, ref uint length);
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr memory);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern IntPtr CommandLineToArgvW(string command, out int count);
+
+    // Process.Start can return before NSIS initializes its loader modules.
+    // Observe the executable on the same held process handle, not its modules
+    // or a reopened PID. Only a fixed result crosses the fixture boundary.
+    public static string ObservePortableOuterImage(SafeProcessHandle process, uint expectedPid, string expectedPath)
+    {
+        if (process == null || process.IsInvalid || process.IsClosed || expectedPid == 0) return "outer-handle";
+        uint pid = GetProcessId(process);
+        if (pid == 0 && Marshal.GetLastWin32Error() == 5) return "outer-handle-access-denied";
+        if (pid != expectedPid) return "outer-handle";
+        if (String.IsNullOrEmpty(expectedPath) || !Path.IsPathFullyQualified(expectedPath)) return "outer-image-mismatch";
+        var path = new StringBuilder(32768);
+        uint length = (uint)path.Capacity;
+        if (!QueryFullProcessImageNameW(process, 0 /* Win32 path */, path, ref length))
+            return Marshal.GetLastWin32Error() == 5 ? "outer-image-access-denied" : "outer-image-unavailable";
+        if (length == 0 || length >= (uint)path.Capacity || length != (uint)path.Length)
+            return "outer-image-unavailable";
+        return String.Equals(path.ToString(), expectedPath, StringComparison.OrdinalIgnoreCase)
+            ? "outer-image-verified" : "outer-image-mismatch";
+    }
 
     public static NamedPipeServerStream NewPortableObserver(string nonce)
     {

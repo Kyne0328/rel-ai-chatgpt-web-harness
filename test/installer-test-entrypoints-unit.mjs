@@ -321,7 +321,16 @@ for (const [rustType, selector] of [['ProbePeek', 'peek'], ['ProbePeekFailure', 
     'the installer may project only finite ' + selector + ' metadata from the launcher');
 }
 assert.match(measuredLauncher, /REL_AI_ACCEPTANCE_CLIPBOARD_REFUSAL=\{phase\} pipe_peek=\{\} pipe_error=\{\}/);
-assert.match(read('test/fixtures/stock-installed-windows-clipboard.cs'), /NextFormat\(0\) != 0/);
+const stockClipboardFixtureNative = read('test/fixtures/stock-installed-windows-clipboard.cs');
+assert.match(stockClipboardFixtureNative, /NextFormat\(0\) != 0/);
+const portableOuterImageNative = stockClipboardFixtureNative.slice(
+  stockClipboardFixtureNative.indexOf('public static string ObservePortableOuterImage'),
+  stockClipboardFixtureNative.indexOf('public static NamedPipeServerStream NewPortableObserver'));
+assert.match(portableOuterImageNative, /SafeProcessHandle process, uint expectedPid, string expectedPath/);
+assert.match(portableOuterImageNative, /process\.IsInvalid \|\| process\.IsClosed \|\| expectedPid == 0[\s\S]*GetProcessId\(process\)[\s\S]*pid != expectedPid[\s\S]*Path\.IsPathFullyQualified\(expectedPath\)/);
+assert.match(portableOuterImageNative, /QueryFullProcessImageNameW\(process, 0[^,]*, path, ref length\)[\s\S]*Marshal\.GetLastWin32Error\(\) == 5[\s\S]*length == 0 \|\| length >= \(uint\)path\.Capacity \|\| length != \(uint\)path\.Length[\s\S]*String\.Equals\(path\.ToString\(\), expectedPath, StringComparison\.OrdinalIgnoreCase\)/);
+assert.equal((portableOuterImageNative.match(/QueryFullProcessImageNameW\(/g) ?? []).length, 1);
+assert.doesNotMatch(portableOuterImageNative, /MainModule|OpenProcess|GetProcessById|while \(|Thread\.Sleep|Console\./);
 const portableSha = '3'.repeat(64);
 const portableLine = 'RELAI_WINDOWS_PORTABLE_CLIPBOARD=rust portable=' + portableSha + ' backend=' + backendSha
   + ' relocated-outer same-wrapper argv-profile keep-data-logout exact-unicode private-dispatch owner-withheld live-service no-fallback extracted-cleanup';
@@ -342,7 +351,16 @@ const portableFailureFilter = portableFailureOutput.slice(0, portableFailureOutp
 const portableFailureSteps = [...portableFailureFilter.matchAll(/'([a-z-]+)'/g)].map(match => match[1]);
 assert.equal(new Set(portableFailureSteps).size, portableFailureSteps.length);
 const trackedPortableSteps = [...portableWindowsFixture.matchAll(/\$(?:FailureStep\.Value|failureStep) = '([a-z-]+)'/g)].map(match => match[1]);
-assert.deepEqual([...new Set(trackedPortableSteps)].sort(), portableFailureSteps.sort());
+const portableOuterImageNativeSteps = [...portableOuterImageNative.matchAll(/"(outer-[a-z-]+)"/g)]
+  .map(match => match[1]).filter(step => step !== 'outer-image-verified');
+assert.deepEqual([...new Set([...trackedPortableSteps, ...portableOuterImageNativeSteps])].sort(), portableFailureSteps.sort());
+const portableOuterLaunch = portableWindowsFixture.slice(portableWindowsFixture.indexOf("$FailureStep.Value = 'outer-start'"),
+  portableWindowsFixture.indexOf("$phase = 'extraction'"));
+assert.match(portableOuterLaunch, /Process\]::Start\(\$start\)[\s\S]*\$outerProcess\.SafeHandle[\s\S]*\$outerHandle\.IsInvalid -or \$outerHandle\.IsClosed[\s\S]*\$outerProcess.HasExited[\s\S]*::ObservePortableOuterImage\(\$outerHandle, \[uint32\]\$outerProcess.Id, \$Outer\)[\s\S]*\$outerProcess.HasExited[\s\S]*\$outerImage -cne 'outer-image-verified'/);
+assert.equal((portableOuterLaunch.match(/Process\]::Start\(/g) ?? []).length, 1);
+assert.doesNotMatch(portableOuterLaunch, /MainModule|Start-Sleep|WaitForExit|GetProcessById|Get-CimInstance/);
+const portableLaunchAccessDenied = portableWindowsFixture.slice(portableWindowsFixture.indexOf('function Test-StockPortableLaunchAccessDenied'),
+  portableWindowsFixture.indexOf('# The nested verifiers set these literals'));
 assert.match(portableFailureOutput, /catch \{ \$failed = \$true \}\s+finally \{ if \(\$pin\) \{ \$pin.Dispose\(\) \} \}\s+if \(\$failed\) \{\s*\$detail = Get-StockPortableFailureDetail \$failureStep\s*throw "The shipped Windows Portable proof failed \(phase=\$phase\$detail\)\."\s*\}\s*Write-Host "RELAI_WINDOWS_PORTABLE_CLIPBOARD=/);
 assert.doesNotMatch(portableFailureOutput, /\$_\.(?:Exception|ErrorDetails)|Write-Error/);
 assert.match(portableWindowsFixture, /if \(\$completed\) \{ \$FailureStep\.Value = 'clipboard-clear' \}\s+\$cleared = \[RelaiStockInstalledClipboard\]::ClearOwnedValue/);
@@ -882,6 +900,35 @@ try {
 } finally { [IO.Directory]::Delete($root, $true) }
 `;
   runStrictControl(portableFailureControl, 'RELAI_STOCK_PORTABLE_FAILURE_DETAIL=fixed-first no-later-pass');
+  const portableOuterImageControl = `
+${portableLaunchAccessDenied}
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+Add-Type -Path (Join-Path (Get-Location) 'test/fixtures/stock-installed-windows-clipboard.cs')
+$runtime = [Diagnostics.Process]::GetCurrentProcess()
+$invalid = [Microsoft.Win32.SafeHandles.SafeProcessHandle]::new([IntPtr]::Zero, $false)
+try {
+    $held = $runtime.SafeHandle
+    $expected = [Environment]::ProcessPath
+    if ([RelaiStockInstalledClipboard]::ObservePortableOuterImage($held, [uint32]$runtime.Id, $expected) -cne 'outer-image-verified' -or
+        [RelaiStockInstalledClipboard]::ObservePortableOuterImage($held, [uint32]$runtime.Id, ($expected + '.wrong')) -cne 'outer-image-mismatch' -or
+        [RelaiStockInstalledClipboard]::ObservePortableOuterImage($held, [uint32]$runtime.Id, 'relative.exe') -cne 'outer-image-mismatch' -or
+        [RelaiStockInstalledClipboard]::ObservePortableOuterImage($held, ([uint32]$runtime.Id + [uint32]1), $expected) -cne 'outer-handle' -or
+        [RelaiStockInstalledClipboard]::ObservePortableOuterImage($invalid, [uint32]$runtime.Id, $expected) -cne 'outer-handle') {
+        throw 'The held-process outer image did not enforce its exact path and handle.'
+    }
+    $denied = [ComponentModel.Win32Exception]::new(5)
+    $wrapped = [InvalidOperationException]::new('inert wrapper', $denied)
+    if (-not (Test-StockPortableLaunchAccessDenied $denied) -or
+        -not (Test-StockPortableLaunchAccessDenied $wrapped) -or
+        (Test-StockPortableLaunchAccessDenied ([ComponentModel.Win32Exception]::new(299))) -or
+        (Test-StockPortableLaunchAccessDenied ([InvalidOperationException]::new('Access denied')))) {
+        throw 'Expected exact native access-denied classification only.'
+    }
+    Write-Output 'RELAI_STOCK_PORTABLE_OUTER_IMAGE=exact-held-path wrong-path-pid-handle-refused'
+} finally { $invalid.Dispose(); $runtime.Dispose() }
+`;
+  runStrictControl(portableOuterImageControl, 'RELAI_STOCK_PORTABLE_OUTER_IMAGE=exact-held-path wrong-path-pid-handle-refused');
   const ordinaryPackageCoordinatorControl = `
 ${ordinaryPackageCoordinator}
 Set-StrictMode -Version Latest

@@ -241,11 +241,34 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
         # passed through the real outer extractor via its original argv.
         $arguments = [string[]]@('--relai-portable-argv=space ' + [char]0x4E2D)
         foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
-        $FailureStep.Value = 'outer-launch'
-        $outerProcess = [Diagnostics.Process]::Start($start)
-        $outerHandle = $outerProcess.SafeHandle
-        if ($outerHandle.IsInvalid -or $outerHandle.IsClosed -or $outerProcess.HasExited -or
-            $outerProcess.MainModule.FileName -ine $Outer) { throw 'The exact relocated Portable wrapper was not retained.' }
+        $FailureStep.Value = 'outer-start'
+        try {
+            $outerProcess = [Diagnostics.Process]::Start($start)
+            if ($null -eq $outerProcess) { throw 'The exact relocated Portable wrapper did not return a process.' }
+            $FailureStep.Value = 'outer-handle'
+            $outerHandle = $outerProcess.SafeHandle
+        } catch {
+            if (Test-StockPortableLaunchAccessDenied $_.Exception) {
+                if ($FailureStep.Value -ceq 'outer-start') { $FailureStep.Value = 'outer-start-access-denied' }
+                else { $FailureStep.Value = 'outer-handle-access-denied' }
+            }
+            throw
+        }
+        if (-not $outerHandle -or $outerHandle.IsInvalid -or $outerHandle.IsClosed) {
+            throw 'The exact relocated Portable wrapper handle was not retained.'
+        }
+        $FailureStep.Value = 'outer-exited'
+        if ($outerProcess.HasExited) { throw 'The relocated Portable wrapper exited before image observation.' }
+        $FailureStep.Value = 'outer-image-unavailable'
+        $outerImage = [RelaiStockInstalledClipboard]::ObservePortableOuterImage($outerHandle, [uint32]$outerProcess.Id, $Outer)
+        if ($outerProcess.HasExited) {
+            $FailureStep.Value = 'outer-exited'
+            throw 'The relocated Portable wrapper exited during image observation.'
+        }
+        if ($outerImage -cne 'outer-image-verified') {
+            $FailureStep.Value = $outerImage
+            throw 'The exact relocated Portable wrapper image was not observed.'
+        }
         $phase = 'extraction'
         $FailureStep.Value = 'extraction-child'
         $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -346,11 +369,18 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
 }
 
 
+function Test-StockPortableLaunchAccessDenied([Exception] $ErrorRecord) {
+    $cause = $ErrorRecord.GetBaseException()
+    return $cause -is [ComponentModel.Win32Exception] -and $cause.NativeErrorCode -eq 5
+}
+
 # The nested verifiers set these literals before their existing assertions.
 # Never surface their exceptions, file paths, arguments or private observations.
 function Get-StockPortableFailureDetail([string] $Step) {
     if ($Step -cin @(
-        'profile-guard', 'observer-prepare', 'outer-launch', 'extraction-child', 'extraction-identity', 'extraction-files',
+        'profile-guard', 'observer-prepare', 'outer-start', 'outer-start-access-denied', 'outer-handle',
+        'outer-handle-access-denied', 'outer-exited', 'outer-image-unavailable', 'outer-image-access-denied',
+        'outer-image-mismatch', 'extraction-child', 'extraction-identity', 'extraction-files',
         'dashboard', 'observer-peer', 'service-owner', 'service-auth',
         'clipboard-seed', 'clipboard-write-reply', 'clipboard-write-dispatch', 'clipboard-write-value',
         'clipboard-read-reply', 'clipboard-read-dispatch', 'clipboard-withheld', 'clipboard-clear',
