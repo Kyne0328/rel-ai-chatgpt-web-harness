@@ -15,11 +15,14 @@ function Assert-PortablePath([string] $RootPath, [string] $ChildPath) {
     }
 }
 
-function Get-PortableChild([Diagnostics.Process] $Parent, [string] $Name, [string] $Image = '') {
+function Get-PortableChild([Diagnostics.Process] $Parent, [string] $Name, [string] $Image = '', [ref] $FailureStep) {
     $rows = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($Parent.Id)" | Where-Object {
         $_.Name -ieq $Name -and (-not $Image -or $_.ExecutablePath -ieq $Image)
     })
-    if ($rows.Count -gt 1) { throw 'The exact Portable parent has ambiguous children.' }
+    if ($rows.Count -gt 1) {
+        if ($FailureStep) { $FailureStep.Value = 'extraction-child-ambiguous' }
+        throw 'The exact Portable parent has ambiguous children.'
+    }
     if ($rows.Count -eq 1) { return $rows[0] }
 }
 
@@ -273,8 +276,12 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
         $FailureStep.Value = 'extraction-child'
         $watch = [Diagnostics.Stopwatch]::StartNew()
         do {
-            if ($outerProcess.HasExited) { throw 'The Portable wrapper exited before measured extraction.' }
-            $row = Get-PortableChild $outerProcess 'Rel.AI MCP.exe'
+            if ($outerProcess.HasExited) {
+                $FailureStep.Value = 'extraction-outer-exited'
+                throw 'The Portable wrapper exited before measured extraction.'
+            }
+            $FailureStep.Value = 'extraction-child-query'
+            $row = Get-PortableChild $outerProcess 'Rel.AI MCP.exe' -FailureStep $FailureStep
             if ($row) {
                 $FailureStep.Value = 'extraction-identity'
                 $extracted = Split-Path -Parent $row.ExecutablePath
@@ -284,9 +291,16 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
                 $inner = Open-PortableProcess $row $outerProcess $launcher
                 break
             }
+            $FailureStep.Value = 'extraction-child'
             Start-Sleep -Milliseconds 150
         } while ($watch.Elapsed.TotalSeconds -lt 40)
-        if (-not $inner) { throw 'The exact Portable child did not start.' }
+        if (-not $inner) {
+            # No row was admitted before the deadline. Observe only the held
+            # wrapper; never infer that a child did not run between samples.
+            if ($outerProcess.HasExited) { $FailureStep.Value = 'extraction-outer-exited' }
+            else { $FailureStep.Value = 'extraction-timeout-live' }
+            throw 'The exact Portable child was not observed.'
+        }
         $FailureStep.Value = 'extraction-files'
         Test-PortableInnerFiles $extracted $Pins
         Assert-SameFile $Outer $OuterInput
@@ -380,7 +394,8 @@ function Get-StockPortableFailureDetail([string] $Step) {
     if ($Step -cin @(
         'profile-guard', 'observer-prepare', 'outer-start', 'outer-start-access-denied', 'outer-handle',
         'outer-handle-access-denied', 'outer-exited', 'outer-image-unavailable', 'outer-image-access-denied',
-        'outer-image-mismatch', 'extraction-child', 'extraction-identity', 'extraction-files',
+        'outer-image-mismatch', 'extraction-child', 'extraction-outer-exited', 'extraction-child-query',
+        'extraction-child-ambiguous', 'extraction-timeout-live', 'extraction-identity', 'extraction-files',
         'dashboard', 'observer-peer', 'service-owner', 'service-auth',
         'clipboard-seed', 'clipboard-write-reply', 'clipboard-write-dispatch', 'clipboard-write-value',
         'clipboard-read-reply', 'clipboard-read-dispatch', 'clipboard-withheld', 'clipboard-clear',

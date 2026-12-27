@@ -900,6 +900,56 @@ try {
 } finally { [IO.Directory]::Delete($root, $true) }
 `;
   runStrictControl(portableFailureControl, 'RELAI_STOCK_PORTABLE_FAILURE_DETAIL=fixed-first no-later-pass');
+  // Drive the real held-wrapper loop with inert rows and one simulated poll
+  // interval reaching the deadline. No fixture may supply an accepted child.
+  const extractionLoop = portableWindowsFixture.slice(portableWindowsFixture.indexOf("$phase = 'extraction'"),
+    portableWindowsFixture.indexOf("$FailureStep.Value = 'extraction-files'"));
+  runStrictControl(`
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+${portableFailureFilter}
+${portableWindowsFixture.slice(portableWindowsFixture.indexOf('function Get-PortableChild'),
+    portableWindowsFixture.indexOf('function Open-PortableProcess'))}
+function Get-CimInstance($ClassName, $Filter) {
+    $script:queries++
+    if ($ClassName -cne 'Win32_Process' -or $Filter -cne "ParentProcessId = $($self.Id)") { throw 'Wrong query.' }
+    if ($kind -ceq 'error') { throw 'PRIVATE INERT QUERY ERROR' }
+    $hit = @{ Name = 'Rel.AI MCP.exe'; ExecutablePath = [Environment]::ProcessPath }
+    if ($kind -ceq 'duplicate') { return $hit, $hit }
+    if ($kind -ceq 'match') { return $hit }
+    return @{ Name = 'other.exe' }
+}
+function Assert-PortablePath { throw 'Stop at identity check.' }
+function Start-Sleep([int] $Milliseconds) {
+    if ($Milliseconds -ne 150 -or $script:queries -ne 1) { throw 'Unexpected polling.' }
+    Set-Variable -Scope 1 -Name watch -Value @{ Elapsed = [TimeSpan]::FromSeconds(40) }
+    if ($kind -ceq 'late-exit') { Set-Variable -Scope 1 -Name outerProcess -Value @{ HasExited = $true } }
+}
+function Assert-ExtractionFailure($Kind, $Expected, $Count) {
+    $script:queries = 0
+    $step = ''
+    $FailureStep = [ref]$step
+    $inner = $null
+    $ownedTemp = ''
+    $outerProcess = if ($Kind -ceq 'exited') { @{ HasExited = $true } } else { $self }
+    try {
+${extractionLoop}
+    } catch {
+        if ((Get-StockPortableFailureDetail $step) -ceq " step=$Expected" -and $script:queries -eq $Count) { return }
+    }
+    throw 'Unexpected Portable extraction failure or additional query.'
+}
+$self = [Diagnostics.Process]::GetCurrentProcess()
+try {
+    Assert-ExtractionFailure 'exited' 'extraction-outer-exited' 0
+    Assert-ExtractionFailure 'error' 'extraction-child-query' 1
+    Assert-ExtractionFailure 'duplicate' 'extraction-child-ambiguous' 1
+    Assert-ExtractionFailure 'miss' 'extraction-timeout-live' 1
+    Assert-ExtractionFailure 'late-exit' 'extraction-outer-exited' 1
+    Assert-ExtractionFailure 'match' 'extraction-identity' 1
+    Write-Output 'RELAI_STOCK_PORTABLE_EXTRACTION=held-wrapper fixed-first no-later-query'
+} finally { $self.Dispose() }
+`, 'RELAI_STOCK_PORTABLE_EXTRACTION=held-wrapper fixed-first no-later-query');
   const portableOuterImageControl = `
 ${portableLaunchAccessDenied}
 Set-StrictMode -Version Latest
