@@ -889,6 +889,22 @@ function Get-InstalledLogoutStartupRuntime([Diagnostics.Process] $Runtime, [Date
     return "startup_window=$window lifecycle_helper=$helper"
 }
 
+# Admission for a second fixture only, never evidence that Logout passed.
+function Test-InstalledLogoutReplacementCustody($RootProcess, $Main, $MainHandle, $LauncherPid, $MainPid, $Session) {
+    try {
+        $RootProcess.Refresh()
+        $Main.Refresh()
+        $launcherHandle = $RootProcess.SafeHandle
+        return ($launcherHandle -and -not $launcherHandle.IsInvalid -and -not $launcherHandle.IsClosed -and
+            $MainHandle -and -not $MainHandle.IsInvalid -and -not $MainHandle.IsClosed -and
+            -not $RootProcess.HasExited -and -not $Main.HasExited -and
+            $RootProcess.Id -eq $LauncherPid -and $Main.Id -eq $MainPid -and
+            $RootProcess.SessionId -eq $Session -and $Main.SessionId -eq $Session -and
+            $Main.StartTime -ge $RootProcess.StartTime -and
+            $RootProcess.MainModule.FileName -ieq $launcher -and $Main.MainModule.FileName -ieq $electron)
+    } catch { return $false }
+}
+
 function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, [string] $LifecycleFile) {
     $config = Join-Path $state 'config.json'
     $sentinel = Join-Path $state 'keep-logout-proof.txt'
@@ -916,6 +932,11 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
     $invokedAt = $null
     $failed = $false
     $cleanupFailed = $false
+    $oldNormallyDrained = $false
+    $replacementIdentityVerified = $false
+    $replacementCustodyVerified = $false
+    $replacementLauncherExited = $false
+    $replacementMainExited = $false
     try {
         Initialize-InstalledLogoutWindowProbe
         Invoke-InstalledLogoutUi $Runtime $Service ([ref]$phase) ([ref]$invokedAt)
@@ -925,6 +946,7 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
             throw 'The old installed Logout processes did not drain cleanly.'
         }
         Assert-PortClosed 'old installed Logout owner drained'
+        $oldNormallyDrained = $true
         $phase = 'replacement'
         $deadline = [Diagnostics.Stopwatch]::StartNew()
         $setupReady = $false
@@ -935,6 +957,7 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
             $priorSetupStartedAt = $setupStartedAt
             $setupHwnd = [IntPtr]::Zero
             $setupStartedAt = $null
+            $replacementIdentityVerified = $false
             $setupStep = $null
             $replacementStep = 'launcher-query'
             $rows = @(Get-CimInstance Win32_Process -Filter $launcherFilter | Where-Object ExecutablePath -ieq $launcher)
@@ -980,6 +1003,7 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
                         $nextRuntime.MainModule.FileName -ine $electron) {
                         throw 'The exact replacement Electron host changed.'
                     }
+                    $replacementIdentityVerified = $true
                     $replacementStep = 'setup-window-read'
                     $setup = Get-InstalledLogoutSetupState $nextRuntime $invokedAt
                     $setupStep = $setup.Step
@@ -1031,6 +1055,13 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
         }
     } catch { $failed = $true }
     finally {
+        if ($failed -and $oldNormallyDrained -and $phase -ceq 'replacement' -and
+            $replacementStep -ceq 'setup-route-not-recorded' -and $replacementIdentityVerified) {
+            # Only the known late, base-marker-verified failure can authorize
+            # another leg. Recheck both held identities before disposing them.
+            $replacementCustodyVerified = Test-InstalledLogoutReplacementCustody `
+                $next $nextRuntime $nextRuntimeHandle $row.ProcessId $children[0].ProcessId $session
+        }
         if ($failed -and $invokedAt -and -not $next) {
             # Invoke may report provider loss even after committing the UI
             # action. Retire the same held old fixture first, then look only
@@ -1057,13 +1088,16 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
         if ($next) {
             try {
                 if (-not $next.HasExited) { $next.Kill($true) }
-                if (-not $next.WaitForExit(5000)) { $cleanupFailed = $true }
+                $replacementLauncherExited = $next.WaitForExit(5000)
+                if (-not $replacementLauncherExited) { $cleanupFailed = $true }
             } catch { $cleanupFailed = $true } finally { $next.Dispose() }
         }
         if ($nextRuntime) {
             try {
-                if (-not $nextRuntimeHandle -or $nextRuntimeHandle.IsInvalid -or $nextRuntimeHandle.IsClosed -or
-                    -not $nextRuntime.WaitForExit(5000)) { $cleanupFailed = $true }
+                if ($nextRuntimeHandle -and -not $nextRuntimeHandle.IsInvalid -and -not $nextRuntimeHandle.IsClosed) {
+                    $replacementMainExited = $nextRuntime.WaitForExit(5000)
+                }
+                if (-not $replacementMainExited) { $cleanupFailed = $true }
             } catch { $cleanupFailed = $true } finally { $nextRuntime.Dispose() }
         }
     }
@@ -1088,7 +1122,13 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
             if ($allowed -cnotcontains $replacementStep) { $replacementStep = 'unknown' }
             " step=$replacementStep$startupEvidence"
         } else { '' }
-        throw "The installed keep-data Logout proof failed (phase=$phase$detail cleanup=$cleanup)."
+        $failure = [InvalidOperationException]::new("The installed keep-data Logout proof failed (phase=$phase$detail cleanup=$cleanup).")
+        if ($failed -and $phase -ceq 'replacement' -and $replacementStep -ceq 'setup-route-not-recorded' -and
+            $oldNormallyDrained -and $replacementCustodyVerified -and $replacementLauncherExited -and
+            $replacementMainExited -and $cleanup -ceq 'verified') {
+            $failure.Data['RelaiOwnedNsisLogoutRetired'] = $true
+        }
+        throw $failure
     }
     Write-Host "RELAI_WINDOWS_INSTALLED_LOGOUT=keep-data installer=$ArtifactSha old-owner-drained foreground-setup data-preserved"
 }
@@ -1694,43 +1734,126 @@ function Assert-WithheldBearerOwner {
     }
 }
 
-Set-FixtureTunnelPeers @($tunnelA, $tunnelB)
-# Only this foreground turn has computer control enabled. No saved approvals.
-$baseConfig = [IO.File]::ReadAllBytes($env:REL_AI_MCP_CONFIG)
-try {
-    $fixtureConfig = [Text.Encoding]::UTF8.GetString($baseConfig) | ConvertFrom-Json -AsHashtable
-    $fixtureConfig['computerControl'] = @{ enabled = $true }
-    $fixtureConfig | ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath $env:REL_AI_MCP_CONFIG -Encoding utf8NoBOM
-    # Keep a verified clean shutdown distinct from the fail-closed generation.
+function Invoke-OrdinaryInstalledNsisProof {
+    Set-FixtureTunnelPeers @($tunnelA, $tunnelB)
+    # Only this foreground turn has computer control enabled. No saved approvals.
+    try {
+        $fixtureConfig = [Text.Encoding]::UTF8.GetString($baseConfig) | ConvertFrom-Json -AsHashtable
+        $fixtureConfig['computerControl'] = @{ enabled = $true }
+        $fixtureConfig | ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath $env:REL_AI_MCP_CONFIG -Encoding utf8NoBOM
+        # Keep a verified clean shutdown distinct from the fail-closed generation.
+        Assert-StockClipboardProfile $state
+        Invoke-InstalledTurn $launcher -ClipboardProof
+        Invoke-InstalledTurn $launcher -ClipboardProof -WithholdClipboard
+        Write-Host "RELAI_WINDOWS_INSTALLED_CLIPBOARD=rust installer=$ArtifactSha backend=$($backendInput.Sha) app-owned-http exact-unicode private-dispatch-two owner-withheld no-fallback live-service"
+        Invoke-InstalledTurn $menu
+    } finally {
+        [IO.File]::WriteAllBytes($env:REL_AI_MCP_CONFIG, $baseConfig)
+    }
+    # The installed hot-update claim is deliberately not made: normal launcher
+    # turns re-open the disposable profile with the changed server-side policy.
+    Set-FixtureTunnelPeers @($tunnelA)
+    Invoke-InstalledTurn $launcher '--background' -IsBackground
+    Assert-WithheldBearerOwner
+    Invoke-InstalledTurn $launcher '--updated'
+    # Logout clears only the synthetic connection state; run it after the
+    # existing three normal close turns, with no launcher role or test switch.
+    Invoke-InstalledTurn $launcher -KeepDataLogout
+}
+
+function Assert-OrdinaryPortableHandoffSafe {
+    # The two proofs keep the real app identity. Do not reset or delete the
+    # shared disposable APPDATA profile and never terminate by a process row.
+    $profileItem = Get-Item -LiteralPath $profile -Force -ErrorAction Stop
+    if (-not $profileItem.PSIsContainer -or ($profileItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The disposable shared lifecycle directory changed before Portable.'
+    }
+    $saved = $null
+    try {
+        $profileText = Read-InstalledLogoutStartupFile (Join-Path $profile 'desktop-lifecycle.json') 4096
+        if ($profileText) { $saved = ConvertFrom-Json -InputObject $profileText -AsHashtable }
+    } catch { }
+    if ($saved -isnot [Collections.IDictionary] -or $saved['version'] -isnot [string] -or
+        $saved['version'] -cne $version -or $saved['running'] -isnot [bool]) {
+        throw 'The exact disposable lifecycle is not safe for the separate Portable proof.'
+    }
     Assert-StockClipboardProfile $state
-    Invoke-InstalledTurn $launcher -ClipboardProof
-    Invoke-InstalledTurn $launcher -ClipboardProof -WithholdClipboard
-    Write-Host "RELAI_WINDOWS_INSTALLED_CLIPBOARD=rust installer=$ArtifactSha backend=$($backendInput.Sha) app-owned-http exact-unicode private-dispatch-two owner-withheld no-fallback live-service"
-    Invoke-InstalledTurn $menu
-} finally {
-    [IO.File]::WriteAllBytes($env:REL_AI_MCP_CONFIG, $baseConfig)
+    Assert-SameFile $env:REL_AI_MCP_CONFIG $baseConfigInput
+    foreach ($name in @('.env', 'connection.json', '.env.bak', 'connection.json.bak')) {
+        if (Test-Path -LiteralPath (Join-Path $state $name) -ErrorAction Stop) {
+            throw 'Prior NSIS connection material remains; Portable was not admitted.'
+        }
+    }
+    try {
+        $active = @(Get-CimInstance Win32_Process -Property Name -Filter (
+            "Name = 'Rel.AI MCP.exe' OR Name = 'Rel.AI MCP Electron.exe' OR " +
+            "Name = 'Rel.AI MCP Portable Electron.exe' OR Name = 'relai-mcp.exe'") -ErrorAction Stop)
+        # An unfiltered query can succeed with no matching rows. Errors
+        # (including denied access) are not evidence the old listener is gone.
+        $listeners = @(Get-NetTCPConnection -ErrorAction Stop |
+            Where-Object { $_.State -eq 'Listen' -and $_.LocalPort -eq $port })
+    } catch { throw 'Could not verify the retired NSIS process and listener census before Portable.' }
+    if ($active.Count -ne 0) { throw 'A Rel.AI process remained after the installed NSIS fixture.' }
+    if ($listeners.Count -ne 0) { throw 'The retired NSIS fixture port still has a listener.' }
 }
-# The installed hot-update claim is deliberately not made: normal launcher
-# turns re-open the disposable profile with the changed server-side policy.
-Set-FixtureTunnelPeers @($tunnelA)
-Invoke-InstalledTurn $launcher '--background' -IsBackground
-Assert-WithheldBearerOwner
-Invoke-InstalledTurn $launcher '--updated'
-# Logout clears only the synthetic connection state; run it after the
-# existing three normal close turns, with no launcher role or test switch.
-Invoke-InstalledTurn $launcher -KeepDataLogout
-# The same guarded runner owns both distinct ordinary Windows packages.
-. (Join-Path $PSScriptRoot '..\test\fixtures\stock-installed-windows-portable.ps1')
-Assert-ExactShippedPortable
-Assert-SameFile $launcher $launcherInput
-Assert-SameFile $electron $electronInput
-Assert-SameFile $Artifact $artifactInput
-Assert-SameFile $stampPath $stampInput
-foreach ($files in @($catalogFiles, $bearerFiles, $desktopFiles)) {
-    foreach ($relative in $files.Keys) { Assert-SameFile (Join-Path $Install $relative) $files[$relative] }
+
+function Invoke-OrdinaryShippedPortableProof {
+    . (Join-Path $PSScriptRoot '..\test\fixtures\stock-installed-windows-portable.ps1')
+    Assert-ExactShippedPortable
 }
-foreach ($relative in $desktopFiles.Keys) { Assert-SameFile (Join-Path $Unpacked $relative) $desktopFiles[$relative] }
-Write-Host "RELAI_WINDOWS_INSTALLED_DESKTOP_RESOURCE_PARITY installer=$($artifactInput.Sha) asar=$($desktopFiles[$desktopAsarRelative].Sha) backend=$($desktopFiles[$desktopBackendRelative].Sha) exact-verified-unpacked"
-Write-Host "RELAI_WINDOWS_INSTALLED_UPDATE_TIMING=rust installer=$($artifactInput.Sha) backend=$($desktopFiles[$desktopBackendRelative].Sha) updated-launch ordered-phases normal-close"
-Write-Host "RELAI_WINDOWS_INSTALLED_LOCAL_MCP_BEARER=rust-wasm sha256=$($bearerFiles[$bearerRelative].Sha) app-owned-http correct-wrong-absent configured-peer-relaunch unconfigured-denied owner-loss-no-listener"
-Write-Host "RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=$($artifactInput.Sha) launcher=$($launcherInput.Sha) electron=$($electronInput.Sha) shortcuts foreground background reopen drained refused=5"
+
+function Assert-OrdinaryInstalledNsisInputs {
+    Assert-SameFile $launcher $launcherInput
+    Assert-SameFile $electron $electronInput
+    Assert-SameFile $Artifact $artifactInput
+    Assert-SameFile $stampPath $stampInput
+    foreach ($files in @($catalogFiles, $bearerFiles, $desktopFiles)) {
+        foreach ($relative in $files.Keys) { Assert-SameFile (Join-Path $Install $relative) $files[$relative] }
+    }
+    foreach ($relative in $desktopFiles.Keys) { Assert-SameFile (Join-Path $Unpacked $relative) $desktopFiles[$relative] }
+}
+
+function Write-OrdinaryInstalledNsisProof {
+    Write-Host "RELAI_WINDOWS_INSTALLED_DESKTOP_RESOURCE_PARITY installer=$($artifactInput.Sha) asar=$($desktopFiles[$desktopAsarRelative].Sha) backend=$($desktopFiles[$desktopBackendRelative].Sha) exact-verified-unpacked"
+    Write-Host "RELAI_WINDOWS_INSTALLED_UPDATE_TIMING=rust installer=$($artifactInput.Sha) backend=$($desktopFiles[$desktopBackendRelative].Sha) updated-launch ordered-phases normal-close"
+    Write-Host "RELAI_WINDOWS_INSTALLED_LOCAL_MCP_BEARER=rust-wasm sha256=$($bearerFiles[$bearerRelative].Sha) app-owned-http correct-wrong-absent configured-peer-relaunch unconfigured-denied owner-loss-no-listener"
+    Write-Host "RELAI_WINDOWS_INSTALLED_BOOTSTRAP_VERIFIED installer=$($artifactInput.Sha) launcher=$($launcherInput.Sha) electron=$($electronInput.Sha) shortcuts foreground background reopen drained refused=5"
+}
+
+function Invoke-OrdinaryWindowsPackageProofs {
+    $nsisFailure = $null
+    $handoffFailure = $null
+    $portableFailure = $null
+    $parityFailure = $null
+    $portableResult = 'not-run'
+    try { Invoke-OrdinaryInstalledNsisProof } catch { $nsisFailure = $_ }
+    $retired = if ($nsisFailure) { $nsisFailure.Exception.Data['RelaiOwnedNsisLogoutRetired'] }
+    if (-not $nsisFailure -or ($retired -is [bool] -and $retired)) {
+        try {
+            Assert-OrdinaryInstalledNsisInputs
+            Assert-OrdinaryPortableHandoffSafe
+        } catch { $handoffFailure = $_ }
+        if (-not $handoffFailure) {
+            $portableResult = 'failed'
+            try {
+                Invoke-OrdinaryShippedPortableProof
+                $portableResult = 'passed'
+            } catch { $portableFailure = $_ }
+        }
+    }
+    # Keep the final installed and unpacked byte checks even when either
+    # actual package acceptance failed. Only emit that package's own receipt.
+    try { Assert-OrdinaryInstalledNsisInputs } catch { $parityFailure = $_ }
+    if (-not $nsisFailure -and -not $handoffFailure -and -not $parityFailure) { Write-OrdinaryInstalledNsisProof }
+    if ($nsisFailure -or $handoffFailure -or $parityFailure -or $portableResult -cne 'passed') {
+        foreach ($failure in @($nsisFailure, $handoffFailure, $portableFailure, $parityFailure)) {
+            if ($failure) { Write-Error -ErrorRecord $failure -ErrorAction Continue }
+        }
+        $nsisResult = if ($nsisFailure -or $handoffFailure -or $parityFailure) { 'failed' } else { 'passed' }
+        throw "Ordinary Windows acceptance failed (nsis=$nsisResult portable=$portableResult)."
+    }
+}
+
+$baseConfigInput = Get-ExactFile $env:REL_AI_MCP_CONFIG
+$baseConfig = [IO.File]::ReadAllBytes($env:REL_AI_MCP_CONFIG)
+Invoke-OrdinaryWindowsPackageProofs

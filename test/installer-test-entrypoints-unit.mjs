@@ -343,6 +343,27 @@ assert.match(portableWindowsFixture, /\$Runtime\.ExitCode -ne 119 -or -not \$Ser
 assert.match(portableWindowsFixture, /Assert-StockClipboardOwnerWithheld \$ServiceProcess \$value/);
 assert.match(portableWindowsFixture, /Get-InstalledLogoutSetupState \$next \$invoked/);
 assert.match(portableWindowsFixture, /\$null -ne \[RelaiStockInstalledClipboard\]::ReadLauncherLine\(\$observer, 2500\)/);
+const portableHandoff = stockClipboard.slice(stockClipboard.indexOf('function Assert-OrdinaryPortableHandoffSafe'),
+  stockClipboard.indexOf('function Invoke-OrdinaryShippedPortableProof'));
+const ordinaryPackageCoordinator = stockClipboard.slice(stockClipboard.indexOf('function Invoke-OrdinaryWindowsPackageProofs'),
+  stockClipboard.lastIndexOf('$baseConfigInput ='));
+assert.match(stockClipboard, /Assert-PortClosed 'old installed Logout owner drained'\s+\$oldNormallyDrained = \$true/);
+assert.match(stockClipboard, /\$nextRuntime\.MainModule\.FileName -ine \$electron\) \{[\s\S]*?throw 'The exact replacement Electron host changed\.'\s+\}\s+\$replacementIdentityVerified = \$true/);
+assert.match(stockClipboard, /if \(\$failed -and \$oldNormallyDrained -and \$phase -ceq 'replacement' -and\s+\$replacementStep -ceq 'setup-route-not-recorded' -and \$replacementIdentityVerified\) \{[\s\S]*?\$replacementCustodyVerified = Test-InstalledLogoutReplacementCustody/);
+assert.match(stockClipboard, /\$replacementLauncherExited = \$next\.WaitForExit\(5000\)/);
+assert.match(stockClipboard, /\$replacementMainExited = \$nextRuntime\.WaitForExit\(5000\)/);
+assert.match(stockClipboard, /\$replacementMainExited -and \$cleanup -ceq 'verified'\) \{\s+\$failure\.Data\['RelaiOwnedNsisLogoutRetired'\] = \$true/);
+assert.match(ordinaryPackageCoordinator, /try \{\s+Assert-OrdinaryInstalledNsisInputs\s+Assert-OrdinaryPortableHandoffSafe/);
+assert.match(ordinaryPackageCoordinator, /\$nsisFailure\.Exception\.Data\['RelaiOwnedNsisLogoutRetired'\][\s\S]*?\$retired -is \[bool\] -and \$retired/);
+assert.match(ordinaryPackageCoordinator, /Assert-OrdinaryPortableHandoffSafe[\s\S]*?Invoke-OrdinaryShippedPortableProof/);
+assert.match(ordinaryPackageCoordinator, /Invoke-OrdinaryShippedPortableProof[\s\S]*?Assert-OrdinaryInstalledNsisInputs/);
+assert.match(portableHandoff, /Read-InstalledLogoutStartupFile[\s\S]*?Assert-StockClipboardProfile[\s\S]*?Get-CimInstance[\s\S]*?-ErrorAction Stop/);
+assert.match(portableHandoff, /Get-NetTCPConnection -ErrorAction Stop \|\s+Where-Object \{ \$_\.State -eq 'Listen' -and \$_\.LocalPort -eq \$port \}/);
+assert.doesNotMatch(portableHandoff, /SilentlyContinue|Assert-PortClosed/);
+assert.match(portableHandoff, /Assert-SameFile \$env:REL_AI_MCP_CONFIG \$baseConfigInput/);
+assert.doesNotMatch(portableHandoff + ordinaryPackageCoordinator, /Remove-Item|Set-Content|Get-ChildItem|\.(?:Kill|Start)\(|Start-Sleep/);
+assert.equal(stockClipboard.match(/\n {4}Assert-ExactShippedPortable\b/g)?.length, 1, 'run the existing shipped Portable proof exactly once');
+
 const unrelatedChildLine = 'Private diagnostic fixture sentinel';
 const windows = 'RELAI_WINDOWS_INSTALLED_COMPUTER_WINDOWS=app-owned-http installer=' + installerSha
   + ' tools-call screenshot observe exact-target child-bounds stale-refused revoked both-destroyed';
@@ -668,7 +689,7 @@ for (const invalid of [unrelatedChildLine, logout + '\n' + logout, logout + '\n 
   assert.throws(() => logoutProof(invalid), /installed Windows Logout proof/);
 }
 const logoutVerifier = read('scripts/verify-installed-windows-bootstrap.ps1');
-assert.match(logoutVerifier, /Invoke-InstalledTurn \$launcher '--updated'\s*(?:#[^\n]*\n){2}Invoke-InstalledTurn \$launcher -KeepDataLogout/);
+assert.match(logoutVerifier, /Invoke-InstalledTurn \$launcher '--updated'\s*(?:[ \t]*#[^\n]*\n){2}[ \t]*Invoke-InstalledTurn \$launcher -KeepDataLogout/);
 assert.match(logoutVerifier, /AutomationElement\]::FromHandle\(\$hwnd\)/);
 assert.match(logoutVerifier, /InvokePattern\]::Pattern/);
 assert.match(logoutVerifier, /ToggleState\]::On/);
@@ -712,11 +733,11 @@ const replacementVerdictStart = logoutVerifier.indexOf('        $replacementFail
 const replacementVerdictEnd = logoutVerifier.indexOf('        if ($replacementFailure)', replacementVerdictStart);
 assert.ok(replacementVerdictStart >= 0 && replacementVerdictEnd > replacementVerdictStart);
 const replacementVerdict = logoutVerifier.slice(replacementVerdictStart, replacementVerdictEnd);
-assert.match(logoutVerifier, /\$setupStep = \$null\s*\$replacementStep = 'launcher-query'/);
+assert.match(logoutVerifier, /\$replacementIdentityVerified = \$false\s*\$setupStep = \$null\s*\$replacementStep = 'launcher-query'/);
 assert.match(replacementVerdict, /if \(\$setupStep\) \{ \$setupStep \} else \{ \$replacementMissing \}/);
 
 const startupEvidenceSource = logoutVerifier.slice(logoutVerifier.indexOf('function Read-InstalledLogoutStartupFile'),
-  logoutVerifier.indexOf('function Assert-InstalledLogoutRoundtrip'));
+  logoutVerifier.indexOf('# Admission for a second fixture only'));
 assert.match(logoutSetupProof, /Step = 'setup-route-not-recorded'; StartedAt = \$startedAt/);
 assert.match(logoutVerifier, /if \(\$replacementFailure -ceq 'setup-route-not-recorded'\) \{\s*try \{ \$startupEvidence = ' ' \+ \(Get-InstalledLogoutStartupEvidence \$Before \$LifecycleFile \$setup.StartedAt\)/);
 assert.doesNotMatch(startupEvidenceSource, /Write-(?:Host|Output|Warning)|Get-Content/);
@@ -798,6 +819,218 @@ ${replacementVerdict}
     assert.equal(result.stdout.trim(), expected);
   };
   runStrictControl(control, 'RELAI_WINDOWS_SETUP_MARKER_STRICT_MODE=verified');
+  const ordinaryPackageCoordinatorControl = `
+${ordinaryPackageCoordinator}
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+function Invoke-OrdinaryInstalledNsisProof {
+    $script:calls.Add('nsis')
+    if ($script:nsis -cne 'pass') {
+        $failure = [InvalidOperationException]::new('first NSIS failure')
+        if ($script:nsis -ceq 'retired') { $failure.Data['RelaiOwnedNsisLogoutRetired'] = $true }
+        if ($script:nsis -ceq 'text') { $failure.Data['RelaiOwnedNsisLogoutRetired'] = 'true' }
+        throw $failure
+    }
+}
+function Assert-OrdinaryPortableHandoffSafe {
+    $script:calls.Add('handoff')
+    if ($script:unsafe) { throw 'unsafe shared fixture' }
+}
+function Invoke-OrdinaryShippedPortableProof {
+    $script:calls.Add('portable')
+    if ($script:portable) { throw 'original Portable failure' }
+}
+function Assert-OrdinaryInstalledNsisInputs {
+    $script:calls.Add('parity')
+    $script:parityCheckCount += 1
+    if ($script:parityAt -eq $script:parityCheckCount) { throw 'changed release input' }
+}
+function Write-OrdinaryInstalledNsisProof { $script:calls.Add('nsis-receipt') }
+function Assert-PackageOutcome($nsisMode, $unsafe, $portable, $parityAt, $expectedCalls, $expectedErrors, $expectedOutcome) {
+    $script:calls = [Collections.Generic.List[string]]::new()
+    $script:nsis = $nsisMode
+    $script:unsafe = $unsafe
+    $script:portable = $portable
+    $script:parityAt = $parityAt
+    $script:parityCheckCount = 0
+    $messages = [Collections.Generic.List[string]]::new()
+    $outcome = 'pass'
+    try {
+        Invoke-OrdinaryWindowsPackageProofs 2>&1 | ForEach-Object {
+            if ($_ -isnot [Management.Automation.ErrorRecord]) { throw 'Unexpected proof output.' }
+            $messages.Add($_.Exception.Message)
+        }
+    } catch { $outcome = $_.Exception.Message }
+    if (($script:calls -join ',') -cne $expectedCalls -or
+        ($messages -join ',') -cne $expectedErrors -or $outcome -cne $expectedOutcome) {
+        throw 'Unverified independent Windows package outcome.'
+    }
+}
+Assert-PackageOutcome 'pass' $false $false 0 'nsis,parity,handoff,portable,parity,nsis-receipt' '' 'pass'
+Assert-PackageOutcome 'retired' $false $false 0 'nsis,parity,handoff,portable,parity' 'first NSIS failure' 'Ordinary Windows acceptance failed (nsis=failed portable=passed).'
+Assert-PackageOutcome 'retired' $false $true 0 'nsis,parity,handoff,portable,parity' 'first NSIS failure,original Portable failure' 'Ordinary Windows acceptance failed (nsis=failed portable=failed).'
+Assert-PackageOutcome 'uncertain' $false $false 0 'nsis,parity' 'first NSIS failure' 'Ordinary Windows acceptance failed (nsis=failed portable=not-run).'
+Assert-PackageOutcome 'text' $false $false 0 'nsis,parity' 'first NSIS failure' 'Ordinary Windows acceptance failed (nsis=failed portable=not-run).'
+Assert-PackageOutcome 'pass' $true $false 0 'nsis,parity,handoff,parity' 'unsafe shared fixture' 'Ordinary Windows acceptance failed (nsis=failed portable=not-run).'
+Assert-PackageOutcome 'retired' $true $false 0 'nsis,parity,handoff,parity' 'first NSIS failure,unsafe shared fixture' 'Ordinary Windows acceptance failed (nsis=failed portable=not-run).'
+Assert-PackageOutcome 'pass' $false $true 0 'nsis,parity,handoff,portable,parity,nsis-receipt' 'original Portable failure' 'Ordinary Windows acceptance failed (nsis=passed portable=failed).'
+Assert-PackageOutcome 'retired' $false $false 1 'nsis,parity,parity' 'first NSIS failure,changed release input' 'Ordinary Windows acceptance failed (nsis=failed portable=not-run).'
+Assert-PackageOutcome 'pass' $false $false 2 'nsis,parity,handoff,portable,parity' 'changed release input' 'Ordinary Windows acceptance failed (nsis=failed portable=passed).'
+Write-Output 'RELAI_ORDINARY_WINDOWS_PACKAGE_OUTCOMES=verified'
+`;
+  runStrictControl(ordinaryPackageCoordinatorControl, 'RELAI_ORDINARY_WINDOWS_PACKAGE_OUTCOMES=verified');
+  const ownedNsisRetirement = logoutVerifier.slice(logoutVerifier.indexOf('        $failure = [InvalidOperationException]::new("The installed keep-data Logout'),
+    logoutVerifier.indexOf('        throw $failure') + '        throw $failure'.length);
+  const replacementCustody = logoutVerifier.slice(logoutVerifier.indexOf('function Test-InstalledLogoutReplacementCustody'),
+    logoutVerifier.indexOf('function Assert-InstalledLogoutRoundtrip'));
+  const nsisRetirementControl = `
+${replacementCustody}
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$launcher = 'inert setup launcher'
+$electron = 'inert exact main'
+$handle = [pscustomobject]@{ IsClosed = $false; IsInvalid = $false }
+function New-InertHeldProcess($id, $session, $image, $start) {
+    [pscustomobject]@{ SafeHandle = $handle; HasExited = $false; Id = $id; SessionId = $session;
+        StartTime = $start; MainModule = [pscustomobject]@{ FileName = $image } } |
+        Add-Member -MemberType ScriptMethod -Name Refresh -Value {} -PassThru
+}
+$started = [DateTime]::UtcNow
+$rootProcess = New-InertHeldProcess 1 4 $launcher $started
+$exactMain = New-InertHeldProcess 2 4 $electron ($started.AddSeconds(1))
+foreach ($wrong in @(
+    (New-InertHeldProcess 2 4 'other main image' ($started.AddSeconds(1))),
+    (New-InertHeldProcess 3 4 $electron ($started.AddSeconds(1))),
+    (New-InertHeldProcess 2 5 $electron ($started.AddSeconds(1))),
+    (New-InertHeldProcess 2 4 $electron ($started.AddSeconds(-1)))
+)) {
+    if (Test-InstalledLogoutReplacementCustody $rootProcess $wrong $handle 1 2 4) {
+        throw 'A retained but different Main was accepted.'
+    }
+}
+if ((Test-InstalledLogoutReplacementCustody $rootProcess $exactMain ([pscustomobject]@{ IsClosed = $true; IsInvalid = $false }) 1 2 4) -or
+    (Test-InstalledLogoutReplacementCustody $rootProcess $exactMain $handle 7 2 4)) {
+    throw 'A closed or different launcher/desktop handle was accepted.'
+}
+$exactMain.HasExited = $true
+if (Test-InstalledLogoutReplacementCustody $rootProcess $exactMain $handle 1 2 4) { throw 'An exited Main was accepted.' }
+$exactMain.HasExited = $false
+$confirmed = Test-InstalledLogoutReplacementCustody $rootProcess $exactMain $handle 1 2 4
+if ($confirmed -isnot [bool] -or -not $confirmed) { throw 'Exact post-failure process custody was not observed.' }
+function Test-LogoutRetired($phase, $replacementStep, $oldNormallyDrained, $replacementCustodyVerified,
+    $replacementLauncherExited, $replacementMainExited, $cleanup, $expected) {
+    $failed = $true
+    $detail = ''
+    try {
+${ownedNsisRetirement}
+    } catch {
+        $value = $_.Exception.Data['RelaiOwnedNsisLogoutRetired']
+        if (($value -is [bool] -and $value) -ne $expected) { throw 'Unexpected owned NSIS retirement proof.' }
+    }
+}
+$late = 'setup-route-not-recorded'
+Test-LogoutRetired 'replacement' $late $true $confirmed $true $true 'verified' $true
+Test-LogoutRetired 'replacement' $late $true $false $true $true 'verified' $false
+Test-LogoutRetired 'replacement' $late $false $confirmed $true $true 'verified' $false
+Test-LogoutRetired 'replacement' $late $true $confirmed $false $true 'verified' $false
+Test-LogoutRetired 'replacement' $late $true $confirmed $true $false 'verified' $false
+Test-LogoutRetired 'replacement' $late $true $confirmed $true $true 'failed' $false
+Test-LogoutRetired 'replacement' 'electron-continuity' $true $confirmed $true $true 'verified' $false
+Test-LogoutRetired 'replacement' 'setup-controller-marker-invalid' $true $confirmed $true $true 'verified' $false
+Test-LogoutRetired 'old-drain' $late $true $confirmed $true $true 'verified' $false
+Test-LogoutRetired 'preservation' $late $true $confirmed $true $true 'verified' $false
+Write-Output 'RELAI_ORDINARY_WINDOWS_NSIS_RETIREMENT=verified'
+`;
+  runStrictControl(nsisRetirementControl, 'RELAI_ORDINARY_WINDOWS_NSIS_RETIREMENT=verified');
+
+  const exactFileAssertions = logoutVerifier.slice(logoutVerifier.indexOf('function Get-ExactFile'),
+    logoutVerifier.indexOf('foreach ($directory in @($Install, $Unpacked, $TestRoot))'));
+  const startupReader = startupEvidenceSource.slice(0, startupEvidenceSource.indexOf('function Get-InstalledLogoutStartupEvidence'));
+  const portableHandoffControl = `
+${exactFileAssertions}
+${startupReader}
+${portableHandoff}
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$TestRoot = [IO.Directory]::CreateTempSubdirectory('relai-ordinary-handoff-unit-').FullName
+try {
+    $profile = [IO.Directory]::CreateDirectory((Join-Path $TestRoot 'profile')).FullName
+    $state = [IO.Directory]::CreateDirectory((Join-Path $TestRoot 'state')).FullName
+    $version = '1.3.0'
+    $port = 12345
+    $lifecycle = Join-Path $profile 'desktop-lifecycle.json'
+    $valid = '{"version":"1.3.0","running":true}'
+    [IO.File]::WriteAllText($lifecycle, $valid)
+    $env:REL_AI_MCP_CONFIG = Join-Path $state 'config.json'
+    [IO.File]::WriteAllText($env:REL_AI_MCP_CONFIG, '{"inert":true}')
+    $baseConfigInput = Get-ExactFile $env:REL_AI_MCP_CONFIG
+    $script:active = $false
+    $script:processQueryFails = $false
+    $script:listenerMode = 'absent'
+    $script:invalidOwner = $false
+    function Get-CimInstance {
+        [CmdletBinding()] param($ClassName, $Property, $Filter)
+        if ($ClassName -cne 'Win32_Process' -or $Property -cne 'Name' -or -not $Filter.Contains("Name = 'relai-mcp.exe'")) {
+            throw 'unexpected process query'
+        }
+        if ($script:processQueryFails) { throw [UnauthorizedAccessException]::new('inert denied process query') }
+        if ($script:active) { return @{ Name = 'Rel.AI MCP Electron.exe' } }
+    }
+    function Get-NetTCPConnection {
+        [CmdletBinding()] param()
+        switch -CaseSensitive ($script:listenerMode) {
+            'other' { return [pscustomobject]@{ State = 'Listen'; LocalPort = $port + 1 } }
+            'busy' { return [pscustomobject]@{ State = 'Listen'; LocalPort = $port } }
+            'denied' { Write-Error -Exception ([UnauthorizedAccessException]::new('inert denied listener query')) }
+            'partial' {
+                [pscustomobject]@{ State = 'Listen'; LocalPort = $port + 1 }
+                Write-Error 'inert enumeration failed after a different listener'
+            }
+        }
+    }
+    function Assert-StockClipboardProfile($Directory) {
+        if ($Directory -cne $state -or $script:invalidOwner) { throw 'inert profile not owned' }
+    }
+    function Assert-HandoffRefusal($expected) {
+        $message = ''
+        try { Assert-OrdinaryPortableHandoffSafe } catch { $message = $_.Exception.Message }
+        if ($message -cne $expected) { throw 'Unexpected unsafe Portable handoff.' }
+    }
+    Assert-OrdinaryPortableHandoffSafe
+    if ([IO.File]::ReadAllText($lifecycle) -cne $valid) { throw 'The shared lifecycle was modified.' }
+    $script:active = $true
+    Assert-HandoffRefusal 'A Rel.AI process remained after the installed NSIS fixture.'
+    $script:active = $false
+    $script:processQueryFails = $true
+    Assert-HandoffRefusal 'Could not verify the retired NSIS process and listener census before Portable.'
+    $script:processQueryFails = $false
+    $script:listenerMode = 'other'
+    Assert-OrdinaryPortableHandoffSafe
+    $script:listenerMode = 'busy'
+    Assert-HandoffRefusal 'The retired NSIS fixture port still has a listener.'
+    foreach ($mode in @('denied', 'partial')) {
+        $script:listenerMode = $mode
+        Assert-HandoffRefusal 'Could not verify the retired NSIS process and listener census before Portable.'
+    }
+    $script:listenerMode = 'absent'
+    $script:invalidOwner = $true
+    Assert-HandoffRefusal 'inert profile not owned'
+    $script:invalidOwner = $false
+    foreach ($invalid in @('inert malformed lifecycle', '{"version":"other","running":true}', '{"version":"1.3.0","running":"true"}')) {
+        [IO.File]::WriteAllText($lifecycle, $invalid)
+        Assert-HandoffRefusal 'The exact disposable lifecycle is not safe for the separate Portable proof.'
+    }
+    [IO.File]::WriteAllText($lifecycle, $valid)
+    $retained = Join-Path $state '.env.bak'
+    [IO.File]::WriteAllText($retained, 'inert saved credential fixture')
+    Assert-HandoffRefusal 'Prior NSIS connection material remains; Portable was not admitted.'
+    [IO.File]::Delete($retained)
+    [IO.File]::WriteAllText($env:REL_AI_MCP_CONFIG, '{"inert":false}')
+    Assert-HandoffRefusal 'Installed image differs from its exact package input.'
+    Write-Output 'RELAI_ORDINARY_WINDOWS_PORTABLE_HANDOFF=verified'
+} finally { [IO.Directory]::Delete($TestRoot, $true) }
+`;
+  runStrictControl(portableHandoffControl, 'RELAI_ORDINARY_WINDOWS_PORTABLE_HANDOFF=verified');
 
   runStrictControl(`
 ${withheldCloseSource}
