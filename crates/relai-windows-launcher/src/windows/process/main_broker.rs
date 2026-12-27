@@ -874,12 +874,25 @@ impl Child {
             // prior Clipboard turn's exact delivery ACK and Job retirement.
             // One terminal control on the original stream; no new requests.
             let deadline = Instant::now() + DELIVERY_TIME;
-            overlapped::write(&self.stdin, acknowledgement.as_bytes(), &|| {
+            let ready_to_acknowledge = || {
                 check()?;
                 (Instant::now() < deadline && available(input)? == 0)
                     .then_some(())
                     .ok_or_else(refused)
-            })?;
+            };
+            #[cfg(feature = "native-portable-main")]
+            overlapped::write(
+                &self.stdin,
+                acknowledgement.as_bytes(),
+                &ready_to_acknowledge,
+            )?;
+            #[cfg(not(feature = "native-portable-main"))]
+            overlapped::write_terminal_ack(
+                &self.stdin,
+                acknowledgement.as_bytes(),
+                deadline,
+                &ready_to_acknowledge,
+            )?;
             *closing = Some(intent);
             return Ok(RetiredMainTurn {
                 keep_generation: false,
@@ -1064,6 +1077,54 @@ impl Child {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(feature = "native-portable-main"))]
+    #[test]
+    fn terminal_ack_commits_only_the_exact_completed_write() -> io::Result<()> {
+        let id = super::super::private_nonce()?;
+        let frame = b"inert terminal ack\n";
+        let deadline = Instant::now() + INPUT_TIME;
+        for terminal in [false, true] {
+            let (input, inlet) = super::super::electron_main_inlet(&format!(
+                r"\\.\pipe\RelAiDesktop-{id}-terminal-{terminal}"
+            ))?;
+            let checked = Cell::new(false);
+            let check = || {
+                if checked.replace(true) {
+                    Err(refused())
+                } else {
+                    Ok(())
+                }
+            };
+            // On this fresh pipe the short write fits in the kernel buffer.
+            // Simulate loss of the issuer at its next post-delivery check.
+            let sent = if terminal {
+                overlapped::write_terminal_ack(&input, frame, deadline, &check)
+            } else {
+                overlapped::write(&input, frame, &check)
+            };
+            assert_eq!(sent.is_ok(), terminal);
+            let mut received = [0; 32];
+            let count = overlapped::read(&File::from(inlet), &mut received, &|| {
+                (Instant::now() < deadline)
+                    .then_some(())
+                    .ok_or_else(refused)
+            })?;
+            assert_eq!(&received[..count], frame);
+        }
+        let (input, inlet) = super::super::electron_main_inlet(&format!(
+            r"\\.\pipe\RelAiDesktop-{id}-terminal-refused"
+        ))?;
+        assert!(
+            overlapped::write_terminal_ack(&input, frame, deadline, &|| Err(refused())).is_err()
+        );
+        assert!(overlapped::write_terminal_ack(&input, frame, Instant::now(), &|| Ok(())).is_err());
+        assert!(overlapped::write_terminal_ack(&input, b"", deadline, &|| Ok(())).is_err());
+        assert_eq!(available(&File::from(inlet.try_clone()?))?, 0);
+        drop(inlet);
+        assert!(overlapped::write_terminal_ack(&input, frame, deadline, &|| Ok(())).is_err());
+        Ok(())
+    }
+
     #[cfg(not(feature = "native-portable-main"))]
     #[test]
     fn claim_pipe_has_one_local_known_peer_and_no_preaccepted_bytes() -> io::Result<()> {

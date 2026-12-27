@@ -78,6 +78,7 @@ fn operation(
     submit: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
     already_connected: bool,
     connect_ready: Option<&Cell<Option<Instant>>>,
+    terminal: bool,
 ) -> io::Result<usize> {
     check()?;
     let event = event()?;
@@ -121,7 +122,19 @@ fn operation(
             {
                 seen.set(Some(Instant::now()));
             }
-            check()?;
+            if !terminal {
+                check()?;
+            } else if ready == WAIT_TIMEOUT
+                && let Err(error) = check()
+            {
+                // The write may have completed after WAIT_TIMEOUT but
+                // before Main's close reached the check. Reconcile only
+                // an already signalled event, then require kernel success.
+                if unsafe { WaitForSingleObject(op.event.as_raw_handle(), 0) } != WAIT_OBJECT_0 {
+                    return Err(error);
+                }
+                break;
+            }
             match ready {
                 WAIT_OBJECT_0 => break,
                 WAIT_TIMEOUT => {}
@@ -136,7 +149,9 @@ fn operation(
         return Err(refused());
     }
     op.pending = false;
-    check()?;
+    if !terminal {
+        check()?;
+    }
     Ok(count as usize)
 }
 
@@ -154,6 +169,7 @@ pub(super) fn connect_opened_client(server: &OwnedHandle) -> io::Result<()> {
         |handle, overlap| unsafe { ConnectNamedPipe(handle, overlap) },
         true,
         None,
+        false,
     )?;
     Ok(())
 }
@@ -169,6 +185,7 @@ pub(super) fn connect(
         |handle, overlap| unsafe { ConnectNamedPipe(handle, overlap) },
         true,
         ready,
+        false,
     )?;
     // ERROR_PIPE_CONNECTED may be returned before an overlapped request
     // existed. Do not bypass the current process/deadline check in that case.
@@ -189,6 +206,7 @@ pub(super) fn read(
         },
         false,
         None,
+        false,
     )?;
     (count > 0 && count <= length as usize)
         .then_some(count)
@@ -210,6 +228,7 @@ pub(super) fn write(
             },
             false,
             None,
+            false,
         )?;
         if count == 0 || count > length as usize {
             return Err(refused());
@@ -217,4 +236,44 @@ pub(super) fn write(
         bytes = &bytes[count..];
     }
     Ok(())
+}
+
+// Only the stock Portable terminal ACK may finish even if Main consumes it
+// and closes its endpoint before the launcher observes native completion.
+// Keep the live, empty-stream check before submission and while pending.
+// There is exactly one bounded write; a partial, failed or late completion
+// never commits an intent. The caller still needs the original process exit,
+// broken (unbuffered) output pipe and all package/profile checks.
+#[cfg(all(
+    not(feature = "native-portable-main"),
+    any(feature = "portable-clipboard-turn", test)
+))]
+pub(super) fn write_terminal_ack(
+    file: &File,
+    bytes: &[u8],
+    deadline: Instant,
+    check: &dyn Fn() -> io::Result<()>,
+) -> io::Result<()> {
+    if bytes.is_empty() || bytes.len() > IO_CHUNK || Instant::now() >= deadline {
+        return Err(refused());
+    }
+    let count = operation(
+        file,
+        check,
+        |handle, overlap| unsafe {
+            WriteFile(
+                handle,
+                bytes.as_ptr(),
+                bytes.len() as u32,
+                null_mut(),
+                overlap,
+            )
+        },
+        false,
+        None,
+        true,
+    )?;
+    (count == bytes.len() && Instant::now() < deadline)
+        .then_some(())
+        .ok_or_else(refused)
 }
