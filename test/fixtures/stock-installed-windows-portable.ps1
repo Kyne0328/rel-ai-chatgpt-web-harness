@@ -380,13 +380,22 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
             Invoke-PortableKeepDataLogout $outerProcess $inner $runtime $serviceProcess $arguments $lifecycle $FailureStep
         }
         $phase = 'cleanup'
-        $FailureStep.Value = 'wrapper-drain'
-        if (-not $inner.WaitForExit(5000) -or -not $outerProcess.WaitForExit(8000) -or
-            (-not $Withhold -and ($inner.ExitCode -ne 0 -or $outerProcess.ExitCode -ne 0)) -or
-            $null -ne [RelaiStockInstalledClipboard]::ReadLauncherLine($observer, 2500) -or
-            (Test-Path -LiteralPath $extracted)) {
-            throw 'The Portable wrapper did not retire its extraction and exact observer.'
+        $FailureStep.Value = 'wrapper-inner-exit'
+        if (-not $inner.WaitForExit(5000)) { throw 'The measured Portable launcher did not exit.' }
+        $FailureStep.Value = 'wrapper-outer-exit'
+        if (-not $outerProcess.WaitForExit(8000)) { throw 'The exact Portable wrapper did not exit.' }
+        if (-not $Withhold) {
+            $FailureStep.Value = 'wrapper-inner-status'
+            if ($inner.ExitCode -ne 0) { throw 'The measured Portable launcher did not exit normally.' }
+            $FailureStep.Value = 'wrapper-outer-status'
+            if ($outerProcess.ExitCode -ne 0) { throw 'The exact Portable wrapper did not exit normally.' }
         }
+        $FailureStep.Value = 'wrapper-observer-eof'
+        if ($null -ne [RelaiStockInstalledClipboard]::ReadLauncherLine($observer, 2500)) {
+            throw 'The original Portable observer did not retire.'
+        }
+        $FailureStep.Value = 'wrapper-extraction-retirement'
+        if (Test-Path -LiteralPath $extracted) { throw 'The exact Portable extraction did not retire.' }
         $FailureStep.Value = 'wrapper-port'
         Assert-PortClosed 'after exact Portable wrapper drain'
         $FailureStep.Value = 'wrapper-source-image'
@@ -428,7 +437,9 @@ function Get-StockPortableFailureDetail([string] $Step) {
         'logout-successor-query', 'logout-successor-outer-exited', 'logout-successor-inner-exited',
         'logout-successor-inner-exit-119', 'logout-successor-inner-exit-78', 'logout-successor-timeout-live',
         'logout-successor-identity', 'logout-setup', 'logout-preservation',
-        'logout-close', 'wrapper-drain', 'wrapper-port', 'wrapper-source-image', 'archive-final-image'
+        'logout-close', 'wrapper-inner-exit', 'wrapper-outer-exit', 'wrapper-inner-status',
+        'wrapper-outer-status', 'wrapper-observer-eof', 'wrapper-extraction-retirement',
+        'wrapper-port', 'wrapper-source-image', 'archive-final-image'
     )) { return " step=$Step" }
     return ''
 }

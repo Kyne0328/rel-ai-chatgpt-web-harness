@@ -1035,6 +1035,56 @@ Assert-InertSuccessorWait $alive @{ HasExited = $true; ExitCode = 12345 } 'logou
 Assert-InertSuccessorWait $alive $exited 'logout-successor-inner-exited'
 Write-Output 'RELAI_STOCK_PORTABLE_SUCCESSOR_WAIT=fixed-held-exit no-private-data'
 `, 'RELAI_STOCK_PORTABLE_SUCCESSOR_WAIT=fixed-held-exit no-private-data');
+  const portableWrapperDrain = portableWindowsFixture.slice(portableWindowsFixture.indexOf("$FailureStep.Value = 'wrapper-inner-exit'"),
+    portableWindowsFixture.indexOf("$FailureStep.Value = 'wrapper-port'"));
+  runStrictControl(`
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+${portableFailureFilter}
+Add-Type -Path (Join-Path (Get-Location) 'test/fixtures/stock-installed-windows-clipboard.cs')
+function New-InertProcess([bool] $Exited, [int] $ExitCode, [int] $Wait) {
+    $process = [pscustomobject]@{ Exited = $Exited; ExitCode = $ExitCode; Wait = $Wait }
+    Add-Member -InputObject $process -MemberType ScriptMethod -Name WaitForExit -Value {
+        param($milliseconds)
+        if ($this.Wait -ne $milliseconds) { throw 'Wrong held-process deadline.' }
+        return $this.Exited
+    }
+    return $process
+}
+function Test-Path([string] $LiteralPath) {
+    if ($LiteralPath -cne $extracted) { throw 'Wrong extraction path.' }
+    return $leftover
+}
+function Assert-InertWrapperDrain($Inner, $OuterProcess, [bool] $Withhold, [string] $Tail, [bool] $Leftover, [string] $Expected) {
+    $extracted = 'inert exact extraction'
+    $step = ''
+    $FailureStep = [ref]$step
+    $observer = [IO.MemoryStream]::new([Text.Encoding]::ASCII.GetBytes($Tail), $false)
+    try {
+        try {
+${portableWrapperDrain}
+        } catch {
+            if ($Expected -and (Get-StockPortableFailureDetail $step) -ceq " step=$Expected") { return }
+            throw
+        }
+        if ($Expected) { throw 'The wrapper drain failure was not rejected.' }
+    } finally { $observer.Dispose() }
+}
+$innerOk = New-InertProcess $true 0 5000
+$outerOk = New-InertProcess $true 0 8000
+$innerNonzero = New-InertProcess $true 78 5000
+$outerNonzero = New-InertProcess $true 78 8000
+Assert-InertWrapperDrain (New-InertProcess $false 0 5000) $outerOk $false '' $false 'wrapper-inner-exit'
+Assert-InertWrapperDrain $innerOk (New-InertProcess $false 0 8000) $false '' $false 'wrapper-outer-exit'
+Assert-InertWrapperDrain $innerNonzero $outerNonzero $false '' $false 'wrapper-inner-status'
+Assert-InertWrapperDrain $innerOk $outerNonzero $false '' $false 'wrapper-outer-status'
+Assert-InertWrapperDrain $innerOk $outerOk $false "inert unexpected frame\`n" $false 'wrapper-observer-eof'
+Assert-InertWrapperDrain $innerOk $outerOk $false 'inert partial frame' $false 'wrapper-observer-eof'
+Assert-InertWrapperDrain $innerOk $outerOk $false '' $true 'wrapper-extraction-retirement'
+Assert-InertWrapperDrain $innerOk $outerOk $false '' $false ''
+Assert-InertWrapperDrain $innerNonzero $outerNonzero $true '' $false ''
+Write-Output 'RELAI_STOCK_PORTABLE_WRAPPER_DRAIN=fixed-first exact-existing-predicates'
+`, 'RELAI_STOCK_PORTABLE_WRAPPER_DRAIN=fixed-first exact-existing-predicates');
   const portableOuterImageControl = `
 ${portableLaunchAccessDenied}
 Set-StrictMode -Version Latest
