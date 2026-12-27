@@ -832,6 +832,63 @@ function Get-InstalledLogoutStartupEvidence($Before, [string] $LifecycleFile, [D
     return "lifecycle=$lifecycle lifecycle_ready_event=$readyEvent view_write_error=$writeError"
 }
 
+function Get-InstalledLogoutStartupRuntime([Diagnostics.Process] $Runtime, [DateTime] $StartedAt) {
+    # Failure diagnostics only. A pinned Main window's caption can suggest a
+    # startup stage, but does not attest the Setup document or its readiness.
+    $unknown = 'startup_window=unavailable lifecycle_helper=unavailable'
+    try {
+        $Runtime.Refresh()
+        $handle = $Runtime.SafeHandle
+        if (-not $handle -or $handle.IsInvalid -or $handle.IsClosed -or $Runtime.HasExited -or
+            $Runtime.MainModule.FileName -ine $electron -or $Runtime.StartTime.ToUniversalTime() -gt $StartedAt) {
+            return $unknown
+        }
+    } catch { return $unknown }
+
+    $window = 'unavailable'
+    try {
+        $hwnd = $Runtime.MainWindowHandle
+        if ($hwnd -eq [IntPtr]::Zero) { $window = 'not-observed' }
+        elseif ([RelaiInstalledLogoutWindowProbe]::Inspect($hwnd, [uint32]$Runtime.Id) -ceq 'setup-ready') {
+            $caption = $Runtime.MainWindowTitle
+            $Runtime.Refresh()
+            if (-not $Runtime.HasExited -and $Runtime.MainWindowHandle -eq $hwnd) {
+                $window = switch -CaseSensitive -Exact ($caption) {
+                    'Starting Rel.AI MCP' { 'splash' }
+                    'Rel.AI MCP - Setup' { 'setup-creating' }
+                    'Rel.AI MCP Setup' { 'setup-candidate' }
+                    default { 'other' }
+                }
+            }
+        }
+    } catch {}
+
+    $helper = 'unavailable'
+    try {
+        # Observe the already-measured helper's exact child row, never raw
+        # command lines or arguments. Absence is not a native acknowledgement.
+        $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($Runtime.Id) AND Name = 'relai-mcp.exe'" `
+            -Property ProcessId, ParentProcessId, SessionId, CreationDate, ExecutablePath, CommandLine -OperationTimeoutSec 2)
+        $imageArg = '"' + $backendPath + '"'
+        $sampledAt = [DateTime]::UtcNow
+        $observed = @($children | Where-Object {
+            $_.ParentProcessId -eq $Runtime.Id -and $_.SessionId -eq $Runtime.SessionId -and
+            $_.CreationDate -is [DateTime] -and $_.CreationDate.ToUniversalTime() -ge $StartedAt -and
+            $_.CreationDate.ToUniversalTime() -le $sampledAt -and $_.ExecutablePath -ieq $backendPath -and
+            $_.CommandLine -is [string] -and $_.CommandLine.StartsWith($imageArg, [StringComparison]::OrdinalIgnoreCase) -and
+            $_.CommandLine.Substring($imageArg.Length) -ceq ' --desktop-window-session lifecycle-state'
+        })
+        if ($observed.Count -eq 0) { $helper = 'none' }
+        elseif ($observed.Count -eq 1) { $helper = 'exact-row' }
+    } catch {}
+
+    try {
+        $Runtime.Refresh()
+        if ($Runtime.HasExited -or $Runtime.MainModule.FileName -ine $electron) { return $unknown }
+    } catch { return $unknown }
+    return "startup_window=$window lifecycle_helper=$helper"
+}
+
 function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, [string] $LifecycleFile) {
     $config = Join-Path $state 'config.json'
     $sentinel = Join-Path $state 'keep-logout-proof.txt'
@@ -950,6 +1007,8 @@ function Assert-InstalledLogoutRoundtrip($Primary, $Runtime, $Service, $Before, 
             if ($replacementFailure -ceq 'setup-route-not-recorded') {
                 try { $startupEvidence = ' ' + (Get-InstalledLogoutStartupEvidence $Before $LifecycleFile $setup.StartedAt) }
                 catch { $startupEvidence = ' lifecycle=not-confirmed lifecycle_ready_event=unavailable view_write_error=unavailable' }
+                try { $startupEvidence += ' ' + (Get-InstalledLogoutStartupRuntime $nextRuntime $setup.StartedAt) }
+                catch { $startupEvidence += ' startup_window=unavailable lifecycle_helper=unavailable' }
             }
             throw 'The installed Logout replacement did not open the foreground setup window.'
         }

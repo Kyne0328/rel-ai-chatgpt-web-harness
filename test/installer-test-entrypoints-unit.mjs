@@ -720,6 +720,19 @@ const startupEvidenceSource = logoutVerifier.slice(logoutVerifier.indexOf('funct
 assert.match(logoutSetupProof, /Step = 'setup-route-not-recorded'; StartedAt = \$startedAt/);
 assert.match(logoutVerifier, /if \(\$replacementFailure -ceq 'setup-route-not-recorded'\) \{\s*try \{ \$startupEvidence = ' ' \+ \(Get-InstalledLogoutStartupEvidence \$Before \$LifecycleFile \$setup.StartedAt\)/);
 assert.doesNotMatch(startupEvidenceSource, /Write-(?:Host|Output|Warning)|Get-Content/);
+const startupRuntimeSource = startupEvidenceSource.slice(startupEvidenceSource.indexOf('function Get-InstalledLogoutStartupRuntime'));
+assert.match(logoutVerifier, /try \{ \$startupEvidence \+= ' ' \+ \(Get-InstalledLogoutStartupRuntime \$nextRuntime \$setup\.StartedAt\)/);
+assert.equal(logoutVerifier.match(/Get-InstalledLogoutStartupRuntime/g)?.length, 2, 'the runtime observation is only read after the original failure');
+assert.match(startupRuntimeSource, /\$Runtime\.SafeHandle[\s\S]*?\$Runtime\.MainModule\.FileName -ine \$electron/);
+assert.match(startupRuntimeSource, /::Inspect\(\$hwnd, \[uint32\]\$Runtime\.Id\) -ceq 'setup-ready'[\s\S]*?\$Runtime\.MainWindowHandle -eq \$hwnd/);
+assert.match(startupRuntimeSource, /'Starting Rel\.AI MCP' \{ 'splash' \}/);
+assert.match(startupRuntimeSource, /'Rel\.AI MCP - Setup' \{ 'setup-creating' \}/);
+assert.match(startupRuntimeSource, /'Rel\.AI MCP Setup' \{ 'setup-candidate' \}/);
+assert.match(setupMarkup, /<title>Rel\.AI MCP Setup<\/title>/);
+assert.match(startupRuntimeSource, /-OperationTimeoutSec 2\)/);
+assert.match(startupRuntimeSource, /return "startup_window=\$window lifecycle_helper=\$helper"/);
+assert.doesNotMatch(startupRuntimeSource, /\$setupReady|FindAll|AutomationElement|Start-Sleep|\.(?:Kill|Invoke)\(/);
+
 
 // Windows Stock exercises the actual parser under the verifier's StrictMode,
 // with no installation, GUI, or live profile involved.
@@ -1026,6 +1039,66 @@ try {
 }
 `;
   runStrictControl(startupControl, 'RELAI_WINDOWS_SETUP_STARTUP_EVIDENCE=verified');
+  const startupRuntimeControl = `
+${startupRuntimeSource}
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$runtime = [Diagnostics.Process]::GetCurrentProcess()
+try {
+    $electron = $runtime.MainModule.FileName
+    $backendPath = Join-Path ([IO.Path]::GetTempPath()) 'Inert Fixture/relai-mcp.exe'
+    $started = $runtime.StartTime.ToUniversalTime()
+    $script:rows = @()
+    $script:probes = 0
+    $script:rejectQuery = $false
+    function Get-CimInstance($ClassName, $Filter, $Property, $OperationTimeoutSec) {
+        if ($ClassName -cne 'Win32_Process' -or $OperationTimeoutSec -ne 2 -or
+            $Filter -cne "ParentProcessId = $($runtime.Id) AND Name = 'relai-mcp.exe'") {
+            throw 'Unexpected observation scope.'
+        }
+        $script:probes++
+        if ($script:rejectQuery) { throw 'PRIVATE OBSERVER ERROR' }
+        return $script:rows
+    }
+    function Assert-Evidence([string] $Expected) {
+        $result = @(Get-InstalledLogoutStartupRuntime $runtime $started)
+        if ($result.Count -ne 1 -or $result[0] -cnotmatch "\\Astartup_window=(not-observed|unavailable) lifecycle_helper=$Expected\\z") {
+            throw 'Unexpected fixed Launcher/Setup evidence.'
+        }
+    }
+    Assert-Evidence 'none'
+    $row = @{
+        ProcessId = 7701; ParentProcessId = $runtime.Id; SessionId = $runtime.SessionId
+        CreationDate = [DateTime]::UtcNow; ExecutablePath = $backendPath
+        CommandLine = '"' + $backendPath.ToUpperInvariant() + '" --desktop-window-session lifecycle-state'
+    }
+    $script:rows = @([pscustomobject]$row)
+    Assert-Evidence 'exact-row'
+
+    foreach ($change in @(
+        @{ ParentProcessId = $runtime.Id + 1 }, @{ SessionId = $runtime.SessionId + 1 },
+        @{ CreationDate = $started.AddSeconds(-1) }, @{ CreationDate = [DateTime]::UtcNow.AddSeconds(30) },
+        @{ ExecutablePath = 'PRIVATE PATH' }, @{ CommandLine = 'PRIVATE COMMAND LINE' },
+        @{ CommandLine = '"' + $backendPath + '" --desktop-window-session lifecycle-state unexpected' },
+        @{ CommandLine = '"' + $backendPath + '" --desktop-window-session LIFECYCLE-STATE' }
+    )) {
+        $candidate = @{} + $row
+        foreach ($name in $change.Keys) { $candidate[$name] = $change[$name] }
+        $script:rows = @([pscustomobject]$candidate)
+        Assert-Evidence 'none'
+    }
+    $script:rows = @([pscustomobject]$row, [pscustomobject]$row)
+    Assert-Evidence 'unavailable'
+    $script:rejectQuery = $true
+    Assert-Evidence 'unavailable'
+    $before = $script:probes
+    $electron += '-unexpected'
+    Assert-Evidence 'unavailable'
+    if ($before -ne $script:probes) { throw 'A foreign Main must not be observed.' }
+    Write-Output 'RELAI_WINDOWS_SETUP_RUNTIME_EVIDENCE=verified'
+} finally { $runtime.Dispose() }
+`;
+  runStrictControl(startupRuntimeControl, 'RELAI_WINDOWS_SETUP_RUNTIME_EVIDENCE=verified');
   // Exercise real NTFS view-marker replacement in the same Windows job.
   await import('./controller-runtime-unit.mjs');
 }
