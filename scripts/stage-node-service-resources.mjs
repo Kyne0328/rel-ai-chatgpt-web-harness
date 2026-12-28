@@ -394,7 +394,13 @@ async function main() {
     await copyFile(join(treeSource, file), join(destination, manifest.vendorTreeSitter.source, file));
   }
   await stageDependencies(destination, platform, arch, packageRoot, retireGitAdmission);
-  if (selectedDebianLock) await retireDebianNodePtyWindowsJs(destination, selectedDebianLock);
+  if (selectedDebianLock) {
+    await retireDebianNodePtyWindowsJs(destination, selectedDebianLock);
+    // Dashboard extension installs cannot chmod a root-owned /usr payload.
+    // Prepare just the staged helper before sealing its executable bit.
+    const { preparePackagedSevenZipExecutable } = await import('./packaged-seven-zip.mjs');
+    preparePackagedSevenZipExecutable(destination, platform, arch);
+  }
   // Both native Windows packages consume this Windows-only service stage.
   // The Electron and npm packages do not use it.
   if (platform === 'win32') {

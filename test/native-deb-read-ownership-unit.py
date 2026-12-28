@@ -43,6 +43,33 @@ REMOVED = ("src/bridge/readCursor.js", "src/bridge/readSelection.js", "src/budge
 EXEC_PATHS = ("src/bridge/execOwner.js", "src/isolatedExecution.js", "src/tools/workHistoryProjection.js")
 
 
+@unittest.skipUnless(sys.platform == "linux", "Linux DEB executable permissions")
+class DebExtensionUnpacker(unittest.TestCase):
+    def test_unprivileged_execute_mode_and_exact_receipt(self):
+        verify = UPGRADE["verify_extension_unpacker"]
+        with tempfile.TemporaryDirectory() as tmp:
+            resources = Path(tmp)
+            helper = resources / UPGRADE["SEVEN_ZIP"]
+            helper.parent.mkdir(parents=True)
+            helper.write_bytes(b"fixture")
+            receipt = resources / "relai-service-runtime.json"
+            row = {"path": UPGRADE["SEVEN_ZIP"], "bytes": 7,
+                   "sha256": hashlib.sha256(b"fixture").hexdigest(), "executable": True}
+            receipt.write_text(json.dumps({"files": [row]}))
+            # Even an executable owner's private copy is unusable after a root install.
+            for mode in (0o644, 0o744, 0o750, 0o775, 0o4755):
+                helper.chmod(mode)
+                with self.subTest(mode=oct(mode)), self.assertRaises(UPGRADE["UpgradeFailure"]):
+                    verify(resources)
+            helper.chmod(0o755)
+            verify(resources)
+            for rows in ([], [row, row], [dict(row, executable=False)], [dict(row, bytes=8)],
+                         [dict(row, sha256="0" * 64)]):
+                receipt.write_text(json.dumps({"files": rows}))
+                with self.subTest(rows=rows), self.assertRaises(UPGRADE["UpgradeFailure"]):
+                    verify(resources)
+
+
 class ArtifactLeaseWitness(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "Linux file lease fixture")
     def test_fixture_reopen_waits_for_the_exact_live_executable_witness(self):

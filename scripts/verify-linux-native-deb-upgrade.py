@@ -35,6 +35,8 @@ STOCK_DEB_URL = (
 EXPECTED_REPOSITORY = "Kyne0328/rel-ai-chatgpt-web-harness"
 NATIVE_MCP = Path("/usr/libexec/rel-ai-mcp-launcher/relai-mcp")
 NATIVE_ACTION_RECEIPT = NATIVE_MCP.with_name("installed-actions.json")
+SEVEN_ZIP = "node_modules/7zip-bin/linux/x64/7za"
+NATIVE_SEVEN_ZIP = NATIVE_MCP.parent / "resources" / SEVEN_ZIP
 NATIVE_DESKTOP = Path("/usr/bin/rel-ai-mcp")
 NATIVE_DOCTOR = Path("/usr/bin/relai-mcp-config")
 OLD_ELECTRON_ROOT = Path("/opt/Rel.AI MCP")
@@ -228,12 +230,25 @@ def old_electron_payload(extracted):
     ]
 
 
+def verify_extension_unpacker(resources):
+    """An owner-only execute bit passes a build-user access check but fails after apt."""
+    helper = resources / SEVEN_ZIP
+    require_regular(helper, executable=True)
+    require(stat.S_IMODE(helper.stat().st_mode) == 0o755, "DEB extension unpacker must have mode 0755")
+    runtime = json.loads((resources / "relai-service-runtime.json").read_bytes())
+    rows = [entry for entry in runtime["files"] if entry["path"] == SEVEN_ZIP]
+    require(len(rows) == 1 and rows[0].get("executable") is True
+            and rows[0].get("bytes") == helper.stat().st_size and rows[0].get("sha256") == sha256(helper),
+            "DEB extension unpacker does not match its executable receipt")
+
+
 def native_payload(extracted):
     required = (
         ("usr/bin/rel-ai-mcp", True),
         (NATIVE_DOCTOR.relative_to("/").as_posix(), True),
         (NATIVE_MCP.relative_to("/").as_posix(), True),
         (NATIVE_ACTION_RECEIPT.relative_to("/").as_posix(), False),
+        (NATIVE_SEVEN_ZIP.relative_to("/").as_posix(), True),
         ("usr/libexec/rel-ai-mcp-launcher/resources/node-runtime/node", True),
         ("usr/libexec/rel-ai-mcp-launcher/resources/node-runtime/LICENSE", False),
         ("usr/libexec/rel-ai-mcp-launcher/resources/bin/rel-ai-mcp-http.js", False),
@@ -246,6 +261,7 @@ def native_payload(extracted):
         file = extracted / relative
         require_regular(file, executable=executable)
         manifest[relative] = (sha256(file), stat.S_IMODE(file.stat().st_mode))
+    verify_extension_unpacker(extracted / NATIVE_MCP.parent.relative_to("/") / "resources")
     canonical = extracted / NATIVE_MCP.relative_to("/")
     receipt = extracted / NATIVE_ACTION_RECEIPT.relative_to("/")
     require(receipt.stat().st_size <= 2048, "Native action custody receipt is too large")
@@ -306,6 +322,8 @@ def verify_installed_payload(manifest):
             "The installed Config Doctor is not a root-owned ordinary executable")
     package_files = command("dpkg-query", "-L", PACKAGE).splitlines()
     require(str(NATIVE_DOCTOR) in package_files, "The release DEB does not own the installed Config Doctor path")
+    require(str(NATIVE_SEVEN_ZIP) in package_files and NATIVE_SEVEN_ZIP.stat().st_uid == 0,
+            "The installed extension unpacker is not root-owned by the DEB")
     require(str(NATIVE_ACTION_RECEIPT) in package_files and str(NATIVE_MCP) in package_files
             and NATIVE_ACTION_RECEIPT.stat().st_uid == NATIVE_MCP.stat().st_uid == 0,
             "The installed canonical action executable and seal are not root-owned by the DEB")
