@@ -624,6 +624,9 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
         windows_computer_helper = relative in DEB_WINDOWS_COMPUTER_HELPERS
         if windows_computer_helper:
             require(data is None, "The Windows-only Computer helper may only be removed from Debian.")
+        windows_job_input = relative in DEB_WINDOWS_JOB_INPUTS
+        if windows_job_input:
+            require(data is None, "The Windows job controller inputs may only be removed from Debian.")
         process_read_host = relative == PROCESS_READ_HOST
         if process_read_host:
             require(data == selected_process_read_host(),
@@ -638,7 +641,8 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
                              WORK_STATUS_ADAPTER_LIMIT if relative == WORK_STATUS_ADAPTER else 4096)
         require(file.is_relative_to(root) and file.resolve(strict=True) == file and file.is_file()
                 and file.stat().st_nlink == 1 and not file.stat().st_mode & 0o111
-                and (generated or http_entry or core_metadata or windows_computer_helper
+                and (not windows_job_input or 0 < file.stat().st_size <= 4 * 1024 * 1024)
+                and (generated or http_entry or core_metadata or windows_computer_helper or windows_job_input
                      or (relative.startswith("src/") and file.suffix in (".js", ".ts")))
                 and (data is None or isinstance(data, bytes) and 0 < len(data) <= replacement_limit),
                 "Expected a regular staged action module.")
@@ -2110,6 +2114,17 @@ DEB_WINDOWS_COMPUTER_HELPERS = (
 )
 
 
+# The Windows controller is launched only on win32. Keep the portable
+# receipt reader, its JS imports and both license notices on Debian.
+DEB_WINDOWS_JOB_INPUTS = (
+    "src/windows-process-job-host.exe",
+    "src/windows-process-job.ps1",
+    "src/windows-process-job-host.cs",
+    "src/windows-process-job-host.csproj",
+    "src/windows-process-job-host.manifest.json",
+)
+
+
 DEB_WINDOWS_UIA = "src/computer/windowsUiaAdapter.ts"
 DEB_WINDOWS_UIA_SHA = "bdb192b411900de1e3948d275957545d329c9edd26f7b0790143fff46c07343a"
 DEB_WINDOWS_UIA_LIMIT = 8192
@@ -2457,6 +2472,9 @@ def verify_released_desktop_bridges_absent(resources):
     require(not any(os.path.lexists(resources / item) for item in DEB_WINDOWS_COMPUTER_HELPERS)
             and all(row["path"] not in DEB_WINDOWS_COMPUTER_HELPERS for row in inventory),
             "The native Debian release retained a Windows-only Computer helper.")
+    require(not any(os.path.lexists(resources / item) for item in DEB_WINDOWS_JOB_INPUTS)
+            and all(row["path"] not in DEB_WINDOWS_JOB_INPUTS for row in inventory),
+            "The native Debian release retained a Windows job controller input.")
     require(not any(os.path.lexists(resources / item) for item in DEB_WINDOWS_PTY_JS)
             and all(row["path"] not in DEB_WINDOWS_PTY_JS for row in inventory),
             "The native Debian release retained a Windows-only node-pty module.")
@@ -2624,10 +2642,11 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                      work_finish_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      selected_search_modules())
-        # Native dashboard commands are registered by Tauri. The Electron
-        # launch adapters and IPC channel registry have no standalone consumer.
+        # Tauri registers the native dashboard commands. Neither Electron
+        # bridges nor Windows UIA scripts or job launchers run on this host.
+        retired = (*ELECTRON_DESKTOP_BRIDGES, *DEB_WINDOWS_COMPUTER_HELPERS, *DEB_WINDOWS_JOB_INPUTS)
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
-                                     {**dict.fromkeys((*ELECTRON_DESKTOP_BRIDGES, *DEB_WINDOWS_COMPUTER_HELPERS)),
+                                     {**dict.fromkeys(retired),
                                       DEB_WINDOWS_UIA: deb_windows_uia_module(),
                                       **desktop_core_release_modules(),
                                       **dashboard_bootstrap_release_modules(),

@@ -2758,8 +2758,11 @@ assert.equal(loads, 1);
                 verify(self.stage)
             file.unlink()
 
-    def seed_windows_computer_helpers(self):
-        for relative in PACKAGE["DEB_WINDOWS_COMPUTER_HELPERS"]:
+    def seed_windows_only_helpers(self):
+        for relative in (*PACKAGE["DEB_WINDOWS_COMPUTER_HELPERS"], *PACKAGE["DEB_WINDOWS_JOB_INPUTS"],
+                         "src/windowsProcessJob.ts", "src/windowsProcessJobArtifacts.js",
+                         "src/windows-process-job-licenses/LICENSE.TXT",
+                         "src/windows-process-job-licenses/THIRD-PARTY-NOTICES.TXT"):
             data = (ROOT / relative).read_bytes()
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -2852,15 +2855,51 @@ for (const signal of [undefined, aborted.signal]) {
                                    capture_output=True, text=True, check=False, timeout=6)
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    def test_release_windows_job_omission_checks_all_inputs_before_removal(self):
+        self.seed_windows_only_helpers()
+        paths = PACKAGE["DEB_WINDOWS_JOB_INPUTS"]
+        self.assertEqual(set(paths), {"src/windows-process-job" + suffix for suffix in (
+            "-host.exe", ".ps1", "-host.cs", "-host.csproj", "-host.manifest.json")})
+        apply = PACKAGE["apply_release_action_modules"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt)
+        with self.assertRaisesRegex(SystemExit, "may only be removed"):
+            apply(*args, {paths[0]: b"replacement"})
+        original = self.runtime.read_bytes()
+        selected = dict.fromkeys(paths)
+        last = self.stage / paths[-1]
+        data = last.read_bytes()
+        last.write_bytes(data + b" ")
+        with self.assertRaisesRegex(SystemExit, "differs from its source"):
+            apply(*args, selected)
+        self.assertTrue(all((self.stage / item).is_file() for item in paths))
+        self.assertEqual(self.runtime.read_bytes(), original)
+        last.write_bytes(data)
+        tampered = json.loads(original)
+        next(row for row in tampered["files"] if row["path"] == paths[-1])["bytes"] += 1
+        self.runtime.write_text(json.dumps(tampered))
+        with self.assertRaisesRegex(SystemExit, "differs from its receipt"):
+            apply(*args, selected)
+        self.assertTrue(all((self.stage / item).is_file() for item in paths))
+        self.runtime.write_bytes(original)
+        apply(*args, selected)
+        self.assertFalse(any(os.path.lexists(self.stage / item) for item in paths))
+        expected = json.loads(original)
+        expected["files"] = [row for row in expected["files"] if row["path"] not in paths]
+        self.assertEqual(json.loads(self.runtime.read_bytes()), expected)
+        for row in expected["files"]:
+            if row["path"].startswith("src/windows"):
+                self.assertEqual((self.stage / row["path"]).read_bytes(), (ROOT / row["path"]).read_bytes())
+
     def test_release_windows_only_helpers_cannot_be_replaced_or_restored(self):
-        self.seed_windows_computer_helpers()
+        self.seed_windows_only_helpers()
         paths = PACKAGE["DEB_WINDOWS_COMPUTER_HELPERS"]
         apply = PACKAGE["apply_release_action_modules"]
         args = (self.stage, self.resource_root, self.binary, self.owner_receipt)
         with self.assertRaisesRegex(SystemExit, "may only be removed"):
             apply(*args, {paths[0]: b"not a removal"})
         self.assertTrue(all((self.stage / path).is_file() for path in paths))
-        apply(*args, {**dict.fromkeys((*PACKAGE["ELECTRON_DESKTOP_BRIDGES"], *paths)),
+        retired = (*PACKAGE["ELECTRON_DESKTOP_BRIDGES"], *paths, *PACKAGE["DEB_WINDOWS_JOB_INPUTS"])
+        apply(*args, {**dict.fromkeys(retired),
                       **PACKAGE["desktop_core_release_modules"](),
                       PACKAGE["DESKTOP_PROJECT_HTTP_ACTIONS"]: PACKAGE["desktop_project_http_release_module"]()})
         verify = PACKAGE["verify_released_desktop_bridges_absent"]
@@ -2877,6 +2916,18 @@ for (const signal of [undefined, aborted.signal]) {
         with self.assertRaisesRegex(SystemExit, "retained a Windows-only Computer helper"):
             verify(self.stage)
         self.runtime.write_bytes(original)
+        for relative in PACKAGE["DEB_WINDOWS_JOB_INPUTS"]:
+            restored = self.stage / relative
+            restored.symlink_to("missing-job-input")
+            with self.assertRaisesRegex(SystemExit, "retained a Windows job controller input"):
+                verify(self.stage)
+            restored.unlink()
+            receipt = json.loads(original)
+            receipt["files"].append({"path": relative})
+            self.runtime.write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(SystemExit, "retained a Windows job controller input"):
+                verify(self.stage)
+            self.runtime.write_bytes(original)
         for relative in PACKAGE["DEB_WINDOWS_PTY_JS"]:
             restored = self.stage / relative
             restored.parent.mkdir(parents=True, exist_ok=True)
@@ -4479,7 +4530,7 @@ assert.deepEqual(admit('/api/tools', cookie), {allowed:false,setCookie:undefined
         verify(self.stage)
 
     def test_pipeline_keeps_verifier_after_explicit_declaration(self):
-        self.seed_windows_computer_helpers()
+        self.seed_windows_only_helpers()
         self.seed_history()
         self.seed_diagnostics()
         self.seed_checks()
@@ -4639,7 +4690,8 @@ assert.deepEqual(admit('/api/tools', cookie), {allowed:false,setCookie:undefined
         PACKAGE["verify_released_work_stop_payload"](self.stage)
         PACKAGE["verify_released_work_cancel_payload"](self.stage)
         PACKAGE["verify_released_compose_payload"](self.stage)
-        for retired in (*PACKAGE["ELECTRON_DESKTOP_BRIDGES"], *PACKAGE["DEB_WINDOWS_COMPUTER_HELPERS"]):
+        for retired in (*PACKAGE["ELECTRON_DESKTOP_BRIDGES"], *PACKAGE["DEB_WINDOWS_COMPUTER_HELPERS"],
+                        *PACKAGE["DEB_WINDOWS_JOB_INPUTS"]):
             self.assertNotIn(f"{self.resource_root}/{retired}", files)
         PACKAGE["verify_released_desktop_bridges_absent"](self.stage)
         PACKAGE["verify_released_dashboard_bootstrap_payload"](self.stage)
