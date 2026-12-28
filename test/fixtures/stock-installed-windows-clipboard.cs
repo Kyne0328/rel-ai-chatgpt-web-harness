@@ -160,15 +160,13 @@ public static class RelaiStockInstalledClipboard
     private struct AttributeTag { public FileAttributes Attributes; public uint Tag; }
 
     // One FILE_DIRECTORY_INFORMATION record (64-byte header + up to 255
-    // UTF-16 units). Only the two dot pseudo-entries need any name checks.
+    // UTF-16 units). Compare names in this buffer only; never open a child.
     private const int EntrySize = 576;
     [StructLayout(LayoutKind.Explicit, Size = EntrySize)]
     private struct DirectoryEntry {
         [FieldOffset(0)] public uint Next;
         [FieldOffset(56)] public FileAttributes Attributes;
         [FieldOffset(60)] public uint NameBytes;
-        [FieldOffset(64)] public ushort First;
-        [FieldOffset(66)] public ushort Second;
     }
 
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
@@ -241,24 +239,48 @@ public static class RelaiStockInstalledClipboard
     private static string ObservePortableEntries(SafeFileHandle directory)
     {
         string result = Unclassified;
+        bool launcher = false, electron = false, wer = false, module = false, data = false;
         for (int i = 0; i < 18; ++i) // bounded sample including "." and ".."
         {
             uint status = NtQueryDirectoryFile(directory, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
                 out IoStatus io, out DirectoryEntry entry, EntrySize, 1, 1, IntPtr.Zero, 0);
             if (status == 0x80000006) // STATUS_NO_MORE_FILES, not just end of buffer
-                return result == Unclassified ? "wrapper-extraction-empty-root" : result;
+            {
+                if (result == Unclassified) return "wrapper-extraction-empty-root";
+                break;
+            }
             ulong bytes = io.Bytes.ToUInt64();
             if (status != 0 || bytes < 66 || bytes > EntrySize || entry.Next != 0 || entry.NameBytes < 2
                 || (entry.NameBytes & 1) != 0 || entry.NameBytes > bytes - 64) return Unclassified;
-            if (entry.First == '.' && (entry.NameBytes == 2 || (entry.NameBytes == 4 && entry.Second == '.'))) continue;
+            // FILE_DIRECTORY_INFORMATION is length-delimited, not NUL-terminated.
+            // Only exact ordinal matches for public package names can refine the
+            // category. No strings made from the buffer, no suffix or path rules.
+            var record = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref entry, 1));
+            var name = MemoryMarshal.Cast<byte, char>(record.Slice(64, (int)entry.NameBytes));
+            if (name is "." or "..") continue;
             if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) return "wrapper-extraction-reparse-entry";
             if ((entry.Attributes & FileAttributes.Directory) != 0) {
                 if (result == Unclassified) result = "wrapper-extraction-child-directory";
             } else {
                 if ((entry.Attributes & FileAttributes.ReadOnly) != 0) return "wrapper-extraction-readonly-file";
                 result = "wrapper-extraction-file-entry";
+                if (name is "Rel.AI MCP.exe") launcher = true;
+                else if (name is "Rel.AI MCP Portable Electron.exe") electron = true;
+                else if (name is "electron_wer.dll") wer = true;
+                else if (name is "d3dcompiler_47.dll" or "dxcompiler.dll" or "ffmpeg.dll"
+                    or "vk_swiftshader.dll" or "vulkan-1.dll") module = true;
+                else if (name is "chrome_100_percent.pak" or "chrome_200_percent.pak" or "resources.pak"
+                    or "icudtl.dat" or "snapshot_blob.bin" or "v8_context_snapshot.bin") data = true;
             }
         }
+        // Report only presence within the bounded sample, not completeness,
+        // file identity, lock ownership or the reason a deletion failed.
+        if (launcher && electron) return "wrapper-extraction-both-images";
+        if (launcher) return "wrapper-extraction-launcher-image";
+        if (electron) return "wrapper-extraction-electron-image";
+        if (wer) return "wrapper-extraction-wer-module";
+        if (module) return "wrapper-extraction-runtime-module";
+        if (data) return "wrapper-extraction-runtime-data";
         return result;
     }
 

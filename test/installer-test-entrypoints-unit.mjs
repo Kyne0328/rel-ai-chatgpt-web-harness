@@ -1106,6 +1106,24 @@ try {
     [IO.File]::SetAttributes($file, [IO.FileAttributes]::ReadOnly)
     Assert-Residue $owned $leaf 'wrapper-extraction-readonly-file'
     [IO.File]::SetAttributes($file, [IO.FileAttributes]::Normal)
+    # Unknown files and near matches must stay generic. Known names are
+    # classified from the held directory even with exclusive file locks.
+    [IO.File]::WriteAllText((Join-Path $leaf 'Rel.AI MCP.exe.private'), 'inert')
+    [IO.File]::WriteAllText((Join-Path $leaf 'private.dll'), 'inert')
+    [void][IO.Directory]::CreateDirectory((Join-Path $child 'Rel.AI MCP.exe'))
+    Assert-Residue $owned $leaf 'wrapper-extraction-file-entry'
+    function Assert-RootEntry($Name, $Expected) {
+        $locked = [IO.File]::Open((Join-Path $leaf $Name), 'CreateNew', 'Write', 'None')
+        try { Assert-InertWrapperDrain $innerOk $outerOk $true '' $true $Expected $owned $leaf }
+        finally { $locked.Dispose() }
+    }
+    Assert-RootEntry 'resources.pak' 'wrapper-extraction-runtime-data'
+    Assert-RootEntry 'ffmpeg.dll' 'wrapper-extraction-runtime-module'
+    Assert-RootEntry 'electron_wer.dll' 'wrapper-extraction-wer-module'
+    Assert-RootEntry 'Rel.AI MCP Portable Electron.exe' 'wrapper-extraction-electron-image'
+    Assert-RootEntry 'Rel.AI MCP.exe' 'wrapper-extraction-both-images'
+    [IO.File]::Delete((Join-Path $leaf 'Rel.AI MCP Portable Electron.exe'))
+    Assert-Residue $owned $leaf 'wrapper-extraction-launcher-image'
     Assert-Residue $leaf $owned 'wrapper-extraction-retirement'
     Assert-Residue $owned ($owned + '\\..\\portable-positive-temp\\fixture') 'wrapper-extraction-retirement'
     # A junction as the selected leaf, parent or earlier ancestor must not

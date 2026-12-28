@@ -447,6 +447,8 @@ function Get-StockPortableFailureDetail([string] $Step) {
         'wrapper-outer-status', 'wrapper-observer-eof', 'wrapper-extraction-retirement',
         'wrapper-extraction-empty-root', 'wrapper-extraction-child-directory', 'wrapper-extraction-file-entry',
         'wrapper-extraction-readonly-file', 'wrapper-extraction-reparse-entry',
+        'wrapper-extraction-both-images', 'wrapper-extraction-launcher-image', 'wrapper-extraction-electron-image',
+        'wrapper-extraction-wer-module', 'wrapper-extraction-runtime-module', 'wrapper-extraction-runtime-data',
         'wrapper-port', 'wrapper-source-image', 'archive-final-image'
     )) { return " step=$Step" }
     return ''
