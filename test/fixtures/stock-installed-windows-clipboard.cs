@@ -142,6 +142,126 @@ public static class RelaiStockInstalledClipboard
         finally { LocalFree(array); }
     }
 
+    // Failure-only snapshot, never a deletion check or an identity claim about
+    // the former extraction. No directory handle lives across the real drain.
+    private const string Unclassified = "wrapper-extraction-retirement";
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeName { public ushort Length, Capacity; public IntPtr Buffer; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ObjectAttributes {
+        public uint Size;
+        public IntPtr Root, Name;
+        public uint Flags;
+        public IntPtr Security, Quality;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoStatus { public IntPtr Status; public UIntPtr Bytes; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AttributeTag { public FileAttributes Attributes; public uint Tag; }
+
+    // One FILE_DIRECTORY_INFORMATION record (64-byte header + up to 255
+    // UTF-16 units). Only the two dot pseudo-entries need any name checks.
+    private const int EntrySize = 576;
+    [StructLayout(LayoutKind.Explicit, Size = EntrySize)]
+    private struct DirectoryEntry {
+        [FieldOffset(0)] public uint Next;
+        [FieldOffset(56)] public FileAttributes Attributes;
+        [FieldOffset(60)] public uint NameBytes;
+        [FieldOffset(64)] public ushort First;
+        [FieldOffset(66)] public ushort Second;
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern uint QueryDosDeviceW(string drive, StringBuilder target, int capacity);
+    [DllImport("kernel32.dll")]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int level, out AttributeTag tag, uint bytes);
+    [DllImport("ntdll.dll")]
+    private static extern uint NtOpenFile(out SafeFileHandle file, uint access, ref ObjectAttributes attributes,
+        out IoStatus status, uint share, uint options);
+    [DllImport("ntdll.dll")]
+    private static extern uint NtQueryDirectoryFile(SafeFileHandle file, IntPtr evt, IntPtr apc, IntPtr context,
+        out IoStatus status, out DirectoryEntry entry, uint length, int kind, byte single, IntPtr filter, byte restart);
+
+    public static string ObservePortableResidue(string ownedTemp, string extracted)
+    {
+        if (!OperatingSystem.IsWindows() || String.IsNullOrEmpty(ownedTemp) || String.IsNullOrEmpty(extracted)
+            || ownedTemp.Length < 4 || extracted.Length > 1024 || !char.IsAsciiLetter(ownedTemp[0])
+            || ownedTemp[1] != ':' || ownedTemp[2] != '\\'
+            || !extracted.StartsWith(ownedTemp + "\\", StringComparison.Ordinal)) return Unclassified;
+        var parts = extracted.Split('\\');
+        if (parts.Length > 32) return Unclassified;
+        var invalid = Path.GetInvalidFileNameChars();
+        for (int i = 1; i < parts.Length; ++i)
+            if (parts[i].Length == 0 || parts[i].Length > 255 || parts[i].IndexOfAny(invalid) >= 0
+                || parts[i].EndsWith('.') || parts[i].EndsWith(' ')) return Unclassified;
+
+        // Resolve the drive once; reject SUBST and network/device aliases.
+        var target = new StringBuilder(1024);
+        if (QueryDosDeviceW(parts[0], target, target.Capacity) == 0) return Unclassified;
+        string volume = target.ToString();
+        const string prefix = @"\Device\HarddiskVolume";
+        if (!volume.StartsWith(prefix, StringComparison.Ordinal) || volume.Length == prefix.Length) return Unclassified;
+        for (int i = prefix.Length; i < volume.Length; ++i)
+            if (!char.IsAsciiDigit(volume[i])) return Unclassified;
+        parts[0] = volume + "\\";
+        var pins = new SafeFileHandle[parts.Length];
+        try
+        {
+            // Open exactly one component relative to its checked, retained
+            // parent. Never follow a redirect or re-open a prefix by path.
+            for (int i = 0; i < parts.Length; ++i)
+            {
+                var chars = GCHandle.Alloc(parts[i], GCHandleType.Pinned);
+                GCHandle name = default;
+                try
+                {
+                    ushort bytes = checked((ushort)(2 * parts[i].Length));
+                    name = GCHandle.Alloc(new NativeName { Length = bytes, Capacity = bytes,
+                        Buffer = chars.AddrOfPinnedObject() }, GCHandleType.Pinned);
+                    var attributes = new ObjectAttributes {
+                        Size = (uint)Marshal.SizeOf<ObjectAttributes>(), Name = name.AddrOfPinnedObject(),
+                        Root = i == 0 ? IntPtr.Zero : pins[i - 1].DangerousGetHandle(),
+                        Flags = 0x1040 // OBJ_DONT_REPARSE | OBJ_CASE_INSENSITIVE
+                    };
+                    // Synchronous directory, OPEN_REPARSE_POINT; traverse
+                    // ancestors, list only the leaf. Never share DELETE.
+                    uint access = 0x100080u | (i == parts.Length - 1 ? 1u : 0x20u);
+                    if (NtOpenFile(out pins[i], access, ref attributes, out _, 3, 0x200021) != 0
+                        || pins[i].IsInvalid || !GetFileInformationByHandleEx(pins[i], 9, out AttributeTag tag, 8)
+                        || (tag.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint))
+                            != FileAttributes.Directory) return Unclassified;
+                }
+                finally { if (name.IsAllocated) name.Free(); chars.Free(); }
+            }
+            return ObservePortableEntries(pins[parts.Length - 1]);
+        }
+        finally { for (int i = pins.Length - 1; i >= 0; --i) pins[i]?.Dispose(); }
+    }
+
+    private static string ObservePortableEntries(SafeFileHandle directory)
+    {
+        string result = Unclassified;
+        for (int i = 0; i < 18; ++i) // bounded sample including "." and ".."
+        {
+            uint status = NtQueryDirectoryFile(directory, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
+                out IoStatus io, out DirectoryEntry entry, EntrySize, 1, 1, IntPtr.Zero, 0);
+            if (status == 0x80000006) // STATUS_NO_MORE_FILES, not just end of buffer
+                return result == Unclassified ? "wrapper-extraction-empty-root" : result;
+            ulong bytes = io.Bytes.ToUInt64();
+            if (status != 0 || bytes < 66 || bytes > EntrySize || entry.Next != 0 || entry.NameBytes < 2
+                || (entry.NameBytes & 1) != 0 || entry.NameBytes > bytes - 64) return Unclassified;
+            if (entry.First == '.' && (entry.NameBytes == 2 || (entry.NameBytes == 4 && entry.Second == '.'))) continue;
+            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) return "wrapper-extraction-reparse-entry";
+            if ((entry.Attributes & FileAttributes.Directory) != 0) {
+                if (result == Unclassified) result = "wrapper-extraction-child-directory";
+            } else {
+                if ((entry.Attributes & FileAttributes.ReadOnly) != 0) return "wrapper-extraction-readonly-file";
+                result = "wrapper-extraction-file-entry";
+            }
+        }
+        return result;
+    }
+
     public static bool SameFile(FileStream first, FileStream second)
     {
         FileId a, b;

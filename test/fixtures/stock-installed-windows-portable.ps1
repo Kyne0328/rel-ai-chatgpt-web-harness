@@ -395,7 +395,13 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
             throw 'The original Portable observer did not retire.'
         }
         $FailureStep.Value = 'wrapper-extraction-retirement'
-        if (Test-Path -LiteralPath $extracted) { throw 'The exact Portable extraction did not retire.' }
+        if (Test-Path -LiteralPath $extracted) {
+            # The verdict is already final. Inspect only fixed, bounded
+            # metadata if a safe handle is available after the failure.
+            try { $FailureStep.Value = [RelaiStockInstalledClipboard]::ObservePortableResidue($ownedTemp, $extracted) }
+            catch { }
+            throw 'The exact Portable extraction did not retire.'
+        }
         $FailureStep.Value = 'wrapper-port'
         Assert-PortClosed 'after exact Portable wrapper drain'
         $FailureStep.Value = 'wrapper-source-image'
@@ -439,6 +445,8 @@ function Get-StockPortableFailureDetail([string] $Step) {
         'logout-successor-identity', 'logout-setup', 'logout-preservation',
         'logout-close', 'wrapper-inner-exit', 'wrapper-outer-exit', 'wrapper-inner-status',
         'wrapper-outer-status', 'wrapper-observer-eof', 'wrapper-extraction-retirement',
+        'wrapper-extraction-empty-root', 'wrapper-extraction-child-directory', 'wrapper-extraction-file-entry',
+        'wrapper-extraction-readonly-file', 'wrapper-extraction-reparse-entry',
         'wrapper-port', 'wrapper-source-image', 'archive-final-image'
     )) { return " step=$Step" }
     return ''

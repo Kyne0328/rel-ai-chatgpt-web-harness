@@ -353,7 +353,9 @@ assert.equal(new Set(portableFailureSteps).size, portableFailureSteps.length);
 const trackedPortableSteps = [...portableWindowsFixture.matchAll(/\$(?:FailureStep\.Value|failureStep) = '([a-z-]+)'/g)].map(match => match[1]);
 const portableOuterImageNativeSteps = [...portableOuterImageNative.matchAll(/"(outer-[a-z-]+)"/g)]
   .map(match => match[1]).filter(step => step !== 'outer-image-verified');
-assert.deepEqual([...new Set([...trackedPortableSteps, ...portableOuterImageNativeSteps])].sort(), portableFailureSteps.sort());
+const portableResidueSteps = [...stockClipboardFixtureNative.matchAll(/"(wrapper-extraction-[a-z-]+)"/g)].map(match => match[1]);
+assert.deepEqual([...new Set([...trackedPortableSteps, ...portableOuterImageNativeSteps, ...portableResidueSteps])].sort(),
+  portableFailureSteps.sort());
 const portableOuterLaunch = portableWindowsFixture.slice(portableWindowsFixture.indexOf("$FailureStep.Value = 'outer-start'"),
   portableWindowsFixture.indexOf("$phase = 'extraction'"));
 assert.match(portableOuterLaunch, /Process\]::Start\(\$start\)[\s\S]*\$outerProcess\.SafeHandle[\s\S]*\$outerHandle\.IsInvalid -or \$outerHandle\.IsClosed[\s\S]*\$outerProcess.HasExited[\s\S]*::ObservePortableOuterImage\(\$outerHandle, \[uint32\]\$outerProcess.Id, \$Outer\)[\s\S]*\$outerProcess.HasExited[\s\S]*\$outerImage -cne 'outer-image-verified'/);
@@ -1055,8 +1057,8 @@ function Test-Path([string] $LiteralPath) {
     if ($LiteralPath -cne $extracted) { throw 'Wrong extraction path.' }
     return $leftover
 }
-function Assert-InertWrapperDrain($Inner, $OuterProcess, [bool] $Withhold, [string] $Tail, [bool] $Leftover, [string] $Expected) {
-    $extracted = 'inert exact extraction'
+function Assert-InertWrapperDrain($Inner, $OuterProcess, [bool] $Withhold, [string] $Tail, [bool] $Leftover, [string] $Expected,
+    [string] $ownedTemp = '', [string] $extracted = 'inert exact extraction') {
     $step = ''
     $FailureStep = [ref]$step
     $observer = [IO.MemoryStream]::new([Text.Encoding]::ASCII.GetBytes($Tail), $false)
@@ -1083,6 +1085,46 @@ Assert-InertWrapperDrain $innerOk $outerOk $false 'inert partial frame' $false '
 Assert-InertWrapperDrain $innerOk $outerOk $false '' $true 'wrapper-extraction-retirement'
 Assert-InertWrapperDrain $innerOk $outerOk $false '' $false ''
 Assert-InertWrapperDrain $innerNonzero $outerNonzero $true '' $false ''
+$root = [IO.Directory]::CreateTempSubdirectory('relai-portable-residue-unit-').FullName
+$owned = Join-Path $root 'portable-positive-temp'
+$leaf = Join-Path $owned 'fixture'
+$file = Join-Path $leaf 'inert'
+$child = Join-Path $leaf 'child'
+$redirect = Join-Path $root 'redirect'
+$nestedRedirect = Join-Path $leaf 'nested-redirect'
+function Assert-Residue($Parent, $Path, $Expected) {
+    Assert-InertWrapperDrain $innerOk $outerOk $false '' $true $Expected $Parent $Path
+}
+try {
+    [void][IO.Directory]::CreateDirectory($leaf)
+    Assert-Residue $owned $leaf 'wrapper-extraction-empty-root'
+    [void][IO.Directory]::CreateDirectory($child)
+    [IO.File]::WriteAllText((Join-Path $child 'nested-private-name'), 'inert')
+    Assert-Residue $owned $leaf 'wrapper-extraction-child-directory'
+    $held = [IO.File]::Open($file, 'CreateNew', 'Write', 'None')
+    try { Assert-Residue $owned $leaf 'wrapper-extraction-file-entry' } finally { $held.Dispose() }
+    [IO.File]::SetAttributes($file, [IO.FileAttributes]::ReadOnly)
+    Assert-Residue $owned $leaf 'wrapper-extraction-readonly-file'
+    [IO.File]::SetAttributes($file, [IO.FileAttributes]::Normal)
+    Assert-Residue $leaf $owned 'wrapper-extraction-retirement'
+    Assert-Residue $owned ($owned + '\\..\\portable-positive-temp\\fixture') 'wrapper-extraction-retirement'
+    # A junction as the selected leaf, parent or earlier ancestor must not
+    # provide a listing. A direct child junction is only an entry, not a root.
+    [void](New-Item -ItemType Junction -Path $redirect -Target $owned)
+    try {
+        Assert-Residue $root $redirect 'wrapper-extraction-retirement'
+        Assert-Residue $redirect (Join-Path $redirect 'fixture') 'wrapper-extraction-retirement'
+        $indirect = Join-Path $redirect 'fixture'
+        Assert-Residue $indirect (Join-Path $indirect 'child') 'wrapper-extraction-retirement'
+    } finally { [IO.Directory]::Delete($redirect) }
+    $outside = [IO.Directory]::CreateDirectory((Join-Path $root 'outside')).FullName
+    [void](New-Item -ItemType Junction -Path $nestedRedirect -Target $outside)
+    try { Assert-Residue $owned $leaf 'wrapper-extraction-reparse-entry' }
+    finally { [IO.Directory]::Delete($nestedRedirect) }
+} finally {
+    if ([IO.File]::Exists($file)) { [IO.File]::SetAttributes($file, [IO.FileAttributes]::Normal) }
+    [IO.Directory]::Delete($root, $true)
+}
 Write-Output 'RELAI_STOCK_PORTABLE_WRAPPER_DRAIN=fixed-first exact-existing-predicates'
 `, 'RELAI_STOCK_PORTABLE_WRAPPER_DRAIN=fixed-first exact-existing-predicates');
   const portableOuterImageControl = `
