@@ -30,6 +30,8 @@ RUST_ARTIFACTS = {
         ("work-history", "relai-work-history-wasm"),
         ("git-review", "relai-review-presentation-wasm"),
         ("diagnostics", "relai-diagnostics-presentation-wasm"),
+        ("public-tool-catalog", "relai-public-tool-catalog"),
+        ("dashboard-tool-catalog", "relai-public-tool-catalog"),
         ("exact-replace", "relai-exact-replace-wasm"),
     )},
 }

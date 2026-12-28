@@ -261,7 +261,19 @@ def native_payload(extracted):
         file = extracted / relative
         require_regular(file, executable=executable)
         manifest[relative] = (sha256(file), stat.S_IMODE(file.stat().st_mode))
-    verify_extension_unpacker(extracted / NATIVE_MCP.parent.relative_to("/") / "resources")
+    service = NATIVE_MCP.parent.relative_to("/") / "resources"
+    verify_extension_unpacker(extracted / service)
+    packager = runpy.run_path(str(DEB_PACKAGER))
+    dashboard = []
+    for key, cap in (("DASHBOARD_CATALOG_MODULE", 4096), ("DASHBOARD_CATALOG_WASM", 128 * 1024)):
+        relative = service / packager[key]
+        file = extracted / relative
+        require_regular(file)
+        require(file.resolve(strict=True) == file and 0 < file.stat().st_size <= cap,
+                "Expected a bounded Dashboard tool catalog file")
+        manifest[relative.as_posix()] = (sha256(file), stat.S_IMODE(file.stat().st_mode))
+        dashboard.append(file.read_bytes())
+    packager["verify_released_public_catalog_payload"](extracted / service, *dashboard, dashboard=True)
     canonical = extracted / NATIVE_MCP.relative_to("/")
     receipt = extracted / NATIVE_ACTION_RECEIPT.relative_to("/")
     require(receipt.stat().st_size <= 2048, "Native action custody receipt is too large")

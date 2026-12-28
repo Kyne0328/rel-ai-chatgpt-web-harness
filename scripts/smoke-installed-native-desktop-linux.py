@@ -5388,7 +5388,7 @@ assert.equal(calls,1);
     return digest
 
 
-def mutation_health_dashboard_observer(token):
+def mutation_health_dashboard_observer(token, dashboard_tools):
     require(re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token), "Invalid private dashboard fixture credential.")
 
     def get(route, cookie=None):
@@ -5406,6 +5406,20 @@ def mutation_health_dashboard_observer(token):
     sessions = [value.split(";", 1)[0] for value in cookies
                 if re.fullmatch(r"relai_dashboard_session=[A-Za-z0-9_-]{43}", value.split(";", 1)[0])]
     require(status == 200 and len(sessions) == 1, "The normal app service did not issue a dashboard session.")
+
+    # Unlike MCP tools/list this is a browser-cookie endpoint. Its ordered
+    # profile, permission and action metadata does not depend on a workspace.
+    for route, cookie in (("/api/tools", None), ("/api/tools?token=" + token, None),
+                          ("/api/tools", "relai_dashboard_session=" + "A" * 43)):
+        status, issued, _ = get(route, cookie)
+        require(status == 401 and not issued, "The Dashboard catalog admitted an invalid browser session.")
+    status, _ = local_service_request("GET", "/api/tools", token=token)
+    require(status == 401, "The Dashboard catalog accepted an MCP Bearer instead of a browser session.")
+    for route in ("/api/tools", "/api/tools?workspace=" + PROJECT_ALIAS):
+        status, issued, body = get(route, sessions[0])
+        require(status == 200 and body == dashboard_tools + b"\n" and issued == cookies,
+                "The app-owned Dashboard changed its ordered tool metadata or browser session.")
+
     # Monaco browser data is public static content on the same listener.
     # Exercise the real loader and worker URLs without changing their auth.
     monaco = SERVICE_ROOT / "node_modules/monaco-editor"
@@ -5487,7 +5501,7 @@ def observe_installed_live_mutation(health, first, controller, home):
             "Authenticated dashboard or diagnostics changed the live mutation record.")
 
 
-def prove_workspace_queue_calls(node_pid, token, project, owner, home):
+def prove_workspace_queue_calls(node_pid, token, project, owner, home, dashboard_tools):
     node_identity = process_identity(node_pid)
     ids = iter(range(2000, 3000))
     meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -5554,7 +5568,7 @@ def prove_workspace_queue_calls(node_pid, token, project, owner, home):
         f"f.writeFileSync({json.dumps(finished.name)},'',{{flag:'wx',mode:0o600}});clearInterval(timer);}}",
         "else if(process.hrtime.bigint()>=until)process.exit(2);},15);",
     ))
-    health = mutation_health_dashboard_observer(token)
+    health = mutation_health_dashboard_observer(token, dashboard_tools)
     first, second = begin(PROJECT_ALIAS), begin(QUEUE_ALIAS)
     require(first != second, "The two aliases must use distinct disposable Work identities.")
     try:
@@ -5757,9 +5771,13 @@ def installed_public_catalog(home, archive_extract):
     packager = runpy.run_path(str(Path(__file__).with_name("package-native-desktop-linux.py")))
     archived_root = archive_extract / SERVICE_ROOT.relative_to("/")
     selected = packager["PUBLIC_CATALOG_MODULE"], packager["PUBLIC_CATALOG_WASM"]
+    dashboard = packager["DASHBOARD_CATALOG_MODULE"], packager["DASHBOARD_CATALOG_WASM"]
     for relative, cap in ((selected[0], 4096), (selected[1], 128 * 1024),
+                          (dashboard[0], 4096), (dashboard[1], 128 * 1024),
                           ("src/tools/schema.js", 4096), ("src/tools/schema.ts", 16 * 1024),
-                          ("src/bridge/packagedProjection.js", 8192)):
+                          ("src/bridge/packagedProjection.js", 8192),
+                          *((name, 64 * 1024) for name in packager["DASHBOARD_CATALOG_CALLERS"]
+                            if name != "src/bridge/packagedProjection.js")):
         installed, archived = SERVICE_ROOT / relative, archived_root / relative
         info, other = installed.lstat(), archived.lstat()
         require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
@@ -5771,6 +5789,8 @@ def installed_public_catalog(home, archive_extract):
             "The installed Debian still contains the stock public tool compactor.")
     module, asset = ((archived_root / item).read_bytes() for item in selected)
     packager["verify_released_public_catalog_payload"](archived_root, module, asset)
+    surface, dashboard_asset = ((archived_root / item).read_bytes() for item in dashboard)
+    packager["verify_released_public_catalog_payload"](archived_root, surface, dashboard_asset, dashboard=True)
 
     # Independently compare compact ordered bytes from the current stock
     # generator and installed ordinary native-TS schema using the bundled Node.
@@ -5781,44 +5801,58 @@ def installed_public_catalog(home, archive_extract):
                    "const tools=getPublicToolSchemas();"
                    "if (tools!==getPublicToolSchemas()) process.exit(1);"
                    "process.stdout.write(JSON.stringify(tools));")
-        values = []
-        for cwd in (Path(__file__).resolve().parents[1], SERVICE_ROOT):
-            result = subprocess.run([SERVICE_NODE, "--input-type=module", "-e", program], cwd=cwd, env=env,
-                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12)
-            require(result.returncode == 0 and 2 < len(result.stdout) <= 64 * 1024,
-                    "The installed public tool schema or its stock comparison was unavailable.")
-            values.append(result.stdout)
-        require(values[0] == values[1], "The installed Rust tool schemas changed stock order or public metadata.")
-        tools = json.loads(values[0])
-        require(isinstance(tools, list) and tools, "The installed Rust tool schemas are empty.")
+        def ordered_bytes(source):
+            values = []
+            for cwd in (Path(__file__).resolve().parents[1], SERVICE_ROOT):
+                result = subprocess.run([SERVICE_NODE, "--input-type=module", "-e", source], cwd=cwd, env=env,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12)
+                require(result.returncode == 0 and 2 < len(result.stdout) <= 64 * 1024,
+                        "The installed tool catalog or its stock comparison was unavailable.")
+                values.append(result.stdout)
+            require(values[0] == values[1], "The installed Rust catalog changed stock order or tool metadata.")
+            return values[0]
+
+        tools = json.loads(ordered_bytes(program))
+        dashboard_tools = ordered_bytes("import {getToolMetadata} from './src/tools/surface.js';"
+                                        "process.stdout.write(JSON.stringify(getToolMetadata()));")
+        require(isinstance(tools, list) and tools and [row["name"] for row in tools]
+                == [row["name"] for row in json.loads(dashboard_tools)],
+                "The installed Dashboard and MCP disagree about the active registry.")
 
         # Negative loader controls use only the private staged bytes, never
         # modify installed paths or claim a second public entry point.
-        for relative in (*selected, "src/bridge/packagedProjection.js"):
+        for relative in (*selected, *dashboard, "src/bridge/packagedProjection.js"):
             target = root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as output:
                 output.write((SERVICE_ROOT / relative).read_bytes())
         (root / "package.json").write_text('{"type":"module"}\n', encoding="utf-8")
+        for name in ("src/tools/actionCatalog.js", "src/tools/schemaVersion.js"):
+            (root / name).symlink_to(SERVICE_ROOT / name)
         result = subprocess.run([SERVICE_NODE, "--input-type=module", "-e", """
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {loadPublicToolCatalog} from './src/tools/publicToolCatalog.js';
-const asset='bin/relai-native/public-tool-catalog/project.wasm';
-const expected=fs.readFileSync(asset);
-assert(loadPublicToolCatalog().length>0);
-const refuse=()=>assert.throws(loadPublicToolCatalog,{message:'Installed public tool catalog unavailable.'});
-fs.unlinkSync(asset);
-refuse();
-const changed=Buffer.concat([expected,Buffer.from([0,1,0])]);
-assert(WebAssembly.validate(changed));
-fs.writeFileSync(asset,changed,{flag:'wx',mode:0o600});
-refuse();
+import {getToolMetadata} from './src/tools/surface.js';
+for (const [asset, load, message] of [
+  ['bin/relai-native/public-tool-catalog/project.wasm', loadPublicToolCatalog, 'Installed public tool catalog unavailable.'],
+  ['bin/relai-native/dashboard-tool-catalog/project.wasm', getToolMetadata, 'Installed dashboard tool catalog unavailable.']
+]) {
+  const expected=fs.readFileSync(asset);
+  assert(load().length>0);
+  const refuse=()=>assert.throws(load,{message});
+  fs.unlinkSync(asset);
+  refuse();
+  const changed=Buffer.concat([expected,Buffer.from([0,1,0])]);
+  assert(WebAssembly.validate(changed));
+  fs.writeFileSync(asset,changed,{flag:'wx',mode:0o600});
+  refuse();
+}
 process.stdout.write('withheld-and-changed-refused');
 """], cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8)
         require(result.returncode == 0 and result.stdout == b"withheld-and-changed-refused",
                 "The exact installed catalog loader did not refuse withheld and changed owners.")
-    return tools, hashlib.sha256(asset).hexdigest()
+    return tools, hashlib.sha256(asset).hexdigest(), dashboard_tools, hashlib.sha256(dashboard_asset).hexdigest()
 
 
 def prove_installed_public_catalog_requests(node_pid, token, expected):
@@ -6509,7 +6543,7 @@ def prove_installed_workspace_queue(home, env, project, token, owner, archive_ex
     system_git_sha = installed_system_git_version(home, archive_extract)
     bearer_sha = installed_local_bearer(archive_extract)
     prove_installed_bearer_loader(home)
-    catalog, catalog_sha = installed_public_catalog(home, archive_extract)
+    catalog, catalog_sha, dashboard_tools, dashboard_sha = installed_public_catalog(home, archive_extract)
     # A sequential normal launch of the same profile; leave the original
     # traced supervisor, its fixed receipt bound and every canonical row intact.
     clean_env = {key: value for key, value in env.items() if key not in (
@@ -6521,7 +6555,7 @@ def prove_installed_workspace_queue(home, env, project, token, owner, archive_ex
     def verify(service):
         prove_installed_local_bearer_requests(service, token)
         prove_installed_public_catalog_requests(service, token, catalog)
-        prove_workspace_queue_calls(service, token, project, owner, home)
+        prove_workspace_queue_calls(service, token, project, owner, home, dashboard_tools)
 
     with disposable_workspace_queue_alias(home, clean_env, project, lifecycle):
         prove_installed_saved_profile(home, clean_env, token, verify)
@@ -6536,6 +6570,9 @@ def prove_installed_workspace_queue(home, env, project, token, owner, archive_ex
           "normal-local-cli unauthorized-refused authorized-sdk method-order withheld-loader changed-loader drained", flush=True)
     print(f"RELAI_INSTALLED_DEB_PUBLIC_TOOL_CATALOG={lifecycle} archive={archive_sha} sha256={catalog_sha} "
           f"tools={len(catalog)} ordered-schema metadata discover sdk-validation withheld-loader changed-loader drained", flush=True)
+    print(f"RELAI_INSTALLED_DEB_DASHBOARD_TOOL_CATALOG={lifecycle} archive={archive_sha} sha256={dashboard_sha} "
+          f"tools={len(catalog)} normal-app authenticated-dashboard ordered-metadata unauthorized-denied "
+          "withheld-loader changed-loader drained", flush=True)
 
 
 def prove_selected_deb_read(node_pid, token, project, owner, state):

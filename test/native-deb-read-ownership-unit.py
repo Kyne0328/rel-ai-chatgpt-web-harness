@@ -629,11 +629,12 @@ class DebReadOwnership(unittest.TestCase):
             ],
         }
         for relative in (*(PACKAGE[key] for key in ("LOCAL_BEARER_MODULE", "LOCAL_BEARER_CORE", "PUBLIC_CATALOG_MODULE",
-                    "PUBLIC_CATALOG_RETIRED", "ELECTRON_PROJECT_BRIDGE", "ELECTRON_GIT_VERSION_BRIDGE",
+                    "PUBLIC_CATALOG_RETIRED", "DASHBOARD_CATALOG_MODULE", "ELECTRON_PROJECT_BRIDGE", "ELECTRON_GIT_VERSION_BRIDGE",
                     "SYSTEM_GIT_VERSION_MODULE", "LOCAL_SETUP_HTTP_ENTRY", "DOCTOR_PRODUCT_UX",
                     "ELECTRON_IPC_CONTRACT", "OPEN_URI_OWNER", "OPEN_URI_RETIRED", "OPEN_URI_HOST",
                     "REVEAL_OWNER", "REVEAL_RETIRED", "REVEAL_HOST", "OPEN_PATH_OWNER", "OPEN_PATH_RETIRED",
                     "APPLICATION_OWNER", "APPLICATION_RETIRED", "DESKTOP_DISPATCH", "DESKTOP_PROJECT_HTTP_ACTIONS")),
+                    *PACKAGE["DASHBOARD_CATALOG_CALLERS"],
                     *PACKAGE["NODE_LOCAL_SETUP_MODULES"], "src/localSetupClaim.js", *PACKAGE["NODE_CONNECTOR_PUBLISH"],
                     *PACKAGE["NODE_STDIO_MODULES"], *PACKAGE["NODE_STDIO_ENTRIES"],
                     *PACKAGE["SYSTEM_GIT_VERSION_CALLERS"], *PACKAGE["ELECTRON_CORE_DESKTOP"],
@@ -1515,6 +1516,10 @@ timeout() {
             names = {item["name"] for item in inspect()["components"]}
             canonical = "usr/libexec/rel-ai-mcp-launcher/relai-mcp"
             self.assertIn(canonical, names)
+            for key in ("PUBLIC_CATALOG_WASM", "DASHBOARD_CATALOG_WASM"):
+                artifact = self.resource_root + "/" + PACKAGE[key]
+                self.assertIn(artifact, names)
+                self.assertEqual(sbom["RUST_ARTIFACTS"][artifact], ("relai-public-tool-catalog", sbom["WASM_TARGET"], ()))
             selected_adapter = self.resource_root + "/" + PACKAGE["SYSTEM_GIT_VERSION_ADAPTER"]
             retired_adapter = self.resource_root + "/" + PACKAGE["ELECTRON_GIT_VERSION_BRIDGE"]
             self.assertIn(selected_adapter, names)
@@ -3591,6 +3596,67 @@ assert.deepEqual(admit('/api/tools', cookie), {allowed:false,setCookie:undefined
 
         return owner, compactor, asset, declaration, payload, stock_compactor, build
 
+    def dashboard_catalog_build_fixture(self):
+        relative, name = PACKAGE["DASHBOARD_CATALOG_MODULE"], PACKAGE["DASHBOARD_CATALOG_WASM"]
+        owner, asset = self.stage / relative, self.stage / name
+        stock = owner.read_bytes()
+        payload = b"\0asm\1\0\0\0\0\2\1a"
+        sha = hashlib.sha256(payload).hexdigest()
+        declaration = subprocess.check_output(["node", "--input-type=module", "--eval", """
+import { dashboardToolCatalogOwner } from './scripts/packaged-public-tool-catalog.mjs';
+import fs from 'node:fs';
+process.stdout.write(dashboardToolCatalogOwner(fs.readFileSync(0, 'utf8'), process.argv[1]));
+""", sha], input=stock, cwd=ROOT)
+
+        def build(*command):
+            self.assertIn("stageDashboardToolCatalog", command[-3])
+            self.assertIn("{prepareOnly:true}", command[-3])
+            self.assertEqual(Path(command[-2]), self.stage)
+            self.assertEqual(Path(command[-1]), ROOT)
+            self.assertEqual(owner.read_bytes(), stock)
+            self.assertFalse((self.stage / PACKAGE["PUBLIC_CATALOG_RETIRED"]).exists())
+            asset.parent.mkdir(parents=True)
+            asset.write_bytes(payload)
+            return json.dumps({"asset": name, "size": len(payload), "sha256": sha, "abi": 1,
+                               "owner": relative, "retired": [], "source": declaration.decode()})
+
+        return owner, asset, declaration, payload, build
+
+    def test_dashboard_catalog_release_preserves_manifest_and_rejects_a_resealed_fallback(self):
+        stage = PACKAGE["stage_released_public_catalog"]
+        verify = PACKAGE["verify_released_public_catalog_payload"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt)
+        _, _, _, _, _, _, public = self.public_catalog_build_fixture()
+        owner, asset, declaration, payload, build = self.dashboard_catalog_build_fixture()
+        stock = owner.read_bytes()
+        with self.assertRaisesRegex(SystemExit, "selected release DEB"):
+            stage(*args, dashboard=True)
+        self.apply()
+        with mock.patch.dict(stage.__globals__, run=public):
+            stage(*args)
+        with mock.patch.dict(stage.__globals__, run=build):
+            stage(*args, dashboard=True)
+            with self.assertRaisesRegex(SystemExit, "no prebuilt catalog"):
+                stage(*args, dashboard=True)
+        self.assertEqual(owner.read_bytes(), declaration)
+        self.assertTrue(declaration.endswith(stock[stock.index(b"function getToolSurfaceManifest() {"):]))
+        self.assertNotIn(b"displayName: definition.name", declaration)
+        verify(self.stage, declaration, payload, dashboard=True)
+        asset.write_bytes(payload + b"x")
+        with self.assertRaisesRegex(SystemExit, "changed its sealed"):
+            verify(self.stage, declaration, payload, dashboard=True)
+        asset.write_bytes(payload)
+        # A receipt alone cannot authorize a second owner or a fallback in a catch.
+        changed = declaration.replace(b"  } catch {\n    throw unavailable();", b"  } catch {\n    return [];")
+        self.assertNotEqual(changed, declaration)
+        owner.write_bytes(changed)
+        receipt = json.loads(self.runtime.read_bytes())
+        row = next(entry for entry in receipt["files"] if entry["path"] == PACKAGE["DASHBOARD_CATALOG_MODULE"])
+        row.update(bytes=len(changed), sha256=hashlib.sha256(changed).hexdigest())
+        self.runtime.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(SystemExit, "sole sealed Rust metadata reader"):
+            verify(self.stage, changed, payload, dashboard=True)
+
     def test_public_catalog_release_retires_projection_only_after_the_sealed_build(self):
         stage = PACKAGE["stage_released_public_catalog"]
         verify = PACKAGE["verify_released_public_catalog_payload"]
@@ -4596,6 +4662,7 @@ assert.deepEqual(admit('/api/tools', cookie), {allowed:false,setCookie:undefined
         git_binary, git_manifest, git_receipt, git_build = self.system_git_probe_build_fixture()
         bearer_owner, bearer_asset, _, bearer_declaration, bearer_payload, bearer_build = self.local_bearer_build_fixture()
         catalog_owner, compactor, catalog_asset, catalog_declaration, catalog_payload, _, catalog_build = self.public_catalog_build_fixture()
+        _, _, dashboard_declaration, dashboard_payload, dashboard_build = self.dashboard_catalog_build_fixture()
         events = []
         previous = STAGE.__globals__["run"]
 
@@ -4613,6 +4680,8 @@ assert.deepEqual(admit('/api/tools', cookie), {allowed:false,setCookie:undefined
                     self.assertEqual((self.stage / PACKAGE["SEARCH_MODULE"]).read_bytes(),
                                      PACKAGE["selected_search_modules"]()[PACKAGE["SEARCH_MODULE"]])
                     return catalog_build(*argv)
+                if "stageDashboardToolCatalog" in argv[3]:
+                    return dashboard_build(*argv)
                 return previous(*argv)  # Read only the shared build-time constants.
             events.append(str(argv[1]))
             expected = UNSELECTED if len(events) == 1 else SELECTED
@@ -4663,6 +4732,8 @@ assert.deepEqual(admit('/api/tools', cookie), {allowed:false,setCookie:undefined
         PACKAGE["verify_released_local_bearer_payload"](self.stage, bearer_payload)
         self.assertIn(self.resource_root + "/" + PACKAGE["PUBLIC_CATALOG_WASM"], files)
         PACKAGE["verify_released_public_catalog_payload"](self.stage, catalog_declaration, catalog_payload)
+        self.assertIn(self.resource_root + "/" + PACKAGE["DASHBOARD_CATALOG_WASM"], files)
+        PACKAGE["verify_released_public_catalog_payload"](self.stage, dashboard_declaration, dashboard_payload, dashboard=True)
         PACKAGE["verify_released_read_payload"](self.stage)
         PACKAGE["verify_released_snapshot_payload"](self.stage)
         PACKAGE["verify_released_process_payload"](self.stage)

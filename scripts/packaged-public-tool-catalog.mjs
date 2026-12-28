@@ -35,29 +35,37 @@ export function stagePublicToolCatalog(stagingRoot, options, { prepareOnly = fal
     owner:{assetPath:OWNER, bytes, label:'Public Tool Catalog Owner', omitted:[COMPACTOR]}};
 }
 
-// Only the same-ID native Mac service selects this owner. The Dashboard's
-// metadata is a separate, config-independent projection of the same registry.
+// Only the same-ID Mac and Debian releases select this separate, config-
+// independent Dashboard projection of the same registry.
 // Keep actionMetadata, the MCP manifest and group callers intact.
-export function stageMacDashboardToolCatalog(stagingRoot, options) {
+export function stageDashboardToolCatalog(stagingRoot, options, { prepareOnly = false } = {}) {
   const root = fs.realpathSync(stagingRoot), relative = 'src/tools/surface.js';
   const file = path.join(root, relative), info = fs.lstatSync(file);
   const source = fs.readFileSync(path.join(options.rootDir, relative), 'utf8');
-  const begin = 'function getToolMetadata() {', end = 'function getToolSurfaceManifest() {';
   if (!info.isFile() || info.nlink !== 1 || fs.realpathSync(file) !== file
       || !fs.readFileSync(file).equals(Buffer.from(source))
-      || source.split(begin).length !== 2 || source.split(end).length !== 2
-      || source.indexOf(begin) >= source.indexOf(end)
       || fs.lstatSync(path.dirname(path.join(root, DASHBOARD_TOOL_CATALOG_WASM_PATH)), {throwIfNoEntry:false})) {
     throw new Error('Expected the pristine dashboard tool metadata owner.');
   }
   const artifact = buildPublicToolCatalogWasm(measureStockCatalog(root, true), {
     rootDir:options.rootDir, outputRoot:root, toolchainBin:options.toolchainBin
   }, {dashboard:true});
+  const bytes = dashboardToolCatalogOwner(source, artifact.sha256);
+  // The Debian release applies this exact replacement with its resource receipt.
+  if (!prepareOnly) fs.writeFileSync(file, bytes);
+  return {artifact, owner:{assetPath:relative, bytes, omitted:[]}};
+}
+
+export function dashboardToolCatalogOwner(source, sha256) {
+  const begin = 'function getToolMetadata() {', end = 'function getToolSurfaceManifest() {';
+  if (source.split(begin).length !== 2 || source.split(end).length !== 2 || source.indexOf(begin) >= source.indexOf(end)) {
+    throw new Error('Expected the stock dashboard tool metadata boundaries.');
+  }
   const loader = `import { loadPackagedProjection } from '../bridge/packagedProjection.js';
 function getToolMetadata() {
   const unavailable = () => new Error('Installed dashboard tool catalog unavailable.');
   try {
-${catalogReader(artifact.sha256, 'dashboard-tool-catalog')}
+${catalogReader(sha256, 'dashboard-tool-catalog')}
     const registered = getCatalogTools();
     if (!Array.isArray(tools) || !tools.length || tools.length > 64 || tools.length !== registered.length
       || tools.some((row, index) => row?.name !== registered[index].definition.name)) throw unavailable();
@@ -68,8 +76,7 @@ ${catalogReader(artifact.sha256, 'dashboard-tool-catalog')}
 }
 
 `;
-  fs.writeFileSync(file, source.slice(0, source.indexOf(begin)) + loader + source.slice(source.indexOf(end)));
-  return artifact;
+  return Buffer.from(source.slice(0, source.indexOf(begin)) + loader + source.slice(source.indexOf(end)));
 }
 
 function measureStockCatalog(root, dashboard = false) {
