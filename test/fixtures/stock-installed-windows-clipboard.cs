@@ -116,14 +116,79 @@ public static class RelaiStockInstalledClipboard
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern bool PostMessageW(IntPtr hwnd, uint message, UIntPtr wparam, IntPtr lparam);
 
-    public static bool ClosePortableSetupWindow(IntPtr hwnd, Process exactProcess)
+    public static bool OwnsPortableWindow(IntPtr hwnd, Process exactProcess)
     {
         uint owner;
         SafeProcessHandle process = exactProcess.SafeHandle;
         return !process.IsInvalid && !process.IsClosed && !exactProcess.HasExited
             && hwnd != IntPtr.Zero && GetAncestor(hwnd, 2) == hwnd
             && GetWindowThreadProcessId(hwnd, out owner) != 0 && owner == (uint)exactProcess.Id
-            && !exactProcess.HasExited && PostMessageW(hwnd, 0x10, UIntPtr.Zero, IntPtr.Zero);
+            && !exactProcess.HasExited;
+    }
+
+    public static bool ClosePortableSetupWindow(IntPtr hwnd, Process exactProcess) =>
+        OwnsPortableWindow(hwnd, exactProcess) && PostMessageW(hwnd, 0x10, UIntPtr.Zero, IntPtr.Zero);
+
+    // Diagnostic only: observe a direct child of the exact visible Main, never
+    // the whole process list. The fixture checks the parent/role predicate a
+    // second time with both process handles live, before sending WM_CLOSE.
+    [DllImport("kernel32.dll")]
+    private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")]
+    private static extern uint WaitForSingleObject(SafeProcessHandle process, uint milliseconds);
+    [DllImport("kernel32.dll")]
+    private static extern bool GetProcessTimes(SafeProcessHandle process, out long created, out long exited,
+        out long kernel, out long user);
+
+    public static bool LivePortableObservation(SafeProcessHandle process) =>
+        process != null && !process.IsInvalid && !process.IsClosed && WaitForSingleObject(process, 0) == 258;
+
+    // Windows creation time and the pre-query UTC fence are both FILETIME.
+    // Reject ties and a PID recycled between the locator query and OpenProcess.
+    public static bool PortableGenerationPrecedesQuery(long main, long child, long beforeQuery) =>
+        main > 0 && child > main && child < beforeQuery;
+
+    public static SafeProcessHandle HoldPortableObservation(Process main, uint pid, string image, long beforeQuery)
+    {
+        if (pid == 0 || pid == main.Id || main.HasExited) return null;
+        // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION. No file handle,
+        // module listing, remote memory, child control or inherited handle.
+        var process = OpenProcess(0x101000, false, pid);
+        try {
+            if (!LivePortableObservation(process)
+                || ObservePortableOuterImage(process, pid, image) != "outer-image-verified"
+                || !GetProcessTimes(main.SafeHandle, out long owner, out _, out _, out _)
+                || !GetProcessTimes(process, out long child, out _, out _, out _)
+                || !PortableGenerationPrecedesQuery(owner, child, beforeQuery) || main.HasExited) return null;
+            var retained = process;
+            process = null;
+            return retained;
+        } finally { process?.Dispose(); }
+    }
+
+    // ExecWait returns after the inner exits. The stock outer's RMDir runs
+    // before the outer exits. Neither time is the actual image delete attempt.
+    public static string PortableExitOrder(long inner, long outer, long handler)
+    {
+        if (inner > 0 && outer > inner && handler > 0) {
+            if (handler < inner) return "wrapper-extraction-electron-image-handler-before-inner";
+            if (handler > outer) return "wrapper-extraction-electron-image-handler-after-outer";
+            if (handler > inner && handler < outer) return "wrapper-extraction-electron-image-handler-between-exits";
+        }
+        return "wrapper-extraction-electron-image";
+    }
+
+    public static string ObservePortableExitOrder(SafeProcessHandle inner, SafeProcessHandle outer, SafeProcessHandle handler)
+    {
+        if (WaitForSingleObject(inner, 0) == 0 && WaitForSingleObject(outer, 0) == 0) {
+            if (LivePortableObservation(handler)) return "wrapper-extraction-electron-image-handler-still-live";
+            if (WaitForSingleObject(handler, 0) == 0
+                && GetProcessTimes(inner, out _, out long first, out _, out _)
+                && GetProcessTimes(outer, out _, out long last, out _, out _)
+                && GetProcessTimes(handler, out _, out long exit, out _, out _))
+                return PortableExitOrder(first, last, exit);
+        }
+        return "wrapper-extraction-electron-image";
     }
 
     public static string[] ParsePortableCommand(string command)

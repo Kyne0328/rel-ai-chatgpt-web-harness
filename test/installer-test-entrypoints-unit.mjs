@@ -346,6 +346,12 @@ const portableWindowsFixture = read('test/fixtures/stock-installed-windows-porta
 assert.match(portableWindowsFixture, /\$state = New-StockClipboardProfile \$\(if \(\$Withhold\) \{ 'portable-withheld-state' \} else \{ 'portable-positive-state' \}\)/);
 assert.match(portableWindowsFixture, /Set-Content -LiteralPath \$config -Encoding utf8NoBOM\s+Assert-StockClipboardProfile \$state/);
 assert.match(portableWindowsFixture, /Invoke-ExactPortableWrapper \$relocated \$outerInput \$pins \$false \(\[ref\]\$failureStep\)\s+\$phase = 'withheld'\s+Invoke-ExactPortableWrapper \$relocated \$outerInput \$pins \$true \(\[ref\]\$failureStep\)/);
+const portableHandlerObserver = portableWindowsFixture.slice(portableWindowsFixture.indexOf('function Open-PortableHandlerObservation'),
+  portableWindowsFixture.indexOf('function Assert-PortableArgv'));
+assert.match(portableHandlerObserver, /OwnsPortableWindow[\s\S]*ParentProcessId = \$\(\$Main.Id\) AND SessionId = \$\(\$Main.SessionId\)[\s\S]*--type=crashpad-handler[\s\S]*\$beforeQuery = \[DateTime\]::UtcNow\.ToFileTimeUtc\(\)[\s\S]*Get-CimInstance[\s\S]*HoldPortableObservation\(\$Main, \$candidate, \$Image, \$beforeQuery\)[\s\S]*AND ProcessId = \$candidate[\s\S]*LivePortableObservation[\s\S]*OwnsPortableWindow/);
+assert.equal((portableHandlerObserver.match(/-Property ProcessId -OperationTimeoutSec 1/g) ?? []).length, 2);
+assert.doesNotMatch(portableHandlerObserver, /Write-|\.CommandLine|\.Kill\(|Start-Sleep|WaitForExit/);
+assert.match(portableWindowsFixture, /ObservePortableResidue\(\$ownedTemp, \$extracted\)[\s\S]*'wrapper-extraction-electron-image' -and \$handler[\s\S]*ObservePortableExitOrder\(\$innerHandle, \$outerHandle, \$handler\)[\s\S]*throw 'The exact Portable extraction did not retire/);
 const portableFailureOutput = portableWindowsFixture.slice(portableWindowsFixture.indexOf('function Get-StockPortableFailureDetail'));
 const portableFailureFilter = portableFailureOutput.slice(0, portableFailureOutput.indexOf('function Assert-ExactShippedPortable'));
 const portableFailureSteps = [...portableFailureFilter.matchAll(/'([a-z-]+)'/g)].map(match => match[1]);
@@ -1060,6 +1066,7 @@ function Test-Path([string] $LiteralPath) {
 function Assert-InertWrapperDrain($Inner, $OuterProcess, [bool] $Withhold, [string] $Tail, [bool] $Leftover, [string] $Expected,
     [string] $ownedTemp = '', [string] $extracted = 'inert exact extraction') {
     $step = ''
+    $handler = $null
     $FailureStep = [ref]$step
     $observer = [IO.MemoryStream]::new([Text.Encoding]::ASCII.GetBytes($Tail), $false)
     try {
@@ -1161,6 +1168,25 @@ try {
         [RelaiStockInstalledClipboard]::ObservePortableOuterImage($held, ([uint32]$runtime.Id + [uint32]1), $expected) -cne 'outer-handle' -or
         [RelaiStockInstalledClipboard]::ObservePortableOuterImage($invalid, [uint32]$runtime.Id, $expected) -cne 'outer-handle') {
         throw 'The held-process outer image did not enforce its exact path and handle.'
+    }
+    $base = 'wrapper-extraction-electron-image'
+    foreach ($sample in @(
+        @(10, 20, 9, '-handler-before-inner'), @(10, 20, 12, '-handler-between-exits'),
+        @(10, 20, 21, '-handler-after-outer'), @(10, 20, 10, ''), @(10, 20, 20, ''),
+        @(20, 10, 15, ''), @(10, 10, 15, ''), @(0, 10, 11, ''), @(10, 20, 0, '')
+    )) {
+        if ([RelaiStockInstalledClipboard]::PortableExitOrder($sample[0], $sample[1], $sample[2]) -cne ($base + $sample[3])) {
+            throw 'The Portable handler observation overstated the recorded exit order.'
+        }
+    }
+    foreach ($created in @(9, 10, 11, 20, 21)) {
+        if ([RelaiStockInstalledClipboard]::PortableGenerationPrecedesQuery(10, $created, 20) -ne ($created -eq 11)) {
+            throw 'A stale, tied or recycled handler candidate was accepted.'
+        }
+    }
+    if ([RelaiStockInstalledClipboard]::LivePortableObservation($invalid) -or
+        [RelaiStockInstalledClipboard]::HoldPortableObservation($runtime, $runtime.Id, $expected, [DateTime]::UtcNow.ToFileTimeUtc())) {
+        throw 'The diagnostic accepted an invalid handle or the Main itself.'
     }
     $denied = [ComponentModel.Win32Exception]::new(5)
     $wrapped = [InvalidOperationException]::new('inert wrapper', $denied)

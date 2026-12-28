@@ -37,6 +37,36 @@ function Open-PortableProcess($Row, [Diagnostics.Process] $Parent, [string] $Ima
     } catch { $process.Dispose(); throw }
 }
 
+# Query only the visible final Main's embedded Crashpad child. Project no
+# command line, retain no file handles, and never let sampling affect a verdict.
+function Open-PortableHandlerObservation([Diagnostics.Process] $Main, [IntPtr] $Window, [string] $Image) {
+    $held = $null
+    try {
+        if ($Window -eq [IntPtr]::Zero) { $Window = $Main.MainWindowHandle }
+        if (-not [RelaiStockInstalledClipboard]::OwnsPortableWindow($Window, $Main)) { return }
+        $filter = "ParentProcessId = $($Main.Id) AND SessionId = $($Main.SessionId) AND " +
+            "Name = 'Rel.AI MCP Portable Electron.exe' AND " +
+            'CommandLine LIKE ''"%Rel.AI MCP Portable Electron.exe" --type=crashpad-handler % --initial-client-data=%'''
+        $beforeQuery = [DateTime]::UtcNow.ToFileTimeUtc()
+        $rows = @(Get-CimInstance Win32_Process -Filter $filter -Property ProcessId -OperationTimeoutSec 1 -ErrorAction Stop |
+            Select-Object -First 2)
+        if ($rows.Count -ne 1) { return }
+        $candidate = [uint32]$rows[0].ProcessId
+        $held = [RelaiStockInstalledClipboard]::HoldPortableObservation($Main, $candidate, $Image, $beforeQuery)
+        if (-not $held) { return }
+        # Recheck the role and direct parent with the child handle retained.
+        $again = @(Get-CimInstance Win32_Process -Filter "$filter AND ProcessId = $candidate" -Property ProcessId -OperationTimeoutSec 1 -ErrorAction Stop |
+            Select-Object -First 2)
+        if ($again.Count -ne 1 -or $again[0].ProcessId -ne $candidate -or
+            -not [RelaiStockInstalledClipboard]::LivePortableObservation($held) -or
+            -not [RelaiStockInstalledClipboard]::OwnsPortableWindow($Window, $Main)) { return }
+        $result = $held
+        $held = $null
+        return $result
+    } catch { }
+    finally { if ($held) { $held.Dispose() } }
+}
+
 function Assert-PortableArgv($Row, [string] $Image, [string[]] $Expected) {
     $parts = [RelaiStockInstalledClipboard]::ParsePortableCommand([string]$Row.CommandLine)
     if ($parts.Count -ne $Expected.Count + 1 -or $parts[0] -ine $Image) {
@@ -132,7 +162,7 @@ function Set-PortableLogoutSuccessorWaitFailure($Wrapper, $Inner, [ref] $Failure
     }
 }
 
-function Invoke-PortableKeepDataLogout($Wrapper, $Inner, $Runtime, $Service, [string[]] $ArgsToKeep, [string] $LifecycleFile, [ref] $FailureStep) {
+function Invoke-PortableKeepDataLogout($Wrapper, $Inner, $Runtime, $Service, [string[]] $ArgsToKeep, [string] $LifecycleFile, [ref] $FailureStep, [ref] $Observation) {
     $FailureStep.Value = 'logout-profile-input'
     $config = Join-Path $state 'config.json'
     $localData = Join-Path $state 'portable-keep-data.txt'
@@ -195,6 +225,7 @@ function Invoke-PortableKeepDataLogout($Wrapper, $Inner, $Runtime, $Service, [st
         }
         Assert-SameFile $config $configInput
         Assert-SameFile $localData $dataInput
+        $Observation.Value = Open-PortableHandlerObservation $next $last.Hwnd $electron
         $view = Get-InstalledLogoutSetupState $next $invoked
         if ($view.Step -cne 'setup-ready' -or $view.Hwnd -ne $last.Hwnd -or $view.StartedAt -ne $last.StartedAt -or
             $Wrapper.HasExited -or $Inner.HasExited) { throw 'Portable Logout replacement changed during proof.' }
@@ -223,6 +254,7 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
     $runtime = $null
     $serviceProcess = $null
     $observer = $null
+    $handler = $null
     $extracted = $null
     try {
         if (Test-Path -LiteralPath $ownedTemp) { throw 'The Portable fixture root is not fresh.' }
@@ -313,6 +345,7 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
                 $launcher = Join-Path $extracted 'Rel.AI MCP.exe'
                 Assert-PortableArgv $row $launcher $arguments
                 $inner = Open-PortableProcess $row $outerProcess $launcher
+                $innerHandle = $inner.SafeHandle
                 break
             }
             $FailureStep.Value = 'extraction-child'
@@ -365,6 +398,7 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
         $serviceProcess = Open-PortableProcess $serviceRow $runtime $electron
         $FailureStep.Value = 'service-auth'
         Assert-StockClipboardService $serviceProcess
+        if ($Withhold) { $handler = Open-PortableHandlerObservation $runtime ([IntPtr]::Zero) $electron }
         $phase = 'clipboard'
         Invoke-PortableClipboardRound $observer $outerProcess $inner $runtime $serviceProcess $Withhold $FailureStep
         $FailureStep.Value = 'post-clipboard-files'
@@ -377,7 +411,7 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
             }
         } else {
             $phase = 'logout'
-            Invoke-PortableKeepDataLogout $outerProcess $inner $runtime $serviceProcess $arguments $lifecycle $FailureStep
+            Invoke-PortableKeepDataLogout $outerProcess $inner $runtime $serviceProcess $arguments $lifecycle $FailureStep ([ref]$handler)
         }
         $phase = 'cleanup'
         $FailureStep.Value = 'wrapper-inner-exit'
@@ -398,8 +432,12 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
         if (Test-Path -LiteralPath $extracted) {
             # The verdict is already final. Inspect only fixed, bounded
             # metadata if a safe handle is available after the failure.
-            try { $FailureStep.Value = [RelaiStockInstalledClipboard]::ObservePortableResidue($ownedTemp, $extracted) }
-            catch { }
+            try {
+                $FailureStep.Value = [RelaiStockInstalledClipboard]::ObservePortableResidue($ownedTemp, $extracted)
+                if ($FailureStep.Value -ceq 'wrapper-extraction-electron-image' -and $handler) {
+                    $FailureStep.Value = [RelaiStockInstalledClipboard]::ObservePortableExitOrder($innerHandle, $outerHandle, $handler)
+                }
+            } catch { }
             throw 'The exact Portable extraction did not retire.'
         }
         $FailureStep.Value = 'wrapper-port'
@@ -417,6 +455,7 @@ function Invoke-ExactPortableWrapper([string] $Outer, $OuterInput, $Pins, [bool]
         foreach ($process in @($serviceProcess, $runtime, $inner, $outerProcess)) {
             if ($process) { $process.Dispose() }
         }
+        if ($handler) { $handler.Dispose() }
         if ($observer) { $observer.Dispose() }
     }
     if ($failed) { throw "The exact Portable ownership fixture failed (phase=$phase)." }
@@ -448,6 +487,8 @@ function Get-StockPortableFailureDetail([string] $Step) {
         'wrapper-extraction-empty-root', 'wrapper-extraction-child-directory', 'wrapper-extraction-file-entry',
         'wrapper-extraction-readonly-file', 'wrapper-extraction-reparse-entry',
         'wrapper-extraction-both-images', 'wrapper-extraction-launcher-image', 'wrapper-extraction-electron-image',
+        'wrapper-extraction-electron-image-handler-before-inner', 'wrapper-extraction-electron-image-handler-between-exits',
+        'wrapper-extraction-electron-image-handler-after-outer', 'wrapper-extraction-electron-image-handler-still-live',
         'wrapper-extraction-wer-module', 'wrapper-extraction-runtime-module', 'wrapper-extraction-runtime-data',
         'wrapper-port', 'wrapper-source-image', 'archive-final-image'
     )) { return " step=$Step" }
