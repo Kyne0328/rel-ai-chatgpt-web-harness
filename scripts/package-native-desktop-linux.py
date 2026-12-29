@@ -2489,6 +2489,24 @@ def stage_released_system_git_version(directory, resource_root, binary, receipt)
 DEB_WINDOWS_PTY_JS = ("node_modules/node-pty/lib/windowsTerminal.js", "node_modules/node-pty/lib/windowsPtyAgent.js")
 
 
+def verify_released_build_identity(resources):
+    # Same standalone service snapshot as the signed Mac release. Reject
+    # re-sealing the stock reader or adding a receipt it could have used.
+    identity = "src/runtimeBuildIdentity.js"
+    expected = "282c42548cab42e536762f2e467f2a71a3758c4eace4ea2a1541893450fb5b33"
+    inventory = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
+    file = resources / identity
+    info = file.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o111
+            and file.resolve(strict=True) == file and 0 < info.st_size <= 32 * 1024
+            and sha256(file) == expected and [row for row in inventory if row["path"] == identity] == [
+                {"path": identity, "bytes": info.st_size, "sha256": expected, "executable": False}],
+            "The native Debian package changed its standalone runtime build identity.")
+    for relative in ("src/buildProvenance.js", "build-provenance.json"):
+        require(not os.path.lexists(resources / relative) and all(row["path"] != relative for row in inventory),
+                "The native Debian package retained an Electron build reader or provenance receipt.")
+
+
 def verify_released_desktop_bridges_absent(resources):
     inventory = json.loads((resources / "relai-service-runtime.json").read_bytes())["files"]
     require(not any(os.path.lexists(resources / item) for item in ELECTRON_DESKTOP_BRIDGES)
@@ -2679,6 +2697,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                       DESKTOP_DISPATCH: desktop_dispatch_release_module(),
                                       DESKTOP_PROJECT_HTTP_ACTIONS: desktop_project_http_release_module()})
         verify_released_desktop_bridges_absent(Path(directory).resolve(strict=True))
+        verify_released_build_identity(Path(directory).resolve(strict=True))
         verify_released_windows_uia_payload(Path(directory).resolve(strict=True))
         verify_released_desktop_dispatcher(Path(directory).resolve(strict=True))
         verify_released_dashboard_bootstrap_payload(Path(directory).resolve(strict=True))
@@ -2944,6 +2963,7 @@ def _build_package(args, version, sources, *, epoch, contract):
         if contract["release"]:
             verify_released_read_payload(extracted / contract["resource_root"])
             verify_released_desktop_bridges_absent(extracted / contract["resource_root"])
+            verify_released_build_identity(extracted / contract["resource_root"])
             verify_released_windows_uia_payload(extracted / contract["resource_root"])
             verify_released_desktop_dispatcher(extracted / contract["resource_root"])
             verify_released_dashboard_bootstrap_payload(extracted / contract["resource_root"])

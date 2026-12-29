@@ -2060,6 +2060,8 @@ def selected_deb_read_owner(home, archive_extract):
     verify_no_electron = packager["verify_released_desktop_bridges_absent"]
     verify_no_electron(archive_resources)
     verify_no_electron(SERVICE_ROOT)
+    for resources in (archive_resources, SERVICE_ROOT):
+        packager["verify_released_build_identity"](resources)
     verify_windows_uia = packager["verify_released_windows_uia_payload"]
     verify_windows_uia(archive_resources)
     verify_windows_uia(SERVICE_ROOT)
@@ -5453,6 +5455,15 @@ def mutation_health_dashboard_observer(token, dashboard_tools):
             responses = list(executor.map(lambda route: get(route, sessions[0]), routes))
         require(all(status == 200 for status, _, _ in responses), "An authenticated mutation health view failed.")
         dashboard, diagnostics = [json.loads(body) for _, _, body in responses]
+        identity = dashboard["runtime"]["buildIdentity"]
+        parity = dashboard["runtimeCompatibility"]["sourceParity"]
+        require(identity["state"] == "unavailable"
+                and all(identity[key] is None for key in ("buildId", "sourceRevision", "sourceFingerprint",
+                                                         "dirty", "builtAt", "provenanceSchemaVersion"))
+                and datetime.fromisoformat(identity["startedAt"]).tzinfo == timezone.utc
+                and isinstance(identity["schemaDigest"], str) and identity["schemaDigest"]
+                and parity["status"] == "unknown" and parity["verified"] is False,
+                "The authenticated Debian Dashboard changed its unrecorded build or inferred source parity.")
         workspace = [row for row in dashboard.get("health", {}).get("workspaces", [])
                      if row.get("alias") == PROJECT_ALIAS]
         require(len(workspace) == 1 and "mutationBlock" in workspace[0] and workspace[0]["mutationBlock"] is None

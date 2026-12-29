@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   linuxTypeScriptLibraries, NATIVE_NODE_CONNECTOR_PUBLISH_MODULES, omittedPackageResource,
   retiredGitAdmissionPath, retireDebianNodePtyWindowsJs,
-  retireMacElectronDashboardBootstrap, retireMacElectronDesktopOperations, retireMacNodeBuildProvenance,
+  retireMacElectronDashboardBootstrap, retireMacElectronDesktopOperations, retireNativeNodeBuildProvenance,
   retireMacWindowsComputerAssets, retireMacWindowsJobArtifacts, sevenZipRuntimeDirectory, stagePinnedNode,
   targetKey, trimMacElectronHttpEntry, trimNativeNodeConnectorPublish, withoutLegacyGitAdmission
 } from './node-runtime-utils.mjs';
@@ -396,6 +396,8 @@ async function main() {
   await stageDependencies(destination, platform, arch, packageRoot, retireGitAdmission);
   if (selectedDebianLock) {
     await retireDebianNodePtyWindowsJs(destination, selectedDebianLock);
+    // Only the ordinary DEB selects this profile, not AppImage or candidate.
+    await retireNativeNodeBuildProvenance(destination, root);
     // Dashboard extension installs cannot chmod a root-owned /usr payload.
     // Prepare just the staged helper before sealing its executable bit.
     const { preparePackagedSevenZipExecutable } = await import('./packaged-seven-zip.mjs');
@@ -438,7 +440,7 @@ async function main() {
     // Only the Electron main process registers channels from this registry.
     await unlink(join(destination, 'src/contracts/desktop.ts'));
     await retireMacElectronDesktopOperations(destination, root);
-    await retireMacNodeBuildProvenance(destination, root);
+    await retireNativeNodeBuildProvenance(destination, root);
     await retireMacWindowsComputerAssets(destination, root);
   }
   const files = await listFiles(destination);

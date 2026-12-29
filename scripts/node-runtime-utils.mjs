@@ -312,14 +312,14 @@ async function retireMacElectronDesktopOperations(destination, rootDir) {
   await unlink(adapter.path);
 }
 
-// The standalone Node runtime has no Electron resourcesPath. This signed
-// role never stages a build-provenance.json receipt.
-async function retireMacNodeBuildProvenance(destination, rootDir) {
+// The standalone Node runtime has no Electron resourcesPath. Neither the
+// signed Mac role nor the release DEB stages a build-provenance.json receipt.
+async function retireNativeNodeBuildProvenance(destination, rootDir) {
   const identity = 'src/runtimeBuildIdentity.js';
   const legacy = 'src/buildProvenance.js';
   const owner = join(destination, identity);
   if (lstatSync(join(destination, 'build-provenance.json'), { throwIfNoEntry:false })) {
-    fail('unexpected recorded build provenance in the native Mac package');
+    fail('unexpected recorded build provenance in the native package');
   }
   for (const relative of [identity, legacy]) {
     const staged = join(destination, relative);
@@ -327,7 +327,7 @@ async function retireMacNodeBuildProvenance(destination, rootDir) {
     if (!info.isFile() || info.nlink !== 1 || (info.mode & 0o111) || info.size < 1 || info.size > 32 * 1024
         || realpathSync(staged) !== staged
         || !readFileSync(staged).equals(readFileSync(join(rootDir, relative)))) {
-      fail('expected the exact stock Mac build identity inputs');
+      fail('expected the exact stock build identity inputs');
     }
   }
   let removed = 0;
@@ -343,7 +343,7 @@ async function retireMacNodeBuildProvenance(destination, rootDir) {
       'cachedRepositoryBuildState, runtimeBuildIdentity');
   if (removed !== 3 || !selected.includes('const runtimeBuildIdentity = snapshotBuildIdentity(null, PROCESS_STARTED_AT);')
       || /legacy-build-|buildProvenance\.js|build-provenance\.json|compareRuntimeBuildToRepository|createRuntimeBuildIdentityReader|node:fs/u.test(selected)) {
-    fail('the native Mac build identity still contains a legacy reader');
+    fail('the native build identity still contains a legacy reader');
   }
   await writeFile(owner, selected);
   await unlink(join(destination, legacy));
@@ -510,7 +510,7 @@ export {
   retireDebianNodePtyWindowsJs,
   retireMacElectronDashboardBootstrap,
   retireMacElectronDesktopOperations,
-  retireMacNodeBuildProvenance,
+  retireNativeNodeBuildProvenance,
   retireMacWindowsComputerAssets,
   retireMacWindowsJobArtifacts,
   NATIVE_NODE_CONNECTOR_PUBLISH_MODULES,

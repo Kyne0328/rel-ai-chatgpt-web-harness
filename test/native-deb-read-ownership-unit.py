@@ -1783,6 +1783,7 @@ timeout() {
             verify(self.stage)
 
     def test_installed_gate_compares_exact_archive_before_selector_probe(self):
+        self.seed_deb_build_identity()
         displays = self.seed_computer_displays()
         self.seed_replay()
         self.seed_http_probe()
@@ -1831,7 +1832,7 @@ timeout() {
         uia = self.stage / uia_relative
         browser_driver = tuple(self.stage / PACKAGE[key] for key in ("DEB_BROWSER_RUNTIME", "DEB_PLAYWRIGHT_BROWSER_DRIVER"))
         for file in (selector, display_host, dispatcher, project_handlers, *core, *uri_modules, *tidy,
-                     *probe_modules, *browser_driver, uia,
+                     *probe_modules, *browser_driver, uia, self.stage / "src/runtimeBuildIdentity.js",
                      *(file for file, _ in displays.values()), self.module, self.runtime, self.binary, self.owner_receipt):
             copied = archive / file.relative_to("/")
             copied.parent.mkdir(parents=True, exist_ok=True)
@@ -2765,6 +2766,42 @@ assert.equal(loads, 1);
             "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
         self.write_runtime()
         return relative, file, data
+
+    def seed_deb_build_identity(self):
+        identity = "src/runtimeBuildIdentity.js"
+        for relative in (identity, "src/buildProvenance.js"):
+            (self.stage / relative).write_bytes((ROOT / relative).read_bytes())
+        subprocess.run(["node", "--input-type=module", "--eval",
+                        "import {retireNativeNodeBuildProvenance} from './scripts/node-runtime-utils.mjs';"
+                        "await retireNativeNodeBuildProvenance(process.argv[1],process.argv[2]);",
+                        self.stage, ROOT], check=True, cwd=ROOT, timeout=10)
+        data = (self.stage / identity).read_bytes()
+        self.receipt["files"].append({"path": identity, "bytes": len(data),
+                                      "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+
+    def test_release_build_identity_refuses_stale_artifacts_and_resealed_reader(self):
+        self.seed_deb_build_identity()
+        verify = PACKAGE["verify_released_build_identity"]
+        verify(self.stage)
+        for relative in ("src/buildProvenance.js", "build-provenance.json"):
+            stale = self.stage / relative
+            stale.write_bytes(b"{}")
+            with self.assertRaises(SystemExit):
+                verify(self.stage)
+            stale.unlink()
+            self.receipt["files"].append({"path": relative})
+            self.write_runtime()
+            with self.assertRaises(SystemExit):
+                verify(self.stage)
+            self.receipt["files"].pop()
+        row = self.receipt["files"][-1]
+        data = (ROOT / row["path"]).read_bytes()
+        (self.stage / row["path"]).write_bytes(data)
+        row.update(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+        self.write_runtime()
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
 
     def test_release_electron_bridges_absence_must_match_inventory(self):
         retired = PACKAGE["ELECTRON_DESKTOP_BRIDGES"]
@@ -4691,6 +4728,7 @@ process.stdout.write(dashboardToolCatalogOwner(fs.readFileSync(0, 'utf8'), proce
                                         "--platform", "linux", "--arch", "x64",
                                         "--dependency-profile", "deb-release-native-git"))
                 self.seed_git_dependency_projection()
+                self.seed_deb_build_identity()
             else:
                 self.assertEqual(queue_owner.read_bytes(), queue_declaration)
                 self.assertEqual(queue_asset.read_bytes(), queue_payload)

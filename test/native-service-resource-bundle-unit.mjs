@@ -56,6 +56,10 @@ try {
     '--arch', 'x64'
   ], { cwd: root, encoding: 'utf8' });
   assert.equal(stage.status, 0, `${stage.stdout}\n${stage.stderr}`);
+  // The common candidate/AppImage profile must retain the original readers.
+  for (const file of ['src/runtimeBuildIdentity.js', 'src/buildProvenance.js']) {
+    assert.deepEqual(await readFile(join(destination, file)), await readFile(join(root, file)));
+  }
   for (const name of ['workWriterEpochSchema.json', 'workStateMigrationSchema.json']) {
     const schema = `crates/relai-work/schema/${name}`;
     assert.deepEqual(await readFile(join(destination, schema)), await readFile(join(root, schema)));

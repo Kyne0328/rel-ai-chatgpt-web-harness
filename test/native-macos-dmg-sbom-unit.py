@@ -1387,8 +1387,8 @@ def exercise_runtime_build_identity():
 
         driver.verify_runtime_build_identity(service, receipt(identity, legacy), release_input=False)
         command = [driver.build_node(), "--input-type=module", "--eval",
-                   "import {retireMacNodeBuildProvenance} from './scripts/node-runtime-utils.mjs';"
-                   "await retireMacNodeBuildProvenance(process.argv[1],process.argv[2]);", service, ROOT]
+                   "import {retireNativeNodeBuildProvenance} from './scripts/node-runtime-utils.mjs';"
+                   "await retireNativeNodeBuildProvenance(process.argv[1],process.argv[2]);", service, ROOT]
         occupied = service / "build-provenance.json"
         write(occupied, b"{}")
         denial = driver.subprocess.run(command, cwd=ROOT, capture_output=True, check=False, timeout=10)
