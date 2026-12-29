@@ -243,12 +243,14 @@ function assertElectronRuntimeCoverage({ electronRoot, electronPackage, asarEntr
   const updateCheckStore = 'legacy-update-check-store.js';
   const updateVersionAdmission = 'legacy-update-version-admission.js';
   const buildStatusReader = 'legacy-build-provenance-reader.js';
-  const nativeLinuxOwners = new Set([updateCheckStore, updateVersionAdmission, buildStatusReader]);
+  const macManualUpdater = 'macos-manual-updater.js';
+  const macOnly = new Set([updateCheckStore, updateVersionAdmission, buildStatusReader, macManualUpdater]);
   const nonWindowsOwners = new Map([
     ['legacy-desktop-clipboard.js', ['MCP Clipboard effect', 'MCP Clipboard effect']],
     ['legacy-notification-preferences.js', ['notification preference', 'notification']],
     ['legacy-diagnostic-export.js', ['diagnostic export', 'diagnostic export']],
     ['legacy-desktop-lifecycle-state.js', ['lifecycle state', 'lifecycle state']],
+    [macManualUpdater, ['macOS manual updater', 'macOS manual updater']],
     [buildStatusReader, ['build status reader', 'build status reader']],
     [updateVersionAdmission, ['update version admission', 'update version admission']],
     [updateCheckStore, ['update-check state store', 'update-check state store']]
@@ -268,15 +270,15 @@ function assertElectronRuntimeCoverage({ electronRoot, electronPackage, asarEntr
       `The shared Electron files allowlist must not select the retired Windows ${allowlistOwner} owner.`);
     assert.ok(!winFiles.includes(file) && !winFiles.includes('!' + file),
       `Do not select or apply a separate Windows exclusion matcher for the retired ${allowlistOwner} owner.`);
-    if (nativeLinuxOwners.has(file)) {
+    if (macOnly.has(file)) {
       assert.ok(!linuxFiles.includes(file) && !linuxFiles.includes('!' + file),
         `Do not select a retired Linux ${allowlistOwner} or apply a separate exclusion matcher.`);
     }
-    for (const target of nativeLinuxOwners.has(file) ? ['mac'] : ['linux', 'mac']) {
+    for (const target of macOnly.has(file) ? ['mac'] : ['linux', 'mac']) {
       assert.ok(electronPackage.build?.[target]?.files?.includes(file),
         `Keep the legacy ${owner} owner in the ${target} package.`);
     }
-    if (platform === 'win32' || (platform === 'linux' && nativeLinuxOwners.has(file))) {
+    if (platform === 'win32' || (platform === 'linux' && macOnly.has(file))) {
       retired.add(file);
       const name = platform === 'win32' ? 'Windows' : 'Linux';
       assert.ok(!asarEntries?.has(file),

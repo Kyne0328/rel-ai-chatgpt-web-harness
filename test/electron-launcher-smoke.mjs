@@ -59,6 +59,16 @@ for (const file of [
   'window-security.js'
 ]) assert.ok(electronPkg.build.files.includes(file), `Electron packaging must include ${file}`);
 
+const macManualUpdater = 'macos-manual-updater.js';
+for (const platform of ['win32', 'linux', 'darwin']) {
+  const options = { electronRoot, electronPackage: electronPkg, platform };
+  const asarEntries = new Set(assertElectronRuntimeCoverage(options));
+  assert.equal(asarEntries.has(macManualUpdater), platform === 'darwin');
+  if (platform === 'darwin') asarEntries.delete(macManualUpdater);
+  else asarEntries.add(macManualUpdater);
+  assert.throws(() => assertElectronRuntimeCoverage({ ...options, asarEntries }), /macOS manual updater|macos-manual-updater/);
+}
+
 const legacyClipboard = 'legacy-desktop-clipboard.js';
 const devClipboard = 'build/' + legacyClipboard;
 const windowsRuntime = assertElectronRuntimeCoverage({ electronRoot, electronPackage: electronPkg, platform: 'win32' });
@@ -86,6 +96,11 @@ for (const target of ['win', 'linux', 'mac']) {
       if (file === 'desktop-host.js' && (dependency === legacyClipboard || dependency === devClipboard)) {
         assert.match(source, /if \(installedClipboard === null\) \{\s*const legacy = process\.platform === 'win32' && app\.isPackaged === true\s*\? await import\('\.\/build\/legacy-desktop-clipboard\.js'\)\s*:\s*await import\('\.\/legacy-desktop-clipboard\.js'\)/);
         assert.equal(packagedElectronFiles.has(dependency), target === 'win' ? dependency === devClipboard : dependency === legacyClipboard);
+        continue;
+      }
+      if (file === 'app-updater.js' && dependency === macManualUpdater) {
+        assert.match(source.slice(0, match.index), /platform === 'darwin' && support\.supported\s*\? manualMacUpdater \|\| \(await $/);
+        assert.equal(packagedElectronFiles.has(dependency), target === 'mac');
         continue;
       }
       if (file === 'app-updater.js' && dependency === WINDOWS_UPDATER_VERSION_ASAR_FILES[0]) {

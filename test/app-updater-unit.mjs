@@ -86,6 +86,7 @@ async function createHarness({ currentVersion = '0.20.7', packaged = true, env =
     autoUpdater: fake,
     platform,
     manualMacUpdater,
+    openUpdateFile: () => assert.fail('Updater unit must not open a DMG.'),
     onMacInstallerOpened,
     env,
     now,
@@ -248,6 +249,17 @@ await waitFor(
   () => valid.timers.some(timer => timer.delay === RELEASE_DISCOVERY_INTERVAL_MS),
   'an immediately due full check must avoid duplicating it with a simultaneous lightweight discovery request'
 );
+
+// Exercise the actual Darwin-only import without injecting a manual updater.
+const macController = await createHarness({ platform: 'darwin', fetchImpl: async url => {
+  assert.match(url, /\/latest-mac\.yml$/);
+  return new Response('version: 0.21.0\nfiles:\n  - url: Rel.AI-MCP-0.21.0-mac-x64.dmg\n  - url: Rel.AI-MCP-0.21.0-mac-arm64.dmg\n');
+} });
+macController.updater.start();
+assert.equal((await macController.updater.checkForUpdates()).ok, true);
+assert.equal(macController.updater.getStatus().availableVersion, '0.21.0');
+assert.equal(macController.fake.checkCalls, 0);
+macController.updater.stop();
 
 const macCalls = { checks: 0, downloads: 0, opens: 0 };
 const macManualUpdater = {

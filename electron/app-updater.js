@@ -7,7 +7,6 @@ import { importResourceModule } from './resource-path.js';
 const { runtimeMetadata } = await importResourceModule('src/runtimeCompatibility.js');
 import { bindUpdaterEvents } from "./app-updater-events.js";
 import { taskActivityBlockReason } from './tool-sleep-blocker.js';
-import { createMacManualUpdater } from './macos-manual-updater.js';
 import { compareUpdateVersions, compareVersions, isStableVersion, isUpdateVersion, parseStableVersion } from "./update-version.js";
 
 const RELEASE_DISCOVERY_URL = 'https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/releases/latest/download/latest.yml';
@@ -82,7 +81,9 @@ async function createAppUpdater(options = {}) {
   const installedCompatibility = currentCompatibility || runtimeMetadata();
   const store = createUpdateStateStore({ app, onLog });
   const macUpdater = platform === 'darwin' && support.supported
-    ? manualMacUpdater || createMacManualUpdater({ app, arch, fetchImpl, openPath: openUpdateFile, now, onLog: message => { if (acceptsUpdaterEvent()) log(message); } })
+    ? manualMacUpdater || (await import('./macos-manual-updater.js')).createMacManualUpdater({
+      app, arch, fetchImpl, openPath: openUpdateFile, now, onLog: message => { if (acceptsUpdaterEvent()) log(message); }
+    })
     : null;
   const handlers = [];
   let autoCheckTimer = null;

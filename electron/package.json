@@ -96,7 +96,6 @@
       "update-install-marker.js",
       "update-status-helper.js",
       "app-updater-status.js",
-      "macos-manual-updater.js",
       "update-version.js",
       "update-support-policy.js",
       "ipc-security.js",
@@ -531,6 +530,7 @@
       "category": "public.app-category.developer-tools",
       "files": [
         "legacy-desktop-clipboard.js",
+        "macos-manual-updater.js",
         "legacy-update-version-admission.js",
         "legacy-notification-preferences.js",
         "legacy-diagnostic-export.js",

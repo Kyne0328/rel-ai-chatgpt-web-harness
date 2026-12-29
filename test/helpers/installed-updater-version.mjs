@@ -20,12 +20,13 @@ export async function verifyInstalledUpdaterVersionAdmission({ root, resourcesRo
   fs.cpSync(path.join(resourcesRoot, 'node_modules/semver'), path.join(fixture, 'node_modules/semver'), { recursive:true });
   verifyPackagedWindowsUpdaterVersion(asarPath, root);
   assert.throws(() => extract('legacy-update-version-admission.js'));
+  assert.throws(() => extract('macos-manual-updater.js'));
   function extractController(mode) {
     // Execute the ordinary ASAR controller, not a verification-only entry.
     const shell = path.join(fixture, 'app-' + mode);
     fs.mkdirSync(shell);
     for (const entry of ['app-updater.js', 'app-updater-events.js', 'app-updater-state.js', 'app-updater-status.js',
-      'macos-manual-updater.js', 'resource-path.js', 'tool-sleep-blocker.js', 'update-install-marker.js', 'update-version.js']) {
+      'resource-path.js', 'tool-sleep-blocker.js', 'update-install-marker.js', 'update-version.js']) {
       const bytes = extract(entry);
       assert.deepEqual(bytes, fs.readFileSync(path.join(root, 'electron', entry)));
       fs.writeFileSync(path.join(shell, entry), bytes, { flag:'wx' });
