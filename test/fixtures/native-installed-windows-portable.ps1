@@ -69,6 +69,41 @@ function Get-NativePortableChild($Parent, [string] $Name, [object[]] $Expected, 
                 if ($Observation) { $Observation.Value = 'session-time' }
                 $changed = 'The exact native Portable process or its opaque arguments changed.'
                 if ($child.SessionId -ne $Parent.SessionId -or $child.StartTime -lt $Parent.StartTime) { throw $changed }
+                if ($SuccessorImage -and [string]::IsNullOrEmpty($row.ExecutablePath)) {
+                    # An empty CIM image is not evidence. Keep this process handle open and
+                    # re-observe the whole sibling set, never restart or select a new child.
+                    $created = $row.CreationDate
+                    while ($true) {
+                        if ($Observation) { $Observation.Value = 'ended' }
+                        if ($child.HasExited -or $Parent.HasExited) { throw $changed }
+                        if ($Observation) { $Observation.Value = 'session-time' }
+                        if ($created -isnot [datetime] -or $row.CreationDate -ne $created -or
+                            $row.ProcessId -ne $child.Id -or $row.ParentProcessId -ne $Parent.Id -or
+                            $row.Name -cne $Name -or $row.SessionId -ne $child.SessionId -or
+                            $child.SessionId -ne $Parent.SessionId -or $child.StartTime -lt $Parent.StartTime) { throw $changed }
+                        if (-not [string]::IsNullOrEmpty($row.ExecutablePath)) { break }
+                        if ($Observation) { $Observation.Value = 'argv' }
+                        if (-not [string]::IsNullOrEmpty($row.CommandLine) -and
+                            -not (Test-NativePortableCommand $row.CommandLine $path $ArgumentData ([bool]$DesktopEnvelope))) { throw $changed }
+                        if ($Observation) { $Observation.Value = 'cim-image-empty' }
+                        if ($watch.ElapsedMilliseconds + 150 -ge 60000) { throw $changed }
+                        Start-Sleep -Milliseconds 150
+                        # CIM operation timeouts are whole seconds. Never round up or reset the deadline.
+                        $remaining = [Math]::Floor(60 - $watch.Elapsed.TotalSeconds)
+                        if ($remaining -lt 1) { throw $changed }
+                        if ($Observation) { $Observation.Value = 'ended' }
+                        if ($child.HasExited -or $Parent.HasExited) { throw $changed }
+                        if ($Observation) { $Observation.Value = 'cim-query' }
+                        $rows = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=$($Parent.Id) AND Name='$Name'" -OperationTimeoutSec $remaining -ErrorAction Stop)
+                        if ($Observation) { $Observation.Value = 'multiple' }
+                        if ($rows.Count -gt 1) { throw 'The portable parent launched multiple owners.' }
+                        if ($Observation) { $Observation.Value = 'ended' }
+                        if ($rows.Count -ne 1) { throw $changed }
+                        if ($Observation) { $Observation.Value = 'cim-image-empty' }
+                        if ($watch.Elapsed.TotalSeconds -ge 60) { throw $changed }
+                        $row = $rows[0]
+                    }
+                }
                 if ($Observation) { $Observation.Value = 'cim-image' }
                 if ($path -ine $row.ExecutablePath) {
                     if ($Observation -and [string]::IsNullOrEmpty($row.ExecutablePath)) { $Observation.Value = 'cim-image-empty' }

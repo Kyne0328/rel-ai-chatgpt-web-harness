@@ -262,8 +262,20 @@ assert.equal((childAdmission.match(/ReadOwnedExecutable\(/g) ?? []).length, 1);
 assert.equal((smoke.match(/-SuccessorImage \(\[ref\]/g) ?? []).length, 1, 'only the successor opts in');
 const successorStages = ['parent', 'cim-query', 'multiple', 'process', 'handle', 'kernel-image', 'session-time',
   'cim-image', 'cim-image-empty', 'image-name', 'argv', 'argv-empty', 'extraction', 'ended', 'deadline'];
-assert.deepEqual(Array.from(childAdmission.matchAll(/\$Observation\.Value = '([a-z-]+)'/g), match => match[1]), successorStages);
-assert.equal((childAdmission.match(/Get-CimInstance\b/g) ?? []).length, 1, 'no second CIM sample or new retry');
+const reobserve = childAdmission.slice(childAdmission.indexOf('if ($SuccessorImage -and [string]::IsNullOrEmpty($row.ExecutablePath))'),
+  childAdmission.indexOf("if ($Observation) { $Observation.Value = 'cim-image' }"));
+assert.ok(reobserve.length > 0);
+assert.deepEqual(Array.from(childAdmission.replace(reobserve, '').matchAll(/\$Observation\.Value = '([a-z-]+)'/g), match => match[1]), successorStages);
+for (const [, stage] of reobserve.matchAll(/\$Observation\.Value = '([a-z-]+)'/g)) assert.ok(successorStages.includes(stage));
+assert.equal((childAdmission.match(/Get-CimInstance\b/g) ?? []).length, 2, 'only a missing successor CIM image permits re-observation');
+assert.equal((childAdmission.match(/GetProcessById\(/g) ?? []).length, 1, 'never reopen or replace the held process');
+assert.equal((childAdmission.match(/Stopwatch\]::StartNew\(/g) ?? []).length, 1, 'one deadline for all observations');
+assert.match(reobserve, /\$created = \$row\.CreationDate[\s\S]*\$child\.HasExited -or \$Parent\.HasExited[\s\S]*\$created -isnot \[datetime\] -or \$row\.CreationDate -ne \$created/);
+assert.match(reobserve, /\$row\.ProcessId -ne \$child\.Id -or \$row\.ParentProcessId -ne \$Parent\.Id[\s\S]*\$row\.Name -cne \$Name -or \$row\.SessionId -ne \$child\.SessionId/);
+assert.match(reobserve, /if \(-not \[string\]::IsNullOrEmpty\(\$row\.ExecutablePath\)\) \{ break \}[\s\S]*-not \[string\]::IsNullOrEmpty\(\$row\.CommandLine\)[\s\S]*-not \(Test-NativePortableCommand [^\n]+\) \{ throw \$changed \}/);
+assert.match(reobserve, /\$watch\.ElapsedMilliseconds \+ 150 -ge 60000[\s\S]*Start-Sleep -Milliseconds 150[\s\S]*Floor\(60 - \$watch.Elapsed.TotalSeconds\)[\s\S]*\$remaining -lt 1[\s\S]*Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=\$\(\$Parent.Id\) AND Name='\$Name'" -OperationTimeoutSec \$remaining -ErrorAction Stop/);
+assert.match(reobserve, /\$rows\.Count -gt 1[\s\S]*\$rows\.Count -ne 1[\s\S]*\$watch.Elapsed.TotalSeconds -ge 60[\s\S]*\$row = \$rows\[0\]/);
+assert.doesNotMatch(reobserve, /GetProcessById|\.Dispose\(|return\b|\$SuccessorImage\.Value|\$child\s*=|\$path\s*=/);
 assert.match(childAdmission, /if \(\$path -ine \$row\.ExecutablePath\) \{\s*if \(\$Observation -and \[string\]::IsNullOrEmpty\(\$row\.ExecutablePath\)\) \{ \$Observation\.Value = 'cim-image-empty' \}\s*throw \$changed/);
 assert.match(childAdmission, /if \(-not \(Test-NativePortableCommand [^\n]+\) \{\s*if \(\$Observation -and \[string\]::IsNullOrEmpty\(\$row\.CommandLine\)\) \{ \$Observation\.Value = 'argv-empty' \}\s*throw \$changed/);
 assert.equal((smoke.match(/-Observation \(\[ref\]\$successorObservation\)/g) ?? []).length, 1);
