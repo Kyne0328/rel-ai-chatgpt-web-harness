@@ -351,6 +351,12 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
           || !/^test result: ok\. 1 passed; 0 failed; 0 ignored;/m.test(portableJob.stdout || '')) {
         throw new Error('The measured Portable worker was not confirmed inside its creation Job.');
       }
+      const drain = runProof('windows::extraction::drain::tests::retire_after_main',
+        portableArgs, portableEnv, verifiedPortable);
+      if (drain.error || drain.signal || drain.status !== 0
+          || !/^test result: ok\. 1 passed; 0 failed; 0 ignored;/m.test(drain.stdout || '')) {
+        throw new Error('The Portable launcher did not prove same-image child retirement after Main exit.');
+      }
       console.log('RELAI_WINDOWS_PORTABLE_BOOTSTRAP=rust exact archive inventory inert worker Job');
       // Installed and standalone-unpacked roles have intentionally different
       // entry points. The existing direct unpacked checks must test Electron.

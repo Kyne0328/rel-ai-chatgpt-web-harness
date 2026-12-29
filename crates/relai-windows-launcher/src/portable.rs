@@ -7,6 +7,13 @@ pub(crate) const ROLE: &str = "windows-portable-electron";
 #[cfg(windows)]
 pub(crate) const ELECTRON: &str = "Rel.AI MCP Portable Electron.exe";
 
+// PID and parent PID cannot by themselves establish a generation. A
+// timestamp tied at either boundary is ambiguous and cannot authorize a wait.
+#[cfg(any(test, all(windows, not(feature = "native-portable-main"))))]
+pub(crate) fn during_main(birth: u64, candidate: u64, exit: u64) -> bool {
+    birth != 0 && birth < candidate && candidate < exit
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Intent {
     Restart,
@@ -176,6 +183,16 @@ pub(crate) fn observer_path(enabled: &str, nonce: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_helper_requires_strict_original_main_lifetime() {
+        assert!(during_main(20, 21, 22));
+        for child in [0, 19, 20, 22, 23, u64::MAX] {
+            assert!(!during_main(20, child, 22));
+        }
+        assert!(!during_main(0, 21, 22));
+        assert!(!during_main(20, 21, 0));
+    }
 
     #[test]
     fn native_application_argv_is_bounded_data_not_a_launch_mode() {

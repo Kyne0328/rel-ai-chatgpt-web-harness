@@ -604,6 +604,14 @@ impl Child {
         Ok(())
     }
 
+    #[cfg(all(
+        feature = "portable-clipboard-turn",
+        not(feature = "native-portable-main")
+    ))]
+    pub(super) fn retain_portable_main(&self) -> io::Result<OwnedHandle> {
+        self.process.try_clone()
+    }
+
     pub(super) fn wait(mut self) -> io::Result<u32> {
         let mut status = 0;
         // SAFETY: the exact owned process is retained until its observed exit.

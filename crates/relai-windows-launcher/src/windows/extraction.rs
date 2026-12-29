@@ -1,9 +1,11 @@
 //! A dedicated inner executable: compiled instead of the installer role.
 //! The outer self-extractor only owns lifetime and cleanup. Neither its name,
 //! environment, parent PID nor argv grants a Clipboard operation.
-mod observer;
+#[cfg(not(feature = "native-portable-main"))]
+mod drain;
 #[cfg(feature = "native-portable-main")]
 pub(super) mod native;
+mod observer;
 use super::{
     BACKEND, BACKEND_DIR, BOOTSTRAP, ExpectedImage, PinnedImage, PinnedWindowsDirectory, process,
     profile_digest, refused, registry::same_ordinal,
@@ -36,7 +38,7 @@ use windows_sys::Win32::{
     },
 };
 
-fn created(process: HANDLE) -> io::Result<u64> {
+fn process_times(process: HANDLE) -> io::Result<(u64, u64)> {
     let mut creation = FILETIME::default();
     let mut exit = FILETIME::default();
     let mut kernel = FILETIME::default();
@@ -45,7 +47,12 @@ fn created(process: HANDLE) -> io::Result<u64> {
     if unsafe { GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) } == 0 {
         return Err(refused());
     }
-    Ok((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    Ok((ticks(creation), ticks(exit)))
+}
+
+fn created(process: HANDLE) -> io::Result<u64> {
+    process_times(process).map(|times| times.0)
 }
 
 fn live_parent(child: HANDLE) -> io::Result<OwnedHandle> {
@@ -213,13 +220,22 @@ pub(crate) fn run(
                     }
                 }
             }
+            // Do not release the extractor (or start another generation)
+            // while a direct Electron helper still maps this exact image.
+            // Even if duplicating the handle failed, first wait for Main.
+            let main = child.retain_portable_main();
+            let status = if next.is_some() {
+                child.wait_for_portable_exit()?
+            } else {
+                child.close_main_carrier();
+                child.wait()?
+            };
+            drain::after_main(&main?, &electron, std::time::Duration::from_secs(2))?;
             let Some(intent) = next else {
                 // Lost carrier, ordinary quit or unproved actor: exact exit
                 // only. A matching numeric status cannot authorize a restart.
-                child.close_main_carrier();
-                return child.wait();
+                return Ok(status);
             };
-            let status = child.wait_for_portable_exit()?;
             if !pinned() || !intent.apply(status, &mut args) {
                 return Err(refused());
             }
