@@ -59,11 +59,23 @@ for (const file of [
   'window-security.js'
 ]) assert.ok(electronPkg.build.files.includes(file), `Electron packaging must include ${file}`);
 
+const legacyClipboard = 'legacy-desktop-clipboard.js';
+const devClipboard = 'build/' + legacyClipboard;
+const windowsRuntime = assertElectronRuntimeCoverage({ electronRoot, electronPackage: electronPkg, platform: 'win32' });
+assert.ok(windowsRuntime.includes('desktop-os-operations.js') && !windowsRuntime.includes(legacyClipboard));
+assert.throws(() => assertElectronRuntimeCoverage({
+  electronRoot, electronPackage: electronPkg, platform: 'win32',
+  asarEntries: new Set([...windowsRuntime, legacyClipboard])
+}), /Windows ASAR contains its retired Node MCP Clipboard effect owner/);
+for (const platform of ['linux', 'darwin']) {
+  assert.ok(assertElectronRuntimeCoverage({ electronRoot, electronPackage: electronPkg, platform }).includes(legacyClipboard));
+}
 for (const target of ['win', 'linux', 'mac']) {
   const packagedElectronFiles = new Set([...electronPkg.build.files, ...(electronPkg.build[target].files || [])]
     .filter(file => typeof file === 'string' && !file.startsWith('!')));
   for (const file of packagedElectronFiles) {
-    if (file.includes('*') || !/\.(?:cjs|mjs|js)$/.test(file) || WINDOWS_UPDATER_VERSION_ASAR_FILES.includes(file)) continue;
+    if (file.includes('*') || !/\.(?:cjs|mjs|js)$/.test(file)
+      || WINDOWS_UPDATER_VERSION_ASAR_FILES.includes(file) || file === devClipboard) continue;
     const source = fs.readFileSync(path.join(root, 'electron', file), 'utf8');
     const localImports = [
       ...source.matchAll(/(?:import|export)\s+(?:.+?\s+from\s+)?['"](\.\/[^'"]+)['"]/g),
@@ -71,6 +83,11 @@ for (const target of ['win', 'linux', 'mac']) {
     ];
     for (const match of localImports) {
       const dependency = path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1]));
+      if (file === 'desktop-host.js' && (dependency === legacyClipboard || dependency === devClipboard)) {
+        assert.match(source, /if \(installedClipboard === null\) \{\s*const legacy = process\.platform === 'win32' && app\.isPackaged === true\s*\? await import\('\.\/build\/legacy-desktop-clipboard\.js'\)\s*:\s*await import\('\.\/legacy-desktop-clipboard\.js'\)/);
+        assert.equal(packagedElectronFiles.has(dependency), target === 'win' ? dependency === devClipboard : dependency === legacyClipboard);
+        continue;
+      }
       if (file === 'app-updater.js' && dependency === WINDOWS_UPDATER_VERSION_ASAR_FILES[0]) {
         assert.match(source.slice(0, match.index), /if \(app\.isPackaged === true && \(platform === 'win32' \|\| platform === 'linux'\) && process\.versions\.electron\)/);
         assert.equal(packagedElectronFiles.has(dependency), target === 'win' || target === 'linux');

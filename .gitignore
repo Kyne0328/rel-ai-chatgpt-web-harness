@@ -48,6 +48,8 @@
 
 # Generated only while building the ordinary integrity-protected Windows ASAR.
 /electron/build/relai-windows-updater-version/
+# Exact source copy staged only for the Windows null-pin development build.
+/electron/build/legacy-desktop-clipboard.js
 
 # Embedded frontend staging for the native desktop build.
 /target/native-dashboard/

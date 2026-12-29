@@ -225,18 +225,21 @@ function packagedClipboardPin(app, files) {
 }
 
 function createInstalledClipboardOwner({
-  app, activationExecPath, utilityConfigPath, portable = false, files = fs, claim = claimInstalledClipboardLauncher,
-  onPreAcceptFailure
+  app, activationExecPath, utilityConfigPath, portable = false, platform = process.platform,
+  files = fs, claim = claimInstalledClipboardLauncher, onPreAcceptFailure
 }) {
-  // Existing unpacked/unsplit and non-Windows roles stay outside selection.
-  // A distinct portable split can never downgrade to the old Electron bridge.
-  if (!activationExecPath && !portable) return null;
+  const windowsPackage = platform === 'win32' && app.isPackaged === true;
+  if (!activationExecPath && !portable && !windowsPackage) return null;
   const refused = Object.freeze(portable ? { portable: true } : {});
   if (portable && activationExecPath) return refused;
   let pin;
   try { pin = packagedClipboardPin(app, files); }
   catch { return refused; }
-  if (!pin) return portable ? refused : null;
+  const split = Boolean(activationExecPath) || portable;
+  // Only an exact null-pin development archive without a split can use the
+  // Electron effect. A release payload opened directly has no trusted issuer.
+  if (!pin) return split ? refused : null;
+  if (!split) return refused;
   const admitted = Promise.resolve().then(() => claim({ app, packagedPin: pin, utilityConfigPath, portable, onPreAcceptFailure }))
     .then(result => result?.endpoint ? createClipboardExecutor(result.endpoint, pin.sha256) : null, () => null);
   return Object.freeze({

@@ -245,6 +245,7 @@ function assertElectronRuntimeCoverage({ electronRoot, electronPackage, asarEntr
   const buildStatusReader = 'legacy-build-provenance-reader.js';
   const nativeLinuxOwners = new Set([updateCheckStore, updateVersionAdmission, buildStatusReader]);
   const nonWindowsOwners = new Map([
+    ['legacy-desktop-clipboard.js', ['MCP Clipboard effect', 'MCP Clipboard effect']],
     ['legacy-notification-preferences.js', ['notification preference', 'notification']],
     ['legacy-diagnostic-export.js', ['diagnostic export', 'diagnostic export']],
     ['legacy-desktop-lifecycle-state.js', ['lifecycle state', 'lifecycle state']],
@@ -256,6 +257,10 @@ function assertElectronRuntimeCoverage({ electronRoot, electronPackage, asarEntr
   // FileSet. A Windows-only negative matcher cannot subtract from it.
   const winFiles = electronPackage.build?.win?.files || [];
   const linuxFiles = electronPackage.build?.linux?.files || [];
+  const devClipboard = 'build/legacy-desktop-clipboard.js';
+  assert.ok(winFiles.includes(devClipboard) && !literalEntries.has(devClipboard)
+    && !linuxFiles.includes(devClipboard) && !electronPackage.build?.mac?.files?.includes(devClipboard),
+  'Only a Windows null-pin development ASAR may select the generated Electron MCP Clipboard effect.');
   const retired = new Set();
   for (const [file, [owner, allowlistOwner]] of nonWindowsOwners) {
     assert.ok(modules.includes(file), `Keep the legacy ${owner} owner in development.`);

@@ -4,21 +4,18 @@ import { spawn as nodeSpawn } from 'node:child_process';
 
 import { importResourceModule } from './resource-path.js';
 
-const { assertDesktopClipboardSize, normalizeApplication, normalizeDesktopUri } = await importResourceModule('src/contracts/desktopValidation.js');
+const { normalizeApplication, normalizeDesktopUri } = await importResourceModule('src/contracts/desktopValidation.js');
 
 
 function createDesktopOsOperations(options = {}) {
   const {
     shell,
-    clipboard,
+    legacyClipboard,
     platform = process.platform,
     spawn = nodeSpawn
   } = options;
   if (!shell || typeof shell.openPath !== 'function' || typeof shell.openExternal !== 'function' || typeof shell.showItemInFolder !== 'function') {
     throw new TypeError('Structured desktop operations require Electron shell APIs.');
-  }
-  if (!clipboard || typeof clipboard.readText !== 'function' || typeof clipboard.writeText !== 'function') {
-    throw new TypeError('Structured desktop operations require Electron clipboard APIs.');
   }
   if (typeof spawn !== 'function') throw new TypeError('Structured desktop operations require a process spawn function.');
 
@@ -46,21 +43,8 @@ function createDesktopOsOperations(options = {}) {
         await launchApplication(application, { platform, spawn });
         return { ok: true, platform };
       }
-      case 'clipboard_read': {
-        signal?.throwIfAborted();
-        const text = String((await clipboard.readText()) || '');
-        signal?.throwIfAborted();
-        assertClipboardSize(text);
-        return { ok: true, platform, text };
-      }
-      case 'clipboard_write': {
-        if (typeof payload.text !== 'string') throw new Error('Clipboard text must be a string.');
-        const text = payload.text.replaceAll('\u0000', '');
-        assertClipboardSize(text);
-        clipboard.writeText(text);
-        return { ok: true, platform };
-      }
       default:
+        if (legacyClipboard) return legacyClipboard(payload, { signal });
         throw new Error(`Unsupported native desktop action: ${action || '(missing)'}.`);
     }
   }
@@ -163,10 +147,6 @@ function launcherError(application, error, options = {}) {
 function applicationLaunchError(application, error) {
   const detail = error instanceof Error ? error.message : String(error || 'Unknown launch error');
   return new Error(`Application '${application}' could not be launched: ${detail}`);
-}
-
-function assertClipboardSize(text) {
-  assertDesktopClipboardSize(text);
 }
 
 export {

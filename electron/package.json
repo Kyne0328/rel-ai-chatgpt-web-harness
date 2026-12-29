@@ -424,6 +424,7 @@
       ],
       "files": [
         "build/installed-clipboard-backend-pin.json",
+        "build/legacy-desktop-clipboard.js",
         "build/relai-windows-updater-version/src/bridge/windowsUpdaterVersion.js",
         "build/relai-windows-updater-version/src/bridge/packagedProjection.js",
         "build/relai-windows-updater-version/bin/relai-native/windows-updater-version/project.wasm"
@@ -470,6 +471,7 @@
         "build/relai-windows-updater-version/src/bridge/windowsUpdaterVersion.js",
         "build/relai-windows-updater-version/src/bridge/packagedProjection.js",
         "build/relai-windows-updater-version/bin/relai-native/windows-updater-version/project.wasm",
+        "legacy-desktop-clipboard.js",
         "legacy-notification-preferences.js",
         "legacy-diagnostic-export.js",
         "legacy-desktop-lifecycle-state.js"
@@ -528,6 +530,7 @@
       "icon": "build/icon.png",
       "category": "public.app-category.developer-tools",
       "files": [
+        "legacy-desktop-clipboard.js",
         "legacy-update-version-admission.js",
         "legacy-notification-preferences.js",
         "legacy-diagnostic-export.js",

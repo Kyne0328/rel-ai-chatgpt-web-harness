@@ -854,7 +854,7 @@ function assertPrepackagedApp(directory, spec, systemGitProbe) {
   }
   verifyDesktopBackend(resources, desktopBackend);
   if (spec.platform === 'win32') {
-    verifyWindowsClipboardPin(path.join(resources, 'app.asar'), mode === 'release' ? desktopBackend : null);
+    verifyWindowsClipboardPin(path.join(resources, 'app.asar'), mode === 'release' ? desktopBackend : null, electronRoot);
   }
   if (spec.platform === 'win32' || spec.platform === 'linux') {
     const record = normalizeBuildProvenance(JSON.parse(fs.readFileSync(path.join(resources, 'build-provenance.json'), 'utf8')));

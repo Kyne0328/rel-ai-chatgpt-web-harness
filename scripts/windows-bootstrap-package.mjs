@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { extractFile, statFile, uncache } from '@electron/asar';
+import { extractFile, listPackage, statFile, uncache } from '@electron/asar';
 
 const STABLE = 'Rel.AI MCP.exe';
 const ELECTRON = 'Rel.AI MCP Electron.exe';
@@ -17,6 +17,8 @@ const PORTABLE_SEAL = 'resources/relai-windows-portable-bootstrap.json';
 const PORTABLE_FORBIDDEN = Object.freeze(['resources/app-update.yml', SEAL, ELECTRON, 'latest.yml']);
 const ASAR = 'resources/app.asar';
 const CLIPBOARD_PIN = 'build/installed-clipboard-backend-pin.json';
+const LEGACY_CLIPBOARD = 'legacy-desktop-clipboard.js';
+const DEV_CLIPBOARD = 'build/' + LEGACY_CLIPBOARD;
 const MAX_EXE_BYTES = 512 * 1024 * 1024;
 const VERSION = /^(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})$/;
 const ICONS = new Set([3, 14]); // RT_ICON / RT_GROUP_ICON
@@ -92,40 +94,61 @@ function pinBytes(backend) {
   return Buffer.from(JSON.stringify({ size: backend.size, sha256: backend.sha256 }) + '\n');
 }
 
-function removeStagedPin(pin, created) {
-  const current = fs.lstatSync(pin, { bigint: true });
+function removeStagedClipboardFile(file, created, label) {
+  const current = fs.lstatSync(file, { bigint: true });
   if (!current.isFile() || current.nlink !== 1n || current.dev !== created.dev || current.ino !== created.ino) {
-    throw new Error('Windows clipboard pin was replaced during packaging.');
+    throw new Error(`Windows clipboard ${label} was replaced during packaging.`);
   }
-  fs.unlinkSync(pin);
+  fs.unlinkSync(file);
 }
 
-export function withWindowsClipboardPin(electronRoot, backend, build) {
-  const pin = path.join(fs.realpathSync(electronRoot), CLIPBOARD_PIN);
-  if (fs.realpathSync(path.dirname(pin)) !== path.dirname(pin)) {
-    throw new Error('Expected an ordinary Windows clipboard pin directory.');
-  }
-  const bytes = pinBytes(backend);
-  const fd = fs.openSync(pin, 'wx', 0o600);
+function withStagedClipboardFile(file, bytes, label, build) {
+  const fd = fs.openSync(file, 'wx', 0o600);
   const created = fs.fstatSync(fd, { bigint: true });
   try {
     fs.writeFileSync(fd, bytes);
     return build();
   } finally {
     fs.closeSync(fd);
-    removeStagedPin(pin, created);
+    removeStagedClipboardFile(file, created, label);
   }
 }
 
-export function verifyWindowsClipboardPin(archive, backend) {
-  const key = path.normalize(CLIPBOARD_PIN);
-  const expected = pinBytes(backend);
-  uncache(archive);
+export function withWindowsClipboardPin(electronRoot, backend, build) {
+  const root = fs.realpathSync(electronRoot);
+  const pin = path.join(root, CLIPBOARD_PIN);
+  if (fs.realpathSync(path.dirname(pin)) !== path.dirname(pin)) {
+    throw new Error('Expected an ordinary Windows clipboard pin directory.');
+  }
+  const dev = path.join(root, DEV_CLIPBOARD);
+  absent(dev);
+  const bytes = pinBytes(backend);
+  const run = () => withStagedClipboardFile(pin, bytes, 'pin', build);
+  return backend === null
+    ? withStagedClipboardFile(dev, readRegular(path.join(root, LEGACY_CLIPBOARD), 16 * 1024, true), 'development owner', run)
+    : run();
+}
+
+function exactAsarFile(archive, name, expected) {
+  const key = path.normalize(name);
   const stat = statFile(archive, key, false);
-  if (stat.unpacked || stat.link || typeof stat.offset !== 'string' || stat.size !== expected.length
-      || stat.integrity?.algorithm !== 'SHA256' || stat.integrity.hash !== record(expected).sha256
-      || !extractFile(archive, key, false).equals(expected)) {
+  return !stat.unpacked && !stat.link && typeof stat.offset === 'string' && stat.size === expected.length
+    && stat.integrity?.algorithm === 'SHA256' && stat.integrity.hash === record(expected).sha256
+    && extractFile(archive, key, false).equals(expected);
+}
+
+export function verifyWindowsClipboardPin(archive, backend, electronRoot) {
+  uncache(archive);
+  if (!exactAsarFile(archive, CLIPBOARD_PIN, pinBytes(backend))) {
     throw new Error('Windows ASAR does not contain the integrity-protected clipboard backend pin.');
+  }
+  const files = new Set(listPackage(archive).map(name => name.replaceAll('\\', '/').replace(/^\//, '').toLowerCase()));
+  if (files.has(LEGACY_CLIPBOARD) || (backend !== null && files.has(DEV_CLIPBOARD))) {
+    throw new Error('Windows ASAR contains the retired Electron MCP Clipboard effect.');
+  }
+  if (backend === null && !exactAsarFile(archive, DEV_CLIPBOARD,
+    readRegular(path.join(electronRoot, LEGACY_CLIPBOARD), 16 * 1024, true))) {
+    throw new Error('Windows development ASAR does not contain the exact Electron MCP Clipboard effect.');
   }
 }
 
@@ -255,7 +278,10 @@ function stageWindowsSplit({ directory, version, build, peLibrary, measuredBacke
   const evidence = {
     launcherSha256: expected.launcher.sha256,
     asarSha256: expectedAsar.sha256,
-    verifyExtracted(installedPayload) { verifySplit(installedPayload, expected, expectedAsar, portable); }
+    verifyExtracted(installedPayload) {
+      verifySplit(installedPayload, expected, expectedAsar, portable);
+      verifyWindowsClipboardPin(path.join(installedPayload, ASAR), measuredBackend);
+    }
   };
   if (portable) return Object.freeze(evidence);
   return Object.freeze({

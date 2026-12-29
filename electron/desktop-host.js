@@ -215,7 +215,6 @@ async function createDesktopHost(options = {}) {
     onLog: (message, logOptions) => runtimeLogs.append(message, logOptions),
     errorCodes: ERROR_CODES
   });
-  const desktopOsOperations = createDesktopOsOperations({ shell, clipboard, platform: process.platform });
   const dashboardWindowManager = createDashboardWindowManager({
     BrowserWindow,
     shell,
@@ -300,6 +299,17 @@ async function createDesktopHost(options = {}) {
       });
     } : undefined
   });
+  // Only the unselected roles have an Electron MCP Clipboard effect. The
+  // null-pin packaged Windows development copy has its own adjacent file.
+  let legacyClipboard;
+  if (installedClipboard === null) {
+    const legacy = process.platform === 'win32' && app.isPackaged === true
+      ? await import('./build/legacy-desktop-clipboard.js')
+      : await import('./legacy-desktop-clipboard.js');
+    const { assertDesktopClipboardSize } = await importResourceModule('src/contracts/desktopValidation.js');
+    legacyClipboard = legacy.createLegacyDesktopClipboard(clipboard, assertDesktopClipboardSize, process.platform);
+  }
+  const desktopOsOperations = createDesktopOsOperations({ shell, legacyClipboard, platform: process.platform });
   serviceProcessClient = createServiceProcessClient({
     utilityProcess,
     modulePath: path.join(electronRoot, 'service-process.js'),

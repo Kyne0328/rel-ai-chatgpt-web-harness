@@ -6,7 +6,9 @@ const sha256 = 'a'.repeat(64);
 const pin = { size: 19, sha256 };
 const encoded = val => Buffer.from(JSON.stringify(val) + '\n');
 
-function fixture({ mode = 'ok', pinBytes = encoded(pin), active = true, attested = true, portable = false } = {}) {
+function fixture({
+  mode = 'ok', pinBytes = encoded(pin), active = true, attested = true, portable = false, windowsPackage = false
+} = {}) {
   const records = [];
   let claims = 0;
   let disposed = false;
@@ -63,11 +65,18 @@ function fixture({ mode = 'ok', pinBytes = encoded(pin), active = true, attested
     }
   });
   const owner = createInstalledClipboardOwner({
-    app: { getAppPath: () => '/owned/test/app.asar' },
+    app: { getAppPath: () => '/owned/test/app.asar', isPackaged: windowsPackage },
     portable,
+    platform: windowsPackage ? 'win32' : 'linux',
     activationExecPath: active && !portable ? 'verified-installed-layout' : null,
     utilityConfigPath: 'C:\\RelaiTest\\config.json',
-    files: { statSync: () => ({ isFile: () => true, size: pinBytes.length }), readFileSync: () => pinBytes },
+    files: {
+      statSync: () => {
+        if (pinBytes === null) throw new Error('ENOENT');
+        return { isFile: () => true, size: pinBytes.length };
+      },
+      readFileSync: () => pinBytes
+    },
     claim: async received => {
       claims++;
       assert.equal(received.portable, portable);
@@ -88,7 +97,16 @@ async function verifyInstalledClipboardExecutor() {
   const write = { action: 'clipboard_write', workspace: 'fixture', text: 'owned value' };
   const grant = { recheck: async () => {}, started: async () => {} };
   assert.equal(fixture({ active: false, pinBytes: Buffer.from('broken') }).owner, null);
-  assert.equal(fixture({ pinBytes: Buffer.from('null\n') }).owner, null, 'intentional packaged inactive role is unchanged');
+  assert.equal(fixture({ active: false, windowsPackage: true, pinBytes: Buffer.from('null\n') }).owner, null,
+    'the ordinary null-pin Windows build check keeps its legacy owner');
+  assert.deepEqual(fixture({ pinBytes: Buffer.from('null\n') }).owner, {}, 'an installed split cannot downgrade through null');
+  assert.deepEqual(fixture({ portable: true, pinBytes: Buffer.from('null\n') }).owner, { portable: true },
+    'a Portable split cannot downgrade through null');
+  for (const pinBytes of [encoded(pin), null, Buffer.from('false\n')]) {
+    const direct = fixture({ active: false, windowsPackage: true, pinBytes });
+    assert.deepEqual(direct.owner, {}, 'a directly started release or malformed Windows package has no fallback');
+    assert.equal(direct.claims(), 0, 'the direct release cannot mint an installed actor');
+  }
   assert.deepEqual(fixture({ pinBytes: Buffer.from('false\n') }).owner, {},
     'invalid pin in an installed split selects fail-closed, not the Electron bridge');
   const notAttested = fixture({ attested: false });

@@ -68,21 +68,50 @@ try {
     sha256: createHash('sha256').update(backend).digest('hex') };
   const input = path.join(directory, 'input');
   const pin = path.join(input, 'build', 'installed-clipboard-backend-pin.json');
+  const legacyClipboard = 'legacy-desktop-clipboard.js';
+  const legacyDev = 'build/' + legacyClipboard;
+  const legacySource = fs.readFileSync(path.join(electronRoot, legacyClipboard));
+  const legacy = path.join(input, legacyClipboard);
+  const legacyStage = path.join(input, legacyDev);
   const asar = path.join(app, 'resources', 'app.asar');
   fs.mkdirSync(path.dirname(pin), { recursive: true });
   let sealed;
   withWindowsClipboardPin(input, measuredBackend, () => {
     sealed = fs.readFileSync(pin);
     assert.equal(sealed.toString(), JSON.stringify({ size: backend.length, sha256: measuredBackend.sha256 }) + '\n');
+    assert(!fs.existsSync(legacyStage), 'the measured release never stages the Electron effect');
     assert.throws(() => withWindowsClipboardPin(input, measuredBackend, () => assert.fail()), /EEXIST/);
     assert.deepEqual(fs.readFileSync(pin), sealed);
   });
   assert.ok(!fs.existsSync(pin));
+  fs.writeFileSync(legacy, legacySource);
+  const devInput = path.join(directory, 'dev-input');
+  fs.mkdirSync(devInput);
+  const devAsar = path.join(directory, 'dev.asar');
   assert.throws(() => withWindowsClipboardPin(input, null, () => {
     assert.equal(fs.readFileSync(pin, 'utf8'), 'null\n');
+    assert.deepEqual(fs.readFileSync(legacyStage), legacySource);
+    // Only the generated dev path is selected by the Windows file allowlist.
+    fs.cpSync(path.join(input, 'build'), path.join(devInput, 'build'), { recursive: true });
     throw new Error('failed inert build');
   }), /failed inert build/);
-  assert.ok(!fs.existsSync(pin));
+  assert(!fs.existsSync(pin) && !fs.existsSync(legacyStage));
+  await createPackage(devInput, devAsar);
+  verifyWindowsClipboardPin(devAsar, null, input);
+  const alteredDevAsar = path.join(directory, 'altered-dev.asar');
+  fs.appendFileSync(path.join(devInput, legacyDev), '// modified');
+  await createPackage(devInput, alteredDevAsar);
+  assert.throws(() => verifyWindowsClipboardPin(alteredDevAsar, null, input), /exact Electron MCP Clipboard effect/);
+  const old = path.join(directory, 'old-legacy');
+  assert.throws(() => withWindowsClipboardPin(input, null, () => {
+    fs.renameSync(legacyStage, old);
+    fs.writeFileSync(legacyStage, 'unrelated replacement');
+  }), /development owner was replaced/);
+  assert(!fs.existsSync(pin));
+  assert.equal(fs.readFileSync(legacyStage, 'utf8'), 'unrelated replacement');
+  assert.throws(() => withWindowsClipboardPin(input, measuredBackend, () => assert.fail()), /unoccupied staging path/);
+  fs.unlinkSync(legacyStage);
+  fs.unlinkSync(legacy);
   for (const invalid of [{ ...measuredBackend, size: -1 }, { ...measuredBackend, sha256: '00' },
     { ...measuredBackend, assetPath: '../other.exe' }]) {
     assert.throws(() => withWindowsClipboardPin(input, invalid, () => assert.fail()), /Invalid measured/);
@@ -98,6 +127,14 @@ try {
   await createPackage(input, asar);
   verifyWindowsClipboardPin(asar, measuredBackend);
   assert.throws(() => verifyWindowsClipboardPin(asar, null), /integrity-protected/);
+  for (const [index, name] of [legacyClipboard, legacyDev].entries()) {
+    const unwanted = path.join(input, name);
+    fs.writeFileSync(unwanted, legacySource, { flag: 'wx' });
+    const rejectedAsar = path.join(directory, `legacy-leak-${index}.asar`);
+    await createPackage(input, rejectedAsar);
+    assert.throws(() => verifyWindowsClipboardPin(rejectedAsar, measuredBackend), /retired Electron MCP Clipboard effect/);
+    fs.unlinkSync(unwanted);
+  }
   assert.throws(() => verifyWindowsClipboardPin(asar, { ...measuredBackend, sha256: 'a'.repeat(64) }), /integrity-protected/);
   const loose = path.join(directory, 'loose.asar');
   await createPackageWithOptions(input, loose, { unpack: '**/*.json' });
