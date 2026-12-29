@@ -169,12 +169,7 @@ function verifyUpdaterArtifacts(options) {
       assertListed(assets, blockmap, 'Updater blockmap');
       requireFile(path.join(options.directory, blockmap), 'Updater blockmap');
     }
-    const expectedSha256 = checksums.get(reference.basename);
-    if (!expectedSha256) throw new Error(`SHA256SUMS.txt does not include ${reference.basename}.`);
-    const actualSha256 = hashFile(artifactPath, 'sha256', 'hex');
-    if (!constantTimeEqual(actualSha256, expectedSha256)) {
-      throw new Error(`SHA-256 mismatch for ${reference.basename}.`);
-    }
+    verifyReleaseChecksum(options.directory, checksums, reference.basename);
   }
 
   for (const required of [options.metadata, options.checksums]) assertListed(assets, required, 'Release metadata');
@@ -182,6 +177,14 @@ function verifyUpdaterArtifacts(options) {
     referencedArtifacts: references.map(reference => reference.basename),
     listedAssets: [...assets].sort()
   };
+}
+
+export function verifyReleaseChecksum(directory, checksums, basename) {
+  const expected = checksums.get(basename);
+  if (!expected) throw new Error(`SHA256SUMS.txt does not include ${basename}.`);
+  if (!constantTimeEqual(hashFile(path.join(directory, basename), 'sha256', 'hex'), expected)) {
+    throw new Error(`SHA-256 mismatch for ${basename}.`);
+  }
 }
 
 function assertListed(assets, basename, label) {

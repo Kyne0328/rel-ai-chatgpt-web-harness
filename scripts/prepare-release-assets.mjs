@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseAssetList, parseChecksumManifest, releaseArtifactNames } from './release-artifacts.mjs';
-import { verifyUpdaterArtifacts } from './verify-updater-artifacts.mjs';
+import { verifyPlatformUpdaterArtifacts, verifyReleaseChecksum, verifyUpdaterArtifacts } from './verify-updater-artifacts.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -49,13 +49,12 @@ function verifyAssembly(directory, version, names, assetList) {
     checksums: names.checksums,
     requireBlockmaps: true
   });
-  const linuxVerification = verifyUpdaterArtifacts({
-    directory,
-    assetList,
-    metadata: names.linuxMetadata,
-    checksums: names.checksums,
-    requireBlockmaps: false
-  });
+  // Recheck the downloaded AppImage-only pair, not the producer job's result.
+  // The separately listed native DEB must never become the updater target.
+  const { referencedArtifacts } = verifyPlatformUpdaterArtifacts({ directory, platform: 'linux' });
+  verifyReleaseChecksum(directory, sums, names.linuxAppImage);
+  verifyReleaseChecksum(directory, sums, names.linuxMetadata);
+  const linuxVerification = { referencedArtifacts, listedAssets: [...listed].sort() };
   const macVerification = verifyUpdaterArtifacts({
     directory,
     assetList,

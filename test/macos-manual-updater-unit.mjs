@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deflateRawSync } from 'node:zlib';
 import { generateMacUpdaterFeed } from '../scripts/prepare-release-assets.mjs';
 import { releaseArtifactNames } from '../scripts/release-artifacts.mjs';
 import { verifyUpdaterArtifacts } from '../scripts/verify-updater-artifacts.mjs';
@@ -67,12 +68,29 @@ function checkReleaseAssembly() {
   const file = name => path.join(directory, name);
   const sha512 = name => crypto.createHash('sha512').update(fs.readFileSync(file(name))).digest('base64');
   for (const name of Object.values(names)) {
-    if (name !== names.macMetadata && name !== names.checksums) fs.writeFileSync(file(name), 'fixture: ' + name);
+    if (![names.macMetadata, names.checksums, names.linuxMetadata, names.linuxAppImage].includes(name)) {
+      fs.writeFileSync(file(name), 'fixture: ' + name);
+    }
   }
   // Windows and Linux arrive already assembled; the Mac writer may not touch either.
-  for (const [feed, artifact] of [[names.metadata, names.installer], [names.linuxMetadata, names.linuxAppImage]]) {
-    fs.writeFileSync(file(feed), `version: ${version}\npath: ${artifact}\nsha512: ${sha512(artifact)}\n`);
-  }
+  fs.writeFileSync(file(names.metadata), `version: ${version}\npath: ${names.installer}\nsha512: ${sha512(names.installer)}\n`);
+  // Build an inert x64 Type 2 fixture and use the real Linux feed producer.
+  const body = Buffer.alloc(256);
+  body.write('\x7fELF\x02\x01\x01\x00AI\x02');
+  body.writeUInt16LE(62, 18);
+  const map = deflateRawSync(JSON.stringify({ version: '2', files: [
+    { name: 'file', offset: 0, sizes: [body.length], checksums: [Buffer.alloc(18).toString('base64')] }
+  ] }));
+  const trailer = Buffer.alloc(4);
+  trailer.writeUInt32BE(map.length);
+  const image = Buffer.concat([body, map, trailer]);
+  fs.writeFileSync(file(names.linuxAppImage), image);
+  execFileSync('cargo', [
+    '+1.95.0', 'run', '--quiet', '--release', '--locked', '--offline',
+    '--manifest-path', fileURLToPath(new URL('../crates/relai-appimage-feed/Cargo.toml', import.meta.url)),
+    '--', directory, version
+  ]);
+  const linux = fs.readFileSync(file(names.linuxMetadata), 'utf8');
   const foreign = [names.metadata, names.linuxMetadata].map(sha512);
   const privateNames = [names.linuxDeb + '.cdx.json', ...[names.macDmgX64, names.macDmgArm64].map(name => name.replace(/\.dmg$/, '.sbom.cdx.json'))];
   for (const name of privateNames) fs.writeFileSync(file(name), 'private receipt');
@@ -135,6 +153,27 @@ function checkReleaseAssembly() {
   rejected(/SHA-512 mismatch/);
   assert.ok(fs.statSync(checksums).isFile(), 'a new checksum manifest alone cannot approve a bad feed');
   fs.writeFileSync(file(names.metadata), windows);
+  // Downloads can differ from the producer's preflight. Even a different
+  // listed asset with its own correct digest must not be accepted here.
+  for (const invalid of [
+    linux.replace('\nsha512: ', '\nsha512: changed'),
+    linux.replace('    size: ', '    size: 9'),
+    linux.replace('    blockMapSize: ', '    blockMapSize: 9'),
+    linux.replace(/^ +blockMapSize: .+\n/m, ''),
+    linux + 'unexpected: true\n',
+    `version: ${version}\npath: ${names.linuxDeb}\nsha512: ${sha512(names.linuxDeb)}\n`
+  ]) {
+    assert.notEqual(invalid, linux);
+    fs.writeFileSync(file(names.linuxMetadata), invalid);
+    rejected(/feed does not describe the exact artifact/);
+  }
+  fs.writeFileSync(file(names.linuxMetadata), linux);
+  assemble();
+  const changed = Buffer.from(image);
+  changed[80] ^= 1;
+  fs.writeFileSync(file(names.linuxAppImage), changed);
+  rejected(/feed does not describe the exact artifact/);
+  fs.writeFileSync(file(names.linuxAppImage), image);
   assemble();
   fs.renameSync(file(names.sbom), file('prior-sbom'));
   rejected(/Required release output sbom\.cdx\.json is missing/);
