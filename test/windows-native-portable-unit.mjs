@@ -260,6 +260,16 @@ assert.match(childAdmission, /\$child\.SessionId -ne \$Parent\.SessionId -or \$c
 assert.match(childAdmission, /Assert-PortableExtraction \(Split-Path -Parent \$path\) \$Expected[\s\S]*\$child\.HasExited -or \$Parent\.HasExited[\s\S]*\$SuccessorImage\.Value = \$path[\s\S]*return \$child[\s\S]*\$child\.Dispose\(\); throw/);
 assert.equal((childAdmission.match(/ReadOwnedExecutable\(/g) ?? []).length, 1);
 assert.equal((smoke.match(/-SuccessorImage \(\[ref\]/g) ?? []).length, 1, 'only the successor opts in');
+const successorStages = ['parent', 'cim-query', 'multiple', 'process', 'handle', 'kernel-image', 'session-time',
+  'cim-image', 'cim-image-empty', 'image-name', 'argv', 'argv-empty', 'extraction', 'ended', 'deadline'];
+assert.deepEqual(Array.from(childAdmission.matchAll(/\$Observation\.Value = '([a-z-]+)'/g), match => match[1]), successorStages);
+assert.equal((childAdmission.match(/Get-CimInstance\b/g) ?? []).length, 1, 'no second CIM sample or new retry');
+assert.match(childAdmission, /if \(\$path -ine \$row\.ExecutablePath\) \{\s*if \(\$Observation -and \[string\]::IsNullOrEmpty\(\$row\.ExecutablePath\)\) \{ \$Observation\.Value = 'cim-image-empty' \}\s*throw \$changed/);
+assert.match(childAdmission, /if \(-not \(Test-NativePortableCommand [^\n]+\) \{\s*if \(\$Observation -and \[string\]::IsNullOrEmpty\(\$row\.CommandLine\)\) \{ \$Observation\.Value = 'argv-empty' \}\s*throw \$changed/);
+assert.equal((smoke.match(/-Observation \(\[ref\]\$successorObservation\)/g) ?? []).length, 1);
+assert.ok(handoff.includes("$successorObservation -cmatch '\\A(?:" + successorStages.join('|') + ")\\z'"));
+assert.match(handoff, /\$detail = " successor=\$successorObservation"\s*\}\s*throw\s*\}[\s\S]*\$detail = ' successor=generation'\s*\$next\.Dispose\(\)\s*throw/);
+assert.doesNotMatch(childAdmission, /Write-(?:Host|Warning|Error)|\$_.Exception|Invoke-PortableRestart/);
 const imageWitness = smoke.slice(smoke.indexOf('public static string ReadOwnedExecutable'), smoke.indexOf('private static string ObserveBusyPushbutton'));
 assert.match(imageWitness, /expected == 0 \|\| GetProcessId\(process\) != expected\) return null/);
 assert.match(imageWitness, /StringBuilder\(32768\)[\s\S]*!QueryFullProcessImageNameW\(process, 0[^,]*, path, ref length\)[\s\S]*length == 0 \|\| length >= \(uint\)path\.Capacity \|\| length != \(uint\)path\.Length\) return null/);

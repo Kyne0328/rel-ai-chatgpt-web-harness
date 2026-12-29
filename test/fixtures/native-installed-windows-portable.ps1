@@ -41,31 +41,49 @@ function Test-NativePortableCommand([string] $CommandLine, [string] $Image, [str
 }
 
 function Get-NativePortableChild($Parent, [string] $Name, [object[]] $Expected, [ref] $SuccessorImage,
-    [string[]] $ArgumentData = @(), [switch] $DesktopEnvelope) {
+    [string[]] $ArgumentData = @(), [switch] $DesktopEnvelope, [ref] $Observation) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     while ($watch.Elapsed.TotalSeconds -lt 60) {
+        if ($Observation) { $Observation.Value = 'parent' }
         if ($Parent.HasExited) { throw 'The portable parent exited before child admission.' }
+        if ($Observation) { $Observation.Value = 'cim-query' }
         $rows = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=$($Parent.Id) AND Name='$Name'")
+        if ($Observation) { $Observation.Value = 'multiple' }
         if ($rows.Count -gt 1) { throw 'The portable parent launched multiple owners.' }
         if ($rows.Count -eq 1) {
             $row = $rows[0]
+            if ($Observation) { $Observation.Value = 'process' }
             $child = [Diagnostics.Process]::GetProcessById($row.ProcessId)
             try {
+                if ($Observation) { $Observation.Value = 'handle' }
                 [void]$child.Handle
                 if ($SuccessorImage) {
                     # The launcher can still be verifying the suspended child.
                     # Read its kernel executable image, not its loader module list.
+                    if ($Observation) { $Observation.Value = 'kernel-image' }
                     $path = [RelaiNativePortableMenu]::ReadOwnedExecutable($child.Handle, [uint32]$row.ProcessId)
                     if ([string]::IsNullOrEmpty($path)) { throw 'The successor executable image is unavailable.' }
                 } else {
                     $path = $child.MainModule.FileName
                 }
-                if ($child.SessionId -ne $Parent.SessionId -or $child.StartTime -lt $Parent.StartTime -or
-                    $path -ine $row.ExecutablePath -or (Split-Path -Leaf $path) -cne $Name -or
-                    -not (Test-NativePortableCommand $row.CommandLine $path $ArgumentData ([bool]$DesktopEnvelope))) {
-                    throw 'The exact native Portable process or its opaque arguments changed.'
+                if ($Observation) { $Observation.Value = 'session-time' }
+                $changed = 'The exact native Portable process or its opaque arguments changed.'
+                if ($child.SessionId -ne $Parent.SessionId -or $child.StartTime -lt $Parent.StartTime) { throw $changed }
+                if ($Observation) { $Observation.Value = 'cim-image' }
+                if ($path -ine $row.ExecutablePath) {
+                    if ($Observation -and [string]::IsNullOrEmpty($row.ExecutablePath)) { $Observation.Value = 'cim-image-empty' }
+                    throw $changed
                 }
+                if ($Observation) { $Observation.Value = 'image-name' }
+                if ((Split-Path -Leaf $path) -cne $Name) { throw $changed }
+                if ($Observation) { $Observation.Value = 'argv' }
+                if (-not (Test-NativePortableCommand $row.CommandLine $path $ArgumentData ([bool]$DesktopEnvelope))) {
+                    if ($Observation -and [string]::IsNullOrEmpty($row.CommandLine)) { $Observation.Value = 'argv-empty' }
+                    throw $changed
+                }
+                if ($Observation) { $Observation.Value = 'extraction' }
                 Assert-PortableExtraction (Split-Path -Parent $path) $Expected
+                if ($Observation) { $Observation.Value = 'ended' }
                 if ($child.HasExited -or $Parent.HasExited) { throw 'The portable ownership chain ended early.' }
                 if ($SuccessorImage) { $SuccessorImage.Value = $path }
                 return $child
@@ -73,6 +91,7 @@ function Get-NativePortableChild($Parent, [string] $Name, [object[]] $Expected, 
         }
         Start-Sleep -Milliseconds 150
     }
+    if ($Observation) { $Observation.Value = 'deadline' }
     throw 'The portable parent did not launch its exact child.'
 }
 
@@ -942,9 +961,19 @@ public static class RelaiNativePortableMenu {
                     }
                     $phase = 'restart-handoff-successor'
                     $successorImage = ''
-                    $next = Get-NativePortableChild $owner 'Rel.AI MCP.exe' $Expected -SuccessorImage ([ref]$successorImage) `
-                        -ArgumentData $argumentData -DesktopEnvelope
+                    # Only identify the failed check. Never print process data or retry the restart.
+                    $successorObservation = ''
+                    try {
+                        $next = Get-NativePortableChild $owner 'Rel.AI MCP.exe' $Expected -SuccessorImage ([ref]$successorImage) `
+                            -ArgumentData $argumentData -DesktopEnvelope -Observation ([ref]$successorObservation)
+                    } catch {
+                        if ($successorObservation -cmatch '\A(?:parent|cim-query|multiple|process|handle|kernel-image|session-time|cim-image|cim-image-empty|image-name|argv|argv-empty|extraction|ended|deadline)\z') {
+                            $detail = " successor=$successorObservation"
+                        }
+                        throw
+                    }
                     if ($next.Id -eq $priorDesktop -or (Split-Path -Parent $successorImage) -ine $extraction) {
+                        $detail = ' successor=generation'
                         $next.Dispose()
                         throw 'The measured replacement is not a distinct desktop in the same extraction.'
                     }
