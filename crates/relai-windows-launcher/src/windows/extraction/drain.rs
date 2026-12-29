@@ -168,11 +168,26 @@ mod tests {
         process::{Command, Stdio},
     };
 
+    // runProof captures libtest stdout; report only a fixed failed stage on
+    // inherited stderr, never child output, process details or OS errors.
+    fn failure(stage: &'static str) -> io::Error {
+        let _ = writeln!(io::stderr().lock(), "RELAI_PORTABLE_DRAIN_FAILURE={stage}");
+        refused()
+    }
+
+    fn pinned_fixture() -> io::Result<PinnedImage> {
+        let path = env::current_exe().map_err(|_| failure("fixture-path"))?;
+        PinnedImage::own_launcher(&path).map_err(|_| failure("fixture-pin"))
+    }
+
     // Disposable three-process fixture in the Portable launcher test binary.
     // Only the test owner holds the pipe writer. Even a failed assertion
     // closes it and releases the helper without killing any process.
-    fn fixture(name: &str) -> io::Result<Command> {
-        let mut command = Command::new(env::current_exe()?);
+    fn fixture(image: &PinnedImage, name: &str) -> io::Result<Command> {
+        // Cargo can start this test via an 8.3 TEMP alias. As in the real
+        // launcher, use the normalized name of the pinned image for creation;
+        // never relax the exact native-name comparison during reconciliation.
+        let mut command = Command::new(image.launch_path().map_err(|_| failure("launch-path"))?);
         command.args([
             "--ignored",
             "--exact",
@@ -192,12 +207,25 @@ mod tests {
     #[test]
     #[ignore = "launched only by the Portable kernel regression"]
     fn exit_before_helper() -> io::Result<()> {
-        let mut child = fixture("hold_mapping")?
+        let image = pinned_fixture()?;
+        let mut child = fixture(&image, "hold_mapping")?
             .stdin(Stdio::inherit())
             .stderr(Stdio::piped())
-            .spawn()?;
+            .spawn()
+            .map_err(|_| failure("helper-spawn"))?;
         let output = BufReader::new(child.stderr.take().unwrap());
-        assert!(output.lines().any(|line| line.is_ok_and(|s| s == "ready")));
+        if !output.lines().any(|line| line.is_ok_and(|s| s == "ready")) {
+            return Err(failure("helper-ready"));
+        }
+        // Pin and reconcile the live helper before allowing Main to exit.
+        // The outer owner must still discover it independently after exit.
+        let helper = child
+            .as_handle()
+            .try_clone_to_owned()
+            .map_err(|_| failure("helper-handle"))?;
+        image
+            .reconcile(&helper)
+            .map_err(|_| failure("helper-image"))?;
         drop(child);
         Ok(())
     }
@@ -205,29 +233,43 @@ mod tests {
     #[test]
     #[ignore = "runs with the existing Windows Portable package proofs"]
     fn retire_after_main() -> io::Result<()> {
-        let image = PinnedImage::own_launcher(&env::current_exe()?)?;
-        let mut main = fixture("exit_before_helper")?
+        let image = pinned_fixture()?;
+        let mut main = fixture(&image, "exit_before_helper")?
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .spawn()?;
-        let pin = main.as_handle().try_clone_to_owned()?;
+            .spawn()
+            .map_err(|_| failure("main-spawn"))?;
+        let pin = main
+            .as_handle()
+            .try_clone_to_owned()
+            .map_err(|_| failure("main-handle"))?;
         let writer = main.stdin.take().unwrap();
         // SAFETY: bounded fixture startup; on failure the writer drops.
-        assert_eq!(
-            unsafe { WaitForSingleObject(pin.as_raw_handle(), 10_000) },
-            WAIT_OBJECT_0
-        );
-        assert!(main.wait()?.success());
-        let held = remaining_helpers(&pin, &image)?;
-        assert_eq!(held.len(), 1);
-        assert!(after_main(&pin, &image, Duration::ZERO).is_err());
+        if unsafe { WaitForSingleObject(pin.as_raw_handle(), 10_000) } != WAIT_OBJECT_0 {
+            return Err(failure("main-wait"));
+        }
+        if !main.wait().map_err(|_| failure("main-query"))?.success() {
+            return Err(failure("main-status"));
+        }
+        let held = remaining_helpers(&pin, &image).map_err(|_| failure("helper-discovery"))?;
+        if held.len() != 1 {
+            return Err(failure("helper-count"));
+        }
+        if after_main(&pin, &image, Duration::ZERO).is_ok() {
+            return Err(failure("early-retirement"));
+        }
         // SAFETY: the exact process object is retained across both checks.
         let helper = held[0].as_raw_handle();
-        assert_eq!(unsafe { WaitForSingleObject(helper, 0) }, WAIT_TIMEOUT);
+        if unsafe { WaitForSingleObject(helper, 0) } != WAIT_TIMEOUT {
+            return Err(failure("helper-not-live"));
+        }
         drop(writer);
-        wait_for_helpers(&held, Duration::from_secs(2))?;
-        assert_eq!(unsafe { WaitForSingleObject(helper, 0) }, WAIT_OBJECT_0);
-        after_main(&pin, &image, Duration::ZERO)?;
+        wait_for_helpers(&held, Duration::from_secs(2)).map_err(|_| failure("helper-wait"))?;
+        // SAFETY: the same held helper must now be signalled.
+        if unsafe { WaitForSingleObject(helper, 0) } != WAIT_OBJECT_0 {
+            return Err(failure("helper-not-signalled"));
+        }
+        after_main(&pin, &image, Duration::ZERO).map_err(|_| failure("final-drain"))?;
         Ok(())
     }
 }
