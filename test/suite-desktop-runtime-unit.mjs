@@ -1763,11 +1763,42 @@ async function case_electron_updater_config_unit() {
           assert.equal(fs.statSync(collected).nlink, 1);
         }
         await verify();
+        // Run release.yml's actual post-promotion command, not the native
+        // candidate mode. Local stock dual feeds remain valid only above.
+        const preflight = (env = {}) => execFileSync(process.execPath, [
+          path.join(root, 'scripts', 'verify-updater-artifacts.mjs'), '--platform', 'linux', '--dir', staging
+        ], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, CARGO_TARGET_DIR: targetDirectory, ...env } });
+        if (dual) {
+          assert.throws(preflight, /feed does not describe the exact artifact/);
+        } else {
+          assert.equal(preflight().trim(), 'Updater artifact contract verified for ' + names.linuxAppImage + '.');
+          assert.throws(() => preflight({ PATH: path.join(temporaryRoot, 'missing-cargo') }), /ENOENT/);
+          const emptyOwner = path.join(temporaryRoot, 'empty-owner');
+          fs.mkdirSync(emptyOwner);
+          fs.writeFileSync(path.join(emptyOwner, 'cargo'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+          assert.throws(() => preflight({ PATH: emptyOwner }), /invalid Rust Linux updater preflight receipt/);
+          const feed = fs.readFileSync(metadata, 'utf8');
+          for (const invalid of [
+            feed.replace('\nsha512: ', '\nsha512: changed'),
+            feed.replace('    size: ', '    size: 9'),
+            feed.replace('    blockMapSize: ', '    blockMapSize: 9'),
+            feed.replace(/^ +blockMapSize: .+\n/m, ''),
+            feed.replace('linux-x64', 'linux-arm64'),
+            feed.replace('version: ', 'version: 9'),
+            feed + 'unexpected: true\n'
+          ]) {
+            assert.notEqual(invalid, feed);
+            fs.writeFileSync(metadata, invalid);
+            assert.throws(preflight, /feed does not describe the exact artifact/);
+          }
+          fs.writeFileSync(metadata, feed);
+        }
         assert.throws(() => collect(), /occupied Linux staging output/);
         const changed = fs.readFileSync(installed);
         changed[80] ^= 1;
         fs.writeFileSync(installed, changed);
         await assert.rejects(verify, /Linux updater target or digest mismatch/);
+        if (!dual) assert.throws(preflight, /feed does not describe the exact artifact/);
         assert.notDeepEqual(fs.readFileSync(image), changed);
         console.log('Linux private collection verified: ' + mode + ', exact feed, modes, links, no-clobber and tamper.');
       }

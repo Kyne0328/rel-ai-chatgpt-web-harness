@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import fs from 'node:fs';
@@ -41,9 +42,21 @@ function verifyPlatformUpdaterArtifacts(options) {
   }
   const version = currentReleaseVersion();
   const names = releaseArtifactNames(version);
-  const expectedArtifact = platform === 'win32' ? names.installer : names.linuxAppImage;
-  const metadata = platform === 'win32' ? names.metadata : names.linuxMetadata;
-  const metadataPath = path.join(options.directory, metadata);
+  if (platform === 'linux') {
+    // The ordinary Linux release publishes an AppImage-only feed. Keep the
+    // packaged updater's own parser/selection check before promotion as well.
+    const receipt = execFileSync('cargo', [
+      '+1.95.0', 'run', '--quiet', '--release', '--locked', '--offline',
+      '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
+      '--', path.resolve(options.directory), version, '--verify-appimage-feed'
+    ], { cwd: root, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    if (receipt !== `RELAI_LINUX_UPDATER_PREFLIGHT=rust version=${version}\n`) {
+      throw new Error('Missing or invalid Rust Linux updater preflight receipt.');
+    }
+    return { platform, referencedArtifacts: [names.linuxAppImage] };
+  }
+  const expectedArtifact = names.installer;
+  const metadataPath = path.join(options.directory, names.metadata);
   requireFile(metadataPath, 'Updater metadata');
   const references = parseLatestMetadata(fs.readFileSync(metadataPath, 'utf8'), version);
   if (references.length !== 1 || references[0].basename !== expectedArtifact) {
@@ -56,7 +69,7 @@ function verifyPlatformUpdaterArtifacts(options) {
   if (!constantTimeEqual(actualSha512, reference.sha512)) {
     throw new Error(`SHA-512 mismatch for ${reference.basename}.`);
   }
-  if (platform === 'win32') requireFile(path.join(options.directory, names.blockmap), 'Updater blockmap');
+  requireFile(path.join(options.directory, names.blockmap), 'Updater blockmap');
   return { platform, referencedArtifacts: [reference.basename] };
 }
 

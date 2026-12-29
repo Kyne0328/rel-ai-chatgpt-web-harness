@@ -1918,8 +1918,8 @@ async function case_updater_artifact_contract_unit() {
     fs.mkdirSync(root, { recursive: true });
     fs.writeFileSync(path.join(root, canonicalNames.linuxAppImage), canonicalBytes);
     fs.writeFileSync(path.join(root, canonicalNames.linuxMetadata), `version: ${packageJson.version}\nfiles:\n  - url: ${canonicalNames.linuxAppImage}\n    sha512: ${canonicalSha512}\n    size: ${canonicalBytes.length}\npath: ${canonicalNames.linuxAppImage}\nsha512: ${canonicalSha512}\n`);
-    assert.deepEqual(verifyPlatformUpdaterArtifacts({ directory: root, platform: 'linux' }).referencedArtifacts, [canonicalNames.linuxAppImage],
-      'platform-local Linux verification must validate updater metadata directly without unrelated platform bundles');
+    assert.throws(() => verifyPlatformUpdaterArtifacts({ directory: root, platform: 'linux' }),
+      /expected a Linux x64 Type 2 AppImage/, 'a matching digest on arbitrary bytes is not an AppImage');
   
     writeFixture();
     fs.writeFileSync(path.join(root, 'sbom.cdx.json'), '{}\n');

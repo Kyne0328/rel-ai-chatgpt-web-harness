@@ -291,21 +291,17 @@ fn updater_selection(image: &Artifact) -> String {
     format!("path: {}\nsha512: {}\n", image.name, image.sha512)
 }
 
-// Private mounted-native release-input gate. Require the same exact one-
-// artifact metadata emitted by the ordinary feed producer, not a loose YAML
-// alias or a candidate supplied by the caller. This binds bytes, not role.
-#[cfg(target_os = "linux")]
+// Both the ordinary AppImage-only release and private mounted candidate
+// use the same single-artifact producer. This checks bytes, not native role
+// or publication authority. The local dual AppImage + DEB feed is distinct.
 fn verify_linux_appimage_feed(dir: &Path, version: &Version) -> Result<()> {
-    if !version.pre.is_empty() || !version.build.is_empty() {
-        return Err("native AppImage release input requires a stable version".into());
-    }
     let image = Artifact::inspect(dir, format!("Rel.AI-MCP-{version}-linux-x64.AppImage"))?;
     let path = dir.join("latest-linux.yml");
     let mut input = open_input(&path)?;
     let before = identity(&input)?;
     let mut raw = String::new();
     if !input.metadata()?.is_file() {
-        return Err("native AppImage feed is not a regular file".into());
+        return Err("AppImage feed is not a regular file".into());
     }
     Read::by_ref(&mut input)
         .take(16 * 1024 + 1)
@@ -315,7 +311,7 @@ fn verify_linux_appimage_feed(dir: &Path, version: &Version) -> Result<()> {
         .strip_prefix(&expected)
         .and_then(|rest| rest.strip_prefix("releaseDate: '"))
         .and_then(|rest| rest.strip_suffix("'\n"))
-        .ok_or("native AppImage feed does not describe the exact artifact")?;
+        .ok_or("AppImage feed does not describe the exact artifact")?;
     let pattern = b"0000-00-00T00:00:00.000Z";
     if raw.len() > 16 * 1024
         || date.len() != pattern.len()
@@ -329,7 +325,7 @@ fn verify_linux_appimage_feed(dir: &Path, version: &Version) -> Result<()> {
         || before != identity(&input)?
         || before != identity(&open_input(&path)?)?
     {
-        return Err("invalid or changed native AppImage feed".into());
+        return Err("invalid or changed AppImage feed".into());
     }
     Ok(())
 }
@@ -372,9 +368,18 @@ fn generate(dir: &Path, version: &Version, target: &Target) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let target = match args.as_slice() {
+        [dir, version, flag] if flag == "--verify-appimage-feed" => {
+            let version = Version::parse(version.to_str().ok_or("invalid release version")?)?;
+            verify_linux_appimage_feed(Path::new(dir), &version)?;
+            println!("RELAI_LINUX_UPDATER_PREFLIGHT=rust version={version}");
+            return Ok(());
+        }
         #[cfg(target_os = "linux")]
         [dir, version, flag] if flag == "--verify-native-appimage-feed" => {
             let version = Version::parse(version.to_str().ok_or("invalid release version")?)?;
+            if !version.pre.is_empty() || !version.build.is_empty() {
+                return Err("native AppImage release input requires a stable version".into());
+            }
             return verify_linux_appimage_feed(Path::new(dir), &version);
         }
 
@@ -515,7 +520,7 @@ fn main() -> Result<()> {
         [_, _, flag] if flag == "--release-manifests" => Target::ReleaseManifests,
         _ => {
             return Err(
-                "usage: relai-appimage-feed --shipped-sbom | --linux-collect STAGING VERSION [--include-deb] | --linux-system-git-probe STAGING SHA256 | --linux-desktop-backend ROOT SHA256 | --windows-build-desktop-backend | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --windows-current-unpacked STAGING SLOT | --windows-release-stage STAGING NODE BUILDER [OPTIONS] | --windows-unpacked-stage TARGET NODE BUILDER [OPTIONS] | --windows-archives VERSION STAGING NODE BUILDER [OPTIONS] | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--verify-native-appimage-feed|--include-deb|--windows-nsis|--windows-collect|--windows-dist|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
+                "usage: relai-appimage-feed --shipped-sbom | --linux-collect STAGING VERSION [--include-deb] | --linux-system-git-probe STAGING SHA256 | --linux-desktop-backend ROOT SHA256 | --windows-build-desktop-backend | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --windows-current-unpacked STAGING SLOT | --windows-release-stage STAGING NODE BUILDER [OPTIONS] | --windows-unpacked-stage TARGET NODE BUILDER [OPTIONS] | --windows-archives VERSION STAGING NODE BUILDER [OPTIONS] | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--verify-appimage-feed|--verify-native-appimage-feed|--include-deb|--windows-nsis|--windows-collect|--windows-dist|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
                     .into(),
             );
         }
