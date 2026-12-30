@@ -1850,6 +1850,100 @@ async function case_updater_artifact_contract_unit() {
     const __m6 = await import("../scripts/verify-updater-artifacts.mjs");
     const { verifyPlatformUpdaterArtifacts, verifyUpdaterArtifacts } = __m6;
   
+  if (process.platform === 'linux') {
+    await verifyAppImageReleasePair();
+  }
+
+  async function verifyAppImageReleasePair() {
+    const { spawnSync } = await import('node:child_process');
+    const { deflateRawSync } = await import('node:zlib');
+    const { fileURLToPath } = await import('node:url');
+    const source = fileURLToPath(new URL('../', import.meta.url));
+    const workflow = fs.readFileSync(path.join(source, '.github/workflows/release.yml'), 'utf8');
+    const measureStep = 'Verify and measure the Linux AppImage release pair';
+    const confirmStep = 'Confirm the exact validated Linux AppImage release pair';
+    assert.ok(workflow.indexOf(confirmStep) > workflow.indexOf('      - name: Prepare release assets'));
+    assert.ok(workflow.indexOf(confirmStep) < workflow.indexOf('      - name: Attest release artifact provenance'));
+    assert.match(workflow, /APPIMAGE_SHA256: .*needs\.linux\.outputs\.appimage_sha256/);
+    assert.match(workflow, /FEED_SHA256: .*needs\.linux\.outputs\.feed_sha256/);
+    assert.equal(workflow.match(/steps\.linux-appimage-receipts\.outputs\.appimage/g)?.length, 2);
+    assert.equal(workflow.match(/steps\.linux-appimage-receipts\.outputs\.feed/g)?.length, 1);
+    const script = name => {
+      const step = workflow.split('      - name: ' + name + '\n')[1]?.split('\n      - name: ')[0];
+      const lines = step?.split('\n        run: |\n')[1]?.split('\n');
+      assert.ok(lines?.length, 'missing workflow script: ' + name);
+      return lines.map(line => line.slice(10)).join('\n');
+    };
+    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-appimage-transfer-'));
+    try {
+      for (const name of ['package.json', 'electron/package.json', ...[
+        'release-artifacts.mjs', 'electron-platform.mjs', 'verify-updater-artifacts.mjs'
+      ].map(name => 'scripts/' + name)]) {
+        const dest = path.join(fixture, name);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(path.join(source, name), dest);
+      }
+      fs.symlinkSync(path.join(source, 'crates'), path.join(fixture, 'crates'), 'dir');
+      const { version } = JSON.parse(fs.readFileSync(path.join(fixture, 'package.json'), 'utf8'));
+      const names = releaseArtifactNames(version);
+      const dist = path.join(fixture, 'dist');
+      fs.mkdirSync(dist);
+      const appimage = path.join(dist, names.linuxAppImage);
+      const feed = path.join(dist, names.linuxMetadata);
+      const body = Buffer.alloc(256);
+      body.write('\x7fELF\x02\x01\x01\x00AI\x02'); body.writeUInt16LE(62, 18);
+      const map = deflateRawSync(JSON.stringify({ version: '2', files: [
+        // Independent BLAKE2b-144 digest of the inert Type 2 body.
+        { name: 'file', offset: 0, sizes: [256], checksums: ['fFLZWWMRPgWSznx2IAIMTjoD'] }
+      ] }));
+      const size = Buffer.alloc(4); size.writeUInt32BE(map.length);
+      const original = Buffer.concat([body, map, size]);
+      fs.writeFileSync(appimage, original);
+      const generated = spawnSync('cargo', [
+        '+1.95.0', 'run', '--quiet', '--release', '--locked', '--offline',
+        '--manifest-path', path.join(source, 'crates/relai-appimage-feed/Cargo.toml'),
+        '--', dist, version
+      ], { encoding: 'utf8' });
+      assert.equal(generated.status, 0, generated.error?.message ?? generated.stderr);
+      const originalFeed = fs.readFileSync(feed);
+      const run = (name, env) => {
+        const output = path.join(fixture, 'outputs');
+        fs.writeFileSync(output, '');
+        const result = spawnSync('bash', ['-c', script(name)], {
+          cwd: fixture, encoding: 'utf8', env: { ...process.env, ...env, GITHUB_OUTPUT: output }
+        });
+        assert.equal(result.error, undefined);
+        return { ...result, receipt: fs.readFileSync(output, 'utf8') };
+      };
+      const measured = run(measureStep, {});
+      assert.equal(measured.status, 0, measured.stderr);
+      const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+      const hashes = Object.fromEntries(measured.receipt.split('\n').slice(0, 2).map(line => line.split('=')));
+      assert.deepEqual(hashes, { appimage_sha256: digest(original), feed_sha256: digest(originalFeed) });
+      const env = { VERSION: version, APPIMAGE_SHA256: hashes.appimage_sha256, FEED_SHA256: hashes.feed_sha256 };
+      const accepted = run(confirmStep, env);
+      assert.equal(accepted.status, 0, accepted.stderr);
+      assert.equal(accepted.receipt, 'appimage=dist/' + names.linuxAppImage + '\nfeed=dist/' + names.linuxMetadata + '\n');
+      for (const [file, bytes, reason] of [
+        [appimage, original, /AppImage archive differs/],
+        [feed, originalFeed, /AppImage updater feed differs/]
+      ]) {
+        const changed = Buffer.from(bytes);
+        changed[changed.length >> 1] ^= 1;
+        fs.writeFileSync(file, changed);
+        const rejected = run(confirmStep, env);
+        assert.notEqual(rejected.status, 0, 'changed producer bytes must not be attested');
+        assert.match(rejected.stderr, reason);
+        assert.equal(rejected.receipt, '');
+        fs.writeFileSync(file, bytes);
+      }
+      assert.equal(run(confirmStep, { ...env, FEED_SHA256: '' }).status, 1);
+      assert.equal(run(confirmStep, env).receipt, accepted.receipt);
+    } finally {
+      fs.rmSync(fixture, { recursive: true, force: true });
+    }
+  }
+
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-updater-contract-'));
   const packageJson = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const canonicalNames = releaseArtifactNames(packageJson.version);

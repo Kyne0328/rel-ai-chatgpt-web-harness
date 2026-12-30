@@ -279,6 +279,9 @@ jobs:
     if: needs.preflight.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      appimage_sha256: ${{ steps.release-artifacts.outputs.appimage_sha256 }}
+      feed_sha256: ${{ steps.release-artifacts.outputs.feed_sha256 }}
     steps:
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -320,18 +323,25 @@ jobs:
           cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml
       - name: Build the legacy AppImage only
         run: npm run electron:dist:linux -- --appimage-only
-      - name: Verify the AppImage updater artifact and feed
-        run: node scripts/verify-updater-artifacts.mjs --platform linux --dir dist
-      - name: Resolve Linux release artifact paths
+      - name: Verify and measure the Linux AppImage release pair
         id: release-artifacts
         shell: bash
         run: |
           set -euo pipefail
+          appimage="$(node scripts/release-artifacts.mjs --artifact linuxAppImage)"
+          feed="$(node scripts/release-artifacts.mjs --artifact linuxMetadata)"
+          test -f "$appimage"
+          test ! -L "$appimage"
+          test -f "$feed"
+          test ! -L "$feed"
+          appimage_sha256="$(sha256sum "$appimage" | cut -d ' ' -f1)"
+          feed_sha256="$(sha256sum "$feed" | cut -d ' ' -f1)"
+          node scripts/verify-updater-artifacts.mjs --platform linux --dir dist
+          test "$(sha256sum "$appimage" | cut -d ' ' -f1)" = "$appimage_sha256"
+          test "$(sha256sum "$feed" | cut -d ' ' -f1)" = "$feed_sha256"
           {
-            echo 'paths<<RELAI_LINUX_APPIMAGE'
-            node scripts/release-artifacts.mjs --artifact linuxAppImage
-            node scripts/release-artifacts.mjs --artifact linuxMetadata
-            echo RELAI_LINUX_APPIMAGE
+            printf 'appimage_sha256=%s\nfeed_sha256=%s\n' "$appimage_sha256" "$feed_sha256"
+            printf 'paths<<RELAI_LINUX_APPIMAGE\n%s\n%s\nRELAI_LINUX_APPIMAGE\n' "$appimage" "$feed"
           } >> "$GITHUB_OUTPUT"
       - name: Resolve current unpacked application
         id: unpacked
@@ -759,24 +769,48 @@ jobs:
           fi
           printf '\n%s\n' '> **Linux DEB:** The native package is tested on Ubuntu 24.04 x64. It uses system WebKitGTK and does not include the Electron updater. Use the new DEB to update.' >> release-notes.md
           echo "found=true" >> "$GITHUB_OUTPUT"
+      - name: Confirm the exact validated Linux AppImage release pair
+        id: linux-appimage-receipts
+        shell: bash
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          APPIMAGE_SHA256: ${{ needs.linux.outputs.appimage_sha256 }}
+          FEED_SHA256: ${{ needs.linux.outputs.feed_sha256 }}
+        run: |
+          set -euo pipefail
+          appimage="$(node scripts/release-artifacts.mjs --artifact linuxAppImage --version "$VERSION")"
+          feed="$(node scripts/release-artifacts.mjs --artifact linuxMetadata --version "$VERSION")"
+          test -f "$appimage"
+          test ! -L "$appimage"
+          test -f "$feed"
+          test ! -L "$feed"
+          test "$(sha256sum "$appimage" | cut -d ' ' -f1)" = "$APPIMAGE_SHA256" || {
+            echo 'The AppImage archive differs from its validated Linux producer.' >&2
+            exit 1
+          }
+          test "$(sha256sum "$feed" | cut -d ' ' -f1)" = "$FEED_SHA256" || {
+            echo 'The AppImage updater feed differs from its validated Linux producer.' >&2
+            exit 1
+          }
+          printf 'appimage=%s\nfeed=%s\n' "$appimage" "$feed" >> "$GITHUB_OUTPUT"
       - name: Attest release artifact provenance
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
         with:
           subject-path: |
             dist/*.exe
             dist/*.blockmap
-            dist/*.AppImage
+            ${{ steps.linux-appimage-receipts.outputs.appimage }}
             dist/*.deb
             dist/*.dmg
             dist/latest.yml
-            dist/latest-linux.yml
+            ${{ steps.linux-appimage-receipts.outputs.feed }}
             dist/SHA256SUMS.txt
       - name: Attest legacy release SBOM
         uses: actions/attest-sbom@4651f806c01d8637787e274ac3bdf724ef169f34 # v3.0.0
         with:
           subject-path: |
             dist/*.exe
-            dist/*.AppImage
+            ${{ steps.linux-appimage-receipts.outputs.appimage }}
           sbom-path: dist/sbom.cdx.json
       - name: Attest the native Linux DEB SBOM
         uses: actions/attest-sbom@4651f806c01d8637787e274ac3bdf724ef169f34 # v3.0.0
