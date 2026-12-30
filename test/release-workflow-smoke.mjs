@@ -603,7 +603,6 @@ function verifyWorkflowContracts() {
     /REL_AI_RELEASE_INSTALL_TEST:\s*'1'/,
     /REL_AI_INSTALLER_TEST_ISOLATED:\s*'1'/,
     /REL_AI_ALLOW_PRODUCTION_INSTALLER_TEST:\s*'1'/,
-    /latest-linux\.yml/,
     /npm run electron:size:windows/,
     /npm run electron:size:linux/,
     /actions\/download-artifact@/,
@@ -615,7 +614,6 @@ function verifyWorkflowContracts() {
     /release edit "\$VERSION"[\s\S]*--draft=false[\s\S]*--prerelease/,
     /actions\/attest-build-provenance@/,
     /actions\/attest-sbom@/,
-    /dist\/\*\.AppImage/,
     /dist\/\*\.deb/,
     /dist\/\*\.dmg/,
     /CSC_IDENTITY_AUTO_DISCOVERY:\s*'false'/,
@@ -742,6 +740,20 @@ function verifyWorkflowContracts() {
     'publication must verify the exact DEB whose fresh install and upgrade passed');
   const legacySbom = publication.slice(publication.indexOf('Attest legacy release SBOM'),
     publication.indexOf('Attest the native Linux DEB SBOM'));
+  const provenance = publication.slice(publication.indexOf('Attest release artifact provenance'),
+    publication.indexOf('Attest legacy release SBOM'));
+  const appImageSubjects = step => {
+    const block = step.match(/^([ \t]+)subject-path: \|\r?\n((?:\1[ \t]+[^\n]*\n)+)/m);
+    assert.ok(block, 'the attestation must list its exact release subjects');
+    return block[2].split('\n').map(line => line.trim())
+      .filter(line => /linux-appimage-receipts|\.AppImage|latest-linux\.yml/.test(line)).sort();
+  };
+  const image = '${{ steps.linux-appimage-receipts.outputs.appimage }}';
+  const feed = '${{ steps.linux-appimage-receipts.outputs.feed }}';
+  assert.deepEqual(appImageSubjects(provenance), [image, feed],
+    'provenance must attest the verified Linux AppImage and updater feed, not a glob or literal path');
+  assert.deepEqual(appImageSubjects(legacySbom), [image],
+    'the legacy SBOM must attest the same verified AppImage without the feed');
   assert.match(legacySbom, /sbom-path: dist\/sbom\.cdx\.json/);
   assert.doesNotMatch(legacySbom, /\.deb/, 'the old Electron SBOM must not be attested against the native Debian package');
   assert.match(debRelease, /--sbom-out "\$deb\.cdx\.json"/);
@@ -756,7 +768,10 @@ function verifyWorkflowContracts() {
 }
 
 function verifyPromotionPreflight() {
-  const requiredAssets = Object.values(releaseArtifactNames('1.2.3'));
+  const names = releaseArtifactNames('1.2.3');
+  assert.equal(names.linuxAppImage, 'Rel.AI-MCP-1.2.3-linux-x64.AppImage');
+  assert.equal(names.linuxMetadata, 'latest-linux.yml');
+  const requiredAssets = Object.values(names);
   const candidate = { tagName: '1.2.3', isDraft: false, isPrerelease: true,
     assets: requiredAssets.map(name => ({ name, state: 'uploaded', size: 12 })) };
   const scenarios = [
