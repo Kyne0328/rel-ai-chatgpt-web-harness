@@ -71,6 +71,18 @@ impl NativeServiceOwner {
             .unwrap_or_else(|e| e)
     }
 
+    pub fn set_diagnostic_telemetry(
+        &self,
+        resources: &ServiceResources,
+        expected: bool,
+        enabled: bool,
+    ) -> DashboardSave {
+        self.with_dashboard(|s| {
+            Ok(s.set_diagnostic_telemetry(&resources.state_dir, expected, enabled))
+        })
+        .unwrap_or_else(|e| e)
+    }
+
     pub fn set_project_access(
         &self,
         resources: &ServiceResources,

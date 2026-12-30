@@ -456,6 +456,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desktop_privacy_status,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             project_access::desktop_set_project_access,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            project_access::desktop_set_diagnostic_telemetry,
             desktop_git_status,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             desktop_task_history,

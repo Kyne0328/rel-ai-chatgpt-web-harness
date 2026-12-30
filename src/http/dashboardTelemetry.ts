@@ -12,7 +12,10 @@ async function handleApiTelemetryAction(ctx: HttpRouteContext): Promise<void> {
     const payload = await readJsonBody(ctx.req, ctx.options.maxBodyBytes);
     const parsed = telemetrySettingsPatchSchema.safeParse(payload);
     if (!parsed.success) throw new Error('Diagnostic telemetry enabled must be a boolean.');
-    sendJson(ctx.res, 200, await updateTelemetryDiagnosticsEnabled(parsed.data.diagnosticsEnabled));
+    const result = await updateTelemetryDiagnosticsEnabled(
+      parsed.data.diagnosticsEnabled, parsed.data.expectedDiagnosticsEnabled
+    );
+    sendJson(ctx.res, result.code === 'DIAGNOSTICS_CHANGED' ? 409 : 200, result);
   } catch (error) {
     sendJson(ctx.res, 200, { ok: false, error: error instanceof Error ? error.message : String(error) });
   }

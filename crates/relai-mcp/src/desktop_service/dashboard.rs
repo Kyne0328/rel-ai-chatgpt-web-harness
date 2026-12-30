@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod diagnostics;
 mod tasks;
 pub use tasks::{
     PreparedTaskControl, TaskChanges, TaskChangesRequest, TaskControl, TaskControlResult,
@@ -125,6 +126,7 @@ impl Owner {
 
 enum Route<'a> {
     Login(&'a str),
+    Telemetry(&'a str, Option<&'a Value>),
     Projects(&'a str),
     Tasks(&'a str, Option<&'a TaskCursor>),
     TaskChanges(&'a str, &'a str),
@@ -135,6 +137,7 @@ enum Route<'a> {
 impl Route<'_> {
     fn body(&self) -> Option<&Value> {
         match self {
+            Self::Telemetry(_, value) => *value,
             Self::Save(_, value) | Self::Control(_, value) => Some(value),
             _ => None,
         }
@@ -144,6 +147,12 @@ impl Route<'_> {
         use std::fmt::Write;
         let host = format!("127.0.0.1:{port}");
         let mut msg = match self {
+            Self::Telemetry(session, None) => {
+                format!("GET /api/telemetry HTTP/1.1\r\nCookie: {COOKIE}{session}\r\n")
+            }
+            Self::Telemetry(session, Some(_)) => format!(
+                "POST /api/telemetry HTTP/1.1\r\nCookie: {COOKIE}{session}\r\nOrigin: http://{host}\r\n"
+            ),
             Self::Login(token) => {
                 if token.is_empty() || token.len() > 4096 {
                     return Err(Unavailable);
@@ -233,7 +242,8 @@ impl Route<'_> {
                 return Ok((session.to_owned(), Value::Null));
             }
             Self::Login(_) => return Err(failure),
-            Self::Projects(expected)
+            Self::Telemetry(expected, _)
+            | Self::Projects(expected)
             | Self::Tasks(expected, _)
             | Self::TaskChanges(expected, _)
             | Self::Save(expected, _)
@@ -844,9 +854,15 @@ await flushTaskHistoryPersistence(config);"#])
         control_fixture::exercise(&mut owner, &repo, &state, &credentials, env, port);
         #[cfg(target_os = "linux")]
         changes_fixture::exercise(&mut owner, &repo, &state, &third, port);
+        diagnostics::exercise(&mut owner, &state, &config);
         let wrong_auth = owner.prepare_project(&state, create("gamma")).unwrap();
         let stopped = owner.prepare_project(&state, create("delta")).unwrap();
         fs::write(&credentials, "REL_AI_MCP_TOKEN=wrong\n").unwrap();
+        assert_eq!(
+            owner.set_diagnostic_telemetry(&state, false, true),
+            Unavailable
+        );
+        assert_eq!(read_config()["telemetry"]["diagnosticsEnabled"], false);
         assert!(matches!(owner.task_history(&state, None), Err(Unavailable)));
         assert_eq!(
             owner.save_project(&state, wrong_auth, Some(first.clone())),
@@ -858,6 +874,11 @@ await flushTaskHistoryPersistence(config);"#])
         ));
         fs::write(&credentials, env).unwrap();
         assert!(owner.stop().clean);
+        assert_eq!(
+            owner.set_diagnostic_telemetry(&state, false, true),
+            Unavailable
+        );
+        assert_eq!(read_config()["telemetry"]["diagnosticsEnabled"], false);
         assert!(matches!(owner.task_history(&state, None), Err(Unavailable)));
         assert_eq!(
             owner.save_project(&state, stopped, Some(first)),

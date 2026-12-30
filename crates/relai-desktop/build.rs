@@ -7,6 +7,7 @@ fn main() {
             "desktop_projects_change",
             "desktop_privacy_status",
             "desktop_set_project_access",
+            "desktop_set_diagnostic_telemetry",
             "desktop_git_status",
             "desktop_task_history",
             "desktop_task_control",

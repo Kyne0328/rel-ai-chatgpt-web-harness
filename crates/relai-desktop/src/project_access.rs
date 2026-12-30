@@ -20,6 +20,48 @@ pub(crate) async fn desktop_set_project_access(
     expected: bool,
     enabled: bool,
 ) -> Result<DashboardSave, ()> {
+    update_privacy(
+        window,
+        backend,
+        PrivacyChoice::FileAccess,
+        expected,
+        enabled,
+    )
+    .await
+}
+
+// Deliberately a separate capability. A dashboard authorized to change a
+// project cannot opt into diagnostic reporting through that permission.
+#[tauri::command]
+pub(crate) async fn desktop_set_diagnostic_telemetry(
+    window: WebviewWindow,
+    backend: State<'_, Backend>,
+    expected: bool,
+    enabled: bool,
+) -> Result<DashboardSave, ()> {
+    update_privacy(
+        window,
+        backend,
+        PrivacyChoice::Diagnostics,
+        expected,
+        enabled,
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
+enum PrivacyChoice {
+    FileAccess,
+    Diagnostics,
+}
+
+async fn update_privacy(
+    window: WebviewWindow,
+    backend: State<'_, Backend>,
+    choice: PrivacyChoice,
+    expected: bool,
+    enabled: bool,
+) -> Result<DashboardSave, ()> {
     if !trusted(&window) {
         return Err(());
     }
@@ -43,13 +85,37 @@ pub(crate) async fn desktop_set_project_access(
                 }
                 match embedded.privacy_status() {
                     PrivacyStatus::Ready {
-                        direct_filesystem, ..
-                    } => direct_filesystem,
+                        direct_filesystem,
+                        diagnostic_telemetry,
+                        ..
+                    } => match choice {
+                        PrivacyChoice::FileAccess => direct_filesystem,
+                        PrivacyChoice::Diagnostics => diagnostic_telemetry,
+                    },
                     _ => None,
                 }
             },
-            || confirm_access(&window, enabled),
-            || owner.set_project_access(&resources, expected, enabled),
+            || match choice {
+                PrivacyChoice::FileAccess => confirm_access(&window, enabled),
+                PrivacyChoice::Diagnostics => native_confirm(
+                    &window,
+                    "Rel.AI · Diagnostic telemetry",
+                    diagnostics_question(enabled),
+                    if enabled {
+                        "Turn on diagnostics"
+                    } else {
+                        "Turn off diagnostics"
+                    },
+                ),
+            },
+            || match choice {
+                PrivacyChoice::FileAccess => {
+                    owner.set_project_access(&resources, expected, enabled)
+                }
+                PrivacyChoice::Diagnostics => {
+                    owner.set_diagnostic_telemetry(&resources, expected, enabled)
+                }
+            },
         );
         if !trusted(&window) {
             return Err(());
@@ -95,6 +161,14 @@ fn question(enabled: bool) -> &'static str {
         "Allow access outside projects?\n\nConnected clients will be able to work with ordinary local files outside your configured projects. Sensitive paths stay protected."
     } else {
         "Turn off access outside projects?\n\nConnected clients may lose access to local files they use outside your configured projects. Your projects and files will not be deleted."
+    }
+}
+
+fn diagnostics_question(enabled: bool) -> &'static str {
+    if enabled {
+        "Turn on diagnostic telemetry?\n\nDiagnostic traces can be sent to the configured telemetry service. They can include project and tool identifiers, timings and complete command text. Common credential patterns are redacted, but other secrets in commands may remain.\n\nThis does not change required usage reporting."
+    } else {
+        "Turn off diagnostic telemetry?\n\nThis service will stop sending new diagnostic traces and clear queued diagnostic failures. This does not retract reports already sent or change required usage reporting."
     }
 }
 
@@ -313,6 +387,8 @@ mod tests {
     fn prompts_are_bounded_plain_native_text() {
         for enabled in [true, false] {
             assert!(valid_question(question(enabled)));
+            assert!(valid_question(diagnostics_question(enabled)));
+            assert!(diagnostics_question(enabled).contains("required usage reporting"));
         }
         assert!(valid_question(
             "Stop the task?\n\n12345678-1234-5678-9012-123456789012"

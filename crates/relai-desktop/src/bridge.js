@@ -19,6 +19,12 @@
       openProjectFolder(alias) { return window.__TAURI_INTERNALS__.invoke('desktop_open_project_folder', { alias }); },
       changeProject(request) { return window.__TAURI_INTERNALS__.invoke('desktop_projects_change', { request }); },
       readPrivacyStatus() { return window.__TAURI_INTERNALS__.invoke('desktop_privacy_status'); },
+      setDiagnosticTelemetry(expected, enabled) {
+        if (typeof expected !== 'boolean' || typeof enabled !== 'boolean' || expected === enabled) {
+          return Promise.reject(new Error('Invalid diagnostic telemetry change.'));
+        }
+        return window.__TAURI_INTERNALS__.invoke('desktop_set_diagnostic_telemetry', { expected, enabled });
+      },
       setProjectAccess(expected, enabled) {
         if (typeof expected !== 'boolean' || typeof enabled !== 'boolean' || expected === enabled) {
           return Promise.reject(new Error('Invalid file access change.'));

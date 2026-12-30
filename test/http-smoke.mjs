@@ -109,6 +109,35 @@ try {
   const disabledDiagnostics = await disableDiagnosticsResponse.json();
   assert.equal(disabledDiagnostics.ok, true);
   assert.equal(disabledDiagnostics.settings?.diagnosticsEnabled, false, 'diagnostics must be independently disableable');
+  // The native caller may have left an OS prompt open. A stale or invalid
+  // request cannot overwrite a newer choice, even on a warm config cache.
+  const diagnosticsPost = (payload, headers = dashboardHeaders) => fetch(`${base}/api/telemetry`, {
+    method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const guarded = { expectedDiagnosticsEnabled: false, diagnosticsEnabled: true };
+  const before = fs.readFileSync(configPath);
+  assert.equal((await diagnosticsPost(guarded, {})).status, 401);
+  assert.equal((await diagnosticsPost(guarded, { authorization: `Bearer ${token}` })).status, 401);
+  for (const payload of [
+    { ...guarded, expectedDiagnosticsEnabled: 'false' },
+    { ...guarded, expectedDiagnosticsEnabled: null },
+    { ...guarded, usageReportingEnabled: false },
+    { ...guarded, endpoint: 'https://example.invalid' }
+  ]) assert.equal((await (await diagnosticsPost(payload)).json()).ok, false);
+  const stale = await diagnosticsPost({ expectedDiagnosticsEnabled: true, diagnosticsEnabled: false });
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, 'DIAGNOSTICS_CHANGED');
+  assert.deepEqual(fs.readFileSync(configPath), before);
+  for (const value of [true, false]) {
+    const response = await diagnosticsPost({ expectedDiagnosticsEnabled: !value, diagnosticsEnabled: value });
+    assert.equal(response.status, 200);
+    const saved = await response.json();
+    assert.equal(saved.ok, true);
+    assert.equal(saved.settings.diagnosticsEnabled, value);
+    assert.equal(saved.settings.usageReportingRequired, true);
+    assert.equal(JSON.parse(fs.readFileSync(configPath, 'utf8')).telemetry.diagnosticsEnabled, value);
+  }
   const reenableDiagnosticsResponse = await fetch(`${base}/api/telemetry`, {
     method: 'POST',
     headers: { ...dashboardHeaders, 'content-type': 'application/json' },

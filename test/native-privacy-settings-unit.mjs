@@ -17,7 +17,7 @@ import {
   stopNativeLocalService
 } from '../src/ui/native-connection-service.js';
 import {
-  NativePrivacyDetails, readNativePrivacyStatus, nativeFileAccessChange, changeNativeFileAccess
+  NativePrivacyDetails, readNativePrivacyStatus, nativeFileAccessChange, changeNativeFileAccess, changeNativeDiagnostics
 } from '../src/ui/features/settings/native-privacy.js';
 import { controlNativeTask, nativeTaskActions, readNativeTaskHistory } from '../src/ui/native-task-history.js';
 import { NativeTaskChanges, readNativeTaskChanges } from '../src/ui/features/code/native-changes.js';
@@ -58,8 +58,16 @@ assert.deepEqual(nsisCapability.windows, ['dashboard']);
 assert.deepEqual(nsisCapability.platforms, ['windows']);
 assert.deepEqual(nsisCapability.permissions, ['allow-desktop-check-windows-nsis-updates']);
 const fileAccessCapability = JSON.parse(readFileSync(new URL('../crates/relai-desktop/capabilities/project-access.json', import.meta.url), 'utf8'));
+const diagnosticsCapability = JSON.parse(readFileSync(new URL('../crates/relai-desktop/capabilities/diagnostic-telemetry.json', import.meta.url), 'utf8'));
+assert.match(nativeBuildSource, /"desktop_set_diagnostic_telemetry"/);
+assert.equal(diagnosticsCapability.local, true);
+assert.equal(diagnosticsCapability.remote, undefined);
+assert.deepEqual(diagnosticsCapability.windows, ['dashboard']);
+assert.deepEqual(diagnosticsCapability.platforms, ['linux', 'macOS', 'windows']);
+assert.deepEqual(diagnosticsCapability.permissions, ['allow-desktop-set-diagnostic-telemetry']);
+assert.ok(!dashboardCapability.permissions.includes('allow-desktop-set-diagnostic-telemetry'));
 assert.deepEqual(desktopConfig.app.security.capabilities,
-  [dashboardCapability.identifier, updateCapability.identifier, nsisCapability.identifier, fileAccessCapability.identifier],
+  [dashboardCapability.identifier, updateCapability.identifier, nsisCapability.identifier, fileAccessCapability.identifier, diagnosticsCapability.identifier],
   'Keep update and project access capabilities separate from the general dashboard.');
 assert.match(nativeBuildSource, /"desktop_set_project_access"/);
 assert.equal(fileAccessCapability.local, true);
@@ -81,7 +89,7 @@ function makeBridge(url, subframe = false, appImageUpdates = false, windowsNsisU
       calls.push(name);
       return { state: 'channelUnavailable', archive: 'must-not-cross', url: 'https://example.invalid' };
     }
-    if (name === 'desktop_set_project_access') {
+    if (name === 'desktop_set_project_access' || name === 'desktop_set_diagnostic_telemetry') {
       assert.equal(args.length, 1);
       assert.deepEqual({ ...args[0] }, { expected: false, enabled: true });
       calls.push(name);
@@ -487,10 +495,12 @@ await assert.rejects(readNativePrivacyStatus());
 const unchangedCalls = calls.length;
 for (const [old, next] of [[true, true], [false, false], [undefined, true], ['false', true], [false, 1]]) {
   await assert.rejects(accountBridge.setProjectAccess(old, next));
+  await assert.rejects(accountBridge.setDiagnosticTelemetry(old, next));
 }
 assert.equal(calls.length, unchangedCalls);
 assert.equal((await accountBridge.setProjectAccess(false, true)).state, 'saved');
-assert.deepEqual(calls.slice(unchangedCalls), ['desktop_set_project_access']);
+assert.equal((await accountBridge.setDiagnosticTelemetry(false, true)).state, 'saved');
+assert.deepEqual(calls.slice(unchangedCalls), ['desktop_set_project_access', 'desktop_set_diagnostic_telemetry']);
 const running = { state: 'running' };
 const profile = { status: candidate, service: running };
 const failOnSave = { setProjectAccess() { assert.fail('Unexpected write'); } };
@@ -533,4 +543,39 @@ for (const enabled of [true, false]) {
     assert.deepEqual(answer, { state: outcome, profile: { status: { ...candidate, directFilesystem: verified }, service: running } });
   }
 }
-console.log('Native Settings preserve redacted owner and build controls, application checks and confirmed file access with authoritative readback.');
+const diagnosticsStatus = { ...candidate, diagnosticTelemetry: false };
+const noTelemetryWrites = { setDiagnosticTelemetry() { assert.fail('Unexpected diagnostics edit'); } };
+for (const denied of [
+  { status: candidate, service: running },
+  { status: { ...candidate, diagnosticTelemetry: 1 }, service: running },
+  { status: { state: 'missing' }, service: running },
+  ...['starting', 'stopped', 'unsupported', 'unavailable'].map(state => ({ status: diagnosticsStatus, service: { state } }))
+]) assert.equal((await changeNativeDiagnostics(noTelemetryWrites, denied)).state, 'unavailable');
+assert.equal((await changeNativeDiagnostics({}, { status: diagnosticsStatus, service: running })).state, 'unavailable');
+for (const enabled of [false, true]) {
+  const before = { status: { ...candidate, diagnosticTelemetry: !enabled }, service: running };
+  for (const [receipt, verified, outcome] of [
+    ['saved', enabled, 'saved'], ['saved', !enabled, 'unconfirmed'], ['saved', null, 'unconfirmed'],
+    ['cancelled', !enabled, 'cancelled'], ['busy', !enabled, 'busy'], ['conflict', enabled, 'conflict'],
+    ['__proto__', enabled, 'unconfirmed'], ['lost', enabled, 'unconfirmed']
+  ]) {
+    const submitted = [];
+    const target = { ...candidate, diagnosticTelemetry: verified };
+    const result = await changeNativeDiagnostics({
+      setProjectAccess() { assert.fail('diagnostics cannot change project access'); },
+      setDiagnosticTelemetry(...args) {
+        submitted.push(args);
+        if (receipt === 'lost') throw new Error('must-not-cross');
+        return { state: receipt, endpoint: 'must-not-cross' };
+      },
+      readPrivacyStatus() {
+        submitted.push('observed');
+        return { ...target, usageReportingRequired: true, endpoint: 'must-not-cross' };
+      },
+      readConnectionServiceStatus() { return running; }
+    }, before);
+    assert.deepEqual(submitted, [[!enabled, enabled], 'observed']);
+    assert.deepEqual(result, { state: outcome, profile: { status: target, service: running } });
+  }
+}
+console.log('Native Settings preserve redacted controls, application checks and separately confirmed file access and diagnostic telemetry with authoritative readback.');

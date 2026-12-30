@@ -12,6 +12,8 @@ const PRIVACY_NOT_READY = {
   unavailable: 'Saved privacy settings could not be read.',
   unsupported: 'Reading saved privacy settings is not supported on this platform.'
 };
+const FILE_ACCESS = { field: 'directFilesystem', method: 'setProjectAccess' };
+const DIAGNOSTICS = { field: 'diagnosticTelemetry', method: 'setDiagnosticTelemetry' };
 const FEEDBACK = {
   saved: 'File access saved and checked.',
   cancelled: 'File access change cancelled.',
@@ -20,6 +22,14 @@ const FEEDBACK = {
   unavailable: 'The local service could not make this change.',
   invalid: 'This file access change is unavailable.',
   unconfirmed: 'The change could not be confirmed. Check the saved choice before trying again.'
+};
+
+const DIAGNOSTICS_FEEDBACK = {
+  ...FEEDBACK,
+  saved: 'Diagnostic telemetry saved and checked.',
+  cancelled: 'Diagnostic telemetry change cancelled.',
+  conflict: 'Diagnostic telemetry changed elsewhere. Check the current setting before trying again.',
+  invalid: 'This diagnostic telemetry change is unavailable.'
 };
 
 export async function readNativePrivacyStatus(bridge) {
@@ -45,27 +55,39 @@ async function readProfile(bridge) {
   return { status, service };
 }
 
-export function nativeFileAccessChange(bridge, profile) {
+function proposal(bridge, profile, { field, method }) {
   const current = profile?.status;
-  if (current?.state !== 'ready' || typeof current.directFilesystem !== 'boolean'
-    || profile?.service?.state !== 'running' || typeof bridge?.setProjectAccess !== 'function') return null;
-  return { expected: current.directFilesystem, enabled: !current.directFilesystem };
+  if (current?.state !== 'ready' || typeof current[field] !== 'boolean'
+    || profile?.service?.state !== 'running' || typeof bridge?.[method] !== 'function') return null;
+  return { expected: current[field], enabled: !current[field] };
 }
 
-export async function changeNativeFileAccess(bridge, profile) {
-  const change = nativeFileAccessChange(bridge, profile);
+export function nativeFileAccessChange(bridge, profile) {
+  return proposal(bridge, profile, FILE_ACCESS);
+}
+
+export function changeNativeFileAccess(bridge, profile) {
+  return changeChoice(bridge, profile, FILE_ACCESS);
+}
+
+export function changeNativeDiagnostics(bridge, profile) {
+  return changeChoice(bridge, profile, DIAGNOSTICS);
+}
+
+async function changeChoice(bridge, profile, choice) {
+  const change = proposal(bridge, profile, choice);
   if (!change) return { state: 'unavailable', profile: await readProfile(bridge) };
   let state = 'unconfirmed';
   try {
     // Native code owns the risk dialog and the authenticated compare-and-save.
     // There is no renderer-provided confirmation flag or retry on lost replies.
-    const receipt = await bridge.setProjectAccess(change.expected, change.enabled);
+    const receipt = await bridge[choice.method](change.expected, change.enabled);
     if (typeof receipt?.state === 'string' && Object.hasOwn(FEEDBACK, receipt.state)) state = receipt.state;
   } catch {
     // A request can finish before the IPC reply is lost. Never replay it.
   }
   const refreshed = await readProfile(bridge);
-  if (state === 'saved' && refreshed.status.directFilesystem !== change.enabled) state = 'unconfirmed';
+  if (state === 'saved' && refreshed.status[choice.field] !== change.enabled) state = 'unconfirmed';
   return { state, profile: refreshed };
 }
 
@@ -95,21 +117,23 @@ export function NativePrivacyStatus() {
     return () => { current = false; active.current = false; };
   }, [bridge]);
 
-  const refresh = async save => {
+  const refresh = async choice => {
     if (active.current) return;
     active.current = true;
     setBusy(true);
     setFeedback(null);
-    const result = save
-      ? await changeNativeFileAccess(bridge, profile)
-      : { state: null, profile: await readProfile(bridge) };
+    const result = choice === DIAGNOSTICS ? await changeNativeDiagnostics(bridge, profile)
+      : choice === FILE_ACCESS ? await changeNativeFileAccess(bridge, profile)
+        : { state: null, profile: await readProfile(bridge) };
     if (!active.current) return;
     active.current = false;
     setProfile(result.profile);
-    setFeedback(result.state);
+    const messages = choice === DIAGNOSTICS ? DIAGNOSTICS_FEEDBACK : FEEDBACK;
+    setFeedback(result.state ? { state: result.state, message: messages[result.state] } : null);
     setBusy(false);
   };
   const change = nativeFileAccessChange(bridge, profile);
+  const diagnostics = proposal(bridge, profile, DIAGNOSTICS);
   const stopped = profile?.service.state === 'stopped';
   return h(React.Fragment, null,
     h(NativePrivacyDetails, { status: profile?.status }),
@@ -117,15 +141,24 @@ export function NativePrivacyStatus() {
       h('p', { className: 'settings-help' }, 'The desktop app will ask you to confirm before saving.'),
       h('button', {
         type: 'button', className: 'secondary compact-button', disabled: busy,
-        onClick: () => void refresh(true)
+        onClick: () => void refresh(FILE_ACCESS)
       }, change.enabled ? 'Allow access outside projects…' : 'Turn off access outside projects…')
-    ) : stopped ? h('p', { className: 'settings-help' },
-      'Start the local service in ', h('a', { href: '#settings/connection' }, 'Connection'), ' to change file access.')
+    ) : null,
+    diagnostics ? h('div', { className: 'setting-row' },
+      h('p', { className: 'settings-help' },
+        'Diagnostic traces can include project and tool identifiers, timing and full command text. Common credential patterns are redacted. Required usage reporting is separate.'),
+      h('button', {
+        type: 'button', className: 'secondary compact-button', disabled: busy,
+        onClick: () => void refresh(DIAGNOSTICS)
+      }, diagnostics.enabled ? 'Turn on diagnostic telemetry…' : 'Turn off diagnostic telemetry…')
+    ) : null,
+    stopped ? h('p', { className: 'settings-help' },
+      'Start the local service in ', h('a', { href: '#settings/connection' }, 'Connection'), ' to change saved privacy settings.')
       : null,
     feedback ? h('p', {
-      className: 'settings-help', role: ['saved', 'cancelled'].includes(feedback) ? 'status' : 'alert'
-    }, FEEDBACK[feedback]) : null,
+      className: 'settings-help', role: ['saved', 'cancelled'].includes(feedback.state) ? 'status' : 'alert'
+    }, feedback.message) : null,
     h('button', { type: 'button', className: 'secondary compact-button', disabled: !profile || busy,
-      onClick: () => void refresh(false) }, busy ? 'Working…' : 'Check again')
+      onClick: () => void refresh() }, busy ? 'Working…' : 'Check again')
   );
 }
