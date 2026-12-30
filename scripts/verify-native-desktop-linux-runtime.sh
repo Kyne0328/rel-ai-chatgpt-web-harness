@@ -271,6 +271,8 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
         local -a carrier_options=(); \
         local integrity='Hash Sum mismatch|unexpected size|Hashes of expected file'; \
         local unavailable='^  503  Service Unavailable( \[IP: [a-fA-F0-9.:]+ [0-9]+\])?$'; \
+        local gateway='^  (502  Bad Gateway|504  Gateway Timeout) \[IP: [a-fA-F0-9.:]+ 443\]$'; \
+        local -a failure=(); \
         target="/var/cache/apt/archives/$name"; \
         [[ ! -e "$target" && ! -L "$target" ]] || return 1; \
         for attempt in 1 2 3; do \
@@ -319,10 +321,21 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
                     else retained=oversize; fi; \
                 fi; \
             fi; \
+            : "Only retry a complete APT gateway error for this same URL, with no retained bytes"; \
+            if ((status == 100)) && [[ "$cause" == other && "$request" == "$uri" && "$retained" == absent \
+               && ! -e "$partial.FAILED" && ! -L "$partial.FAILED" ]]; then \
+                mapfile -t failure < <(head -c 16384 -- "$log"); \
+                if ((${#failure[@]} == 4)) && [[ "${failure[0]}" == "Err:1 $uri" && "${failure[1]}" =~ $gateway \
+                   && "${failure[2]}" == "E: Failed to fetch $uri${failure[1]}" && "${failure[3]}" == 'E: Download Failed' \
+                   && "$(wc -l <"$log")" == 4 && "$(printf '%s\n' "${failure[@]}" | wc -c)" == "$log_size" ]]; then \
+                    cause="http-${failure[1]:2:3}"; \
+                fi; \
+            fi; \
             printf 'RELAI_DEB_APT_ARCHIVE_FAILED package=%s attempt=%s exit=%s cause=%s retained=%s\n' \
                 "$name" "$attempt" "$status" "$cause" "$retained" >&2; \
             if ((attempt == 3)) || grep -Eq "$integrity" "$log"; then return 1; fi; \
-            if ((status != 124)) && { ((status != 100)) || ! grep -Eq "$unavailable" "$log"; }; then return 1; fi; \
+            if ((status != 124)) && [[ "$cause" != http-502 && "$cause" != http-504 ]] \
+               && { ((status != 100)) || ! grep -Eq "$unavailable" "$log"; }; then return 1; fi; \
             if [[ "$cause" == http-503 && "$retained" == absent && ! -e "$partial.FAILED" && ! -L "$partial.FAILED" \
                && "$(grep -acE '^  [1-5][0-9]{2}  ' -- "$log")" == 1 ]]; then \
                 clean_503=$((clean_503 + 1)); \

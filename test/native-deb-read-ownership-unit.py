@@ -1015,6 +1015,80 @@ fetch_declared_snapshot_file https://snapshot.ubuntu.com/fixture fixture.deb 8 "
                 else:
                     self.assertFalse((root / "fixture.deb").exists())
 
+    def test_clean_snapshot_gateway_retry_requires_complete_matching_apt_error(self):
+        runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
+        start = runtime.index("    declared_snapshot_carrier()")
+        end = runtime.index("    stage_declared_local_archive()", start)
+        definitions = runtime[start:end].replace(" \\\n", " ").replace("/var/cache/apt/archives", "$PWD")
+        # APT 2.8.4 download-file with C.UTF-8 reports the exact URI twice.
+        # Reuse an eligible 503 package to prove gateway failures cannot pick its carrier.
+        name = "dbus-session-bus-common_1.14.10-4ubuntu4.1_all.deb"
+        uri = "https://snapshot.ubuntu.com/ubuntu/20261205T000000Z/pool/main/d/dbus/" + name
+        digest = "SHA256:aa88bf2f2107e7d948d0e01001b447fc6cae81b285a6e7daf33dcb62737de62f"
+        def failure(status):
+            reason = f"  {status} [IP: 185.125.190.96 443]"
+            return f"Err:1 {uri}\n{reason}\nE: Failed to fetch {uri}{reason}\nE: Download Failed\n"
+
+        gateway = failure("502  Bad Gateway")
+        timeout = failure("504  Gateway Timeout")
+        stub = r"""
+timeout() {
+    local path=${@: -2:1} request=${@: -3:1}
+    [[ ! -e "$path" && ! -L "$path" ]] || return 98
+    printf '%s %s\n' "$request" "${path##*.}" >>attempts
+    if [[ "$path" == *.relai-1 || "$CASE" == terminal ]]; then
+        case "$CASE" in
+            partial) printf x >"$path" ;;
+            failed) ln -s missing "$path.FAILED" ;;
+        esac
+        cat response; return 100
+    fi
+    if [[ "$CASE" == corrupt ]]; then printf corrupt! >"$path"; else printf verified >"$path"; fi
+}
+sleep() { :; }
+fetch_declared_snapshot_file "$@"
+"""
+        for case, response, count, cause in (
+            ("recovered", gateway, 2, "http-502"), ("recovered", timeout, 2, "http-504"),
+            ("terminal", timeout, 3, "http-504"), ("corrupt", gateway, 2, "http-502"),
+            ("partial", gateway, 1, "other"), ("failed", gateway, 1, "other"),
+            ("truncated", gateway.rstrip(), 1, "other"), ("nul", gateway.replace("Bad", "B\0ad"), 1, "other"),
+            ("unclosed-nul", gateway.rstrip().replace("\n", "\0\n", 1), 1, "other"),
+            ("tls", gateway + "E: Certificate verification failed\n", 1, "other"),
+            ("denied", gateway + "E: Permission denied: PRIVATE_SENTINEL\n", 1, "other"),
+            ("path", gateway.replace(uri, uri + ".different", 1), 1, "other"),
+            ("mismatch", gateway.replace("502  Bad Gateway", "504  Gateway Timeout", 1), 1, "other"),
+            ("wrong-port", gateway.replace(" 443]", " 80]"), 1, "other"),
+            ("conflict", gateway + timeout, 1, "other"),
+            ("integrity", gateway + "Hash Sum mismatch\n", 1, "integrity"),
+            ("oversized", gateway + ("x" * 16384), 1, "log-limit"),
+            ("auth", failure("401  Unauthorized"), 1, "other"),
+            ("forbidden", failure("403  Forbidden"), 1, "other"),
+            ("missing", failure("404  Not Found"), 1, "other"),
+            ("throttled", failure("429  Too Many Requests"), 1, "other"),
+        ):
+            with self.subTest(case=case, cause=cause), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "partial").mkdir()
+                (root / "response").write_bytes(response.encode())
+                size, sha = ("80550", digest) if case == "terminal" else ("8", "SHA256:" + hashlib.sha256(b"verified").hexdigest())
+                r = subprocess.run(["bash", "-euo", "pipefail", "-c", definitions + stub, "bash", uri, name, size, sha],
+                                   cwd=root, env={**os.environ, "CASE": case}, capture_output=True, timeout=5, check=False)
+                self.assertEqual(r.returncode == 0, case == "recovered", r.stderr)
+                self.assertEqual((root / "attempts").read_text().splitlines(),
+                                 [f"{uri} relai-{i}" for i in range(1, count + 1)])
+                self.assertEqual(r.stdout, b"")
+                retained = "short" if case == "partial" else "absent"
+                self.assertEqual(r.stderr.decode().splitlines(), [
+                    f"RELAI_DEB_APT_ARCHIVE_FAILED package={name} attempt={i} exit=100 cause={cause} retained={retained}"
+                    for i in range(1, 4 if case == "terminal" else 2)
+                ])
+                if case == "recovered":
+                    self.assertEqual((root / name).read_bytes(), b"verified")
+                    self.assertEqual(list((root / "partial").iterdir()), [])
+                else:
+                    self.assertFalse((root / name).exists())
+
     def test_clean_snapshot_uses_exact_carrier_only_after_two_empty_snapshot_503s(self):
         runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
         start = runtime.index("    declared_snapshot_carrier()")
