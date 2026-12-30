@@ -125,6 +125,8 @@ export class WindowsProcessJob {
   private completedReceipt: WindowsJobReceipt | null = null;
 
   constructor(directory: string, nonce: string, env?: Record<string, string | undefined>, installedReadTurn?: string) {
+    const root = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+    this.executable = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     this.environment = {};
     if (env !== undefined) {
       const targetEnvironment = { ...env };
@@ -152,12 +154,14 @@ export class WindowsProcessJob {
       if (payload.length > 24000) throw new Error('Windows target environment exceeds the 24000-character protected transport limit.');
       // Caller values only enter the in-memory payload. The trusted controller
       // starts with the host's filtered environment, never caller startup settings.
-      this.environment = { ...makeProcessEnvironment({}), ['REL_AI_JOB_ENV_' + nonce]: payload };
+      // Windows PowerShell needs its own Utility module for New-Object and
+      // ConvertTo-Json before it can publish even the first private receipt.
+      const controller = makeProcessEnvironment({});
+      if (process.platform === 'win32') controller.PSModulePath = path.join(path.dirname(this.executable), 'Modules');
+      this.environment = { ...controller, ['REL_AI_JOB_ENV_' + nonce]: payload };
     }
     this.directory = directory;
     this.nonce = nonce;
-    const root = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
-    this.executable = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     this.args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', HELPER,
       '-RequestPath', path.join(directory, 'request.json'), '-ReceiptPath', path.join(directory, 'receipt.json'),
       '-ControlPath', path.join(directory, 'control.json')];

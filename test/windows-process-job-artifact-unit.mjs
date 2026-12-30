@@ -52,7 +52,7 @@ function rejectsInput(label, mutate, expected) {
 // The constructor keeps its real fixed package paths. Redirect only reads of
 // the five known artifact names, synchronously, and always restore the method.
 // No public path override and no writes to shipped source/artifacts are needed.
-function constructWithFixture(platform = 'win32') {
+function constructWithFixture(platform = 'win32', env) {
   const originalOpen = fs.openSync;
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
   const reads = [];
@@ -66,7 +66,7 @@ function constructWithFixture(platform = 'win32') {
   };
   try {
     Object.defineProperty(process, 'platform', { ...platformDescriptor, value: platform });
-    return { job: new WindowsProcessJob(path.join(root, 'owned-job'), 'a'.repeat(64)), reads };
+    return { job: new WindowsProcessJob(path.join(root, 'owned-job'), 'a'.repeat(64), env), reads };
   } finally {
     Object.defineProperty(process, 'platform', platformDescriptor);
     fs.openSync = originalOpen;
@@ -142,6 +142,23 @@ try {
     assert.notEqual(job.executable, path.join(sourceDirectory, names[3]));
   }
   assertCompanion();
+  // The private controller must not autoload the parent shell's modules.
+  // The target still gets exactly the requested module search path.
+  const previousModulePath = process.env.PSModulePath;
+  try {
+    process.env.PSModulePath = 'fixture-foreign-runtime';
+    for (const value of ['fixture-target-only', '']) {
+      const { job } = constructWithFixture('win32', { PSModulePath: value });
+      const system = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+      assert.equal(job.environment.PSModulePath, path.join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules'));
+      const payload = JSON.parse(job.environment['REL_AI_JOB_ENV_' + 'a'.repeat(64)]);
+      assert.equal(Object.fromEntries(payload.entries).PSModulePath, value);
+      assert.equal(process.env.PSModulePath, 'fixture-foreign-runtime');
+    }
+  } finally {
+    if (previousModulePath === undefined) delete process.env.PSModulePath;
+    else process.env.PSModulePath = previousModulePath;
+  }
   const archDescriptor = Object.getOwnPropertyDescriptor(process, 'arch');
   try {
     Object.defineProperty(process, 'arch', { value: 'arm64', configurable: true });

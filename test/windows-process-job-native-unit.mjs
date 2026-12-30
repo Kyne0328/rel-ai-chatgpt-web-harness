@@ -268,6 +268,13 @@ try {
         {name:'powershell',executable:powershell,args:['-NoLogo','-NoProfile','-NonInteractive','-File',${JSON.stringify(psHold)}]},
         {name:'cmd',executable:path.join(process.env.SystemRoot,'System32','cmd.exe'),args:[]}
       ];
+      function receiptPhase(job){
+        const receipt=job.receipt();
+        if(!receipt)return fs.existsSync(path.join(job.directory,'receipt.json'))?'unverified':'absent';
+        if(receipt.commandStarted===true)return 'started';
+        if(receipt.startupFailedBeforeCommand===true)return 'refused';
+        return 'pending';
+      }
       const results=[];
       for(const target of cases){
         const release=path.join(root,'release-console-'+target.name);
@@ -279,8 +286,13 @@ try {
         const child=spawn(executable,args,{env:job.environment,windowsHide:true,detached:companion,stdio:['pipe','pipe','pipe']});
         job.bind(child.pid);let output='',errors='';child.stdout.on('data',value=>output+=value);child.stderr.on('data',value=>errors+=value);
         const closed=once(child,'close');const deadline=setTimeout(()=>void job.stop('timeout',3000),25000);
+        let startupFailure='';
         try{
-          const receipt=await job.waitStarted();
+          const receipt=await job.waitStarted().catch(error=>{
+            startupFailure='target='+target.name+' atDeadline='+receiptPhase(job)
+              +' helperExited='+(child.exitCode!==null||child.signalCode!==null)+' stderrPresent='+(errors.length>0);
+            throw error;
+          });
           const probe=spawnSync(powershell,['-NoLogo','-NoProfile','-NonInteractive','-Command',${JSON.stringify(observer)}.replace('PROBE_PID',String(receipt.rootPid))],{windowsHide:true,encoding:'utf8',timeout:10000,maxBuffer:8192,env:{...process.env,PSModulePath:path.join(path.dirname(powershell),'Modules')}});
           assert.equal(probe.status,0,probe.stderr||probe.error?.message);
           assert.ok(['none','attached-hidden'].includes(probe.stdout.trim()),target.name+' must not open a visible console in a GUI host: '+probe.stdout.trim());
@@ -289,7 +301,14 @@ try {
           assert.equal(job.outcome().exited,true,errors);
           assert.match(output,/console-probe-output/);
           results.push({target:target.name,console:probe.stdout.trim(),completionConfirmed:true});
-        }finally{clearTimeout(deadline);fs.writeFileSync(release,'release');if(!job.outcome().exited)await job.stop('stop',3000);await closed;job.cleanup();}
+        }finally{
+          clearTimeout(deadline);fs.writeFileSync(release,'release');
+          if(!job.outcome().exited)await job.stop('stop',3000);
+          await closed;
+          if(startupFailure)console.error('Windows Job startup: '+startupFailure
+            +' afterClose='+receiptPhase(job)+' cleanupConfirmed='+job.outcome().exited);
+          job.cleanup();
+        }
       }
       console.log(JSON.stringify(results));
     `;
