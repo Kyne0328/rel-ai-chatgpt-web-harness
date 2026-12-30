@@ -6,7 +6,7 @@ import { verifyWorkspaceMutationRecovery } from '../mutationAutoRecovery.js';
 import { workspaceMutationSafetySummary } from '../mutationProcessOwnership.js';
 import { dashboardGoalStatus } from '../chatgptGoalMode.js';
 import * as configEditor from '../configEditor.js';
-import { ensureConfig, getConfigPath, readConfig } from '../config.js';
+import { ensureConfig, getConfigPath, invalidateConfigCache, readConfig } from '../config.js';
 import * as connection from '../connectionProfile.js';
 import { DASHBOARD_LIVE_EVENTS, createEmptyDashboardRevisions } from '../contracts/events.ts';
 import { createWorkspaceUpdatePayload, type WorkspaceStateDto } from '../contracts/workspaces.ts';
@@ -109,8 +109,24 @@ export function dashboardRequiresHttpToken(raw: string | null | undefined): bool
 
 export function dashboardSnapshot(
   options: DashboardRuntimeOptions,
-  details: { limit?: number; requireHttpToken?: boolean } = {}
+  details: { limit?: number; requireHttpToken?: boolean; projectSettings?: boolean } = {}
 ): JsonRecord {
+  if (details.projectSettings) {
+    // The supervising desktop needs the current folder order to edit a
+    // project, not a process list, activity trace, or connection metadata.
+    invalidateConfigCache();
+    const config = readConfig();
+    return {
+      ok: true,
+      config: {
+        projectAccess: { directFilesystem: config.projectAccess.directFilesystem },
+        workspaces: Object.entries(config.workspaces).map(([alias, value]) => {
+          const { path, sourcePaths } = asJsonRecord(value);
+          return { alias, path, sourcePaths };
+        })
+      }
+    };
+  }
   const config = readConfig();
   const live = dashboardLiveMetadata(options);
   return buildDashboardPayload(config, {
@@ -148,9 +164,20 @@ export function completeDashboardOnboarding(payload: JsonRecord): JsonRecord {
 }
 
 export async function updateDashboardWorkspace(payload: JsonRecord): Promise<JsonRecord> {
+  // A native folder chooser can stay open across other Dashboard edits.
+  // Compare against the persisted profile at this synchronous writer, not a
+  // renderer snapshot. No await may separate this check from the upsert.
+  const guardedProject = Object.hasOwn(payload, 'expectedSourcePaths');
+  const guardedAccess = Object.hasOwn(payload, 'expectedDirectFilesystem');
+  if (guardedProject || guardedAccess) invalidateConfigCache();
   let current = readConfig();
   const action = String(payload.action || 'upsert').toLowerCase();
   if (action === 'project_access') {
+    if (guardedAccess && (typeof payload.expectedDirectFilesystem !== 'boolean'
+      || payload.expectedDirectFilesystem !== current.projectAccess.directFilesystem
+      || typeof payload.directFilesystem !== 'boolean')) {
+      throw Object.assign(new Error('Project access changed. Refresh before saving.'), { status: 409 });
+    }
     return configEditor.updateProjectAccess(current, {
       directFilesystem: payload.directFilesystem === true
     }) as JsonRecord;
@@ -164,10 +191,22 @@ export async function updateDashboardWorkspace(payload: JsonRecord): Promise<Jso
   const deleting = previousWorkspace && ['delete', 'clear'].includes(action);
   const alias = String(payload.alias || payload.workspace || '').trim();
   const renaming = previousWorkspace && action === 'upsert' && alias !== originalAlias;
+  if (guardedProject) {
+    const expected = payload.expectedSourcePaths;
+    const previous = previousWorkspaceConfig?.sourcePaths;
+    const matches = payload.mode === 'create'
+      ? expected === null && !previousWorkspace
+      : payload.mode === 'update' && Array.isArray(previous) && Array.isArray(expected)
+        && previous.length === expected.length && expected.every((entry, i) => entry === previous[i]);
+    if (action !== 'upsert' || !matches || (renaming && current.workspaces[alias])) {
+      throw Object.assign(new Error('Project changed. Refresh before saving.'), { status: 409 });
+    }
+    if (previousWorkspace) assertDashboardWorkspaceIdle(previousWorkspace, current, renaming ? 'rename' : 'edit', true);
+  }
   if (deleting && payload.confirmDelete !== true && payload.confirmClear !== true) {
     throw new Error('Workspace removal requires confirmDelete=true (or confirmClear=true).');
   }
-  if (deleting || renaming) assertDashboardWorkspaceIdle(previousWorkspace, current, renaming ? 'rename' : 'delete');
+  if (deleting || (renaming && !guardedProject)) assertDashboardWorkspaceIdle(previousWorkspace, current, renaming ? 'rename' : 'delete');
   if (deleting && payload.forgetLocalData !== false) {
     // A concurrent WAL writer may briefly hold state storage. Retry only this
     // idempotent cleanup, yielding rather than blocking the service thread.
@@ -197,14 +236,15 @@ export async function updateDashboardWorkspace(payload: JsonRecord): Promise<Jso
   return result;
 }
 
-function assertDashboardWorkspaceIdle(workspace: JsonRecord, config: JsonRecord, action: 'rename' | 'delete'): void {
+function assertDashboardWorkspaceIdle(workspace: JsonRecord, config: JsonRecord, action: 'rename' | 'edit' | 'delete', guarded = false): void {
   const alias = String(workspace.alias || '').trim();
   const policy = resolvePolicy(workspace, config);
   const policyActive = Math.max(policy.sessionActive === true ? 1 : 0, Number(policy.activeTaskCount || 0));
   const liveActive = getToolActivity().tasks.filter((task: JsonRecord) => String(task.workspace || '').trim() === alias).length;
   const active = Math.max(policyActive, liveActive);
   if (active > 0) {
-    throw new Error(`Cannot ${action} project '${alias}' while ${active} Rel.AI ${active === 1 ? 'task is' : 'tasks are'} still active in it.`);
+    const error = new Error(`Cannot ${action} project '${alias}' while ${active} Rel.AI ${active === 1 ? 'task is' : 'tasks are'} still active in it.`);
+    throw guarded ? Object.assign(error, { status: 423 }) : error;
   }
 }
 

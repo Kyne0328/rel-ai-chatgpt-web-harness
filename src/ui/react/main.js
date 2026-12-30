@@ -265,6 +265,14 @@ function updateUi(patch, { sync = false } = {}) {
   else notify();
 }
 
+const NATIVE_SETTINGS_DESCRIPTIONS = Object.freeze({
+  settings: 'Choose how this dashboard looks.',
+  'settings/connection': 'Check, start or stop the local MCP service.',
+  'settings/privacy': 'Review saved privacy choices and manage file access.',
+  'settings/application': 'Check which update options this package supports.',
+  'settings/about': 'View your installed desktop version and platform.'
+});
+
 function useRoutePresentation() {
   const routeSnapshot = useSyncExternalStore(subscribeRoute, getRouteSnapshot, getRouteSnapshot);
   return useMemo(() => {
@@ -406,7 +414,8 @@ function DashboardShell({ desktop = null, onAddWorkspace = null, nativeReadOnly 
         h('header', { className: 'topbar' },
           h('div', { className: 'title-wrap' },
             h('h1', { className: 'page-title', id: 'pageTitle', tabIndex: -1 }, route.owner === 'settings' ? 'Settings' : route.title),
-            h('div', { className: 'page-subtitle', id: 'subtitle' }, route.description)
+            h('div', { className: 'page-subtitle', id: 'subtitle' },
+              nativeReadOnly ? NATIVE_SETTINGS_DESCRIPTIONS[route.path] || route.description : route.description)
           ),
           h('div', { className: 'top-controls' },
             h('button', {
@@ -682,7 +691,7 @@ function runWindowAction(action, setState) {
 }
 
 const RouteOutlet = memo(function RouteOutlet({ route, routeState, nativeReadOnly }) {
-  if (nativeReadOnly && !['home', 'workspaces'].includes(route.path) && !['settings', 'diagnostics'].includes(route.section)) {
+  if (nativeReadOnly && !['home', 'workspaces', 'tasks'].includes(route.path) && !['settings', 'diagnostics'].includes(route.section)) {
     return h('section', { id: 'routeRoot', className: 'route-root', 'aria-label': route.title },
       h('p', { className: 'empty' }, 'This page is not connected to the native backend yet.'),
       h('a', { className: 'buttonlike secondary', href: '#workspaces' }, 'View project configuration')

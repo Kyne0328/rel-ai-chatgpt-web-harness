@@ -1,7 +1,7 @@
 {
   "identifier": "dashboard",
-  "description": "Only the locally embedded Rel.AI dashboard can read redacted configuration health, configured project names, privacy choices, Git status and the native connection-service state, or open a selected configured project folder.",
+  "description": "Only the locally embedded Rel.AI dashboard can read redacted configuration health, configured project names, privacy choices, task summaries, Git status and the native connection-service state, open a configured project folder, or add and edit projects with a native folder chooser.",
   "local": true,
   "windows": ["dashboard"],
-  "permissions": ["allow-desktop-projects-summary", "allow-desktop-open-project-folder", "allow-desktop-privacy-status", "allow-desktop-git-status", "allow-desktop-connection-service-status", "allow-desktop-start-local-service", "allow-desktop-stop-local-service"]
+  "permissions": ["allow-desktop-projects-summary", "allow-desktop-open-project-folder", "allow-desktop-projects-change", "allow-desktop-privacy-status", "allow-desktop-git-status", "allow-desktop-task-history", "allow-desktop-connection-service-status", "allow-desktop-start-local-service", "allow-desktop-stop-local-service"]
 }

@@ -60,7 +60,8 @@ function handleConnection(ctx: HttpRouteContext): void {
 function handleDashboardV10(ctx: HttpRouteContext): void {
   sendJson(ctx.res, 200, dashboardSnapshot(ctx.options, {
     limit: Number(ctx.parsed.searchParams.get('limit') || 100),
-    requireHttpToken: dashboardRequiresHttpToken(ctx.parsed.searchParams.get('requireHttpToken'))
+    requireHttpToken: dashboardRequiresHttpToken(ctx.parsed.searchParams.get('requireHttpToken')),
+    projectSettings: ctx.parsed.searchParams.get('projection') === 'project-settings'
   }));
 }
 

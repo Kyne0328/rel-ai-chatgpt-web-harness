@@ -79,7 +79,7 @@ async function boot() {
       if (!location.hash) history.replaceState(null, '', location.pathname + location.search + initialRoute);
     }
     initStore({});
-    setShellConnectionOverride({ label: 'Read-only', tone: 'neutral' });
+    setShellConnectionOverride({ label: 'Local service', tone: 'neutral' });
     mountReactFoundation(ensureDashboardRoot(), { getSnapshot: getStore, subscribe: subscribeStore }, { nativeReadOnly });
     return;
   }

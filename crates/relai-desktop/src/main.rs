@@ -27,6 +27,10 @@ mod portable_restart;
 #[cfg(all(windows, feature = "windows-primary-credential"))]
 mod primary_settings;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod project_access;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod projects;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod service_runtime;
 #[cfg(any(windows, target_os = "linux"))]
 mod single_instance;
@@ -138,6 +142,28 @@ impl Backend {
         self.embedded.close();
         clean
     }
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[tauri::command]
+async fn desktop_task_history(
+    window: WebviewWindow,
+    backend: State<'_, Backend>,
+    cursor: Option<relai_mcp::desktop_service::TaskCursor>,
+) -> Result<relai_mcp::desktop_service::TaskPage, ()> {
+    if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    let resources = backend.service_resources.clone().ok_or(())?;
+    let owner = Arc::clone(&backend.service);
+    let page = tauri::async_runtime::spawn_blocking(move || owner.task_history(&resources, cursor))
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())?;
+    if !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    Ok(page)
 }
 
 #[tauri::command]
@@ -401,8 +427,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .invoke_handler(tauri::generate_handler![
             desktop_projects_summary,
             desktop_open_project_folder,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            projects::desktop_projects_change,
             desktop_privacy_status,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            project_access::desktop_set_project_access,
             desktop_git_status,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            desktop_task_history,
             desktop_check_appimage_updates,
             desktop_check_windows_nsis_updates,
             desktop_connection_service_status,
@@ -545,10 +577,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .on_download(|_, _| false)
             .on_permission_request(|_, _| PermissionResponse::Deny)
             .initialization_script(format!(
-                "({})({}, {});",
+                "({})({}, {}, {});",
                 include_str!("bridge.js"),
                 cfg!(all(target_os = "linux", target_arch = "x86_64", feature = "linux-appimage")),
                 windows_nsis_updates,
+                serde_json::json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "platform": std::env::consts::OS,
+                    "arch": std::env::consts::ARCH,
+                    "primaryKeyMenu": cfg!(all(windows, feature = "windows-primary-credential")),
+                }),
             ));
             // Tauri otherwise uses a Windows Known Folder or Linux app-data dir;
             // do not touch the real WebView profile even for an isolated config.

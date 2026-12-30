@@ -36,9 +36,33 @@
     if (state === 'Unsupported' && detail.textContent.includes('not supported')) return 'unsupported';
     return null;
   };
-  let phase = 'projects';
+  // The isolated smoke binary deliberately has no installed service. A
+  // confirmed unavailability must render, not an enabled first-run action.
+  const connectionReady = () => {
+    const page = document.querySelector('[data-settings-react="connection"]');
+    return visible(page?.querySelector('[data-native-home-connection-service-state="unsupported"]')) &&
+      !page.querySelector('[data-native-home-connection-service-action], input') &&
+      (!window.relaiNative.desktopInfo.primaryKeyMenu || page.textContent.includes('Connection Settings'));
+  };
+  const preferencesReady = () => visible(document.querySelector(
+    '[data-settings-react="preferences"] [role="radiogroup"] [role="radio"][aria-checked="true"]'
+  ));
+  const aboutReady = () => {
+    const about = document.querySelector('[data-settings-react="about"] .about-product');
+    const version = window.relaiNative.desktopInfo.version;
+    return visible(about) && version && about.textContent.includes('v' + version);
+  };
+  const checks = [
+    ['#workspaces', projectsReady],
+    ['#settings/privacy', privacyReady],
+    ['#settings/connection', connectionReady],
+    ['#settings', preferencesReady],
+    ['#settings/about', aboutReady],
+    ['#diagnostics', systemGitReady]
+  ];
+  let phase = 0;
   let waiting = false;
-  const rendered = () => phase === 'projects' ? projectsReady() : phase === 'privacy' ? privacyReady() : systemGitReady();
+  const rendered = () => checks[phase][1]();
   const observer = new MutationObserver(() => {
     if (waiting || !rendered()) return;
     waiting = true;
@@ -46,14 +70,9 @@
       waiting = false;
       const value = rendered();
       if (!value || document.visibilityState !== 'visible') return;
-      if (phase === 'projects') {
-        phase = 'privacy';
-        location.hash = '#settings/privacy';
-        return;
-      }
-      if (phase === 'privacy') {
-        phase = 'git';
-        location.hash = '#diagnostics';
+      if (phase + 1 < checks.length) {
+        phase++;
+        location.hash = checks[phase][0];
         return;
       }
       observer.disconnect();

@@ -50,3 +50,32 @@ export async function openNativeProjectFolder(bridge, alias) {
   if (!PROJECT_FOLDER_STATES.has(result?.state)) throw new Error('Invalid native project folder response.');
   return { state: result.state };
 }
+
+const NATIVE_FOLDER_ACTIONS = new Set(['keep', 'replacePrimary', 'addSource', 'only']);
+const NATIVE_SAVE_STATES = new Set(['saved', 'cancelled', 'busy', 'conflict', 'invalid', 'unconfirmed', 'unavailable']);
+
+function validAlias(value) {
+  return typeof value === 'string' && PROJECT_ALIAS.test(value) && value !== '.' && value !== '..'
+    && value !== 'prototype' && !Object.hasOwn(Object.prototype, value);
+}
+
+/**
+ * The OS chooser, not the renderer, selects a folder. Never forward
+ * additional properties, paths, cookies or a generic service request.
+ * @param {{changeProject?:(request:object)=>Promise<{state:string}>}|undefined} bridge
+ * @param {{action:string,alias:string,original?:string,folders?:string}} request
+ * @returns {Promise<{state:string}>}
+ */
+export async function changeNativeProject(bridge, request) {
+  if (typeof bridge?.changeProject !== 'function') return { state: 'unavailable' };
+  if (!validAlias(request?.alias)) return { state: 'invalid' };
+  const { action, alias, original, folders } = request;
+  const edit = action === 'edit';
+  if (edit ? (!validAlias(original) || !NATIVE_FOLDER_ACTIONS.has(folders) || (folders === 'keep' && original === alias))
+    : action !== 'create') return { state: 'invalid' };
+  const allowed = edit ? ['action', 'alias', 'original', 'folders'] : ['action', 'alias'];
+  if (Object.keys(request).some(key => !allowed.includes(key))) return { state: 'invalid' };
+  const result = await bridge.changeProject(edit ? { action, alias, original, folders } : { action, alias });
+  if (!NATIVE_SAVE_STATES.has(result?.state)) return { state: 'unconfirmed' };
+  return { state: result.state };
+}

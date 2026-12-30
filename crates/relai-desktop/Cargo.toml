@@ -33,7 +33,7 @@ windows-unpublished-work-stage = ["windows-local-setup", "dep:relai-work"]
 relai-window-placement = { path = "../relai-window-placement" }
 serde_json = "1"
 relai-config-domain = { path = "../relai-config-domain" }
-relai-mcp = { path = "../relai-mcp", features = ["desktop-project-folder"] }
+relai-mcp = { path = "../relai-mcp", features = ["desktop-project-folder", "desktop-dashboard"] }
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "=2.13.0", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11"] }
 
@@ -44,6 +44,7 @@ tauri-plugin-single-instance = { version = "=2.5.5", default-features = false }
 relai-git-system-probe = { path = "../relai-git-system-probe" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "=0.19.0", default-features = false }
 libc = "0.2"
 sha2 = { version = "0.10.9", optional = true }
 # Use the same main-context scheduler as the pinned GTK/Tao runtime.
@@ -77,6 +78,9 @@ windows-sys = { version = "=0.61.2", optional = true, features = [
     "Win32_System_LibraryLoader",
 ] }
 zeroize = { version = "1.9", optional = true }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+rfd = { version = "=0.18.0", default-features = false }
 
 [build-dependencies]
 tauri-build = "=2.8.0"

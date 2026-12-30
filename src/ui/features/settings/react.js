@@ -3,6 +3,7 @@ import { fetchJson, postJson, requestDashboardRefresh } from '../../api.js';
 import { patchComputerControl } from '../../store.js';
 import { confirmAction } from '../../components/confirm-dialog.js';
 import { Icon } from '../../components/icons.js';
+import { NativeConnectionService } from '../../components/native-connection-service.js';
 import { openModal } from '../../components/modal.js';
 import { StatusPill } from '../../components/pill.js';
 import { toast } from '../../components/toast.js';
@@ -15,7 +16,7 @@ import { readDeveloperOptionsUnlocked, unlockDeveloperOptions } from '../../deve
 import { chatGptFirstPrompt, chatGptGuideSteps, CHATGPT_CONNECTOR_CREATE_URL } from './connection-guidance.js';
 import { restartConnection } from './connection-recovery.js';
 import { supportPolicyView } from './desktop-update-policy.js';
-import { NativePrivacyStatus } from './privacy-read-only.js';
+import { NativePrivacyStatus } from './native-privacy.js';
 import { NativeReleaseUpdateCheck } from './native-appimage-updates.js';
 import { clearDashboardAnalytics } from '../usage/data.js';
 
@@ -47,32 +48,19 @@ const NOTIFICATION_CATEGORIES = Object.freeze([
 const SETTINGS_STORE_KEYS = Object.freeze(['config', 'connection', 'connectionState', 'mcpConnection', 'desktopStatus', 'application', 'runtime', 'repositoryRuntime', 'runtimeCompatibility']);
 
 export function createSettingsRoute(useDashboardSlices) {
+  function StockSettingsRoute() {
+    return h(SettingsView, { data: useDashboardSlices(SETTINGS_STORE_KEYS) });
+  }
   return function SettingsRoute({ nativeReadOnly = false } = {}) {
-    return h(SettingsView, { data: useDashboardSlices(SETTINGS_STORE_KEYS), nativeReadOnly });
+    return nativeReadOnly ? h(SettingsView, { nativeReadOnly }) : h(StockSettingsRoute);
   };
 }
 
 export function SettingsView({ data = {}, subPage = '', nativeReadOnly = false }) {
   const path = subPage ? `settings/${subPage}` : currentRoutePath();
   const page = path === 'settings' ? 'preferences' : path.split('/')[1] || 'preferences';
-  const native = globalThis.window?.relaiNative;
-  const updateKind = typeof native?.checkWindowsNsisUpdates === 'function' ? 'windows-nsis'
-    : typeof native?.checkAppImageUpdates === 'function' ? 'appimage' : null;
-  const content = nativeReadOnly ? page === 'privacy'
-    ? h(React.Fragment, null,
-      h(SettingsHeader, { title: 'Privacy & data' }),
-      h(Card, { title: 'Saved privacy settings' }, h(NativePrivacyStatus))
-    )
-    : page === 'application' && updateKind
-      ? h(React.Fragment, null,
-        h(SettingsHeader, { title: 'Application' }),
-        h(Card, { title: 'App updates', className: 'application-update-panel' }, h(NativeReleaseUpdateCheck, { bridge: native, kind: updateKind }))
-      )
-      : h(React.Fragment, null,
-      h(SettingsHeader, { title: 'Settings' }),
-      h('p', { className: 'settings-help' }, 'This page is not connected to the native backend yet.'),
-      h('a', { className: 'buttonlike secondary compact-button', href: '#settings/privacy' }, 'View privacy settings')
-    )
+  const content = nativeReadOnly
+    ? h(NativeSettingsPage, { page, bridge: globalThis.window?.relaiNative })
     : {
     connection: h(ConnectionPage, { data }),
     preferences: h(PreferencesPage),
@@ -89,6 +77,60 @@ export function SettingsView({ data = {}, subPage = '', nativeReadOnly = false }
     ),
     content
   );
+}
+
+function NativeSettingsPage({ page, bridge }) {
+  const info = bridge?.desktopInfo;
+  if (page === 'connection') {
+    return h(React.Fragment, null,
+      h(SettingsHeader, { title: 'Connection' }),
+      h(NativeConnectionService, { settings: true }),
+      info?.primaryKeyMenu === true ? h(Card, { title: 'Primary runtime key' },
+        h('p', { className: 'settings-help' },
+          'In the window menu, open ', h('strong', null, 'Connection Settings'),
+          ' to set, replace or remove the saved primary runtime key. Enter it only in the Windows dialog.'),
+        h('p', { className: 'settings-help' }, 'Removing a saved key does not sign you out or close a running connection.')
+      ) : null,
+      h('div', { className: 'connection-support-row' },
+        h('a', { className: 'buttonlike secondary compact-button', href: '#diagnostics' }, 'Troubleshooting'),
+        h('a', { className: 'buttonlike secondary compact-button', href: '#settings/privacy' }, 'View privacy settings')
+      )
+    );
+  }
+  if (page === 'privacy') {
+    return h(React.Fragment, null,
+      h(SettingsHeader, { title: 'Privacy & data' }),
+      h(Card, { title: 'Saved privacy settings' }, h(NativePrivacyStatus))
+    );
+  }
+  if (page === 'application') {
+    const kind = typeof bridge?.checkWindowsNsisUpdates === 'function' ? 'windows-nsis'
+      : typeof bridge?.checkAppImageUpdates === 'function' ? 'appimage' : null;
+    return h(React.Fragment, null,
+      h(SettingsHeader, { title: 'Application' }),
+      h(Card, { title: 'App updates', className: 'application-update-panel' },
+        kind ? h(NativeReleaseUpdateCheck, { bridge, kind }) : h('p', { className: 'settings-help' },
+          'This package has no in-app update check. ', h('a', { className: 'settings-external-link', href: '#settings/about' }, 'View installed version'))
+      )
+    );
+  }
+  if (page === 'about') {
+    const platform = { windows: 'Windows', linux: 'Linux', macos: 'macOS' }[info?.platform];
+    const architecture = { x86_64: 'x64', aarch64: 'ARM64' }[info?.arch];
+    return h(React.Fragment, null,
+      h(SettingsHeader, { title: 'About Rel.AI' }),
+      h(Card, { title: 'Application information' },
+        h('div', { className: 'about-product' }, h('div', null,
+          h('h4', null, 'Rel.AI MCP'),
+          h('p', null, 'Version: ', info?.version ? 'v' + info.version : 'Unavailable')
+        )),
+        h(AboutRow, { label: 'Desktop' }, h('span', { className: 'about-detail-value' }, 'Native desktop')),
+        h(AboutRow, { label: 'Platform' }, h('span', { className: 'about-detail-value' },
+          [platform, architecture].filter(Boolean).join(' · ') || 'Unavailable'))
+      )
+    );
+  }
+  return h(PreferencesPage, { native: true });
 }
 
 function Card({ title, className = '', children }) {
@@ -910,19 +952,21 @@ function tunnelCredentialError(value = {}) {
   return '';
 }
 
-function PreferencesPage() {
-  const [theme, setTheme] = useState(() => getUiPreferences().theme);
+function PreferencesPage({ native = false }) {
+  const [theme, setTheme] = useState(() => typeof document === 'undefined' ? 'system' : getUiPreferences().theme);
   return h(React.Fragment, null,
     h(SettingsHeader, { title: 'Preferences' }),
     h(Card, { title: 'Appearance' },
       h('div', { className: 'settings-field' },
         h('span', null, 'Theme'),
         h(ThemeSwitch, { theme, onChange: value => { setTheme(value); setThemePreference(value); } }),
-        h('p', { className: 'settings-help' }, 'Applies to the dashboard and Rel.AI Pulse. Setup and recovery windows follow your system appearance.')
+        h('p', { className: 'settings-help' }, native
+          ? 'Choose a theme for this dashboard or follow your system appearance.'
+          : 'Applies to the dashboard and Rel.AI Pulse. Setup and recovery windows follow your system appearance.')
       )
     ),
-    h(PulsePreference),
-    h(DesktopNotificationsSettings)
+    native ? null : h(PulsePreference),
+    native ? null : h(DesktopNotificationsSettings)
   );
 }
 

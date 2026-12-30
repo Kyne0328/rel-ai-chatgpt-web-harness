@@ -1,6 +1,7 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, Suspense } from 'react';
 import { flushSync } from 'react-dom';
 import { fetchJson, postJson, reconcileUnconfirmedResult, requestDashboardRefresh } from '../../api.js';
+import { readNativeTaskHistory } from '../../native-task-history.js';
 import { confirmAction } from '../../components/confirm-dialog.js';
 import { copyText } from '../../clipboard.js';
 import { readDeveloperOptionsUnlocked } from '../../developer-options.js';
@@ -74,10 +75,161 @@ const DETAIL_EVENT_INCREMENT = 20;
 const SESSION_SLICES = Object.freeze(['config', 'tasks', 'auditTail', 'managedProcesses', 'commandOperations']);
 
 export function createSessionsRoute(useDashboardSlices) {
-  return function SessionsRoute() {
+  return function SessionsRoute({ nativeReadOnly = false } = {}) {
     const data = useDashboardSlices(SESSION_SLICES);
-    return h(SessionsPage, { data });
+    return nativeReadOnly ? h(NativeSessionsPage) : h(SessionsPage, { data });
   };
+}
+
+function taskListKeyDown(event, selectSession) {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  const list = event.currentTarget;
+  const current = event.target?.closest?.('.task-row');
+  if (!list || !current || !list.contains(current)) return;
+  const rows = [...list.querySelectorAll('.task-row')];
+  const currentIndex = rows.indexOf(current);
+  if (currentIndex < 0 || rows.length < 2) return;
+  event.preventDefault();
+  let nextIndex = currentIndex;
+  if (event.key === 'ArrowDown') nextIndex = Math.min(rows.length - 1, currentIndex + 1);
+  else if (event.key === 'ArrowUp') nextIndex = Math.max(0, currentIndex - 1);
+  else if (event.key === 'Home') nextIndex = 0;
+  else if (event.key === 'End') nextIndex = rows.length - 1;
+  const nextRow = rows[nextIndex];
+  const id = String(nextRow?.dataset?.taskId || '');
+  if (id) flushSync(() => selectSession(id));
+  nextRow?.focus?.({ preventScroll: true });
+  nextRow?.scrollIntoView?.({ block: 'nearest' });
+}
+
+// Keep the native route separate from the web inspector: mounting that
+// inspector issues HTTP activity/diff requests and enables Work mutations.
+function NativeSessionsPage() {
+  const [request, setRequest] = useState({ cursor: null });
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [result, setResult] = useState({ tasks: [], nextCursor: null });
+  const [query, setQuery] = useState('');
+  const [status, setStatus] = useState('all');
+  const [workspace, setWorkspace] = useState('');
+  const [selectedId, select] = useState('');
+  const next = cursor => {
+    setFailed(false);
+    setLoading(true);
+    setRequest({ cursor });
+  };
+  useEffect(() => {
+    let cancelled = false;
+    readNativeTaskHistory(window.relaiNative, request.cursor)
+      .then(page => {
+        if (cancelled) return;
+        setResult(previous => request.cursor ? {
+          tasks: mergeTaskSources(previous.tasks, page.tasks), nextCursor: page.nextCursor
+        } : page);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [request]);
+
+  const projects = useMemo(() => [...new Set(result.tasks.map(task => task.workspace).filter(Boolean))].sort(), [result.tasks]);
+  const filtered = useMemo(() => sessionsForDisplay(result, workspace)
+    .filter(task => sessionMatchesFilters(task, query, status)), [result, workspace, query, status]);
+  const selected = filtered.find(task => task.id === selectedId);
+  const filteredView = Boolean(query || workspace || status !== 'all');
+  return h('div', { className: 'section sessions-page', 'data-native-tasks': '', 'aria-busy': loading },
+    h('div', { className: 'feature-toolbar sessions-toolbar' },
+      h('span', { className: 'sessions-summary-line', role: 'status' },
+        loading ? 'Loading tasks…' : filtered.length + ' of ' + sessionCountLabel(result.tasks)),
+      h('div', { className: 'section-head-actions sessions-filter-actions' },
+        h('label', { className: 'sessions-search' },
+          h('span', { className: 'sr-only' }, 'Search tasks'),
+          h('input', { type: 'search', placeholder: 'Search tasks', maxLength: 200, value: query,
+            'aria-describedby': 'native-task-scope', onChange: event => setQuery(event.target.value) })
+        ),
+        h('label', { className: 'filter-field' },
+          h('span', { className: 'sr-only' }, 'Task status filter'),
+          h('select', { value: status, onChange: event => setStatus(event.target.value) },
+            h('option', { value: 'all' }, 'All statuses'),
+            h('option', { value: 'open' }, 'Open'),
+            h('option', { value: 'attention' }, 'Needs attention'),
+            h('option', { value: 'completed' }, 'Completed'),
+            h('option', { value: 'ended' }, 'Other ended')
+          )
+        ),
+        h('label', { className: 'filter-field' },
+          h('span', { className: 'sr-only' }, 'Project filter'),
+          h('select', { value: workspace, onChange: event => setWorkspace(event.target.value) },
+            h('option', { value: '' }, 'All projects'),
+            ...(!workspace || projects.includes(workspace) ? projects : [workspace, ...projects])
+              .map(alias => h('option', { key: alias, value: alias }, alias))
+          )
+        ),
+        filteredView ? h('button', { type: 'button', className: 'secondary', onClick: () => {
+          setQuery(''); setStatus('all'); setWorkspace('');
+        } }, 'Clear filters') : null,
+        h('button', { className: 'secondary', type: 'button', disabled: loading, onClick: () => next(null) }, 'Refresh tasks')
+      )
+    ),
+    h('p', { className: 'sessions-summary-line', id: 'native-task-scope' },
+      'Filters apply to loaded tasks. Refresh to see the latest progress.'),
+    failed ? h('div', { className: 'connection-notice bad', role: 'alert' },
+      h('span', null, 'Could not load tasks. Check the local service in Connection.',
+        result.tasks.length ? ' Showing the last available results.' : ''),
+      h('button', { className: 'secondary', type: 'button', onClick: () => next(request.cursor) }, 'Retry')
+    ) : null,
+    h('section', { className: 'card sessions-history-card' },
+      h('div', { className: 'sessions-master-detail' },
+        h('div', { className: 'card-body task-list', onKeyDown: event => taskListKeyDown(event, select) },
+          filtered.length
+            ? h('ul', { className: 'task-list-items', role: 'list' },
+              filtered.map(session => h('li', { key: session.id },
+                h(TaskRow, { session, selected: selectedId === session.id, onSelect: select, summaryOnly: true }))))
+            : !failed && !loading ? h('div', { className: 'empty' },
+              filteredView ? 'No loaded tasks match these filters.' : 'No saved tasks yet.') : null,
+          result.nextCursor && !failed ? h('div', { className: 'session-list-footer' },
+            h('button', { className: 'secondary', type: 'button', disabled: loading,
+              onClick: () => next(result.nextCursor) }, 'Load older tasks')) : null
+        ),
+        h('aside', { className: 'session-inspector', 'aria-label': 'Task summary' },
+          selected ? h(NativeTaskDetails, { key: selected.id, task: selected })
+            : h('div', { className: 'inspector-empty' }, h('strong', null, 'Select a task'),
+                h('span', null, 'Review its progress, plan and validation status.'))
+        )
+      )
+    )
+  );
+}
+
+function NativeTaskDetails({ task }) {
+  const heading = useRef(null);
+  useEffect(() => {
+    if (window.matchMedia('(max-width: 760px)').matches) {
+      heading.current?.focus({ preventScroll: true });
+      heading.current?.scrollIntoView({ block: 'start' });
+    }
+  }, []);
+  const updated = Date.parse(task.updatedAt);
+  const text = isOngoingSession(task) ? task.currentActivity || task.summary : task.summary;
+  return h('div', { className: 'detail-stack session-detail' },
+    h('header', { className: 'task-detail-header' },
+      h('div', null, h('h2', { ref: heading, tabIndex: -1 }, task.title),
+        h('p', { className: 'task-project-context' }, task.workspace || 'No project')),
+      h(StatusPill, { state: workSessionStateView(task) })
+    ),
+    text ? h('p', { className: 'task-details-long-text' }, text) : null,
+    task.plan.steps.length ? h(PlanSection, { plan: task.plan }) : null,
+    h('div', { className: 'task-detail-grid task-detail-facts' },
+      h(Detail, { label: 'Validation', value: taskValidationView(task).statusLabel }),
+      h(Detail, { label: 'Tool calls', value: task.toolCallCount ?? 'Not recorded' }),
+      h(Detail, { label: 'Last update', value: Number.isFinite(updated) ? new Date(updated).toLocaleString() : 'Not recorded' }),
+      h(Detail, { label: 'Work ID', value: task.id })
+    )
+  );
 }
 
 function SessionsPage({ data = {} }) {
@@ -127,7 +279,6 @@ function SessionsPage({ data = {} }) {
     return count + (state.active === true || state.open === true ? 1 : 0);
   }, 0);
   const [selectedId, setSelectedId] = useState(requestedId);
-  const taskListRef = useRef(null);
   const selectedIdRef = useRef('');
   selectedIdRef.current = selectedId;
   const [hydrated, setHydrated] = useState(null);
@@ -357,26 +508,7 @@ function SessionsPage({ data = {} }) {
     if (canLoadOlder) void loadOlderTasks();
   }, [canLoadOlder, loadOlderTasks, remaining, showMoreVisible]);
 
-  const onTaskListKeyDown = useCallback(event => {
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-    const list = taskListRef.current;
-    const current = event.target?.closest?.('.task-row');
-    if (!list || !current || !list.contains(current)) return;
-    const rows = [...list.querySelectorAll('.task-row')];
-    const currentIndex = rows.indexOf(current);
-    if (currentIndex < 0 || rows.length < 2) return;
-    event.preventDefault();
-    let nextIndex = currentIndex;
-    if (event.key === 'ArrowDown') nextIndex = Math.min(rows.length - 1, currentIndex + 1);
-    else if (event.key === 'ArrowUp') nextIndex = Math.max(0, currentIndex - 1);
-    else if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = rows.length - 1;
-    const nextRow = rows[nextIndex];
-    const id = String(nextRow?.dataset?.taskId || '');
-    if (id) flushSync(() => selectSession(id));
-    nextRow?.focus?.({ preventScroll: true });
-    nextRow?.scrollIntoView?.({ block: 'nearest' });
-  }, [selectSession]);
+  const onTaskListKeyDown = useCallback(event => taskListKeyDown(event, selectSession), [selectSession]);
 
   return h('div', { className: 'section sessions-page', 'data-sessions-react': '' },
     h('div', { className: 'feature-toolbar sessions-toolbar' },
@@ -419,7 +551,7 @@ function SessionsPage({ data = {} }) {
     ),
     h('section', { className: 'card sessions-history-card' },
       h('div', { className: 'sessions-master-detail' },
-        h('div', { className: 'card-body task-list', ref: taskListRef, onKeyDown: onTaskListKeyDown },
+        h('div', { className: 'card-body task-list', onKeyDown: onTaskListKeyDown },
           visibleSessions.length
             ? h('ul', { className: 'task-list-items', role: 'list' },
                 ...visibleSessions.map(session => h('li', { key: sessionIdentifier(session) },
@@ -557,7 +689,7 @@ function ProjectFilter({ workspaces = [], selected = '' }) {
   );
 }
 
-const TaskRow = memo(function TaskRow({ session, selected, onSelect }) {
+const TaskRow = memo(function TaskRow({ session, selected, onSelect, summaryOnly = false }) {
   const id = sessionIdentifier(session);
   const state = workSessionStateView(session);
   const live = isOngoingSession(session);
@@ -580,7 +712,8 @@ const TaskRow = memo(function TaskRow({ session, selected, onSelect }) {
     h('span', { className: 'task-row-main' },
       h('strong', null, title),
       activity && activity !== title ? h('span', { className: 'task-row-activity', title: activity }, activity) : null,
-      h('span', { className: 'task-row-meta' }, `${project}${session.goalMode?.goalActive ? ' · Goal' : ''} · ${toolCalls === null ? 'Tool calls not recorded' : `${toolCalls} tool call${toolCalls === 1 ? '' : 's'}`} · ${projectFiles} project file${projectFiles === 1 ? '' : 's'}`)
+      h('span', { className: 'task-row-meta' }, `${project}${session.goalMode?.goalActive ? ' · Goal' : ''} · ${toolCalls === null ? 'Tool calls not recorded' : `${toolCalls} tool call${toolCalls === 1 ? '' : 's'}`}`,
+        summaryOnly ? null : ` · ${projectFiles} project file${projectFiles === 1 ? '' : 's'}`)
     ),
     h('span', { className: 'task-row-time' }, h(SessionTime, { session, live })),
     h(Icon, { name: 'chevronRight', size: 16 })

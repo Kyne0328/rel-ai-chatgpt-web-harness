@@ -1,4 +1,5 @@
 const THEME_KEY = 'relai_ui_theme';
+const NATIVE_THEME_KEY = 'relai_native_ui_theme';
 const THEMES = new Set(['system', 'dark', 'light']);
 
 let mediaQuery = null;
@@ -35,8 +36,12 @@ function applyTheme(theme) {
   document.documentElement.dataset.theme = resolveTheme(normalized);
 }
 
-function isDesktopSurface() {
-  return document.documentElement.dataset.surface === 'desktop';
+function themeStorageKey() {
+  // The embedded WebView has its own origin, without Electron's lifecycle
+  // owner. Keep this presentation-only choice separate from MCP profiles.
+  const { runtime, surface } = document.documentElement.dataset;
+  if (runtime === 'native') return NATIVE_THEME_KEY;
+  return surface === 'desktop' ? null : THEME_KEY;
 }
 
 function syncDesktopTheme(theme) {
@@ -57,18 +62,16 @@ function bindSystemTheme() {
 
 export function getUiPreferences() {
   const fallback = document.documentElement.dataset.themePreference || 'system';
-  return {
-    theme: isDesktopSurface()
-      ? normalizeTheme(fallback)
-      : normalizeTheme(readStored(THEME_KEY, fallback))
-  };
+  const key = themeStorageKey();
+  return { theme: normalizeTheme(key ? readStored(key, fallback) : fallback) };
 }
 
 export function setThemePreference(theme) {
   const normalized = normalizeTheme(theme);
-  if (!isDesktopSurface()) writeStored(THEME_KEY, normalized);
+  const key = themeStorageKey();
+  if (key) writeStored(key, normalized);
   applyTheme(normalized);
-  if (isDesktopSurface()) syncDesktopTheme(normalized);
+  if (!key) syncDesktopTheme(normalized);
 }
 
 function markPreferencesReady() {

@@ -4,8 +4,11 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "desktop_projects_summary",
             "desktop_open_project_folder",
+            "desktop_projects_change",
             "desktop_privacy_status",
+            "desktop_set_project_access",
             "desktop_git_status",
+            "desktop_task_history",
             "desktop_check_appimage_updates",
             "desktop_check_windows_nsis_updates",
             "desktop_connection_service_status",

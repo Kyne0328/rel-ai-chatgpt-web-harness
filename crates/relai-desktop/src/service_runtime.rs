@@ -45,6 +45,7 @@ const LOCAL_SETUP_RECOVERY: &str = "Native local setup was not completed; existi
 
 #[cfg(all(target_os = "linux", feature = "linux-appimage"))]
 mod appimage_layout;
+mod dashboard;
 #[cfg(any(
     target_os = "macos",
     all(target_os = "linux", not(feature = "linux-appimage"))

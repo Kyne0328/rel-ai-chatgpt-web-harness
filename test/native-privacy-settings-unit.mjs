@@ -4,9 +4,10 @@ import { registerHooks } from 'node:module';
 import vm from 'node:vm';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { SettingsView } from '../src/ui/features/settings/react.js';
-import { createHomeRoute, NativeHomeConnectionService, NativeHomeView } from '../src/ui/features/home/react.js';
-import { openNativeProjectFolder, readNativeProjectsSummary } from '../src/ui/native-config-health.js';
+import { createSettingsRoute, SettingsView } from '../src/ui/features/settings/react.js';
+import { createHomeRoute, NativeHomeView } from '../src/ui/features/home/react.js';
+import { NativeConnectionService } from '../src/ui/components/native-connection-service.js';
+import { changeNativeProject, openNativeProjectFolder, readNativeProjectsSummary } from '../src/ui/native-config-health.js';
 import {
   canStartNativeLocalService,
   canStopNativeLocalService,
@@ -15,17 +16,25 @@ import {
   startNativeLocalService,
   stopNativeLocalService
 } from '../src/ui/native-connection-service.js';
-import { NativePrivacyDetails, readNativePrivacyStatus } from '../src/ui/features/settings/privacy-read-only.js';
+import {
+  NativePrivacyDetails, readNativePrivacyStatus, nativeFileAccessChange, changeNativeFileAccess
+} from '../src/ui/features/settings/native-privacy.js';
+import { readNativeTaskHistory } from '../src/ui/native-task-history.js';
 import { checkNativeRelease } from '../src/ui/features/settings/native-appimage-updates.js';
 
 // Node's HTML renderer has no CSS module loader. Read the actual dashboard
-// stylesheet as text for this import only; keep every React dependency real.
-const stylesheet = new URL('../src/ui/features/workspaces/styles.css', import.meta.url);
+// stylesheets as text for these imports only; keep every React dependency real.
+const stylesheets = new Set([
+  '../src/ui/features/workspaces/styles.css', '../src/ui/features/processes/styles.css',
+  '../src/ui/components/command-console.css'
+].map(path => new URL(path, import.meta.url).href));
 const css = registerHooks({ load(url, context, nextLoad) {
-  if (url !== stylesheet.href) return nextLoad(url, context);
-  return { format: 'module', source: `export default ${JSON.stringify(readFileSync(stylesheet, 'utf8'))}`, shortCircuit: true };
+  if (!stylesheets.has(url)) return nextLoad(url, context);
+  return { format: 'module', source: `export default ${JSON.stringify(readFileSync(new URL(url), 'utf8'))}`, shortCircuit: true };
 } });
-const { createWorkspacesRoute, ProjectFileAccessStatus } = await import('../src/ui/features/workspaces/react.js').finally(() => css.deregister());
+const [{ createWorkspacesRoute, ProjectFileAccessStatus }, { createSessionsRoute }] = await Promise.all([
+  import('../src/ui/features/workspaces/react.js'), import('../src/ui/features/sessions/react.js')
+]).finally(() => css.deregister());
 
 const h = React.createElement;
 const summary = {state:'ready', health:{state:'healthy',workspaceCount:1}, names:['Demo'], omittedCount:0, fileAccess:{state:'on'}};
@@ -47,21 +56,35 @@ assert.equal(nsisCapability.remote, undefined);
 assert.deepEqual(nsisCapability.windows, ['dashboard']);
 assert.deepEqual(nsisCapability.platforms, ['windows']);
 assert.deepEqual(nsisCapability.permissions, ['allow-desktop-check-windows-nsis-updates']);
+const fileAccessCapability = JSON.parse(readFileSync(new URL('../crates/relai-desktop/capabilities/project-access.json', import.meta.url), 'utf8'));
 assert.deepEqual(desktopConfig.app.security.capabilities,
-  [dashboardCapability.identifier, updateCapability.identifier, nsisCapability.identifier],
-  'Enroll both platform-scoped local Settings capabilities without expanding the dashboard ACL.');
+  [dashboardCapability.identifier, updateCapability.identifier, nsisCapability.identifier, fileAccessCapability.identifier],
+  'Keep update and project access capabilities separate from the general dashboard.');
+assert.match(nativeBuildSource, /"desktop_set_project_access"/);
+assert.equal(fileAccessCapability.local, true);
+assert.equal(fileAccessCapability.remote, undefined);
+assert.deepEqual(fileAccessCapability.windows, ['dashboard']);
+assert.deepEqual(fileAccessCapability.platforms, ['linux', 'macOS', 'windows']);
+assert.deepEqual(fileAccessCapability.permissions, ['allow-desktop-set-project-access']);
+assert.ok(!dashboardCapability.permissions.includes('allow-desktop-set-project-access'));
 assert.ok(!dashboardCapability.permissions.includes('allow-desktop-check-windows-nsis-updates'));
 assert.match(nativeBuildSource, /"desktop_check_windows_nsis_updates"/);
 assert.ok(dashboardCapability.permissions.includes('allow-desktop-connection-service-status'));
 assert.equal(dashboardCapability.local, true);
 assert.deepEqual(dashboardCapability.windows, ['dashboard']);
 const calls = [];
-function makeBridge(url, subframe = false, appImageUpdates = false, windowsNsisUpdates = false) {
+function makeBridge(url, subframe = false, appImageUpdates = false, windowsNsisUpdates = false, build = null) {
   const window = {__TAURI_INTERNALS__:{invoke(name,...args){
     if (name === 'desktop_check_appimage_updates' || name === 'desktop_check_windows_nsis_updates') {
       assert.deepEqual(args, []);
       calls.push(name);
       return { state: 'channelUnavailable', archive: 'must-not-cross', url: 'https://example.invalid' };
+    }
+    if (name === 'desktop_set_project_access') {
+      assert.equal(args.length, 1);
+      assert.deepEqual({ ...args[0] }, { expected: false, enabled: true });
+      calls.push(name);
+      return { state: 'saved' };
     }
     if (name === 'desktop_connection_service_status') {
       assert.deepEqual(args, []);
@@ -74,7 +97,7 @@ function makeBridge(url, subframe = false, appImageUpdates = false, windowsNsisU
     return {...summary, path:'/private', computerControl:true};
   }}};
   window.top = subframe ? {} : window;
-  vm.runInNewContext(`(${bridgeSource})(${appImageUpdates}, ${windowsNsisUpdates});`, {window, location: new URL(url)});
+  vm.runInNewContext(`(${bridgeSource})(${appImageUpdates}, ${windowsNsisUpdates}, ${JSON.stringify(build)});`, {window, location: new URL(url)});
   return window.relaiNative;
 }
 const bridge = makeBridge('tauri://localhost/');
@@ -180,13 +203,13 @@ const renderOnlyBridge = {
   }
 };
 globalThis.window = { relaiNative: renderOnlyBridge };
-const runningService = renderToStaticMarkup(h(NativeHomeConnectionService, { status: { state: 'running' } }));
+const runningService = renderToStaticMarkup(h(NativeConnectionService, { status: { state: 'running' } }));
 assert.match(runningService, /data-native-home-connection-service="running"/);
 assert.match(runningService, /data-native-home-connection-service-action="stop"/);
 assert.match(runningService, /Stop local service/);
 assert.match(runningService, /does not create or manage a tunnel or account/);
 assert.doesNotMatch(runningService, /3333|must-not-cross|private/);
-const stoppedService = renderToStaticMarkup(h(NativeHomeConnectionService, { status: { state: 'stopped' } }));
+const stoppedService = renderToStaticMarkup(h(NativeConnectionService, { status: { state: 'stopped' } }));
 assert.match(stoppedService, /data-native-home-connection-service-action="start"/);
 assert.match(stoppedService, /Start local service/);
 assert.match(stoppedService, /does not create a tunnel or account/);
@@ -194,28 +217,163 @@ assert.doesNotMatch(stoppedService, /3333|must-not-cross|private/);
 assert.equal(startCalls, 1, 'rendering a stopped card must not invoke native startup before a click');
 assert.equal(stopCalls, 1, 'rendering a running card must not invoke native shutdown before a click');
 
+// Exercise the production bridge and adapter together. A renderer may
+// supply a name and a folder intent, never a path or generic transport.
+const changes = [];
+function projectBridge(url, framed = false) {
+  const window = { __TAURI_INTERNALS__: { invoke(name, args) {
+    changes.push([name, JSON.parse(JSON.stringify(args))]);
+    return { state: 'saved', path: '/must-not-cross', bearer: 'private' };
+  } } };
+  window.top = framed ? {} : window;
+  vm.runInNewContext('(' + bridgeSource + ')(false, false);', { window, location: new URL(url) });
+  return window.relaiNative;
+}
+const editable = projectBridge('tauri://localhost/index.html');
+assert.ok(Object.isFrozen(editable));
+assert.equal(projectBridge('https://example.invalid/'), undefined);
+assert.equal(projectBridge('tauri://localhost/', true), undefined);
+assert.equal(projectBridge('tauri://localhost/untrusted'), undefined);
+assert.match(nativeBuildSource, /"desktop_projects_change"/);
+assert.ok(dashboardCapability.permissions.includes('allow-desktop-projects-change'));
+for (const request of [
+  { action: 'create', alias: 'Demo' },
+  { action: 'edit', original: 'Demo', alias: 'Renamed', folders: 'keep' },
+  { action: 'edit', original: 'Renamed', alias: 'Renamed', folders: 'addSource' },
+  { action: 'edit', original: 'Renamed', alias: 'Renamed', folders: 'replacePrimary' },
+  { action: 'edit', original: 'Renamed', alias: 'Renamed', folders: 'only' }
+]) {
+  assert.deepEqual(await changeNativeProject(editable, request), { state: 'saved' });
+  assert.deepEqual(changes.at(-1), ['desktop_projects_change', { request }]);
+}
+for (const request of [
+  { action: 'create', alias: '__proto__' },
+  { action: 'create', alias: '..' },
+  { action: 'create', alias: 'New', path: '/arbitrary' },
+  { action: 'delete', alias: 'Demo' },
+  { action: 'project_access', alias: 'Demo' },
+  { action: 'edit', alias: 'Demo', original: 'Demo', folders: 'keep' },
+  { action: 'edit', alias: 'Demo', original: 'Demo', folders: 'remote' }
+]) {
+  assert.deepEqual(await changeNativeProject(editable, request), { state: 'invalid' });
+}
+assert.equal(changes.length, 5);
+assert.deepEqual(await changeNativeProject({ changeProject: async () => ({ state: 'unknown' }) },
+  { action: 'create', alias: 'Demo' }), { state: 'unconfirmed' });
+assert.deepEqual(await changeNativeProject(undefined, { action: 'create', alias: 'Demo' }), { state: 'unavailable' });
+
+// Task history is a separate fixed, read-only invoke. Reject malformed
+// cursors before IPC and strip everything except the narrow summary fields.
+assert.match(nativeBuildSource, /"desktop_task_history"/);
+assert.ok(dashboardCapability.permissions.includes('allow-desktop-task-history'));
+const firstCursor = { updatedAtMs: 345, id: 'history-2' };
+const sampleTask = {
+  id: 'history-2', title: 'Ship installer', workspace: 'Demo', status: 'completed',
+  resumeStatus: '', validation: 'passed', currentActivity: '', summary: 'Verified build',
+  startedAt: '', updatedAt: '2026-10-31T00:00:00Z', toolCallCount: 11, activeCalls: 0,
+  steps: [{ title: 'Test', status: 'completed', detail: 'must-not-cross' }],
+  objective: 'must-not-cross', events: [{ stdout: 'must-not-cross' }], principalFingerprint: 'must-not-cross'
+};
+const taskInvokes = [];
+const taskWindow = { __TAURI_INTERNALS__: { invoke(name, args) {
+  taskInvokes.push([name, JSON.parse(JSON.stringify(args))]);
+  return { tasks: [sampleTask], nextCursor: args.cursor ? null : firstCursor, token: 'must-not-cross' };
+} } };
+taskWindow.top = taskWindow;
+vm.runInNewContext('(' + bridgeSource + ')(false, false);', { window: taskWindow, location: new URL('http://tauri.localhost/') });
+const tasks = await readNativeTaskHistory(taskWindow.relaiNative);
+assert.deepEqual(tasks.nextCursor, firstCursor);
+assert.equal(tasks.tasks[0].plan.steps[0].title, 'Test');
+assert.doesNotMatch(JSON.stringify(tasks), /must-not-cross/);
+assert.equal((await readNativeTaskHistory(taskWindow.relaiNative, firstCursor)).nextCursor, null);
+for (const bad of [{ ...firstCursor, path: '/api/login' }, { id: 'bad\nid', updatedAtMs: 345 }, { id: 'a', updatedAtMs: 0 }]) {
+  await assert.rejects(() => readNativeTaskHistory(taskWindow.relaiNative, bad));
+}
+assert.deepEqual(taskInvokes, [
+  ['desktop_task_history', { cursor: null }],
+  ['desktop_task_history', { cursor: firstCursor }]
+]);
+await assert.rejects(() => readNativeTaskHistory());
+await assert.rejects(() => readNativeTaskHistory({ readTaskHistory: () => ({ tasks: [sampleTask], nextCursor: firstCursor }) }, firstCursor));
+await assert.rejects(() => readNativeTaskHistory({ readTaskHistory: () => ({ tasks: [sampleTask, sampleTask], nextCursor: null }) }));
+const NativeTaskRoute = createSessionsRoute(() => ({ tasks: [{ title: 'forbidden web fallback' }] }));
+const initialTasks = renderToStaticMarkup(h(NativeTaskRoute, { nativeReadOnly: true }));
+assert.match(initialTasks, /Loading tasks/);
+assert.doesNotMatch(initialTasks, /forbidden web fallback|Cancel task|Stop commands/);
+
 const ProjectRoute = createWorkspacesRoute(() => ({ config: { projectAccess: { directFilesystem: true } } }));
 const HomeRoute = createHomeRoute(() => { throw new Error('native Overview must not read the HTTP dashboard store'); });
 globalThis.location = {hash: '#workspaces'};
 assert.match(renderToStaticMarkup(h(ProjectRoute)), /Access outside projects: On/);
 globalThis.window = {relaiDesktop: {}};
 assert.match(renderToStaticMarkup(h(ProjectRoute)), /Access outside projects: Checking/);
-assert.match(renderToStaticMarkup(h(ProjectRoute, {nativeReadOnly: true})), /Access outside projects: Checking/);
+const nativeProjectRoute = renderToStaticMarkup(h(ProjectRoute, {nativeReadOnly: true}));
+assert.match(nativeProjectRoute, /Access outside projects: Checking/);
+assert.match(nativeProjectRoute, /Add project/);
+assert.doesNotMatch(nativeProjectRoute, /Adding and editing projects are not available/);
 const nativeHome = renderToStaticMarkup(h(HomeRoute, {nativeReadOnly: true}));
 assert.match(nativeHome, /data-native-home/);
 assert.match(nativeHome, /data-native-home-health="loading"/);
 assert.doesNotMatch(nativeHome, /not connected to the native backend/);
 const readyHome = renderToStaticMarkup(h(NativeHomeView, {summary}));
 assert.match(readyHome, /Project configuration is healthy/);
+assert.doesNotMatch(readyHome, /Project details are read-only|backend is being connected/);
 assert.match(readyHome, /data-native-home-project-count="1"/);
 assert.match(runningService, /Local connection service/);
 assert.match(runningService, /does not confirm a Secure MCP Tunnel or ChatGPT connection/);
-assert.equal(renderToStaticMarkup(h(NativeHomeConnectionService, { status: { state: 'unsupported' } })), '');
+assert.equal(renderToStaticMarkup(h(NativeConnectionService, { status: { state: 'unsupported' } })), '');
 delete globalThis.window;
 delete globalThis.location;
 for (const [state, text] of [['on','On'],['off','Off'],['missing','No saved configuration'],['unavailable','Unavailable'],['unsupported','Unsupported']]) {
   assert.match(renderToStaticMarkup(h(ProjectFileAccessStatus, {state})), new RegExp('Access outside projects: '+text));
 }
+
+const SettingsRoute = createSettingsRoute(() => { throw new Error('Native Settings must not read the HTTP dashboard store'); });
+const nativeBuild = { version: '1.3.0', platform: 'windows', arch: 'x86_64', primaryKeyMenu: true };
+const accountBridge = makeBridge('http://tauri.localhost/index.html?surface=desktop', false, false, false,
+  { ...nativeBuild, token: 'must-not-cross', path: '/private/profile' });
+assert.deepEqual({ ...accountBridge.desktopInfo }, nativeBuild);
+assert.ok(Object.isFrozen(accountBridge.desktopInfo));
+assert.equal(makeBridge('https://example.invalid/', false, false, false, nativeBuild), undefined);
+assert.equal(makeBridge('http://tauri.localhost/', true, false, false, nativeBuild), undefined);
+assert.equal(makeBridge('http://tauri.localhost:8888/', false, false, false, nativeBuild), undefined);
+assert.equal(makeBridge('http://user:pass@tauri.localhost/', false, false, false, nativeBuild), undefined);
+assert.equal(makeBridge('http://tauri.localhost/public/foo', false, false, false, nativeBuild), undefined);
+const unsupportedBuild = makeBridge('tauri://localhost/', false, false, false,
+  { version: 'not-a-version', platform: 'linux', primaryKeyMenu: true, arch: '/private/profile' });
+assert.deepEqual({ ...unsupportedBuild.desktopInfo }, { platform: 'linux', version: null, arch: null, primaryKeyMenu: false });
+const previousCalls = calls.length;
+globalThis.window = { relaiNative: accountBridge };
+globalThis.location = { hash: '#settings/connection' };
+assert.doesNotThrow(() => renderToStaticMarkup(h(SettingsRoute, { nativeReadOnly: true })));
+const connection = renderToStaticMarkup(h(SettingsView, { nativeReadOnly: true, subPage: 'connection' }));
+assert.match(connection, /data-settings-react="connection"/);
+assert.match(connection, /Checking local service/);
+assert.match(connection, /Connection Settings/);
+assert.match(connection, /Windows dialog/);
+assert.doesNotMatch(connection, /<input|must-not-cross|private\/profile|not connected to the native backend|Sign out|Log out/);
+assert.equal(calls.length, previousCalls, 'Rendering Connection must not trigger actions or network access.');
+const renderSettings = subPage => renderToStaticMarkup(h(SettingsView, { subPage, nativeReadOnly: true }));
+const about = renderSettings('about');
+assert.match(about, /v1\.3\.0/);
+assert.match(about, /Windows · x64/);
+assert.doesNotMatch(about, /must-not-cross|private\/profile|Developer options|Development build/);
+assert.match(renderSettings('application'), /View installed version/);
+assert.doesNotMatch(renderSettings('application'), /Check for updates|>Download|>Install/);
+const preferences = renderSettings('preferences');
+assert.match(preferences, /aria-label="Theme"/);
+assert.equal((preferences.match(/role="radio"/g) || []).length, 3);
+assert.doesNotMatch(preferences, /Pulse|notifications|not connected to the native backend/);
+globalThis.window = { relaiNative: unsupportedBuild };
+assert.doesNotMatch(renderSettings('connection'), /Connection Settings|Windows dialog/);
+const unsupported = renderToStaticMarkup(h(NativeConnectionService, { settings: true, status: { state: 'unsupported' } }));
+assert.match(unsupported, /not available in this build/);
+assert.doesNotMatch(unsupported, /Start local service|Stop local service/);
+const unavailable = renderToStaticMarkup(h(NativeConnectionService, { settings: true, status: { state: 'unavailable' } }));
+assert.match(unavailable, /Check again/);
+assert.doesNotMatch(unavailable, /Start local service|Stop local service/);
+delete globalThis.location;
+delete globalThis.window;
 
 const page = renderToStaticMarkup(h(SettingsView, { subPage: 'privacy', nativeReadOnly: true }));
 assert.match(page, /data-settings-react="privacy"/);
@@ -242,4 +400,55 @@ for (const state of ['missing', 'unsupported', 'unavailable']) {
 await assert.rejects(readNativePrivacyStatus({ readPrivacyStatus: () => ({ ...candidate, directFilesystem: 0 }) }));
 await assert.rejects(readNativePrivacyStatus({ readPrivacyStatus: () => ({ state: 'ready' }) }));
 await assert.rejects(readNativePrivacyStatus());
-console.log('Native settings preserve read-only privacy and expose an explicit AppImage metadata check without download or install.');
+
+// Commands admit a typed current value and a different desired value only.
+const unchangedCalls = calls.length;
+for (const [old, next] of [[true, true], [false, false], [undefined, true], ['false', true], [false, 1]]) {
+  await assert.rejects(accountBridge.setProjectAccess(old, next));
+}
+assert.equal(calls.length, unchangedCalls);
+assert.equal((await accountBridge.setProjectAccess(false, true)).state, 'saved');
+assert.deepEqual(calls.slice(unchangedCalls), ['desktop_set_project_access']);
+const running = { state: 'running' };
+const profile = { status: candidate, service: running };
+const failOnSave = { setProjectAccess() { assert.fail('Unexpected write'); } };
+for (const denied of [
+  { status: { state: 'missing' }, service: running },
+  { status: { ...candidate, directFilesystem: null }, service: running },
+  { status: { ...candidate, directFilesystem: 'true' }, service: running },
+  ...['starting', 'unsupported', 'unavailable', 'stopped'].map(state => ({ status: candidate, service: { state } }))
+]) {
+  assert.equal(nativeFileAccessChange(failOnSave, denied), null);
+  assert.equal((await changeNativeFileAccess(failOnSave, denied)).state, 'unavailable');
+}
+assert.equal(nativeFileAccessChange({}, profile), null);
+for (const enabled of [true, false]) {
+  const before = { status: { ...candidate, directFilesystem: !enabled }, service: running };
+  for (const [receipt, verified, outcome] of [
+    ['saved', enabled, 'saved'], ['saved', !enabled, 'unconfirmed'], ['saved', null, 'unconfirmed'],
+    ['cancelled', !enabled, 'cancelled'], ['busy', !enabled, 'busy'], ['conflict', enabled, 'conflict'],
+    ['unavailable', !enabled, 'unavailable'], ['invalid', !enabled, 'invalid'],
+    ['unconfirmed', enabled, 'unconfirmed'], ['__proto__', enabled, 'unconfirmed'],
+    ['lost', enabled, 'unconfirmed']
+  ]) {
+    const observations = [];
+    const answer = await changeNativeFileAccess({
+      setProjectAccess(...args) {
+        observations.push(args);
+        if (receipt === 'lost') throw new Error('must-not-cross');
+        return { state: receipt, token: 'must-not-cross' };
+      },
+      readPrivacyStatus() {
+        observations.push('reread');
+        return { ...candidate, directFilesystem: verified, path: '/private/profile' };
+      },
+      readConnectionServiceStatus() {
+        observations.push('service');
+        return { ...running, token: 'must-not-cross' };
+      }
+    }, before);
+    assert.deepEqual(observations, [[!enabled, enabled], 'reread', 'service']);
+    assert.deepEqual(answer, { state: outcome, profile: { status: { ...candidate, directFilesystem: verified }, service: running } });
+  }
+}
+console.log('Native Settings preserve redacted owner and build controls, application checks and confirmed file access with authoritative readback.');

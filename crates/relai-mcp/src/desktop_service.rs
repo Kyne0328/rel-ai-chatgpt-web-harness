@@ -8,6 +8,11 @@
 //! parent-control stdin command for graceful stop. No token is copied to argv
 //! or returned to a renderer.
 
+#[cfg(feature = "desktop-dashboard")]
+mod dashboard;
+#[cfg(feature = "desktop-dashboard")]
+pub use dashboard::{DashboardSave, PreparedProject, ProjectChange, TaskCursor, TaskPage};
+
 use serde::Deserialize;
 use std::ffi::OsString;
 use std::fs;

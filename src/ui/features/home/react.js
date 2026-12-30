@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { copyText } from '../../clipboard.js';
 import { Icon } from '../../components/icons.js';
 import { StatusPill } from '../../components/pill.js';
@@ -17,14 +17,7 @@ import { completeDesktopSetup, desktopSetupSteps, dismissDesktopSetup, isDesktop
 import { CHATGPT_CONNECTOR_CREATE_URL, chatGptFirstPrompt, chatGptGuideSteps } from '../settings/connection-guidance.js';
 import { loadAnalyticsData, subscribeAnalyticsReset } from '../usage/data.js';
 import { readNativeProjectsSummary } from '../../native-config-health.js';
-import {
-  canStartNativeLocalService,
-  canStopNativeLocalService,
-  startNativeLocalService,
-  stopNativeLocalService,
-  nativeConnectionServiceView,
-  readNativeConnectionServiceStatus
-} from '../../native-connection-service.js';
+import { NativeConnectionService } from '../../components/native-connection-service.js';
 import { desktopSetupState, homeAnalyticsView, overviewState, overviewWorkspaceStatus } from './index.js';
 
 const h = React.createElement;
@@ -66,77 +59,6 @@ export function NativeHomeSummary() {
   return h(NativeHomeView, { summary, onRetry: () => { setSummary(null); setGeneration(value => value + 1); } });
 }
 
-export function NativeHomeConnectionService({ status = null }) {
-  const [observed, setObserved] = useState(status);
-  const [attempt, setAttempt] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState('');
-  const actionInFlight = useRef(false);
-  useEffect(() => {
-    if (status !== null) {
-      setObserved(status);
-      return undefined;
-    }
-    let active = true;
-    void readNativeConnectionServiceStatus(globalThis.window?.relaiNative)
-      .then(result => { if (active) setObserved(result); })
-      .catch(() => { if (active) setObserved({ state: 'unavailable' }); });
-    return () => { active = false; };
-  }, [attempt, status]);
-  const view = nativeConnectionServiceView(observed);
-  // Unsupported platforms do not own this service and retain the stock view.
-  if (!view) return null;
-  const action = observed.state === 'stopped' ? 'start' : observed.state === 'running' ? 'stop' : null;
-  const changeLocalService = async requestedAction => {
-    if (actionInFlight.current) return;
-    const allowed = requestedAction === 'start' ? canStartNativeLocalService(observed)
-      : requestedAction === 'stop' ? canStopNativeLocalService(observed) : false;
-    if (!allowed) return;
-    actionInFlight.current = true;
-    setBusy(true);
-    setActionError('');
-    try {
-      if (requestedAction === 'start') {
-        await startNativeLocalService(globalThis.window?.relaiNative, observed);
-      } else {
-        await stopNativeLocalService(globalThis.window?.relaiNative, observed);
-      }
-    } catch {
-      setActionError('The local connection service action failed. Check again before trying again.');
-    } finally {
-      // Re-read the owner state instead of treating a command receipt as a
-      // lasting status claim. The receipt is intentionally state-only.
-      setObserved(null);
-      setAttempt(value => value + 1);
-      actionInFlight.current = false;
-      setBusy(false);
-    }
-  };
-  return h('section', { className: 'card', 'aria-label': 'Native connection service status', 'data-native-home-connection-service': observed.state },
-    h('div', { className: 'card-head' },
-      h('h3', null, 'Local connection service'),
-      h('button', {
-        type: 'button', className: 'secondary compact-button', disabled: busy,
-        onClick: () => { if (!busy) { setObserved(null); setAttempt(value => value + 1); } }
-      }, busy ? 'Checking…' : 'Check again')
-    ),
-    h('div', { className: 'card-body' },
-      h('p', { role: 'status', 'aria-live': 'polite', 'data-native-home-connection-service-state': observed.state }, `${view.label}: ${view.detail}`),
-      h('p', { className: 'settings-help' }, 'This is local service status only. It does not confirm a Secure MCP Tunnel or ChatGPT connection.'),
-      action ? h(React.Fragment, null,
-        h('p', { className: 'settings-help' }, action === 'start'
-          ? 'Start only the local service on this computer. This does not create a tunnel or account.'
-          : 'Stop only the local service on this computer. It does not create or manage a tunnel or account.'),
-        h('button', {
-          type: 'button', className: 'primary compact-button', disabled: busy,
-          'data-native-home-connection-service-action': action, onClick: () => { void changeLocalService(action); }
-        }, busy ? action === 'start' ? 'Starting…' : 'Stopping…' : action === 'start' ? 'Start local service' : 'Stop local service')
-      ) : null,
-      actionError ? h('p', { role: 'alert', className: 'settings-help' }, actionError) : null
-    )
-  );
-}
-
 export function NativeHomeView({ summary = null, onRetry = null }) {
   const loading = summary === null;
   const unavailable = summary === false;
@@ -161,7 +83,7 @@ export function NativeHomeView({ summary = null, onRetry = null }) {
     h('section', { className: `overview-hero overview-hero-compact ${heroTone}`, 'aria-label': 'Native desktop overview' },
       h('div', { className: 'overview-copy' },
         h('h2', { className: 'overview-title' }, heroTitle),
-        h('p', { className: 'overview-description' }, 'Project details are read-only while the full dashboard backend is being connected.')
+        h('p', { className: 'overview-description' }, 'Open Projects to review the folders available to connected clients.')
       ),
       h('a', { className: 'buttonlike secondary compact-button', href: '#workspaces' }, 'View projects')
     ),
@@ -180,7 +102,7 @@ export function NativeHomeView({ summary = null, onRetry = null }) {
         h('p', { 'data-native-home-file-access': fileAccess }, `Access outside projects: ${fileAccess}`)
       )
     ),
-    h(NativeHomeConnectionService)
+    h(NativeConnectionService, { onSetupSettled: onRetry })
   );
 }
 

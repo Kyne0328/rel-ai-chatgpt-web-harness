@@ -16,7 +16,7 @@ import {
   repositorySummary,
   workspaceCardView
 } from './model.js';
-import { DeleteProjectModal, ProjectFormModal, RepairProjectModal } from './react-modals.js';
+import { DeleteProjectModal, NativeProjectModal, ProjectFormModal, RepairProjectModal } from './react-modals.js';
 
 const h = React.createElement;
 const SparkChart = lazy(() => import('../../components/sparkline.js').then(module => ({ default: module.SparkChart })));
@@ -38,6 +38,14 @@ const NATIVE_CONFIG_LABELS = {
 
 function NativeProjectSummary() {
   const [projects, setProjects] = useState(null);
+  const [editor, setEditor] = useState(null);
+  const [notice, setNotice] = useState('');
+  const refresh = (state, alias) => {
+    setEditor(null);
+    setNotice(state === 'saved' ? 'Project saved: ' + alias : state === 'unconfirmed' ? 'Check the list before trying to save again.' : '');
+    setProjects(null);
+    setGeneration(value => value + 1);
+  };
   const [generation, setGeneration] = useState(0);
   useEffect(() => {
     let active = true;
@@ -59,16 +67,21 @@ function NativeProjectSummary() {
         result?.workspaceCount != null ? h('p', null,
           `${result.workspaceCount} configured project${result.workspaceCount === 1 ? '' : 's'}`) : null
       ),
-      h('button', { type: 'button', className: 'secondary compact-button', disabled: projects === null,
-        onClick: () => { setProjects(null); setGeneration(value => value + 1); } }, 'Check again')
+      h('div', { className: 'modal-actions' },
+        h('button', { type: 'button', className: 'secondary compact-button', disabled: projects === null,
+          onClick: () => refresh() }, 'Check again'),
+        h('button', { type: 'button', className: 'primary compact-button', disabled: projects?.state !== 'ready',
+          onClick: event => setEditor({ opener: event.currentTarget }) }, 'Add project')
+      )
     ),
     h(ProjectFileAccessStatus, { state: projects === null ? null : projects?.fileAccess?.state || 'unavailable' }),
-    h(NativeConfiguredProjects, { projects }),
-    h('p', { className: 'empty' }, 'This view is read-only. Adding and editing projects are not available here yet.')
+    notice ? h('p', { role: 'status', className: 'ws-form-help' }, notice) : null,
+    h(NativeConfiguredProjects, { projects, setEditor }),
+    editor ? h(NativeProjectModal, { ...editor, names: projects.names, onClose: () => setEditor(null), onRefresh: refresh }) : null
   );
 }
 
-function NativeConfiguredProjects({ projects }) {
+function NativeConfiguredProjects({ projects, setEditor }) {
   if (projects?.state !== 'ready') {
     const message = projects === null ? 'Loading configured projects…'
       : projects?.state === 'missing' ? 'No primary project configuration was found.'
@@ -81,8 +94,12 @@ function NativeConfiguredProjects({ projects }) {
     names.length ? h('ul', { className: 'workspace-grid workspace-grid-detailed', 'aria-label': 'Configured projects' },
       names.map(name => h('li', { key: name, className: 'workspace-card workspace-card-detailed' },
         h('div', { className: 'workspace-card-head' },
-          h('strong', { className: 'workspace-identity', 'data-relai-project-name': '' }, name),
-          h(ProjectFolderButton, { alias: name, native: true })
+          h('strong', { className: 'workspace-identity', 'data-relai-project-name': '' }, name)
+        ),
+        h('div', { className: 'workspace-actions' },
+          h(ProjectFolderButton, { alias: name, native: true }),
+          h('button', { className: 'secondary', type: 'button', 'aria-label': 'Edit project ' + name,
+            onClick: event => setEditor({ original: name, opener: event.currentTarget }) }, 'Edit project')
         )
       ))
     ) : !projects.omittedCount ? h('p', { role: 'status', className: 'empty' }, 'No projects are configured.') : null,

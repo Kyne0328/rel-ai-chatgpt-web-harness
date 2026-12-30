@@ -1,0 +1,8 @@
+{
+  "identifier": "project-access",
+  "description": "Only the embedded local dashboard may ask the native owner to confirm and change access outside projects. No other setting or general HTTP command is granted.",
+  "local": true,
+  "windows": ["dashboard"],
+  "platforms": ["linux", "macOS", "windows"],
+  "permissions": ["allow-desktop-set-project-access"]
+}

@@ -26,6 +26,8 @@ desktop-project-status = []
 # Desktop-only OS file manager and alias-only CLI. The public stdio binary
 # and the native package's Helpers/relai-mcp must stay headless.
 desktop-project-folder = []
+# Typed requests made by the supervising desktop only. No CLI or public MCP surface.
+desktop-dashboard = ["dep:httparse"]
 # Fixed session-file CLI for the private Electron backend only.
 desktop-window-session = ["dep:relai-window-placement"]
 # Fixed updater journal. Enabled only in the private Windows payload and host tests.
@@ -36,6 +38,7 @@ desktop-tunnel-vault = ["dep:windows-sys", "dep:zeroize"]
 desktop-credential-owner = ["dep:windows-sys", "dep:zeroize"]
 
 [dependencies]
+httparse = { version = "=1.10.1", optional = true }
 base64 = "0.22"
 relai-config-domain = { path = "../relai-config-domain" }
 relai-serial = { path = "../relai-serial" }

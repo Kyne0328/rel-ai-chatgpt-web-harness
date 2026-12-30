@@ -100,4 +100,24 @@ preferences.setThemePreference('dark');
 assert.deepEqual(storageWrites.at(-1), ['relai_ui_theme', 'dark']);
 assert.equal(desktopPreferenceWrites.length, 1, 'browser theme changes must not mutate desktop lifecycle preferences');
 
+const nativeStorage = new Map([['relai_ui_theme', 'light']]);
+globalThis.localStorage = {
+  getItem: key => nativeStorage.get(key),
+  setItem: (key, value) => nativeStorage.set(key, value)
+};
+globalThis.document.documentElement.dataset = { runtime: 'native', surface: 'desktop' };
+assert.equal(preferences.initUiPreferences().theme, 'system', 'native WebView must not inherit the browser setting');
+preferences.setThemePreference('dark');
+assert.equal(nativeStorage.get('relai_ui_theme'), 'light');
+globalThis.document.documentElement.dataset = { runtime: 'native', surface: 'desktop' };
+assert.equal(preferences.initUiPreferences().theme, 'dark', 'native dashboard preference survives a new document');
+assert.equal(desktopPreferenceWrites.length, 1, 'native appearance must not invoke Electron');
+preferences.setThemePreference('system');
+media.matches = true;
+assert.equal(preferences.initUiPreferences().theme, 'system');
+assert.equal(globalThis.document.documentElement.dataset.theme, 'light');
+globalThis.localStorage = { getItem() { throw new Error('disabled'); }, setItem() { throw new Error('disabled'); } };
+preferences.setThemePreference('dark');
+assert.equal(preferences.getUiPreferences().theme, 'dark', 'blocked storage must still permit an in-page selection');
+
 console.log('Competing ownership semantics, theme, reconnect labels, and route cutover passed.');

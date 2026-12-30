@@ -124,7 +124,7 @@ try {
   // Run real async cleanup and make unrelated writes while it is suspended.
   // The cleanup's first await gives a deterministic interleaving without sleeps.
   const { readConfig, writeConfig } = await import('../src/config.js');
-  const { updateDashboardWorkspace } = await import('../src/core/dashboard-runtime.ts');
+  const { dashboardSnapshot, updateDashboardWorkspace } = await import('../src/core/dashboard-runtime.ts');
   const { updateComputerControlEnabled } = await import('../src/core/computer.ts');
   const { clearSessionPolicy, writeSessionPolicy } = await import('../src/policyResolver.js');
   writeConfig({
@@ -154,7 +154,29 @@ try {
   assert.equal(readConfig().workspaces.retained.path, second, 'rejected rename/delete must leave the original alias available');
   assert.equal(readConfig().workspaces.renamed, undefined);
   clearSessionPolicy(afterConcurrentDelete, 'retained', 'idle-open-task');
-  const inactiveRename = await updateDashboardWorkspace(renamePayload);
+  // Simulate a native user returning from folder selection with stale state.
+  const changeFolder = { action: 'upsert', mode: 'update', originalAlias: 'retained', alias: 'retained',
+    path: first, sourcePaths: [first], expectedSourcePaths: [second] };
+  await writeSessionPolicy(readConfig(), 'retained', { taskId: 'folder-change-owner', workspaceRoot: second });
+  await assert.rejects(() => updateDashboardWorkspace(changeFolder), { status: 423 });
+  assert.equal(readConfig().workspaces.retained.path, second);
+  clearSessionPolicy(readConfig(), 'retained', 'folder-change-owner');
+  await assert.rejects(() => updateDashboardWorkspace({ ...changeFolder, expectedSourcePaths: [first] }), { status: 409 });
+  await assert.rejects(() => updateDashboardWorkspace({ ...changeFolder, mode: 'create', expectedSourcePaths: null }), { status: 409 });
+  await assert.rejects(() => updateDashboardWorkspace({ ...changeFolder, expectedSourcePaths: [second, first] }), { status: 409 });
+  assert.equal(readConfig().workspaces.retained.path, second, 'stale path or source list cannot repoint a project');
+  const direct = readConfig().projectAccess.directFilesystem;
+  const settings = dashboardSnapshot({}, { projectSettings: true });
+  assert.deepEqual(Object.keys(settings).sort(), ['config', 'ok']);
+  assert.deepEqual(Object.keys(settings.config).sort(), ['projectAccess', 'workspaces']);
+  assert.deepEqual(settings.config.projectAccess, { directFilesystem: direct });
+  assert.deepEqual(settings.config.workspaces.find(row => row.alias === 'retained'),
+    { alias: 'retained', path: second, sourcePaths: [second] });
+  await assert.rejects(() => updateDashboardWorkspace({
+    action: 'project_access', directFilesystem: !direct, expectedDirectFilesystem: !direct
+  }), { status: 409 });
+  assert.equal(readConfig().projectAccess.directFilesystem, direct);
+  const inactiveRename = await updateDashboardWorkspace({ ...renamePayload, expectedSourcePaths: [second] });
   assert.equal(inactiveRename.ok, true, 'a project may be renamed after all task ownership is released');
   assert.equal(readConfig().workspaces.renamed.path, second);
 

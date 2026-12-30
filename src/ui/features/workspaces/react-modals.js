@@ -5,6 +5,7 @@ import { OverlayFrame } from '../../components/overlay-frame.js';
 import { Icon } from '../../components/icons.js';
 import { toast } from '../../components/toast.js';
 import { DASHBOARD_DATA_URL, fetchJson, invalidateCache, postJson, reconcileUnconfirmedResult, requestDashboardRefresh } from '../../api.js';
+import { changeNativeProject } from '../../native-config-health.js';
 import { markUnsaved } from '../../interaction-safety.js';
 import { getWorkspaceFilter, navigate, routeHref, setWorkspaceFilter } from '../../router.js';
 import { timeAgo } from '../../utils.js';
@@ -22,6 +23,106 @@ import {
 } from './model.js';
 
 const h = React.createElement;
+
+const NATIVE_FOLDER_CHOICES = Object.freeze({
+  keep: ['Keep current folders', 'Only the project name will change.'],
+  replacePrimary: ['Replace the main folder', 'Additional source folders stay connected.'],
+  addSource: ['Add a source folder', 'Keep existing folders and add one more source for this project.'],
+  only: ['Replace all folders', 'Disconnect every current folder and connect just the one you select. Files stay on disk.']
+});
+
+const NATIVE_CHANGE_MESSAGES = Object.freeze({
+  unavailable: 'Could not reach the local service. Start it from Overview, then try again.',
+  invalid: 'Choose an existing local project folder. System, linked, and Rel.AI settings folders are not supported.',
+  busy: 'A task or service operation is using this project. Let it finish, then try again.',
+  conflict: 'This project changed, or the name or folder is already in use. Check the project list before trying again.',
+  unconfirmed: 'Rel.AI could not confirm the save. Check the project list before trying again.'
+});
+
+export function NativeProjectModal({ original = '', names, onClose, onRefresh, opener }) {
+  const [alias, setAlias] = useState(original);
+  const [folders, setFolders] = useState('keep');
+  const [state, setState] = useState('');
+  const [discard, setDiscard] = useState(false);
+  const input = useRef(null);
+  const saving = useRef(false);
+  const busy = state === 'pending';
+  const edit = Boolean(original);
+  const dirty = alias !== original || folders !== 'keep';
+  const name = alias.trim();
+  const duplicate = name !== original && names.includes(name);
+  const choose = !edit || folders !== 'keep';
+  const uncertain = state === 'unconfirmed' || state === 'conflict';
+  const aliasError = duplicate ? 'A project already uses this name.'
+    : alias && (!isValidWorkspaceAlias(name) || name === '.' || name === '..'
+      || name === 'prototype' || Object.hasOwn(Object.prototype, name))
+      ? 'Use 1–80 letters, numbers, dots, underscores, or dashes. Choose a non-reserved name.'
+      : '';
+  const canSubmit = !busy && !uncertain && !aliasError && name && (name !== original || choose);
+  const close = () => {
+    if (saving.current) return;
+    if (uncertain) onRefresh(state);
+    else if (dirty) setDiscard(true);
+    else onClose();
+  };
+  const submit = async event => {
+    event.preventDefault();
+    if (saving.current || !canSubmit) return;
+    saving.current = true;
+    setState('pending');
+    const request = edit ? { action: 'edit', alias: name, original, folders } : { action: 'create', alias: name };
+    const result = await changeNativeProject(window.relaiNative, request).catch(() => ({ state: 'unconfirmed' }));
+    saving.current = false;
+    if (result.state === 'saved') onRefresh('saved', name);
+    else setState(result.state);
+  };
+  return h(ProjectModal, {
+    title: edit ? 'Edit project' : 'Add project',
+    opener,
+    onDismiss: close,
+    showClose: !busy,
+    initialFocus: () => input.current,
+    confirmation: discard ? {
+      title: 'Discard changes?', message: 'Close this form without saving?', confirmLabel: 'Discard changes', danger: true
+    } : null,
+    onResolveConfirmation: accepted => { setDiscard(false); if (accepted) onClose(); }
+  }, h('form', { className: 'ws-form ws-project-form', onSubmit: submit, 'aria-busy': busy },
+    h('section', { className: 'ws-project-name-section' },
+      h('label', { className: 'ws-form-label', htmlFor: 'nativeProjectAlias' }, 'Project name'),
+      h('div', { className: 'ws-project-name-field' },
+        h(Icon, { name: 'folder', className: 'ws-folder-icon', size: 16 }),
+        h('input', {
+          ref: input, id: 'nativeProjectAlias', name: 'alias', type: 'text', required: true, maxLength: 80,
+          autoComplete: 'off', disabled: busy || uncertain, value: alias,
+          'aria-describedby': aliasError ? 'nativeProjectError' : 'nativeProjectHelp',
+          'aria-invalid': Boolean(aliasError),
+          onChange: event => { setAlias(event.target.value); setState(''); }
+        })
+      ),
+      h('div', { id: 'nativeProjectHelp', className: 'ws-form-help' }, 'ChatGPT selects this project by name.'),
+      aliasError ? h('div', { className: 'ws-form-conflict', id: 'nativeProjectError', role: 'alert' }, aliasError) : null
+    ),
+    edit ? h('section', { className: 'ws-source-section' },
+      h('label', { className: 'ws-form-label', htmlFor: 'nativeProjectFolders' }, 'Project folders'),
+      h('select', { id: 'nativeProjectFolders', value: folders, disabled: busy || uncertain,
+        'aria-describedby': 'nativeProjectScope', onChange: event => { setFolders(event.target.value); setState(''); } },
+        Object.entries(NATIVE_FOLDER_CHOICES).map(([value, [label]]) => h('option', { key: value, value }, label))
+      ),
+      h('p', { className: 'ws-form-help', id: 'nativeProjectScope' }, NATIVE_FOLDER_CHOICES[folders][1])
+    ) : null,
+    choose ? h('p', { className: 'ws-form-help' },
+      'Choosing a folder saves the project and gives ChatGPT project access to that folder. Choose only a folder you trust.') : null,
+    NATIVE_CHANGE_MESSAGES[state] ? h('p', { className: 'ws-form-conflict', role: 'alert' }, NATIVE_CHANGE_MESSAGES[state]) : null,
+    h('footer', { className: 'modal-footer' },
+      h('span', { role: 'status', className: 'ws-form-help' }, state === 'cancelled' ? 'Folder selection cancelled. Nothing changed.' : ''),
+      h('div', { className: 'modal-actions' },
+        h('button', { type: 'button', className: 'secondary', disabled: busy, onClick: close }, uncertain ? 'Check project list' : 'Cancel'),
+        uncertain ? null : h('button', { type: 'submit', className: 'primary', disabled: !canSubmit },
+          busy ? 'Waiting…' : choose ? 'Choose folder and save' : 'Save name')
+      )
+    )
+  ));
+}
 
 export function ProjectFormModal({ configuredWorkspaces = [], mode = 'add', onClose, opener = null, workspace = null }) {
   const isEdit = mode === 'edit';
