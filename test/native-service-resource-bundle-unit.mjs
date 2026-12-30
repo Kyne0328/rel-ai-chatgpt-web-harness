@@ -56,8 +56,8 @@ try {
     '--arch', 'x64'
   ], { cwd: root, encoding: 'utf8' });
   assert.equal(stage.status, 0, `${stage.stdout}\n${stage.stderr}`);
-  // Only the native release DEB removes the unsealed Electron updater bridge.
-  // The common candidate/AppImage profile must retain the original readers.
+  // The common stage keeps the original readers. AppImage and the release
+  // DEB apply their product-specific omissions only after this step.
   for (const file of ['src/runtimeBuildIdentity.js', 'src/buildProvenance.js', 'src/bridge/windowsUpdaterVersion.js']) {
     assert.deepEqual(await readFile(join(destination, file)), await readFile(join(root, file)));
   }

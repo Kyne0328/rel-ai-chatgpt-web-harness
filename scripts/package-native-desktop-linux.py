@@ -556,6 +556,26 @@ def verify_released_node_stdio_payload(resources):
                 "The Debian archive retained Node stdio code or changed its HTTP transport.")
 
 
+def _linux_service_inventory(directory):
+    root = Path(directory).resolve(strict=True)
+    inventory = root / "relai-service-runtime.json"
+    require(inventory.is_file() and not inventory.is_symlink() and inventory.stat().st_nlink == 1,
+            "Missing private Linux release service inventory.")
+    runtime = json.loads(inventory.read_bytes())
+    require(isinstance(runtime, dict) and runtime.get("schemaVersion") == 1 and runtime.get("packageIdentity") == APP_ID
+            and runtime.get("platform") == "linux" and runtime.get("arch") == "x64"
+            and isinstance(runtime.get("files"), list), "Wrong Linux release service inventory.")
+    return root, inventory, runtime
+
+
+def _staged_service_row(runtime, relative, previous):
+    matches = [entry for entry in runtime["files"] if isinstance(entry, dict) and entry.get("path") == relative]
+    require(len(matches) == 1 and matches[0].get("bytes") == len(previous)
+            and matches[0].get("sha256") == hashlib.sha256(previous).hexdigest()
+            and matches[0].get("executable") is False, "The staged action module differs from its receipt.")
+    return matches[0]
+
+
 def apply_release_action_modules(directory, resource_root, binary, receipt, replacements):
     """Preflight every changed release action module against its original sealed bytes."""
     require(resource_root == release_contract()["resource_root"] and binary is not None and receipt is not None
@@ -567,14 +587,7 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
                 "binary": "relai-mcp", "protocol": 2, "sha256": sha256(binary),
                 "size": binary.stat().st_size,
             }, "The Linux release action requires its exact canonical executable and seal.")
-    root = Path(directory).resolve(strict=True)
-    inventory = root / "relai-service-runtime.json"
-    require(inventory.is_file() and not inventory.is_symlink() and inventory.stat().st_nlink == 1,
-            "Missing private Linux release service inventory.")
-    runtime = json.loads(inventory.read_bytes())
-    require(isinstance(runtime, dict) and runtime.get("schemaVersion") == 1 and runtime.get("packageIdentity") == APP_ID
-            and runtime.get("platform") == "linux" and runtime.get("arch") == "x64"
-            and isinstance(runtime.get("files"), list), "Wrong Linux release service inventory.")
+    root, inventory, runtime = _linux_service_inventory(directory)
     changes = []
     for relative, data in replacements.items():
         file = root / relative
@@ -656,11 +669,7 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
                     else "Unexpected staged Search projection.")
         else:
             require(previous == (ROOT / relative).read_bytes(), "The staged action module differs from its source.")
-        matches = [entry for entry in runtime["files"] if isinstance(entry, dict) and entry.get("path") == relative]
-        require(len(matches) == 1 and matches[0].get("bytes") == len(previous)
-                and matches[0].get("sha256") == hashlib.sha256(previous).hexdigest()
-                and matches[0].get("executable") is False, "The staged action module differs from its receipt.")
-        changes.append((file, matches[0], data, generated))
+        changes.append((file, _staged_service_row(runtime, relative, previous), data, generated))
     for file, entry, data, generated in changes:
         if data is None:
             file.unlink()
@@ -2591,6 +2600,23 @@ def verify_released_git_admission_payload(resources):
             "Selected Git admission dependency inventory is inconsistent.")
 
 
+def omit_appimage_updater_bridge(directory):
+    # AppImage Settings queries release metadata in Rust. Only the separate
+    # Electron ASAR seals this adapter; do not select any DEB action here.
+    root, inventory, runtime = _linux_service_inventory(directory)
+    relative = ELECTRON_UPDATER_VERSION_BRIDGE
+    bridge = root / relative
+    stock = (ROOT / relative).read_bytes()
+    require(bridge.is_file() and bridge.resolve(strict=True) == bridge
+            and bridge.stat().st_nlink == 1 and not bridge.stat().st_mode & 0o111
+            and stock.count(b"const WINDOWS_UPDATER_VERSION_SHA256 = null;") == 1
+            and bridge.read_bytes() == stock, "Expected the unsealed AppImage updater bridge.")
+    entry = _staged_service_row(runtime, relative, stock)
+    bridge.unlink()
+    runtime["files"].remove(entry)
+    inventory.write_text(json.dumps(runtime, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def stage_service_resources(directory, resource_root, *, package_role,
                             canonical_binary=None, canonical_receipt=None):
     """The mounted AppImage and release DEB share a layout, not an action owner."""
@@ -2616,6 +2642,8 @@ def stage_service_resources(directory, resource_root, *, package_role,
             and all((Path(directory) / item).read_bytes() == (ROOT / item).read_bytes()
                     for item in (PUBLIC_CATALOG_MODULE, PUBLIC_CATALOG_RETIRED, DASHBOARD_CATALOG_MODULE)),
             "The common stage cannot supply a selected public catalog owner.")
+    if package_role == "appimage":
+        omit_appimage_updater_bridge(directory)
     if release_deb:
         # Read and Exec are sealed and selected together in this package.
         declare_installed_read_owner(directory, resource_root, "rust", canonical_binary, canonical_receipt)

@@ -4096,6 +4096,25 @@ process.stdout.write(dashboardToolCatalogOwner(fs.readFileSync(0, 'utf8'), proce
                 legacy_entry.unlink()
         verify(self.stage)
 
+    def test_appimage_requires_exact_unsealed_updater_and_one_inventory_row(self):
+        relative = PACKAGE["ELECTRON_UPDATER_VERSION_BRIDGE"]
+        bridge = self.stage / relative
+        stock = bridge.read_bytes()
+        row = next(item for item in self.receipt["files"] if item["path"] == relative)
+        with mock.patch.dict(STAGE.__globals__, run=mock.Mock()):
+            bridge.write_bytes(stock + b"// changed")
+            with self.assertRaisesRegex(SystemExit, "unsealed AppImage updater bridge"):
+                STAGE(self.stage, self.resource_root, package_role="appimage")
+            self.assertEqual(bridge.read_bytes(), stock + b"// changed")
+            bridge.write_bytes(stock)
+            self.receipt["files"].append(row)
+            self.write_runtime()
+            before = self.runtime.read_bytes()
+            with self.assertRaisesRegex(SystemExit, "differs from its receipt"):
+                STAGE(self.stage, self.resource_root, package_role="appimage")
+            self.assertEqual(bridge.read_bytes(), stock)
+            self.assertEqual(self.runtime.read_bytes(), before)
+
     def test_same_layout_appimage_keeps_unselected_payload_and_cannot_disable_deb_verification(self):
         self.seed_mutation_health()
         self.seed_history()
@@ -4142,11 +4161,6 @@ process.stdout.write(dashboardToolCatalogOwner(fs.readFileSync(0, 'utf8'), proce
         self.assertIn(b"function startHttpServer(", before[Path(PACKAGE["DEB_HTTP_SERVER"])])
         run = mock.Mock()
         with mock.patch.dict(STAGE.__globals__, run=run):
-            STAGE(self.stage, self.resource_root, package_role="appimage")
-            self.assertEqual(inventory(), before)
-            self.assertEqual([call.args[1] for call in run.call_args_list],
-                             [PACKAGE["RESOURCE_STAGE_SCRIPT"], PACKAGE["RESOURCE_VERIFY_SCRIPT"]])
-            run.reset_mock()
             STAGE(self.stage, PACKAGE["candidate_contract"]()["resource_root"], package_role="deb-candidate")
             self.assertEqual(inventory(), before)
             self.assertEqual([call.args[1] for call in run.call_args_list],
@@ -4166,6 +4180,19 @@ process.stdout.write(dashboardToolCatalogOwner(fs.readFileSync(0, 'utf8'), proce
                 STAGE(self.stage, self.resource_root, package_role="deb-release",
                       canonical_binary=self.binary, canonical_receipt=self.owner_receipt)
             self.assertEqual(inventory(), before)
+            run.reset_mock()
+            files = STAGE(self.stage, self.resource_root, package_role="appimage")
+            self.assertEqual([call.args[1] for call in run.call_args_list],
+                             [PACKAGE["RESOURCE_STAGE_SCRIPT"], PACKAGE["RESOURCE_VERIFY_SCRIPT"]])
+            relative = "src/bridge/windowsUpdaterVersion.js"
+            self.assertNotIn(f"{self.resource_root}/{relative}", files)
+            after = inventory()
+            self.assertEqual(before.pop(Path(relative)), (ROOT / relative).read_bytes())
+            receipt = Path("relai-service-runtime.json")
+            expected = json.loads(before.pop(receipt))
+            expected["files"] = [row for row in expected["files"] if row["path"] != relative]
+            self.assertEqual(json.loads(after.pop(receipt)), expected)
+            self.assertEqual(after, before)
 
     def seed_history(self):
         for relative in (*PACKAGE["history_release_modules"](), *PACKAGE["goal_status_release_modules"](),
