@@ -3,7 +3,8 @@
 use super::{NativeServiceOwner, Ordering, ServiceResources, ServiceSupervisor};
 use relai_mcp::desktop_service::{
     BrowserStatus, DashboardSave, PreparedProject, PreparedTaskControl, ProjectChange,
-    TaskChanges, TaskChangesRequest, TaskControl, TaskControlResult, TaskCursor, TaskPage,
+    RecentActivity, TaskChanges, TaskChangesRequest, TaskControl, TaskControlResult, TaskCursor,
+    TaskPage,
 };
 use std::path::PathBuf;
 
@@ -18,6 +19,13 @@ impl NativeServiceOwner {
         }
         let mut active = self.active.try_lock().map_err(|_| DashboardSave::Busy)?;
         f(active.as_mut().ok_or(DashboardSave::Unavailable)?)
+    }
+
+    pub fn recent_activity(
+        &self,
+        resources: &ServiceResources,
+    ) -> Result<RecentActivity, DashboardSave> {
+        self.with_dashboard(|s| s.recent_activity(&resources.state_dir))
     }
 
     pub fn task_history(

@@ -13,7 +13,8 @@ mod dashboard;
 #[cfg(feature = "desktop-dashboard")]
 pub use dashboard::{
     BrowserStatus, DashboardSave, PreparedProject, PreparedTaskControl, ProjectChange,
-    TaskChanges, TaskChangesRequest, TaskControl, TaskControlResult, TaskCursor, TaskPage,
+    RecentActivity, TaskChanges, TaskChangesRequest, TaskControl, TaskControlResult, TaskCursor,
+    TaskPage,
 };
 
 use serde::Deserialize;

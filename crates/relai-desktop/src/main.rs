@@ -148,6 +148,27 @@ impl Backend {
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[tauri::command]
+async fn desktop_activity_history(
+    window: WebviewWindow,
+    backend: State<'_, Backend>,
+) -> Result<relai_mcp::desktop_service::RecentActivity, ()> {
+    if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    let resources = backend.service_resources.clone().ok_or(())?;
+    let owner = Arc::clone(&backend.service);
+    let page = tauri::async_runtime::spawn_blocking(move || owner.recent_activity(&resources))
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())?;
+    if !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    Ok(page)
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[tauri::command]
 async fn desktop_task_history(
     window: WebviewWindow,
     backend: State<'_, Backend>,
@@ -484,6 +505,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             project_access::desktop_set_diagnostic_telemetry,
             desktop_git_status,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            desktop_activity_history,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             desktop_task_history,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

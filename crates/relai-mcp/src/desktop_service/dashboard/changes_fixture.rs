@@ -77,6 +77,28 @@ const call=async (name,args)=>{{
         json!([{"path":"alpha.txt","code":"M","historyMode":"live","additions":1,"deletions":1}])
     );
     assert!(!verified.to_string().contains("fixture-content-private"));
+    let activity = serde_json::to_value(owner.recent_activity(state).unwrap()).unwrap();
+    let rows = activity["entries"].as_array().unwrap();
+    assert!(
+        rows.iter().any(|row| row["tool"] == "edit"
+            && row["status"] == "succeeded"
+            && row["project"] == "beta"),
+        "Expected a completed edit in the current project. Bounded classifications: {:?}",
+        rows.iter()
+            .map(|row| (&row["tool"], &row["status"], &row["project"]))
+            .collect::<Vec<_>>()
+    );
+    for hidden in [
+        "fixture-content-private",
+        "alpha.txt",
+        "ambient.txt",
+        "Native Changes",
+        "dashboard-demo-test-token",
+        &id,
+    ] {
+        assert!(!activity.to_string().contains(hidden));
+    }
+
     assert!(matches!(
         owner.task_changes(state, request("other")),
         Err(Conflict)

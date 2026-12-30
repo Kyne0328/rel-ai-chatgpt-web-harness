@@ -1,6 +1,21 @@
 @reference "tailwindcss";
 
 @layer components {
+.native-activity { min-width: 0; min-height: 0; overflow-y: auto; }
+.native-activity .native-activity-toolbar, .native-activity-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.native-activity-filters select { min-width: 0; max-width: min(24ch, 100%); }
+.native-activity-note { margin: 0; color: var(--ui-text-secondary); font-size: 13px; }
+.native-activity-events { flex: 0 0 auto; margin: 0; padding: 0; list-style: none; }
+.native-activity-events li { display: grid; grid-template-columns: minmax(0, 1fr) 120px minmax(165px, auto); gap: 8px; align-items: center; padding: 12px 16px; }
+.native-activity-events li + li { border-top: 1px solid var(--ui-border-default); }
+.native-activity-events .status-pill { justify-self: start; }
+.native-activity-name, .native-activity-time { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; color: var(--ui-text-secondary); font-size: 13px; }
+.native-activity-name strong { color: var(--ui-text-primary); font-size: 14px; }
+.native-activity-time { text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  .native-activity-events li { grid-template-columns: minmax(0, 1fr) auto; padding: 10px 12px; }
+  .native-activity-time { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 12px; text-align: left; }
+}
 .activity-page { @apply min-w-0; min-height: 0; flex: 1 1 0; }
 .activity-event-card { @apply flex min-w-0 flex-col; min-height: 0; flex: 1 1 0; }
 .activity-master-detail { display: grid; grid-template-columns: minmax(560px, 66%) minmax(320px, 1fr); min-height: 0; flex: 1 1 0; }

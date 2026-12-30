@@ -7,6 +7,7 @@ import React, {
   useState
 } from 'react';
 import './styles.css';
+import { NativeActivity } from './native-activity.js';
 import '../../components/command-console.css';
 import { flushSync } from 'react-dom';
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
@@ -64,9 +65,12 @@ const STATUS_OPTIONS = Object.freeze([
 ]);
 
 export function createActivityRoute(useDashboardSlices) {
-  return function ActivityRoute() {
+  function WebActivity() {
     const data = useDashboardSlices(ACTIVITY_STORE_KEYS);
     return h(ActivityView, { data });
+  }
+  return function ActivityRoute({ nativeReadOnly = false } = {}) {
+    return nativeReadOnly ? h(NativeActivity) : h(WebActivity);
   };
 }
 

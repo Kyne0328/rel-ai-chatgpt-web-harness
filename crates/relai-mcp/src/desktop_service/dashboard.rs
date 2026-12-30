@@ -16,6 +16,8 @@ use std::{
 mod browser;
 pub use browser::BrowserStatus;
 mod diagnostics;
+mod activity;
+pub use activity::RecentActivity;
 mod tasks;
 pub use tasks::{
     PreparedTaskControl, TaskChanges, TaskChangesRequest, TaskControl, TaskControlResult,
@@ -98,6 +100,8 @@ impl Owner {
         let login = matches!(route, Route::Login(_));
         let max_reply = if matches!(route, Route::Browser(..)) {
             browser::LIMIT
+        } else if matches!(route, Route::Activity(..)) {
+            activity::MAX_REPLY
         } else {
             MAX_REPLY
         };
@@ -136,6 +140,7 @@ enum Route<'a> {
     Login(&'a str),
     Telemetry(&'a str, Option<&'a Value>),
     Projects(&'a str),
+    Activity(&'a str),
     Tasks(&'a str, Option<&'a TaskCursor>),
     TaskChanges(&'a str, &'a str),
     Save(&'a str, &'a Value),
@@ -178,6 +183,10 @@ impl Route<'_> {
                     "GET /api/dashboard/v10?projection=project-settings HTTP/1.1\r\nCookie: {COOKIE}{session}\r\n"
                 )
             }
+            Self::Activity(session) => format!(
+                "GET /api/logs?limit={} HTTP/1.1\r\nCookie: {COOKIE}{session}\r\n",
+                activity::LIMIT
+            ),
             Self::Tasks(session, cursor) => format!(
                 "GET {} HTTP/1.1\r\nCookie: {COOKIE}{session}\r\n",
                 tasks::query(*cursor)?
@@ -265,6 +274,7 @@ impl Route<'_> {
             Self::Login(_) => return Err(failure),
             Self::Telemetry(expected, _)
             | Self::Projects(expected)
+            | Self::Activity(expected)
             | Self::Tasks(expected, _)
             | Self::TaskChanges(expected, _)
             | Self::Save(expected, _)
@@ -891,6 +901,7 @@ await flushTaskHistoryPersistence(config);"#])
         assert_eq!(read_config()["telemetry"]["diagnosticsEnabled"], false);
         assert!(owner.browser_status(&state, "beta").is_err());
         assert!(matches!(owner.task_history(&state, None), Err(Unavailable)));
+        assert!(matches!(owner.recent_activity(&state), Err(Unavailable)));
         assert_eq!(
             owner.save_project(&state, wrong_auth, Some(first.clone())),
             Unavailable
@@ -908,6 +919,7 @@ await flushTaskHistoryPersistence(config);"#])
         assert_eq!(read_config()["telemetry"]["diagnosticsEnabled"], false);
         assert!(owner.browser_status(&state, "beta").is_err());
         assert!(matches!(owner.task_history(&state, None), Err(Unavailable)));
+        assert!(matches!(owner.recent_activity(&state), Err(Unavailable)));
         assert_eq!(
             owner.save_project(&state, stopped, Some(first)),
             Unavailable

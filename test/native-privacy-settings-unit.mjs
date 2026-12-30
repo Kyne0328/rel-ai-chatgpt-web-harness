@@ -21,12 +21,14 @@ import {
 } from '../src/ui/features/settings/native-privacy.js';
 import { readNativeBrowserStatus } from '../src/ui/features/browser/native-status.js';
 import { controlNativeTask, nativeTaskActions, readNativeTaskHistory } from '../src/ui/native-task-history.js';
+import { NativeActivityList, readNativeActivity } from '../src/ui/features/activity/native-activity.js';
 import { NativeTaskChanges, readNativeTaskChanges } from '../src/ui/features/code/native-changes.js';
 import { checkNativeRelease } from '../src/ui/features/settings/native-appimage-updates.js';
 
 // Node's HTML renderer has no CSS module loader. Read the actual dashboard
 // stylesheets as text for these imports only; keep every React dependency real.
 const stylesheets = new Set([
+  '../src/ui/features/activity/styles.css',
   '../src/ui/features/workspaces/styles.css', '../src/ui/features/processes/styles.css',
   '../src/ui/features/browser/styles.css', '../src/ui/components/command-console.css'
 ].map(path => new URL(path, import.meta.url).href));
@@ -34,7 +36,8 @@ const css = registerHooks({ load(url, context, nextLoad) {
   if (!stylesheets.has(url)) return nextLoad(url, context);
   return { format: 'module', source: `export default ${JSON.stringify(readFileSync(new URL(url), 'utf8'))}`, shortCircuit: true };
 } });
-const [{ createWorkspacesRoute, ProjectFileAccessStatus }, { createSessionsRoute }, { createBrowserRoute }] = await Promise.all([
+const [{ createActivityRoute }, { createWorkspacesRoute, ProjectFileAccessStatus }, { createSessionsRoute }, { createBrowserRoute }] = await Promise.all([
+  import('../src/ui/features/activity/react.js'),
   import('../src/ui/features/workspaces/react.js'), import('../src/ui/features/sessions/react.js'), import('../src/ui/features/browser/react.js')
 ]).finally(() => css.deregister());
 
@@ -298,6 +301,54 @@ await assert.rejects(() => readNativeBrowserStatus(undefined, 'Demo'));
 const initialBrowser = renderToStaticMarkup(h(createBrowserRoute(), { nativeReadOnly: true }));
 assert.match(initialBrowser, /Loading projects/);
 assert.doesNotMatch(initialBrowser, /Take control|remote dashboard|preview requires/);
+
+// The native Activity window has no filter, file, log, cursor or URL IPC.
+// Filters narrow returned metadata locally, never an owner-supplied log client.
+assert.match(nativeBuildSource, /"desktop_activity_history"/);
+assert.ok(dashboardCapability.permissions.includes('allow-desktop-activity-history'));
+const activityInvokes = [];
+const activityRow = { project: 'Demo', tool: 'edit', status: 'succeeded',
+  at: '2026-12-30T19:01:40.000Z', durationMs: 55 };
+const activityWindow = { __TAURI_INTERNALS__: { invoke(...args) {
+  activityInvokes.push(args);
+  return { entries: [{ ...activityRow, path: '/private', command: 'private', stdout: 'private',
+    safeCopy: { token: 'private' } }], source: 'private', olderTasks: true };
+} } };
+activityWindow.top = activityWindow;
+vm.runInNewContext('(' + bridgeSource + ')(false, false);', { window: activityWindow, location: new URL('tauri://localhost/') });
+const recent = await readNativeActivity(activityWindow.relaiNative);
+assert.deepEqual(recent, { entries: [activityRow], olderTasks: true });
+await activityWindow.relaiNative.readRecentActivity({ path: '/private', url: '/api/logs', limit: 500 });
+assert.deepEqual(activityInvokes, [['desktop_activity_history'], ['desktop_activity_history']]);
+for (const invalid of [
+  { tool: 'private' }, { status: 'private' }, { project: 'C:\\private' }, { project: '__proto__' },
+  { at: '2026-01-01T00:00:00.000Z/private' }, { durationMs: -1 }, { durationMs: 1.5 }
+]) {
+  await assert.rejects(() => readNativeActivity({
+    readRecentActivity: () => ({ entries: [{ ...activityRow, ...invalid }], olderTasks: false })
+  }));
+}
+await assert.rejects(() => readNativeActivity({
+  readRecentActivity: () => ({ entries: Array(51).fill(activityRow), olderTasks: false })
+}));
+await assert.rejects(() => readNativeActivity());
+const noClock = await readNativeActivity({
+  readRecentActivity: () => ({ entries: [{ ...activityRow, at: '2026-02-31T12:00:00.000Z' }, activityRow],
+    olderTasks: false })
+});
+assert.equal(noClock.entries[0].at, null);
+assert.deepEqual(noClock.entries[1], activityRow);
+const ActivityRoute = createActivityRoute(() => { throw new Error('No web slices in native Activity.'); });
+const firstActivity = renderToStaticMarkup(h(ActivityRoute, { nativeReadOnly: true }));
+assert.match(firstActivity, /Loading activity/);
+assert.doesNotMatch(firstActivity, /Copy|details|private/);
+const activityList = renderToStaticMarkup(h(NativeActivityList, { page: recent }));
+assert.match(activityList, /55 ms/);
+assert.match(activityList, /Older task events are not shown/);
+assert.match(activityList, /Succeeded/);
+assert.doesNotMatch(activityList, /private|\/api\/|href=/);
+assert.match(renderToStaticMarkup(h(NativeActivityList, { page: { entries: [], olderTasks: false } })),
+  /No recent activity/);
 
 // Task history is a separate fixed, read-only invoke. Reject malformed
 // cursors before IPC and strip everything except the narrow summary fields.

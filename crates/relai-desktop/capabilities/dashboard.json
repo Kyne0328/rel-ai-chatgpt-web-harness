@@ -1,7 +1,7 @@
 {
   "identifier": "dashboard",
-  "description": "Only the locally embedded Rel.AI dashboard can read redacted configuration health, configured project names, project browser counts, privacy choices, task summaries, task-owned change metadata, Git status and the native connection-service state, stop active actions or cancel a task with native confirmation, open a configured project folder, or add and edit projects with a native folder chooser.",
+  "description": "Only the locally embedded Rel.AI dashboard can read redacted configuration health, configured project names, project browser counts, privacy choices, recent activity metadata, task summaries, task-owned change metadata, Git status and the native connection-service state, stop active actions or cancel a task with native confirmation, open a configured project folder, or add and edit projects with a native folder chooser.",
   "local": true,
   "windows": ["dashboard"],
-  "permissions": ["allow-desktop-browser-status", "allow-desktop-projects-summary", "allow-desktop-open-project-folder", "allow-desktop-projects-change", "allow-desktop-privacy-status", "allow-desktop-git-status", "allow-desktop-task-history", "allow-desktop-task-control", "allow-desktop-task-changes", "allow-desktop-connection-service-status", "allow-desktop-start-local-service", "allow-desktop-stop-local-service"]
+  "permissions": ["allow-desktop-browser-status", "allow-desktop-projects-summary", "allow-desktop-open-project-folder", "allow-desktop-projects-change", "allow-desktop-privacy-status", "allow-desktop-git-status", "allow-desktop-activity-history", "allow-desktop-task-history", "allow-desktop-task-control", "allow-desktop-task-changes", "allow-desktop-connection-service-status", "allow-desktop-start-local-service", "allow-desktop-stop-local-service"]
 }
