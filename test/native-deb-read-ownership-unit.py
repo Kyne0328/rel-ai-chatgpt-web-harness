@@ -102,7 +102,9 @@ finally:
                     return 200, b"{}"
 
             def observe():
-                if child is None or child.poll() is not None:
+                # This single child has already been measured while blocked by the lease.
+                # A second open after release races its normal exit, as in the #26 fixture below.
+                if child is None or child.pid in observed or child.poll() is not None:
                     return
                 with Path(f"/proc/{child.pid}/exe").open("rb") as executable:
                     actual = os.fstat(executable.fileno())
@@ -9653,8 +9655,9 @@ class DebReadDispatch(unittest.TestCase):
             archive.with_suffix(".deb.sha256").write_text(f"{expected}  {archive.name}\n")
             output = io.StringIO()
             with mock.patch.object(sys, "stdout", output):
-                report((self.requests, False, False), {"read_frames": frames}, (None, service_hash), archive, "upgrade")
+                report((self.requests, False, False, None), {"read_frames": frames}, (None, service_hash), archive, "upgrade")
             sanitized = output.getvalue()
+            self.assertNotIn("RELAI_INSTALLED_DEB_READ_POSITIVE_SMOKE=", sanitized)
             self.assertNotIn("childPid", sanitized)
             self.assertNotIn("correlation", sanitized)
             self.assertNotIn(frames[0][2], sanitized)
@@ -9665,7 +9668,102 @@ class DebReadDispatch(unittest.TestCase):
             self.assertEqual(dispatch["routedBinding"], "relai_read:default")
             archive.write_bytes(b"changed")
             with self.assertRaises(RuntimeError):
-                report((self.requests, False, False), {"read_frames": frames}, (None, service_hash), archive, "upgrade")
+                report((self.requests, False, False, None), {"read_frames": frames}, (None, service_hash), archive, "upgrade")
+
+    def test_first_work_read_requires_exact_distinct_streamed_window(self):
+        check = SMOKE["first_work_read_window"]
+        text = "const label = 'Café 雪 synthetic';\r\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "read-proof.txt"
+            with source.open("wb") as stream:
+                for _ in range(17):
+                    stream.write(b"x" * (1024 * 1024))
+                stream.write(b"\nprevious line\n" + text.encode())
+            size, returned = source.stat().st_size, len(text.encode())
+            sha = SMOKE["digest"](source)
+            item = {"type": "file", "path": source.name, "content": text, "bytes": size, "returnedBytes": returned,
+                    "sha256": sha, "lineCount": 4, "lineRange": {"startLine": 3, "endLine": 3, "totalLines": 4},
+                    "truncated": False}
+            value = {"ok": True, "workspace": SMOKE["PROJECT_ALIAS"], "requestedCount": 1, "returnedCount": 1,
+                     "items": [item]}
+            self.assertEqual(check(value, source, sha, text), (size, returned))
+            self.assertEqual(check({**value, "skipped": []}, source, sha, text), (size, returned))
+            for key, bad in (("content", "previous line\n"), ("content", text.replace("\r", "")),
+                             ("bytes", returned), ("returnedBytes", len(text)), ("sha256", "0" * 64),
+                             ("lineRange", {"startLine": 2, "endLine": 2, "totalLines": 4}),
+                             ("lineCount", 3), ("truncated", True), ("path", "other.txt")):
+                with self.subTest(key=key), self.assertRaises(RuntimeError):
+                    check({**value, "items": [{**item, key: bad}]}, source, sha, text)
+            for bad in ({"workspace": "other"}, {"skipped": ["unexpected"]}, {"skipped": None}, {"returnedCount": True}):
+                with self.assertRaises(RuntimeError):
+                    check({**value, **bad}, source, sha, text)
+            with source.open("r+b") as changed:
+                changed.write(b"y")
+            with self.assertRaises(RuntimeError):
+                check(value, source, sha, text)
+
+    def test_first_work_smoke_bound_to_push_lifecycle_and_restored_owner(self):
+        report = SMOKE["report_installed_read"]
+        actions = {k: self.actions[k] for k in (17, 140, 30, 31, 33)}
+        frames = SMOKE["private_read_dispatches"](b"".join(self.lines) + self.end)
+        rows = list(self.requests)
+        for key, before in ((17, 23), (140, 23), (30, 32), (31, 32), (33, None)):
+            at = [row[0] for row in rows].index(before) if before is not None else len(rows)
+            rows.insert(at, (key, "tools/call", 50000 + key))
+            # The nested Compose Read before these probes contributes a second private frame.
+            frames.insert(at + 1, [50000 + key, "tools/call", str(uuid.uuid4()), actions[key]])
+        receipt = {"read_frames": frames, "code": 0, "rust_bootstraps": 0}
+        window = (17 * 1024 * 1024 + 123, 53, 1)
+        candidate = "a" * 40
+        env = {"GITHUB_SHA": candidate, "GITHUB_RUN_ID": "12345", "GITHUB_RUN_ATTEMPT": "1"}
+        marker = "RELAI_INSTALLED_DEB_READ_POSITIVE_SMOKE="
+        guard = mock.Mock()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(report.__globals__,
+                RELEASE_INPUT=True, WITHHELD_OBSERVER_ORIGIN="private-namespace", same_owner_file=mock.Mock(),
+                ADDITIONAL_ACTION_PROBES=actions, proof_ci_guard=guard), mock.patch.dict(os.environ, env), \
+                mock.patch.object(subprocess, "check_output", return_value=candidate.encode() + b"\n"):
+            archive = Path(tmp) / "fixture.deb"
+            archive.write_bytes(b"fixture")
+            digest = SMOKE["digest"](archive)
+            archive.with_suffix(".deb.sha256").write_text(f"{digest}  {archive.name}\n")
+            def emit(lifecycle, measured=window):
+                output = io.StringIO()
+                with mock.patch.object(sys, "stdout", output):
+                    report((rows, False, False, measured), receipt, (None, "1" * 64), archive, lifecycle)
+                return output.getvalue()
+            for lifecycle in ("fresh", "upgrade"):
+                output = emit(lifecycle)
+                self.assertNotIn(frames[-1][2], output)
+                self.assertNotIn("private-namespace", output)
+                [smoke] = [json.loads(line[len(marker):]) for line in output.splitlines() if line.startswith(marker)]
+                self.assertEqual((smoke["candidateCommit"], smoke["runId"], smoke["lifecycle"]),
+                                 (candidate, "12345", lifecycle))
+                self.assertEqual(smoke["readProbe"], 32)
+                self.assertEqual(smoke["kind"], "positive-production-shaped-smoke")
+                self.assertEqual(smoke["productionDispatch"]["releaseArtifactSha256"], digest)
+                self.assertEqual(smoke["productionDispatch"]["serviceSha256"], "1" * 64)
+                self.assertIs(smoke["productionDispatch"]["usedLegacyFallback"], False)
+            self.assertEqual(guard.call_count, 2)
+            with mock.patch.dict(report.__globals__, WITHHELD_OBSERVER_ORIGIN=None):
+                unmasked_rows = [row for row in rows if row[0] not in (17, 140, 23)]
+                unmasked_frames = [f for f in frames if f[0] not in (50017, 50140, 50023)]
+                output = io.StringIO()
+                with mock.patch.object(sys, "stdout", output):
+                    report((unmasked_rows, False, False, window), {**receipt, "read_frames": unmasked_frames},
+                           (None, "1" * 64), archive, "fresh")
+                self.assertNotIn(marker, output.getvalue())
+            for name, bad in (("GITHUB_SHA", "b" * 40), ("GITHUB_RUN_ID", "12X"), ("GITHUB_RUN_ATTEMPT", "0")):
+                with mock.patch.dict(os.environ, {name: bad}), self.assertRaises(RuntimeError):
+                    emit("fresh")
+            with self.assertRaises(RuntimeError):
+                emit("fresh", (*window[:2], 2))
+            with self.assertRaises(RuntimeError):
+                emit("pristine")
+            with mock.patch.dict(receipt, code=1), self.assertRaises(RuntimeError):
+                emit("upgrade")
+            frames[-2][0] += 1
+            with self.assertRaises(RuntimeError):
+                emit("fresh")
 
 
 class RetainedDebRead(unittest.TestCase):

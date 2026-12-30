@@ -184,7 +184,7 @@ def isolate_deb_observer(entry, arguments):
     allowed = ("HOME", "TMPDIR", "PATH", "DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
                "GSETTINGS_BACKEND", "LC_ALL", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "RUNNER_OS",
                "GITHUB_REPOSITORY", "GITHUB_REF", "GITHUB_EVENT_NAME", "GITHUB_WORKFLOW_REF",
-               "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "RUNNER_TEMP")
+               "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA", "RUNNER_TEMP")
     environment = [f"{key}={os.environ[key]}" for key in allowed if key in os.environ]
     command = ["/usr/bin/sudo", "-n", "--", "/usr/bin/unshare", "--mount", "--propagation", "private", "--fork",
                "/usr/bin/setpriv", f"--reuid={os.getuid()}", f"--regid={os.getgid()}", "--init-groups",
@@ -1240,8 +1240,30 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     return probes
 
 
+def first_work_read_window(value, source, source_sha, expected):
+    """Verify #32's distinct, per-run UTF-8 CRLF line, not the earlier #13/#23 response."""
+    items = value.get("items")
+    size, returned = source.stat().st_size, len(expected.encode("utf-8"))
+    require(value.get("ok") is True and value.get("workspace") == PROJECT_ALIAS
+            and type(value.get("requestedCount")) is int and type(value.get("returnedCount")) is int
+            and value["requestedCount"] == value["returnedCount"] == 1
+            # The compact HTTP connector prunes empty top-level arrays.
+            and value.get("skipped", []) == [] and value.get("truncated", False) is False
+            and expected.endswith("\r\n") and not expected.isascii()
+            and isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict),
+            "The first Work Read did not return one complete file for its authorized workspace.")
+    item = items[0]
+    require(size > 17 * 1024 * 1024 and item.get("type") == "file" and item.get("path") == source.name
+            and item.get("bytes") == size and item.get("returnedBytes") == returned
+            and item.get("sha256") == source_sha == digest(source) and item.get("content") == expected
+            and item.get("lineCount") == 4 and item.get("truncated") is False
+            and item.get("lineRange") == {"startLine": 3, "endLine": 3, "totalLines": 4},
+            "The first Work Read did not preserve its exact streamed line, byte counts and full-file digest.")
+    return size, returned
+
+
 def report_installed_read(proof, receipt, owner, archive, lifecycle):
-    observations, pending_start, pending_exec = proof
+    observations, pending_start, pending_exec, first_window = proof
     probes = verify_read_dispatches(observations, receipt.get("read_frames"),
                                    pending_start=pending_start, pending_exec=pending_exec,
                                    withheld=WITHHELD_OBSERVER_ORIGIN is not None)
@@ -1259,6 +1281,34 @@ def report_installed_read(proof, receipt, owner, archive, lifecycle):
     print("RELAI_INSTALLED_DEB_READ_DISPATCH=" + json.dumps({
         "lifecycle": lifecycle, "verifiedProbes": probes, "productionDispatch": dispatch,
     }, separators=(",", ":")), flush=True)
+    if RELEASE_INPUT and WITHHELD_OBSERVER_ORIGIN is not None:
+        # Only the existing push-only, masked-owner gate may emit this observation.
+        # Archive evidence only after *both* lifecycles and the hosted job pass.
+        proof_ci_guard()
+        candidate = os.environ.get("GITHUB_SHA", "")
+        run, attempt = os.environ.get("GITHUB_RUN_ID", ""), os.environ.get("GITHUB_RUN_ATTEMPT", "")
+        require(re.fullmatch(r"[0-9a-f]{40}", candidate)
+                and all(re.fullmatch(r"[1-9][0-9]{0,19}", number) for number in (run, attempt))
+                and subprocess.check_output(["/usr/bin/git", "--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}"],
+                                            cwd=Path(__file__).resolve().parents[1], timeout=5).strip() == candidate.encode(),
+                "Installed Read smoke lacks exact push provenance.")
+        require(lifecycle in ("fresh", "upgrade") and receipt.get("code") == receipt.get("rust_bootstraps") == 0
+                and {13, 17, 23, 30, 31, 32, 33, 140} <= {key for key, method, _ in observations if method == "tools/call"}
+                and 32 in probes and isinstance(first_window, tuple) and len(first_window) == 3
+                and all(type(n) is int for n in first_window),
+                "The installed Read smoke requires the complete first-bind and restored-owner observations.")
+        size, returned, revision_delta = first_window
+        require(size > 17 * 1024 * 1024 and 0 < returned <= 1000 and revision_delta == 1,
+                "Invalid first Work Read measurements.")
+        print("RELAI_INSTALLED_DEB_READ_POSITIVE_SMOKE=" + json.dumps({
+            "stage": 3, "kind": "positive-production-shaped-smoke", "gate": "installed-deb-first-work-range-read",
+            "binding": "relai_read:default", "lifecycle": lifecycle, "candidateCommit": candidate,
+            "runId": run, "runAttempt": attempt, "linuxServiceSha256": service_sha,
+            "productionDispatch": {**dispatch, "implementationCrate": "crates/relai-mcp"},
+            "firstWorkProbes": [30, 31, 32, 33], "readProbe": 32, "sourceBytes": size, "returnedBytes": returned,
+            "verifiedWindow": "line-3-utf8-crlf-whole-file-sha256", "persistedPlanRevisionDelta": revision_delta,
+            "sameAppOwnerWithheld": {"read": 18, "restoredRead": 23, "workUnchanged": 140},
+        }, separators=(",", ":")), flush=True)
     for prefix, (binding, _) in TRACE_BINDINGS.items():
         verified = sorted(key for key, _, _ in observations
                           if ADDITIONAL_ACTION_PROBES.get(key) == binding or COORDINATED_PROBES.get(key) == binding)
@@ -6597,7 +6647,9 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     # Prove the normal streaming effect as well as the small returned slice.
     # A legitimate longer digest observation also leaves time to sample the
     # live short-lived child; no debugger, stop signal or forced scheduling.
-    source.write_bytes(b"x" * (17 * 1024 * 1024) + b"\n" + text.encode())
+    line_nonce = secrets.token_hex(12)
+    first_line = f"const label = 'Café 雪 {line_nonce}';\r\n"
+    source.write_bytes(b"x" * (17 * 1024 * 1024) + b"\n" + text.encode() + first_line.encode())
     source_sha = digest(source)
     artifact = bytes(range(256)) * 576
     artifact_path = project / "read-proof.bin"
@@ -6868,7 +6920,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                                 else None)
             require_withheld_reply(reply, refusal, probe_id=request_id, expected_work_id=expected_work_id)
             framed = json.dumps(reply)
-            require(text.rstrip() not in framed and base64.b64encode(artifact[:48]).decode("ascii") not in framed,
+            require(text.rstrip() not in framed and line_nonce not in framed
+                    and base64.b64encode(artifact[:48]).decode("ascii") not in framed,
                     "The withheld failure included fixture bytes outside the expected result.")
             return reply.get("result", {})
         require("error" not in reply, f"The authenticated installed {label} request failed.")
@@ -7145,15 +7198,16 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     _, before_status, before_plan = compact_work_proof(call(31, "tools/call", status_args, canonical=True), fresh, expected_workspace=None)
     require(before_status == started["status"] and before_plan["steps"] == [step],
             "New projectless Work did not preserve its initial status and plan.")
-    first = call(32, "tools/call", tool("relai_read", {**read_args, "work_id": fresh, "taskProgress": progress}),
-                 canonical=True)["structuredContent"]
-    require_read(first)
-    require(first.get("workspace") == PROJECT_ALIAS, "The first Read did not return its authorized alias.")
+    first = call(32, "tools/call", tool("relai_read", {
+        **read_args, "startLine": 3, "endLine": 3, "maxBytes": 1000, "work_id": fresh, "taskProgress": progress,
+    }), canonical=True)["structuredContent"]
+    first_window = first_work_read_window(first, source, source_sha, first_line)
     _, after_status, after_plan = compact_work_proof(call(33, "tools/call", status_args, canonical=True), fresh)
     require(after_status == before_status
             and after_plan == {**before_plan, "revision": before_plan["revision"] + 1,
                                "steps": [{**step, **progress}]},
             "The first Read did not persist exactly one authorized binding and inline plan update.")
+    first_window = (*first_window, after_plan["revision"] - before_plan["revision"])
     print("RELAI_INSTALLED_DEB_FIRST_WORK_READ=new-projectless-work explicit-workspace persisted-plan", flush=True)
     # The same desktop-owned, authenticated transport must invoke the
     # packaged Snapshot owner, independently and from the bound Work.
@@ -7609,7 +7663,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     prove_selected_deb_browser_start(call, node_pid, owner, fresh, work)
     prove_selected_deb_browser_tabs(call, node_pid, owner, fresh, work, project, state)
     prove_selected_deb_computer_approve(call, tool, project, state, node_pid, owner, displays_work=fresh)
-    return (observations, pending_start, pending_exec), fresh
+    return (observations, pending_start, pending_exec, first_window), fresh
 
 
 def app_is_alive(pidfd):
