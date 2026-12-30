@@ -79,6 +79,7 @@ function copyFixture() {
     'scripts/active-controller-guard.mjs',
     '.github/actions/work-history-toolchain/action.yml',
     '.github/workflows/ci.yml',
+    '.github/workflows/rust-port-stock-package.yml',
     '.github/workflows/release.yml',
     '.github/workflows/rust-native-desktop-macos-package.yml',
     '.github/workflows/promote-release.yml'
@@ -417,11 +418,15 @@ function verifyWorkflowContracts() {
   assert.match(toolchain, /if: runner\.os == 'Windows' \|\| runner\.os == 'Linux'\s+shell: bash\s+run: cargo \+1\.95\.0 fetch --locked --manifest-path crates\/relai-appimage-feed\/Cargo\.toml/,
     'Windows and Linux must warm the locked feed crate before offline desktop staging');
   const ciWorkflow = fs.readFileSync(path.join(tmp, '.github', 'workflows', 'ci.yml'), 'utf8');
+  const stockWorkflow = fs.readFileSync(path.join(tmp, '.github', 'workflows', 'rust-port-stock-package.yml'), 'utf8');
   const workflow = fs.readFileSync(path.join(tmp, '.github', 'workflows', 'release.yml'), 'utf8');
   const candidateMacWorkflow = fs.readFileSync(path.join(tmp, '.github', 'workflows', 'rust-native-desktop-macos-package.yml'), 'utf8');
   const promotionWorkflow = fs.readFileSync(path.join(tmp, '.github', 'workflows', 'promote-release.yml'), 'utf8');
   assert.match(ciWorkflow, /^on:\s*\n\s+push:\s*\n\s+branches:\s*\n\s+- main\s*\n\s+pull_request:/m,
     'normal CI must avoid duplicate push and pull-request runs for the same feature branch');
+  const stockPush = stockWorkflow.match(/^ +push:\r?\n(?: .*\r?\n)*/m)?.[0] ?? '';
+  assert.match(stockPush, /^ +paths:\r?\n[\s\S]*^ +- ['"]?test\/browser-runtime-local-fixture\.mjs['"]?\s*$/m,
+    'fixture-only pushes must trigger the rust-port Stock CI browser gate');
   assert.match(workflow, /^on:\s*\n\s+workflow_dispatch:/m,
     'publishing candidates must be an explicit action rather than a side effect of routine pushes');
   assert.match(candidateMacWorkflow, /RELAI_BUILD_MACOS_RELEASE_INPUT=1 RELAI_MACOS_PUBLIC_STOCK_REPLACEMENT=1/,

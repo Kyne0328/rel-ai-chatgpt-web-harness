@@ -50,6 +50,7 @@ on:
       - 'src/tools/history.ts'
       - 'src/codeIntelligence/**'
       - 'src/bridge/*Projection.js'
+      - 'test/browser-runtime-local-fixture.mjs'
       - 'test/desktop-project-folder-integration.mjs'
       - 'test/service-process-client-unit.mjs'
       - 'test/everyday-manifest.js'
