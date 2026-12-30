@@ -1292,7 +1292,14 @@ async function case_browser_permission_origin_unit() {
     };
     vm.runInNewContext(source.replace(/^import .*;\n/gm, '').replace(/^export \{.*\};$/m, '')
       + '\nglobalThis.renderBrowser = createBrowserRoute();', context);
-    const tree = context.renderBrowser();
+    // This fixture's createElement returns a descriptor, not a mounted
+    // component. Render the stock Browser surface behind the route selector.
+    context.NativeBrowserStatus = () => null;
+    assert.equal(context.renderBrowser({ nativeReadOnly: true }).type, context.NativeBrowserStatus);
+    const surface = context.renderBrowser();
+    assert.equal(typeof surface.type, 'function');
+    assert.notEqual(surface.type, context.NativeBrowserStatus);
+    const tree = surface.type(surface.props);
     const flatten = node => node == null ? [] : Array.isArray(node) ? node.flatMap(flatten)
       : [node, ...(typeof node === 'object' ? (node.children || []).flatMap(flatten) : [])];
     const nodes = flatten(tree);
