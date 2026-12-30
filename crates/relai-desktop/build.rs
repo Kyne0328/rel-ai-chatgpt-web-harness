@@ -2,6 +2,7 @@
 fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
+            "desktop_device_policy",
             "desktop_browser_status",
             "desktop_projects_summary",
             "desktop_open_project_folder",

@@ -15,6 +15,8 @@ use std::{
 
 mod browser;
 pub use browser::BrowserStatus;
+mod devices;
+pub use devices::DevicePolicy;
 mod diagnostics;
 mod activity;
 pub use activity::RecentActivity;
@@ -98,12 +100,11 @@ impl Owner {
         let mut data = Vec::with_capacity(4096);
         let mut buf = [0u8; 8192];
         let login = matches!(route, Route::Login(_));
-        let max_reply = if matches!(route, Route::Browser(..)) {
-            browser::LIMIT
-        } else if matches!(route, Route::Activity(..)) {
-            activity::MAX_REPLY
-        } else {
-            MAX_REPLY
+        let max_reply = match route {
+            Route::Browser(..) => browser::LIMIT,
+            Route::Devices(_) => devices::LIMIT,
+            Route::Activity(_) => activity::MAX_REPLY,
+            _ => MAX_REPLY,
         };
         let mut headers_done = false;
         loop {
@@ -137,6 +138,7 @@ impl Owner {
 
 enum Route<'a> {
     Browser(&'a str, &'a str),
+    Devices(&'a str),
     Login(&'a str),
     Telemetry(&'a str, Option<&'a Value>),
     Projects(&'a str),
@@ -167,6 +169,9 @@ impl Route<'_> {
                 "POST /api/telemetry HTTP/1.1\r\nCookie: {COOKIE}{session}\r\nOrigin: http://{host}\r\n"
             ),
             Self::Browser(token, alias) => return browser::request(port, token, alias),
+            Self::Devices(session) => {
+                format!("GET /api/devices HTTP/1.1\r\nCookie: {COOKIE}{session}\r\n")
+            }
             Self::Login(token) => {
                 if token.is_empty() || token.len() > 4096 {
                     return Err(Unavailable);
@@ -273,6 +278,7 @@ impl Route<'_> {
             }
             Self::Login(_) => return Err(failure),
             Self::Telemetry(expected, _)
+            | Self::Devices(expected)
             | Self::Projects(expected)
             | Self::Activity(expected)
             | Self::Tasks(expected, _)
@@ -759,6 +765,9 @@ mod tests {
         fs::write(
             &config,
             serde_json::to_vec(&json!({"version":7,"stateDir":state,
+            "deviceAccess":{"serial":{"enabled":true,"allowWrite":false,"approvedPorts":["fixture-port"]},
+            "ssh":{"enabled":false,"allowInput":true,"approvedHosts":["first.invalid","second.invalid"],
+            "executable":"/fixture/private/bin/ssh"}},
             "projectAccess":{"directFilesystem":false},"telemetry":{"diagnosticsEnabled":false,
             "usageReportingEnabled":false,"endpoint":""},"workspaces":{}}))
             .unwrap(),
@@ -830,6 +839,15 @@ await flushTaskHistoryPersistence(config);"#])
         assert!(cancelled.picker_title().is_some());
         assert_eq!(owner.save_project(&state, cancelled, None), Cancelled);
         assert_eq!(read_config()["workspaces"], json!({}));
+        // Authenticated GET only. The saved list is not a port scan or a
+        // count of live connections. Neither target strings nor paths cross IPC.
+        let saved = fs::read(&config).unwrap();
+        assert_eq!(
+            serde_json::to_value(owner.device_policy(&state).unwrap()).unwrap(),
+            json!({"serialEnabled":true,"allowWrite":false,"approvedPortCount":1,
+                "sshEnabled":false,"allowInput":true,"approvedHostCount":2})
+        );
+        assert_eq!(fs::read(&config).unwrap(), saved);
         assert!(owner.browser_status(&state, "alpha").is_err());
         let action = owner.prepare_project(&state, create("alpha")).unwrap();
         let duplicate = owner.prepare_project(&state, create("alpha")).unwrap();
@@ -899,6 +917,7 @@ await flushTaskHistoryPersistence(config);"#])
             Unavailable
         );
         assert_eq!(read_config()["telemetry"]["diagnosticsEnabled"], false);
+        assert!(matches!(owner.device_policy(&state), Err(Unavailable)));
         assert!(owner.browser_status(&state, "beta").is_err());
         assert!(matches!(owner.task_history(&state, None), Err(Unavailable)));
         assert!(matches!(owner.recent_activity(&state), Err(Unavailable)));
@@ -917,6 +936,7 @@ await flushTaskHistoryPersistence(config);"#])
             Unavailable
         );
         assert_eq!(read_config()["telemetry"]["diagnosticsEnabled"], false);
+        assert!(matches!(owner.device_policy(&state), Err(Unavailable)));
         assert!(owner.browser_status(&state, "beta").is_err());
         assert!(matches!(owner.task_history(&state, None), Err(Unavailable)));
         assert!(matches!(owner.recent_activity(&state), Err(Unavailable)));

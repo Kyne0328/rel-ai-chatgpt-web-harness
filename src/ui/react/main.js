@@ -130,7 +130,7 @@ registerReactSection('activity', createLazyRoute(() => import('../features/activ
 registerReactSection('tasks', createLazyRoute(() => import('../features/sessions/react.js'), 'createSessionsRoute', useDashboardSlices, 'tasks'));
 registerReactSection('workspaces', createLazyRoute(() => import('../features/workspaces/react.js'), 'createWorkspacesRoute', useDashboardSlices, 'workspaces'));
 registerReactSection('browser', createLazyRoute(() => import('../features/browser/react.js'), 'createBrowserRoute', undefined, 'browser'));
-registerReactSection('devices', createLazyRoute(() => import('../features/devices/react.js'), 'createDevicesRoute', undefined, 'devices'));
+registerReactSection('devices', createLazyRoute(() => import('../features/devices/route.js'), 'createDevicesRoute', undefined, 'devices'));
 registerReactSection('extensions', createLazyRoute(() => import('../features/extensions/react.js'), 'createExtensionsRoute', undefined, 'extensions'));
 registerReactSection('processes', createLazyRoute(() => import('../features/processes/react.js'), 'createProcessesRoute', useDashboardSlices, 'processes'));
 registerReactSection('tools', createLazyRoute(() => import('../features/tools/react.js'), 'createToolsRoute', undefined, 'tools'));
@@ -268,6 +268,7 @@ function updateUi(patch, { sync = false } = {}) {
 const NATIVE_SETTINGS_DESCRIPTIONS = Object.freeze({
   activity: 'Review recent tool activity and outcomes.',
   browser: 'Check browser sessions and tabs for a project.',
+  devices: 'Review saved USB, serial and SSH permissions.',
   settings: 'Choose how this dashboard looks.',
   'settings/connection': 'Check, start or stop the local MCP service.',
   'settings/privacy': 'Review saved privacy choices and manage file access.',
@@ -693,7 +694,7 @@ function runWindowAction(action, setState) {
 }
 
 const RouteOutlet = memo(function RouteOutlet({ route, routeState, nativeReadOnly }) {
-  if (nativeReadOnly && !['home', 'workspaces', 'tasks', 'activity', 'browser'].includes(route.path) && !['settings', 'diagnostics'].includes(route.section)) {
+  if (nativeReadOnly && !['home', 'workspaces', 'tasks', 'activity', 'browser', 'devices'].includes(route.path) && !['settings', 'diagnostics'].includes(route.section)) {
     return h('section', { id: 'routeRoot', className: 'route-root', 'aria-label': route.title },
       h('p', { className: 'empty' }, 'This page is not connected to the native backend yet.'),
       h('a', { className: 'buttonlike secondary', href: '#workspaces' }, 'View project configuration')

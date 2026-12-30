@@ -19,6 +19,8 @@ import {
 import {
   NativePrivacyDetails, readNativePrivacyStatus, nativeFileAccessChange, changeNativeFileAccess, changeNativeDiagnostics
 } from '../src/ui/features/settings/native-privacy.js';
+import { createDevicesRoute } from '../src/ui/features/devices/route.js';
+import { readNativeDevicePolicy, NativeDevicePolicyDetails } from '../src/ui/features/devices/native-policy.js';
 import { readNativeBrowserStatus } from '../src/ui/features/browser/native-status.js';
 import { controlNativeTask, nativeTaskActions, readNativeTaskHistory } from '../src/ui/native-task-history.js';
 import { NativeActivityList, readNativeActivity } from '../src/ui/features/activity/native-activity.js';
@@ -274,6 +276,39 @@ assert.equal(changes.length, 5);
 assert.deepEqual(await changeNativeProject({ changeProject: async () => ({ state: 'unknown' }) },
   { action: 'create', alias: 'Demo' }), { state: 'unconfirmed' });
 assert.deepEqual(await changeNativeProject(undefined, { action: 'create', alias: 'Demo' }), { state: 'unavailable' });
+
+// Native Devices uses a parameter-free command. A failed read must not
+// turn into a fabricated disabled policy or an interactive SSH/serial page.
+assert.match(nativeBuildSource, /"desktop_device_policy"/);
+assert.ok(dashboardCapability.permissions.includes('allow-desktop-device-policy'));
+const savedPolicy = { serialEnabled: true, allowWrite: false, approvedPortCount: 2,
+  sshEnabled: false, allowInput: true, approvedHostCount: 0 };
+const deviceInvokes = [];
+const devicesWindow = { __TAURI_INTERNALS__: { invoke(...args) {
+  deviceInvokes.push(args);
+  return savedPolicy;
+} } };
+devicesWindow.top = devicesWindow;
+vm.runInNewContext('(' + bridgeSource + ')(false, false);', { window: devicesWindow, location: new URL('tauri://localhost/') });
+assert.deepEqual(await readNativeDevicePolicy(devicesWindow.relaiNative), savedPolicy);
+assert.deepEqual(deviceInvokes, [['desktop_device_policy']]);
+for (const bad of [
+  undefined, {}, { ...savedPolicy, serialEnabled: null }, { ...savedPolicy, allowWrite: 'false' },
+  { ...savedPolicy, approvedPortCount: -1 }, { ...savedPolicy, approvedPortCount: 1.5 },
+  { ...savedPolicy, approvedHostCount: 33 }, { ...savedPolicy, approvedHostCount: '0' },
+  { ...savedPolicy, approvedHosts: ['private.invalid'] }, { ...savedPolicy, token: 'must-not-cross' }
+]) {
+  await assert.rejects(() => readNativeDevicePolicy({ readDevicePolicy: () => bad }));
+}
+await assert.rejects(() => readNativeDevicePolicy(undefined));
+const devicesInitial = renderToStaticMarkup(h(createDevicesRoute(), { nativeReadOnly: true }));
+assert.match(devicesInitial, /Reading saved device permissions/);
+assert.doesNotMatch(devicesInitial, /Scan ports|Save permissions|terminal|<form|<input|<textarea|live sessions/);
+const devicesDetails = renderToStaticMarkup(h(NativeDevicePolicyDetails, { policy: savedPolicy }));
+assert.match(devicesDetails, /Approved port entries/);
+assert.match(devicesDetails, /Approved host entries/);
+assert.deepEqual([...devicesDetails.matchAll(/<dd\b[^>]*>([^<]*)<\/dd>/g)].map(([, value]) => value),
+  ['On', 'Off', '2', 'Off', 'On', '0']);
 
 // Native Browser must not mount the Electron surface or the remote preview.
 assert.match(nativeBuildSource, /"desktop_browser_status"/);
