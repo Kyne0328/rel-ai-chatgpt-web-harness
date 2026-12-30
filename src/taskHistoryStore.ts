@@ -966,7 +966,10 @@ async function withTaskHistoryPersistenceBarrier<T>(
             if (clearingDirectories.has(directory) || pendingSessions.has(key)) return null;
             admissionStarted = true;
             return { value: admit() };
-          }, deadlineAtMs, signal);
+          }, deadlineAtMs, signal).catch(error => {
+            if (!admissionStarted) assertHistoryAdmissionNotAborted(signal);
+            throw error;
+          });
           if (!admission) continue;
           return admission.value;
         }
