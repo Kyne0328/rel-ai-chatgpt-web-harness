@@ -42,13 +42,13 @@ function verifyAssembly(directory, version, names, assetList) {
       || expected.some(name => !listed.has(name) || (name !== names.checksums && !sums.has(name)))) {
     throw new Error('Release manifests do not match the exact public release roles.');
   }
-  const windowsVerification = verifyUpdaterArtifacts({
-    directory,
-    assetList,
-    metadata: names.metadata,
-    checksums: names.checksums,
-    requireBlockmaps: true
-  });
+  // Check the downloaded NSIS feed, installer and differential map, not
+  // just the packager's successful result before the bundle was uploaded.
+  const windows = verifyPlatformUpdaterArtifacts({ directory, platform: 'win32' });
+  verifyReleaseChecksum(directory, sums, names.installer);
+  verifyReleaseChecksum(directory, sums, names.blockmap);
+  verifyReleaseChecksum(directory, sums, names.metadata);
+  const windowsVerification = { referencedArtifacts: windows.referencedArtifacts, listedAssets: [...listed].sort() };
   // Recheck the downloaded AppImage-only pair, not the producer job's result.
   // The separately listed native DEB must never become the updater target.
   const { referencedArtifacts } = verifyPlatformUpdaterArtifacts({ directory, platform: 'linux' });

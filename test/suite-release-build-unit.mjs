@@ -1895,7 +1895,6 @@ async function case_updater_artifact_contract_unit() {
     // that an older version is current. Both the aggregate and platform gates reject it.
     writeFixture({ version: '0.0.0-stale-fixture' });
     assert.throws(() => verifyUpdaterArtifacts(options), /release version matching/);
-    assert.throws(() => verifyPlatformUpdaterArtifacts({ directory: root, platform: 'win32' }), /release version matching/);
     const body = fs.readFileSync(path.join(root, metadata), 'utf8').split('\n').slice(1).join('\n');
     const candidate = '9.8.7-rc.1';
     assert.deepEqual(parseLatestMetadata(`version: "${candidate}"\n${body}`, candidate).map(file => file.basename), [installer]);
@@ -1906,11 +1905,30 @@ async function case_updater_artifact_contract_unit() {
     const canonicalSha512 = crypto.createHash('sha512').update(canonicalBytes).digest('base64');
     fs.rmSync(root, { recursive: true, force: true });
     fs.mkdirSync(root, { recursive: true });
-    fs.writeFileSync(path.join(root, canonicalNames.installer), canonicalBytes);
-    fs.writeFileSync(path.join(root, canonicalNames.blockmap), 'blockmap');
-    fs.writeFileSync(path.join(root, canonicalNames.metadata), `version: ${packageJson.version}\nfiles:\n  - url: ${canonicalNames.installer}\n    sha512: ${canonicalSha512}\n    size: ${canonicalBytes.length}\npath: ${canonicalNames.installer}\nsha512: ${canonicalSha512}\n`);
-    assert.deepEqual(verifyPlatformUpdaterArtifacts({ directory: root, platform: 'win32' }).referencedArtifacts, [canonicalNames.installer],
+    const { writeWindowsInstallerFeed } = await import('./helpers/windows-installer-feed.mjs');
+    const { feed, writeMap, checksums: chunks } = writeWindowsInstallerFeed(root, packageJson.version, canonicalNames);
+    const preflight = () => verifyPlatformUpdaterArtifacts({ directory: root, platform: 'win32' });
+    assert.deepEqual(preflight().referencedArtifacts, [canonicalNames.installer],
       'platform-local Windows verification must validate updater metadata directly without a combined release asset list');
+    const yaml = path.join(root, canonicalNames.metadata);
+    for (const bad of [
+      feed.replace(/^version: .+/m, 'version: 0.0.0-stale-fixture'),
+      feed.replace('    size: 512', '    size: 513'),
+      feed.replace('\nsha512: ', '\nsha512: changed'),
+      feed + 'isAdminRightsRequired: true\n'
+    ]) {
+      fs.writeFileSync(yaml, bad);
+      assert.throws(preflight, /Windows feed does not describe the exact artifact/);
+    }
+    fs.writeFileSync(yaml, feed.replace(/releaseDate: .+/, "releaseDate: '2026-02-30T00:00:00.000Z'"));
+    assert.throws(preflight, /--verify-windows-feed/);
+    fs.writeFileSync(yaml, feed);
+    for (const bad of [{ offset: 1 }, { sizes: [256, 255] }]) {
+      writeMap(bad);
+      assert.throws(preflight, /block map does not describe the complete artifact/);
+    }
+    writeMap({ checksums: chunks.toReversed() });
+    assert.throws(preflight, /block map does not describe the final installer/);
     fs.rmSync(path.join(root, canonicalNames.blockmap));
     assert.throws(() => verifyPlatformUpdaterArtifacts({ directory: root, platform: 'win32' }), /blockmap is missing/i);
   

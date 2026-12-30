@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
+import { writeWindowsInstallerFeed } from './helpers/windows-installer-feed.mjs';
 import { generateMacUpdaterFeed } from '../scripts/prepare-release-assets.mjs';
 import { releaseArtifactNames } from '../scripts/release-artifacts.mjs';
 import { verifyUpdaterArtifacts } from '../scripts/verify-updater-artifacts.mjs';
@@ -68,12 +69,13 @@ function checkReleaseAssembly() {
   const file = name => path.join(directory, name);
   const sha512 = name => crypto.createHash('sha512').update(fs.readFileSync(file(name))).digest('base64');
   for (const name of Object.values(names)) {
-    if (![names.macMetadata, names.checksums, names.linuxMetadata, names.linuxAppImage].includes(name)) {
+    if (![names.macMetadata, names.checksums, names.linuxMetadata, names.linuxAppImage,
+      names.metadata, names.installer, names.blockmap].includes(name)) {
       fs.writeFileSync(file(name), 'fixture: ' + name);
     }
   }
   // Windows and Linux arrive already assembled; the Mac writer may not touch either.
-  fs.writeFileSync(file(names.metadata), `version: ${version}\npath: ${names.installer}\nsha512: ${sha512(names.installer)}\n`);
+  const { feed: windows, writeMap, checksums: chunks } = writeWindowsInstallerFeed(directory, version, names);
   // Build an inert x64 Type 2 fixture and use the real Linux feed producer.
   const body = Buffer.alloc(256);
   body.write('\x7fELF\x02\x01\x01\x00AI\x02');
@@ -148,11 +150,23 @@ function checkReleaseAssembly() {
   fs.rmdirSync(checksums);
   fs.renameSync(file('prior-checksums'), checksums);
   assemble();
-  const windows = fs.readFileSync(file(names.metadata), 'utf8');
-  fs.writeFileSync(file(names.metadata), windows.replace(sha512(names.installer), sha512(names.portable)));
-  rejected(/SHA-512 mismatch/);
-  assert.ok(fs.statSync(checksums).isFile(), 'a new checksum manifest alone cannot approve a bad feed');
-  fs.writeFileSync(file(names.metadata), windows);
+  for (const invalid of [
+    windows.replace(sha512(names.installer), sha512(names.portable)),
+    windows.replace('\nsha512: ', '\nsha512: changed'),
+    windows.replace(/^ +size: .+\n/m, ''),
+    windows.replace('url: ', 'url: nested/'),
+    windows + 'isAdminRightsRequired: true\n'
+  ]) {
+    fs.writeFileSync(file(names.metadata), invalid);
+    rejected(/Windows feed does not describe the exact artifact/);
+    assert.ok(fs.statSync(checksums).isFile(), 'a new checksum manifest alone cannot approve a bad feed');
+    fs.writeFileSync(file(names.metadata), windows);
+    assemble();
+  }
+  writeMap({ checksums: chunks.toReversed() });
+  rejected(/block map does not describe the final installer/);
+  writeMap();
+  assemble();
   // Downloads can differ from the producer's preflight. Even a different
   // listed asset with its own correct digest must not be accepted here.
   for (const invalid of [

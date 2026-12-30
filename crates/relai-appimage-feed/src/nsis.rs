@@ -4,6 +4,8 @@ use super::windows_backend;
 use super::{
     File, MAX_JSON, MAX_MAP, Path, Read, Result, Seek, SeekFrom, identity, open_input, verify_map,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
+use blake2::{Blake2b, digest::consts::U18};
 use flate2::bufread::GzDecoder;
 use semver::Version;
 use serde_json::Value;
@@ -230,6 +232,27 @@ fn scalar(value: &Value) -> Result<String> {
     }
 }
 
+// Re-open the exact promoted inputs. Do not regenerate the feed here:
+// the fetched metadata and sidecar must describe this installer as-is.
+pub(super) fn verify_feed(dir: &Path, version: &Version) -> Result<()> {
+    let setup = super::Artifact::inspect(dir, format!("Rel.AI-MCP-Setup-{version}.exe"))?;
+    let date = super::verify_single_feed(dir, version, &setup, "latest.yml", "Windows")?;
+    // The shared prefix check established fixed-width ASCII UTC fields.
+    // The packaged client's Date.toISOString() also rejects invalid dates.
+    time::Date::from_calendar_date(
+        date[..4].parse()?,
+        time::Month::try_from(date[5..7].parse::<u8>()?)?,
+        date[8..10].parse()?,
+    )?;
+    time::Time::from_hms_milli(
+        date[11..13].parse()?,
+        date[14..16].parse()?,
+        date[17..19].parse()?,
+        date[20..23].parse()?,
+    )?;
+    Ok(())
+}
+
 pub(super) fn check(dir: &Path, name: &str, file: &mut File, size: u64) -> Result<()> {
     // The NSIS bootstrapper can itself be a 32-bit PE with an x64 payload.
     let mut dos = [0_u8; 64];
@@ -246,7 +269,8 @@ pub(super) fn check(dir: &Path, name: &str, file: &mut File, size: u64) -> Resul
     }
 
     let path = dir.join(format!("{name}.blockmap"));
-    let map = open_input(&path)?;
+    let map = open_input(&path)
+        .map_err(|error| format!("Windows installer blockmap is missing or unreadable: {error}"))?;
     let before = identity(&map)?;
     let length = map.metadata()?.len();
     if !(1..=u64::from(MAX_MAP)).contains(&length) {
@@ -266,5 +290,33 @@ pub(super) fn check(dir: &Path, name: &str, file: &mut File, size: u64) -> Resul
     if json.len() as u64 > MAX_JSON || !decoder.into_inner().is_empty() {
         return Err("invalid Windows installer gzip block map".into());
     }
-    verify_map(&json, size)
+    // verify_map requires one v2 file, offset zero, positive integral
+    // sizes totaling the held PE size and one 18-byte digest per chunk.
+    let parsed = verify_map(&json, size)?;
+    let entry = &parsed["files"][0];
+    let sizes = entry["sizes"].as_array().ok_or("missing block sizes")?;
+    let sums = entry["checksums"]
+        .as_array()
+        .ok_or("missing block checksums")?;
+    let mut buffer = vec![0; 1024 * 1024];
+    file.rewind()?;
+    for (length, expected) in sizes.iter().zip(sums) {
+        let n = length.as_u64().ok_or("invalid Windows block size")?;
+        let chunk = buffer
+            .get_mut(..usize::try_from(n)?)
+            .ok_or("oversized Windows installer block")?;
+        file.read_exact(chunk)?;
+        // BLAKE2b configured for 144 bits, not a truncated 512-bit digest.
+        if STANDARD.encode(Blake2b::<U18>::digest(chunk))
+            != expected.as_str().ok_or("missing block checksum")?
+        {
+            return Err(
+                "Windows differential block map does not describe the final installer".into(),
+            );
+        }
+    }
+    if before != identity(&map)? || before != identity(&open_input(&path)?)? {
+        return Err("Windows installer block map changed during verification".into());
+    }
+    Ok(())
 }

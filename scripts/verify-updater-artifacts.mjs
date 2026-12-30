@@ -42,35 +42,19 @@ function verifyPlatformUpdaterArtifacts(options) {
   }
   const version = currentReleaseVersion();
   const names = releaseArtifactNames(version);
-  if (platform === 'linux') {
-    // The ordinary Linux release publishes an AppImage-only feed. Keep the
-    // packaged updater's own parser/selection check before promotion as well.
-    const receipt = execFileSync('cargo', [
-      '+1.95.0', 'run', '--quiet', '--release', '--locked', '--offline',
-      '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
-      '--', path.resolve(options.directory), version, '--verify-appimage-feed'
-    ], { cwd: root, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    if (receipt !== `RELAI_LINUX_UPDATER_PREFLIGHT=rust version=${version}\n`) {
-      throw new Error('Missing or invalid Rust Linux updater preflight receipt.');
-    }
-    return { platform, referencedArtifacts: [names.linuxAppImage] };
+  // The ordinary releases select exactly one NSIS or AppImage. Keep the
+  // packaged updater's independent parser/selection check before promotion.
+  const linux = platform === 'linux';
+  const label = linux ? 'Linux' : 'Windows';
+  const receipt = execFileSync('cargo', [
+    '+1.95.0', 'run', '--quiet', '--release', '--locked', '--offline',
+    '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
+    '--', path.resolve(options.directory), version, linux ? '--verify-appimage-feed' : '--verify-windows-feed'
+  ], { cwd: root, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  if (receipt !== `RELAI_${label.toUpperCase()}_UPDATER_PREFLIGHT=rust version=${version}\n`) {
+    throw new Error(`Missing or invalid Rust ${label} updater preflight receipt.`);
   }
-  const expectedArtifact = names.installer;
-  const metadataPath = path.join(options.directory, names.metadata);
-  requireFile(metadataPath, 'Updater metadata');
-  const references = parseLatestMetadata(fs.readFileSync(metadataPath, 'utf8'), version);
-  if (references.length !== 1 || references[0].basename !== expectedArtifact) {
-    throw new Error(`Updater metadata must reference only the canonical ${platform} artifact: ${expectedArtifact}.`);
-  }
-  const reference = references[0];
-  const artifactPath = path.join(options.directory, reference.basename);
-  requireFile(artifactPath, 'Updater artifact');
-  const actualSha512 = hashFile(artifactPath, 'sha512', 'base64');
-  if (!constantTimeEqual(actualSha512, reference.sha512)) {
-    throw new Error(`SHA-512 mismatch for ${reference.basename}.`);
-  }
-  requireFile(path.join(options.directory, names.blockmap), 'Updater blockmap');
-  return { platform, referencedArtifacts: [reference.basename] };
+  return { platform, referencedArtifacts: [linux ? names.linuxAppImage : names.installer] };
 }
 
 // The Windows client selects a full NSIS installer, then requests the
