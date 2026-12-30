@@ -647,8 +647,10 @@ def mounted(work, dmg=DMG):
 def verify_release_seal(app):
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", app)
     details = run("/usr/bin/codesign", "--display", "--verbose=4", app)
-    fields = (details.stdout + details.stderr).splitlines()
-    require("Identifier=com.relai.mcp" in fields and "Signature=adhoc" in fields,
+    fields = details.stdout.splitlines() + details.stderr.splitlines()
+    seal = sorted(field for field in fields if field.startswith(
+        ("Identifier=", "Signature=", "Signature size=", "Authority=")))
+    require(seal == ["Identifier=com.relai.mcp", "Signature=adhoc"],
             "The release input is not sealed with the stock identifier and ad-hoc integrity policy.")
 
 
@@ -2298,6 +2300,25 @@ def release_input_workspace(work, prefix):
             raise SystemExit("The private macOS release-input cleanup directory still exists.")
 
 
+def export_verified_dmg(work, private, receipt, output):
+    """Expose only the exact DMG exercised by the installed smoke, without replacing prior output."""
+    name, _, _, _, image_sha = receipt
+    require(output.parent.resolve(strict=True) == work and output.name == name,
+            "Release DMG output must use the verified filename in the private work directory.")
+    image = private / name
+    require(image.is_file() and not image.is_symlink() and sha(image) == image_sha,
+            "The tested native DMG changed before export.")
+    # A fresh source/copy match alone could certify a replacement after the
+    # installed checks. Stage privately and link only the receipt-bound copy.
+    with tempfile.TemporaryDirectory(dir=work) as stage:
+        staged = Path(stage) / name
+        shutil.copyfile(image, staged, follow_symlinks=False)
+        require(staged.is_file() and not staged.is_symlink() and sha(staged) == image_sha
+                and not image.is_symlink() and sha(image) == image_sha,
+                "The tested native DMG changed during export.")
+        os.link(staged, work / name)
+
+
 def hdiutil_failure_message(error, mode):
     # Never include argv paths or raw subprocess output. An incomplete or
     # ambiguous capture cannot identify a create-failure reason.
@@ -2403,15 +2424,7 @@ def main():
                             "Private macOS release-input inventory did not match the installed image.")
                     print(marker, flush=True)
                 if args.output_dmg is not None:
-                    output_dmg = args.output_dmg.resolve()
-                    require(output_dmg.is_relative_to(temp) and output_dmg != temp,
-                            "Release DMG output must remain inside the hosted runner temporary directory.")
-                    require(output_dmg.name == receipt[0],
-                            "Release DMG output name must match the verified native architecture artifact.")
-                    output_dmg.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(private / receipt[0], output_dmg)
-                    require(output_dmg.is_file() and sha(output_dmg) == sha(private / receipt[0]),
-                            "The exported native DMG changed while leaving the private fixture.")
+                    export_verified_dmg(work, private, receipt, args.output_dmg)
         else:
             (package if args.mode == "package" else installed_smoke)(work, binary, mcp)
     except subprocess.CalledProcessError as error:

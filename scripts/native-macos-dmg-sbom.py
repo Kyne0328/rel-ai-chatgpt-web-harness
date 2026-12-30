@@ -64,8 +64,10 @@ def build_sbom_from_dmg(dmg, *, output, version, arch):
             app = mount / APP_NAME
             require(app.is_dir() and not app.is_symlink(), "The DMG does not contain the expected app bundle.")
             details = _run("/usr/bin/codesign", "--display", "--verbose=4", app)
-            text = details.stdout + details.stderr
-            require("Identifier=com.relai.mcp" in text and "Signature=adhoc" in text,
+            fields = details.stdout.splitlines() + details.stderr.splitlines()
+            seal = sorted(field for field in fields if field.startswith(
+                ("Identifier=", "Signature=", "Signature size=", "Authority=")))
+            require(seal == ["Identifier=com.relai.mcp", "Signature=adhoc"],
                     "The native DMG does not carry the expected ad-hoc same-ID seal.")
             _run("/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", app)
             # cctools lipo takes everything after -verify_arch as architecture names.

@@ -499,6 +499,77 @@ def exercise_queue_client_failure_diagnostic():
         assert classify(bad) == "unreported:other"
 
 
+INVALID_SEALS = (
+    "Identifier=com.relai.candidate\nSignature=adhoc\n",
+    "Identifier=com.relai.mcp.native.candidate\nSignature=adhoc\n",
+    "Identifier=com.relai.mcp\nSignature=adhoc-extra\n",
+    "Identifier=com.relai.mcp\nIdentifier=com.relai.other\nSignature=adhoc\n",
+    "Identifier=com.relai.mcp\nSignature=adhoc\nSignature=adhoc\n",
+    "Identifier=com.relai.mcp\nSignature=adhoc\nAuthority=Other\n",
+    "Identifier=com.relai.mcp\nSignature size=123\n",
+)
+
+
+def exercise_release_seal_and_export():
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    details = SimpleNamespace(stdout="", stderr="Identifier=com.relai.mcp\nSignature=adhoc\nTeamIdentifier=not set\n")
+    with patch.object(driver, "run", return_value=details):
+        driver.verify_release_seal("fixture.app")
+        for seal in INVALID_SEALS:
+            details.stderr = seal
+            try:
+                driver.verify_release_seal("fixture.app")
+            except SystemExit as error:
+                assert "stock identifier" in str(error)
+            else:
+                raise AssertionError("An incorrect native macOS seal was accepted.")
+
+    with tempfile.TemporaryDirectory() as root:
+        work = Path(root).resolve()
+        with driver.release_input_workspace(work, "verified-") as private:
+            image = private / "Rel.AI-MCP-1.3.0-mac-arm64.dmg"
+            output = work / image.name
+            content = b"tested DMG"
+            image.write_bytes(content)
+            receipt = (image.name, "desktop", "mcp", "binding", digest(image))
+            copy = shutil.copyfile
+
+            def changed_copy(source, destination, **options):
+                copy(source, destination, **options)
+                destination.write_bytes(b"edited DMG")
+
+            def denied(stage):
+                try:
+                    driver.export_verified_dmg(work, private, receipt, output)
+                except SystemExit as error:
+                    assert stage in str(error)
+                else:
+                    raise AssertionError("Changed macOS release bytes were exported.")
+                assert not os.path.lexists(output)
+
+            image.write_bytes(b"edited DMG")
+            denied("before export")
+            image.write_bytes(content)
+            with patch.object(shutil, "copyfile", side_effect=changed_copy):
+                denied("during export")
+            sentinel = work / "existing"
+            sentinel.write_bytes(b"unchanged")
+            output.symlink_to(sentinel)
+            try:
+                driver.export_verified_dmg(work, private, receipt, output)
+            except FileExistsError:
+                assert output.is_symlink() and sentinel.read_bytes() == b"unchanged"
+            else:
+                raise AssertionError("A pre-existing macOS export was overwritten.")
+            output.unlink()
+            driver.export_verified_dmg(work, private, receipt, output)
+            assert not output.samefile(image) and output.stat().st_nlink == 1
+        assert output.read_bytes() == content and digest(output) == receipt[4]
+
+
 def exercise_release_input_cleanup():
     spec = importlib.util.spec_from_file_location(
         "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
@@ -1691,7 +1762,8 @@ def exercise(arch):
             reject(lambda: check_producer(app, dmg, refused, arch, **kwargs), reason)
             assert not refused.exists()
 
-        denied("expected ad-hoc", seal="Identifier=com.relai.candidate\nSignature=adhoc\n")
+        for seal in INVALID_SEALS:
+            denied("expected ad-hoc", seal=seal)
         entry = app / "Contents/Resources/relai-service/bin/rel-ai-mcp-http.js"
         original = entry.read_bytes()
         write(entry, b"tampered")
@@ -1711,6 +1783,7 @@ def exercise(arch):
 
 
 if __name__ == "__main__":
+    exercise_release_seal_and_export()
     exercise_release_input_cleanup()
     exercise_hdiutil_failure_diagnostic()
     exercise_owner_health_probe_diagnostic()
