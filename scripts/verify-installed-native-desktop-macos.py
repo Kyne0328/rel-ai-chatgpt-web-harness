@@ -2364,10 +2364,11 @@ def main():
                     arch = native_node_arch()
                     verified = run(sys.executable, REPO / "scripts/native-macos-dmg-sbom.py",
                                    "--dmg", image, "--output", sbom, "--version", version, "--arch", arch)
+                    require(sbom.is_file() and not sbom.is_symlink(), "Invalid private macOS inventory file.")
                     marker = (f"RELAI_MACOS_NATIVE_SBOM_VERIFIED file={image.name} sha256={image_sha} "
-                              f"arch={arch} inventoryComplete=false")
+                              f"arch={arch} inventoryComplete=false sbomSha256={sha(sbom)}")
                     require(verified.stdout == marker + "\n" and sha(image) == image_sha
-                            and sbom.is_file() and not sbom.is_symlink() and sbom.stat().st_size > 0
+                            and sbom.stat().st_size > 0
                             and sbom.stat().st_mode & 0o077 == 0,
                             "Private macOS release-input inventory did not match the installed image.")
                     print(marker, flush=True)

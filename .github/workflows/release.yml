@@ -444,6 +444,11 @@ jobs:
 
   mac:
     name: Build macOS release (${{ matrix.arch }})
+    # Each matrix leg sets only its own key. The publisher cannot mount the
+    # images on Linux, so retain the verified inventory digest outside dist/.
+    outputs:
+      x64_sbom_sha256: ${{ steps.mac-sbom.outputs.x64_sbom_sha256 }}
+      arm64_sbom_sha256: ${{ steps.mac-sbom.outputs.arm64_sbom_sha256 }}
     needs:
       - preflight
       - release-gate
@@ -509,6 +514,7 @@ jobs:
             --no-default-features --features custom-protocol
           cargo "+$toolchain" build --locked --release --manifest-path crates/relai-mcp/Cargo.toml
       - name: Package and verify native same-ID macOS DMG
+        id: mac-sbom
         shell: bash
         env:
           RELAI_BUILD_MACOS_RELEASE_INPUT: '1'
@@ -522,11 +528,15 @@ jobs:
             "$built/relai-desktop" --mcp-binary "$built/relai-mcp" --output-dmg "$output"
           test -s "$output"
           sbom="$work/Rel.AI-MCP-${{ needs.preflight.outputs.version }}-mac-${{ matrix.arch }}.sbom.cdx.json"
-          python3 scripts/native-macos-dmg-sbom.py \
+          verified="$(python3 scripts/native-macos-dmg-sbom.py \
             --dmg "$output" \
             --output "$sbom" \
             --version '${{ needs.preflight.outputs.version }}' \
-            --arch '${{ matrix.arch }}'
+            --arch '${{ matrix.arch }}')"
+          printf '%s\n' "$verified"
+          sbom_sha256=${verified##* sbomSha256=}
+          [[ "$sbom_sha256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s_sbom_sha256=%s\n' '${{ matrix.arch }}' "$sbom_sha256" >> "$GITHUB_OUTPUT"
           test -s "$sbom"
           mkdir -p dist
           cp -p "$output" "dist/Rel.AI-MCP-${{ needs.preflight.outputs.version }}-mac-${{ matrix.arch }}.dmg"
@@ -705,13 +715,22 @@ jobs:
         id: native-mac-receipts
         shell: bash
         env:
+          MAC_X64_SBOM_SHA256: ${{ needs.mac.outputs.x64_sbom_sha256 }}
+          MAC_ARM64_SBOM_SHA256: ${{ needs.mac.outputs.arm64_sbom_sha256 }}
           VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
           for arch in x64 arm64; do
             stem="dist/Rel.AI-MCP-$VERSION-mac-$arch"
-            python3 scripts/native-macos-dmg-sbom.py --verify-receipt-only \
-              --dmg "$stem.dmg" --output "$stem.sbom.cdx.json" --version "$VERSION" --arch "$arch"
+            verified="$(python3 scripts/native-macos-dmg-sbom.py --verify-receipt-only \
+              --dmg "$stem.dmg" --output "$stem.sbom.cdx.json" --version "$VERSION" --arch "$arch")"
+            expected="$MAC_X64_SBOM_SHA256"
+            if [[ "$arch" == arm64 ]]; then expected="$MAC_ARM64_SBOM_SHA256"; fi
+            [[ "$expected" =~ ^[0-9a-f]{64}$ && "$verified" == *" sbomSha256=$expected" ]] || {
+              printf 'Published %s inventory differs from its sealed macOS producer.\n' "$arch" >&2
+              exit 1
+            }
+            printf '%s\n' "$verified"
             printf '%s_dmg=%s\n%s_sbom=%s\n' "$arch" "$stem.dmg" "$arch" "$stem.sbom.cdx.json" >> "$GITHUB_OUTPUT"
           done
       - name: Prepare release assets

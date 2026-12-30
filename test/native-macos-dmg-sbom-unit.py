@@ -1,6 +1,7 @@
 """Synthetic receipt/hash and macOS command-shape tests for the native DMG SBOM."""
 
 from contextlib import redirect_stdout
+from copy import deepcopy
 import errno
 import hashlib
 import io
@@ -33,6 +34,16 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+SERVICE_PATH = "Contents/Resources/relai-service/"
+PACKAGE_ROOTS = (
+    "node_modules/node-pty",
+    "node_modules/7zip-bin",
+    "node_modules/playwright-core",
+    "node_modules/@computer-use/default-clipboard-provider",
+    "node_modules/@computer-use/default-clipboard-provider/node_modules/clipboardy",
+)
+
+
 def fixture(arch):
     root = Path(tempfile.mkdtemp(prefix="relai-macos-sbom-unit-"))
     app = root / "Rel.AI MCP.app"
@@ -49,14 +60,25 @@ def fixture(arch):
     for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
         write(app / "Contents/Resources" / name, name.encode())
     service = app / "Contents/Resources/relai-service"
+    lock = (ROOT / "package-lock.json").read_bytes()
+    packages = json.loads(lock)["packages"]
+    runtime = json.loads((ROOT / "vendor/node-runtime/manifest.json").read_bytes())
+    target = runtime["targets"][f"darwin/{arch}"]
     service_files = {
         "node-runtime/node": (b"node-26.8.2", True),
         "node-runtime/LICENSE": (b"node license", False),
         "bin/rel-ai-mcp-http.js": (b"service entry", False),
-        "package-lock.json": (b"{\"lockfileVersion\":3}\n", False),
+        "package-lock.json": (lock, False),
+        # A nested export's package.json is data, not an installation.
+        "node_modules/7zip-bin/lib/package.json": (b'{"type":"module"}', False),
+        f"node_modules/7zip-bin/mac/{arch}/7za": (b"seven-zip", True),
         f"node_modules/node-pty/prebuilds/darwin-{arch}/pty.node": (b"pty", False),
         f"node_modules/node-pty/prebuilds/darwin-{arch}/spawn-helper": (b"helper", True),
     }
+    for key in PACKAGE_ROOTS:
+        name = key.rsplit("node_modules/", 1)[1]
+        service_files[key + "/package.json"] = (
+            json.dumps({"name": name, "version": packages[key]["version"]}).encode(), False)
     for relative, (data, executable) in service_files.items():
         write(service / relative, data, executable)
     records = []
@@ -66,14 +88,15 @@ def fixture(arch):
                         "sha256": digest(path), "executable": executable})
     receipt = {
         "schemaVersion": 1,
-        "packageIdentity": "rel.ai.mcp.service",
+        "packageIdentity": "com.relai.mcp",
         "platform": "darwin",
         "arch": arch,
         "node": {"path": "node-runtime/node", "license": "node-runtime/LICENSE",
-                 "version": "26.8.2", "archiveSha256": "a" * 64},
+                 "version": runtime["nodeVersion"], "archive": target["archive"],
+                 "archiveSha256": target["archiveSha256"]},
         "serviceEntry": "bin/rel-ai-mcp-http.js",
         "dependencyLock": {"path": "package-lock.json", "sha256": digest(service / "package-lock.json")},
-        "sourceManifestSha256": "b" * 64,
+        "sourceManifestSha256": digest(ROOT / "vendor/node-runtime/service-resources.json"),
         "electronImports": [],
         "nativeDependencies": [{
             "package": "node-pty",
@@ -87,11 +110,12 @@ def fixture(arch):
     return root, app
 
 
-# Frozen semantic digests from the replaced Python producer. These cover all
-# fields, not just the asserted subset, without keeping a second graph owner.
+# Golden digests cover the complete document. The release version in the
+# checkout's real lock varies between builds; verify its bytes and those of
+# the service receipt independently before normalizing just those fields.
 EXPECTED = {
-    "arm64": ("abc268bd-7833-4712-802f-ca95a4972902", "89c9b22c81e0fa9414163888cc44090118dcd5ea58f64f27b227db4c2e33050a"),
-    "x64": ("8bf82c26-8014-4057-82c9-a7445e8096a5", "8490975082048f2d40187d17e912b031464972ada7066139b811bd8ee1a39607"),
+    "arm64": ("abc268bd-7833-4712-802f-ca95a4972902", "12da0dd84615a9e7537472208b5e36a0a08b2ca39f98ddc2c87fefd7d68181f4"),
+    "x64": ("8bf82c26-8014-4057-82c9-a7445e8096a5", "7c5535223d241405ec79c84ade1686cf75f4e27ccd455adfd9cde0059e4e222b"),
 }
 
 
@@ -144,7 +168,8 @@ def reject(operation, reason):
 
 
 def verify_document(app, dmg, output, arch):
-    marker = f"RELAI_MACOS_NATIVE_SBOM_VERIFIED file={dmg.name} sha256={digest(dmg)} arch={arch} inventoryComplete=false\n"
+    marker = (f"RELAI_MACOS_NATIVE_SBOM_VERIFIED file={dmg.name} sha256={digest(dmg)} "
+              f"arch={arch} inventoryComplete=false sbomSha256={digest(output)}\n")
     flags = ["--dmg", str(dmg), "--output", str(output), "--version", "1.3.0", "--arch", arch]
     printed = io.StringIO()
     with redirect_stdout(printed):
@@ -153,16 +178,19 @@ def verify_document(app, dmg, output, arch):
     document = json.loads(output.read_bytes())
     serial, semantic_sha = EXPECTED[arch]
     assert document["serialNumber"] == f"urn:uuid:{serial}"
-    assert hashlib.sha256(json.dumps(document, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == semantic_sha
     subject = document["metadata"]["component"]
     assert subject["hashes"] == [{"alg": "SHA-256", "content": digest(dmg)}]
     assert subject["properties"][-2]["name"] == "rel.ai.dmgSha256"
     assert subject["purl"] == f"pkg:generic/rel.ai-mcp@1.3.0?arch={arch}&os=macos"
     assert document["compositions"] == [{"aggregate": "incomplete", "assemblies": [subject["purl"]]}]
     actual = sorted(p.relative_to(app).as_posix() for p in app.rglob("*") if p.is_file())
-    assert [row["name"] for row in document["components"]] == actual
-    assert document["dependencies"] == [{"ref": subject["purl"], "dependsOn": ["rel.ai:file:macos:" + p for p in actual]}]
-    for item in document["components"]:
+    files = document["components"][:len(actual)]
+    node, *npm = document["components"][len(actual):]
+    assert [row["name"] for row in files] == actual
+    refs = [row["bom-ref"] for row in document["components"]]
+    assert len(set(refs)) == len(refs)
+    assert document["dependencies"] == [{"ref": subject["purl"], "dependsOn": refs}]
+    for item in files:
         assert "electron" not in json.dumps(item).lower()
         path = app / item["name"]
         assert item["hashes"] == [{"alg": "SHA-256", "content": digest(path)}]
@@ -172,7 +200,104 @@ def verify_document(app, dmg, output, arch):
         assert props["rel.ai.executable"] == str(bool(path.stat().st_mode & 0o111)).lower()
         if item["name"].endswith("/pty.node"):
             assert props["rel.ai.package"] == "node-pty"
+    service = app / SERVICE_PATH
+    runtime = json.loads((ROOT / "vendor/node-runtime/manifest.json").read_bytes())
+    assert node["type"] == "application" and node["name"] == "Node.js"
+    assert node["version"] == runtime["nodeVersion"]
+    assert node["purl"] == f"pkg:generic/nodejs@{node['version']}?arch={arch}&os=darwin"
+    assert node["hashes"] == [{"alg": "SHA-256", "content": digest(service / "node-runtime/node")}]
+    assert node["properties"][-1]["value"] == runtime["targets"][f"darwin/{arch}"]["archiveSha256"]
+    assert [row["bom-ref"] for row in npm] == ["rel.ai:npm:macos:" + key for key in sorted(PACKAGE_ROOTS)]
+    for key, item in zip(sorted(PACKAGE_ROOTS), npm, strict=True):
+        manifest = service / key / "package.json"
+        package = json.loads(manifest.read_bytes())
+        assert item["type"] == "library" and item["name"] == package["name"]
+        assert item["version"] == package["version"]
+        assert item["purl"] == f"pkg:npm/{package['name'].replace('@', '%40')}@{package['version']}"
+        assert item["properties"] == [
+            {"name": "rel.ai.shippedPath", "value": manifest.relative_to(app).as_posix()},
+            {"name": "rel.ai.npmManifestSha256", "value": digest(manifest)},
+            {"name": "rel.ai.npmLockSha256", "value": digest(service / "package-lock.json")},
+        ]
+    stable = deepcopy(document)
+    for row in stable["components"]:
+        if row["name"] in (SERVICE_PATH + "package-lock.json", SERVICE_PATH + "relai-service-runtime.json"):
+            row["hashes"][0]["content"] = "checked"
+            row["properties"][1]["value"] = "checked"
+        elif row["type"] == "library":
+            row["properties"][-1]["value"] = "checked"
+    assert hashlib.sha256(json.dumps(stable, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == semantic_sha
     return document
+
+
+def exercise_software_inventory(app, dmg, output, arch, document):
+    original = output.read_bytes()
+    flags = ["--dmg", str(dmg), "--output", str(output), "--version", "1.3.0", "--arch", arch]
+    # A byte substitution can still describe exactly the same JSON graph.
+    # The value returned from Rust must bind the actual descriptor it read.
+    measured = digest(output)
+    write(output, original + b" ")
+    with patch.object(MODULE, "build_sbom_from_dmg", return_value=measured):
+        try:
+            MODULE.main(flags)
+        except SystemExit as error:
+            assert "changed after" in str(error)
+        else:
+            raise AssertionError("Changed SBOM bytes were accepted after production.")
+    for case in ("wrong-name", "wrong-version", "wrong-manifest", "missing", "extra", "runtime"):
+        altered = deepcopy(document)
+        rows = altered["components"]
+        if case == "wrong-name":
+            rows[-1]["name"] = "other"
+        elif case == "wrong-version":
+            rows[-1]["version"] = "0.0.0"
+        elif case == "wrong-manifest":
+            rows[-1]["properties"][1]["value"] = "f" * 64
+        elif case == "missing":
+            rows.pop()
+        elif case == "extra":
+            rows.append(dict(rows[-1], name="unshipped", **{"bom-ref": "rel.ai:npm:macos:unshipped"}))
+        else:
+            next(row for row in rows if row["type"] == "application")["hashes"][0]["content"] = "0" * 64
+        # A self-consistent dependency list alone must not authorize this.
+        altered["dependencies"][0]["dependsOn"] = [row["bom-ref"] for row in rows]
+        write(output, json.dumps(altered).encode())
+        reject(lambda: MODULE.verify_receipt(dmg, output, version="1.3.0", arch=arch), "not bound")
+    write(output, original)
+
+    service = app / SERVICE_PATH
+    receipt_path = service / "relai-service-runtime.json"
+    base = receipt_path.read_bytes()
+    rejected = output.parent / "rejected" / output.name
+    for case, reason in (("version", "npm identity"), ("name", "npm identity"),
+                         ("missing", "npm manifest"), ("lock", "Sealed npm lock"),
+                         ("node", "Mac runtime")):
+        receipt = json.loads(base)
+        relative = "package-lock.json" if case == "lock" else "node_modules/node-pty/package.json"
+        path = service / relative
+        before = path.read_bytes()
+        entry = next(r for r in receipt["files"] if r["path"] == relative)
+        if case == "missing":
+            path.unlink()
+            receipt["files"].remove(entry)
+        elif case == "node":
+            receipt["node"]["archiveSha256"] = "a" * 64
+        else:
+            # Also update the entire local receipt so a stale file hash is
+            # not the reason the sealed package is refused.
+            if case == "lock":
+                write(path, before + b" ")
+                receipt["dependencyLock"]["sha256"] = digest(path)
+            else:
+                changed = json.loads(before)
+                changed[case] = "0.0.0" if case == "version" else "another-package"
+                write(path, json.dumps(changed).encode())
+            entry.update(sha256=digest(path), bytes=path.stat().st_size)
+        write(receipt_path, json.dumps(receipt).encode())
+        reject(lambda: check_producer(app, dmg, rejected, arch), reason)
+        assert not rejected.exists()
+        write(path, before)
+        write(receipt_path, base)
 
 
 def exercise_playwright_icon(app, dmg, output, arch):
@@ -1522,6 +1647,7 @@ def exercise(arch):
         write(dmg, image)
         check_producer(app, dmg, output, arch)
         document = verify_document(app, dmg, output, arch)
+        exercise_software_inventory(app, dmg, output, arch, document)
 
         def verify():
             MODULE.verify_receipt(dmg, output, version="1.3.0", arch=arch)

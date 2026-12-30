@@ -16,7 +16,7 @@ use std::{
 const PTY: &str = "node_modules/node-pty";
 const RECEIPT: &str = "relai-service-runtime.json";
 
-fn read_json(path: &Path) -> Result<(Value, String)> {
+pub(super) fn read_json(path: &Path) -> Result<(Value, String)> {
     let mut data = Vec::new();
     let record = measure(path, Some(&mut data))?;
     Ok((serde_json::from_slice(&data)?, record.digest))

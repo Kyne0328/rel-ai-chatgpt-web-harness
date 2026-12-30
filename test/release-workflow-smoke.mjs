@@ -541,6 +541,13 @@ function verifyWorkflowContracts() {
   assert.match(macRelease, /verify-installed-native-desktop-macos\.py release-input[\s\S]*--output-dmg/, 'macOS release packaging must run the private stock-profile replacement proof before upload');
   assert.match(macRelease, /native-macos-dmg-sbom\.py[\s\S]*--dmg[\s\S]*--output[\s\S]*--arch/, 'macOS release packaging must emit an SBOM bound to the sealed native DMG');
   assert.match(macRelease, /\.sbom\.cdx\.json/, 'macOS release packaging must upload the arch-specific native SBOM receipt');
+  for (const arch of ['x64', 'arm64']) {
+    assert.ok(macRelease.includes(arch + '_sbom_sha256: ${{ steps.mac-sbom.outputs.' + arch + '_sbom_sha256 }}'));
+    assert.ok(publication.includes('MAC_' + arch.toUpperCase() + '_SBOM_SHA256: ${{ needs.mac.outputs.' + arch + '_sbom_sha256 }}'));
+  }
+  assert.match(macRelease, /id: mac-sbom[\s\S]*sbom_sha256=\$\{verified##\* sbomSha256=\}[\s\S]*%s_sbom_sha256=%s[\s\S]*GITHUB_OUTPUT/);
+  assert.match(publication, /--verify-receipt-only[\s\S]*MAC_X64_SBOM_SHA256[\s\S]*MAC_ARM64_SBOM_SHA256[\s\S]*sbomSha256=\$expected[\s\S]*exit 1[\s\S]*npm run prepare:release-assets/,
+    'publication must enforce the digest returned from the measured macOS SBOM bytes for each architecture');
   assert.doesNotMatch(macRelease, /electron/i, 'macOS release packaging must not fall back to the Electron launcher');
   assert.doesNotMatch(windowsRelease, /npm run test:release|npm run test:frontend|benchmark:/, 'Windows release packaging must keep only platform-specific validation');
   for (const platformSection of [windowsRelease, linuxRelease, debRelease, macRelease]) {

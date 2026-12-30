@@ -253,7 +253,140 @@ fn components(app: &Path, arch: &str, plist_sha: &str) -> Result<Vec<Value>> {
             "name":name,"hashes":[hash_record(&measured.digest)],"properties":properties}),
         );
     }
+    result.extend(software_components(&result, arch, Some((app, &receipt)))?);
     Ok(result)
+}
+
+// Index only actual node_modules installation boundaries. A package's
+// lib/package.json or export-map directory is not another installed package.
+// Each nested install gets its own manifest and lock key, even when two
+// versions (or two copies of one version) are present.
+fn package_roots<'a>(path: &'a str, roots: &mut BTreeSet<&'a str>) -> Result<()> {
+    let mut tail = path;
+    while let Some(module) = tail.strip_prefix("node_modules/") {
+        let (_, rest) = module.split_once('/').ok_or("Invalid npm package path.")?;
+        tail = if module.starts_with('@') {
+            rest.split_once('/')
+                .ok_or("Invalid scoped npm package path.")?
+                .1
+        } else {
+            rest
+        };
+        roots.insert(&path[..path.len() - tail.len() - 1]);
+    }
+    Ok(())
+}
+
+// The release job and the later Linux publication job both have the locked
+// checkout. Neither its dev dependencies nor unshipped optional packages are
+// evidence. Discover packages from *measured file rows*, require an identical
+// shipped lock, and verify each manifest in the sealed mount at production.
+// At publication rebuild these identities from those rows and that same lock.
+fn software_components(
+    files: &[Value],
+    arch: &str,
+    mounted: Option<(&Path, &Value)>,
+) -> Result<Vec<Value>> {
+    let mut shipped = BTreeMap::new();
+    let mut roots = BTreeSet::new();
+    for file in files {
+        if let Some(path) = file["name"]
+            .as_str()
+            .and_then(|name| name.strip_prefix(SERVICE))
+        {
+            if path.split('/').any(|s| matches!(s, "" | "." | "..")) || path.contains(['\\', '\0'])
+            {
+                return Err("Invalid measured service path.".into());
+            }
+            package_roots(path, &mut roots)?;
+            shipped.insert(
+                path,
+                file["hashes"][0]["content"]
+                    .as_str()
+                    .ok_or("Missing file digest.")?,
+            );
+        }
+    }
+    let (lock, lock_sha) = service::read_json(Path::new("package-lock.json"))?;
+    if lock["lockfileVersion"] != 3 || shipped.get("package-lock.json") != Some(&lock_sha.as_str())
+    {
+        return Err("Sealed npm lock does not match the release checkout.".into());
+    }
+    let (runtime, _) = service::read_json(Path::new("vendor/node-runtime/manifest.json"))?;
+    let version = runtime["nodeVersion"]
+        .as_str()
+        .ok_or("Missing Node version.")?;
+    let target = &runtime["targets"][format!("darwin/{arch}")];
+    let executable = "node-runtime/node";
+    let binary = shipped
+        .get(executable)
+        .ok_or("Missing bundled Node executable.")?;
+    if !valid_digest(&target["archiveSha256"])
+        || !shipped.contains_key("node-runtime/LICENSE")
+        || !shipped.contains_key("bin/rel-ai-mcp-http.js")
+        || !roots.contains("node_modules/node-pty")
+        || !roots.contains("node_modules/7zip-bin")
+    {
+        return Err("Missing native Mac service components.".into());
+    }
+    if let Some((_, receipt)) = mounted {
+        let node = &receipt["node"];
+        if receipt["packageIdentity"] != "com.relai.mcp"
+            || receipt["serviceEntry"] != "bin/rel-ai-mcp-http.js"
+            || receipt["dependencyLock"]["path"] != "package-lock.json"
+            || receipt["dependencyLock"]["sha256"] != lock_sha
+            || node["path"] != executable
+            || node["license"] != "node-runtime/LICENSE"
+            || node["version"] != version
+            || node["archive"] != target["archive"]
+            || node["archiveSha256"] != target["archiveSha256"]
+        {
+            return Err("Mac runtime or dependency lock does not match its receipt.".into());
+        }
+    }
+    let purl = format!("pkg:generic/nodejs@{version}?arch={arch}&os=darwin");
+    let mut rows = vec![json!({
+        "type":"application", "name":"Node.js", "version":version, "purl":purl, "bom-ref":purl,
+        "hashes":[hash_record(binary)],
+        "properties":[prop("shippedPath",format!("{SERVICE}{executable}")),
+            prop("nodeArchiveSha256",target["archiveSha256"].as_str().unwrap())]
+    })];
+    for root in roots {
+        let manifest = format!("{root}/package.json");
+        let digest = shipped
+            .get(manifest.as_str())
+            .ok_or("Missing shipped npm manifest.")?;
+        let name = root.rsplit_once("node_modules/").unwrap().1;
+        let locked = &lock["packages"][root];
+        let version = locked["version"]
+            .as_str()
+            .filter(|s| semver::Version::parse(s).is_ok())
+            .ok_or("Installed npm package is not in the release lock.")?;
+        if locked.get("name").is_some_and(|v| v != name) || locked["link"] == true {
+            return Err("Invalid locked npm identity.".into());
+        }
+        if let Some((app, _)) = mounted {
+            let (package, sha) = service::read_json(&app.join(SERVICE).join(&manifest))?;
+            if sha != *digest || package["name"] != name || package["version"] != version {
+                return Err(
+                    "Shipped npm identity does not match its measured manifest and lock.".into(),
+                );
+            }
+        }
+        // The manifest digest identifies that file only, not the tarball.
+        let purl = format!(
+            "pkg:npm/{}@{}",
+            name.replace('@', "%40"),
+            version.replace('+', "%2B")
+        );
+        rows.push(json!({
+            "type":"library", "name":name, "version":version, "purl":purl,
+            "bom-ref":format!("rel.ai:npm:macos:{root}"),
+            "properties":[prop("shippedPath",format!("{SERVICE}{manifest}")),
+                prop("npmManifestSha256",digest), prop("npmLockSha256",&lock_sha)]
+        }));
+    }
+    Ok(rows)
 }
 
 struct Subject<'a> {
@@ -296,18 +429,18 @@ impl Subject<'_> {
                 "hashes":[hash_record(&dmg.digest)],
                 "properties":[prop("platform","darwin"),prop("arch",arch),
                     prop("inventoryComplete","false"),prop("signing","adhoc"),
-                    prop("inventoryScope","Exact files observed in the sealed DMG and the receipt-owned native service closure; package dependency and system-framework identities are not claimed."),
+                    prop("inventoryScope","Exact sealed app files, bundled Node runtime and installed service npm manifests matched to the shipped release lock."),
                     prop("file",name),prop("dmgSha256",&dmg.digest),prop("dmgBytes",dmg.size)]
             },"properties":[prop("inventoryComplete","false"),
-                prop("inventoryScope","Sealed DMG files plus receipt-owned service files only."),
-                prop("omissionReason","No npm, Cargo, or system-framework component is included without shipped metadata that can be independently verified from this DMG."),
+                prop("inventoryScope","Sealed app files, Node.js and receipt-owned npm installations."),
+                prop("omissionReason","Renderer bundles, linked Cargo dependencies and system frameworks have no independently verified component graph in this inventory."),
                 prop("archive",name),prop("dmgSha256",&dmg.digest),prop("dmgBytes",dmg.size)]},
             "components":components,"dependencies":[{"ref":purl,"dependsOn":refs}],
             "compositions":[{"aggregate":"incomplete","assemblies":[purl]}]
         })
     }
 
-    fn verify(&self, output: &Path) -> Result<()> {
+    fn verify(&self, output: &Path) -> Result<String> {
         let expected = format!(
             "Rel.AI-MCP-{}-mac-{}.sbom.cdx.json",
             self.version, self.arch
@@ -316,14 +449,19 @@ impl Subject<'_> {
             return Err("Unexpected native Mac publication filename.".into());
         }
         let mut bytes = Vec::new();
-        measure(output, Some(&mut bytes))?;
+        let measured = measure(output, Some(&mut bytes))?;
         let doc: Value = serde_json::from_slice(&bytes)?;
         let components = doc["components"]
             .as_array()
             .filter(|rows| !rows.is_empty())
             .ok_or("Missing native inventory.")?;
         let mut names = BTreeSet::new();
-        for file in components {
+        let file_count = components
+            .iter()
+            .take_while(|c| c["type"] == "file")
+            .count();
+        let (files, software) = components.split_at(file_count);
+        for file in files {
             let name = file["name"].as_str().ok_or("Invalid component path.")?;
             check_runtime_path(name)?;
             if name == PLAYWRIGHT_ICON
@@ -348,13 +486,14 @@ impl Subject<'_> {
             }
         }
         if REQUIRED.iter().any(|name| !names.contains(*name))
+            || software_components(files, self.arch, None)? != software
             || self.document(components.clone()) != doc
         {
             return Err(
                 "Native Mac SBOM is not bound to this exact archive and architecture.".into(),
             );
         }
-        Ok(())
+        Ok(measured.digest)
     }
 }
 
@@ -414,9 +553,9 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
             out.write_all(b"\n")?;
         }
         [receipt] if mode == "--verify-mac-dmg-sbom" => {
-            subject.verify(Path::new(receipt))?;
+            let digest = subject.verify(Path::new(receipt))?;
             println!(
-                "RELAI_MACOS_NATIVE_SBOM_VERIFIED file={} sha256={} arch={arch} inventoryComplete=false",
+                "RELAI_MACOS_NATIVE_SBOM_VERIFIED file={} sha256={} arch={arch} inventoryComplete=false sbomSha256={digest}",
                 subject.name, subject.dmg.digest
             );
         }

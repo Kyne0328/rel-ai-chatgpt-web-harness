@@ -90,6 +90,7 @@ def build_sbom_from_dmg(dmg, *, output, version, arch):
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("xb") as stream:
         stream.write(body)
+    return hashlib.sha256(body).hexdigest()
 
 
 def verify_receipt(dmg, receipt, *, version, arch):
@@ -105,9 +106,13 @@ def main(argv=None):
     parser.add_argument("--verify-receipt-only", action="store_true")
     args = parser.parse_args(argv)
     try:
+        expected = None
         if not args.verify_receipt_only:
-            build_sbom_from_dmg(args.dmg, output=args.output, version=args.version, arch=args.arch)
+            expected = build_sbom_from_dmg(args.dmg, output=args.output, version=args.version, arch=args.arch)
         marker = verify_receipt(args.dmg, args.output, version=args.version, arch=args.arch)
+        if expected is not None:
+            require(marker.endswith(f" sbomSha256={expected}\n".encode("ascii")),
+                    "Native macOS inventory changed after its sealed measurement.")
         print(marker.decode("ascii"), end="", flush=True)
     except (OSError, ValueError, subprocess.CalledProcessError, plistlib.InvalidFileException) as error:
         raise SystemExit(str(error)) from None
