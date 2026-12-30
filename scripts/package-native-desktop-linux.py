@@ -623,10 +623,10 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
         if relative in DEB_DASHBOARD_BOOTSTRAP_INPUTS:
             require(data == dashboard_bootstrap_release_modules()[relative],
                     "Only the exact Electron dashboard bootstrap may be removed.")
-        browser_runtime = relative == DEB_BROWSER_RUNTIME
+        browser_runtime = relative in (DEB_BROWSER_RUNTIME, DEB_BROWSER_PROFILE)
         if browser_runtime or relative in DEB_ELECTRON_BROWSER_FILES:
             require(data == browser_driver_release_modules()[relative],
-                    "Only the exact Electron Browser bridge and its two caller references may be removed.")
+                    "Only the exact Electron Browser bridge and unused profile controls may be removed.")
         core_metadata = core_desktop and relative == ELECTRON_CORE_METADATA
         changes_caller = relative in DEB_CHANGES_CALLERS
         if changes_caller:
@@ -1147,10 +1147,11 @@ def verify_released_ui_stop_payload(resources):
 
 
 DEB_BROWSER_RUNTIME = "src/browser/browserRuntime.ts"
+DEB_BROWSER_PROFILE = "src/browser/browserProfile.ts"
 DEB_PLAYWRIGHT_BROWSER_DRIVER = "src/browser/playwrightBrowserDriver.ts"
 DEB_ELECTRON_BROWSER_FILES = ("src/browser/browserDriver.ts", "src/browser/nativeBridge.ts")
 DEB_ELECTRON_BROWSER_FORBIDDEN = (*DEB_ELECTRON_BROWSER_FILES, "src/browser/browserDriver.runtime.js",
-                                  "src/browser/nativeBridge.runtime.js")
+                                  "src/browser/nativeBridge.runtime.js", "src/browser/browserProfile.runtime.js")
 DEB_BROWSER_RUNTIME_LIMIT = 64 * 1024
 
 
@@ -1168,7 +1169,21 @@ def browser_driver_release_modules():
     runtime = stock.replace(before, after, 1).replace(clear, b"", 1)
     require(not re.search(rb"(?:\./browserDriver\.ts|\./nativeBridge\.ts|clearBrowserProfileSession)", runtime),
             "The Debian Browser runtime retained an Electron IPC dependency.")
-    return {**dict.fromkeys(DEB_ELECTRON_BROWSER_FILES), DEB_BROWSER_RUNTIME: runtime}
+    # These three bodies are reachable only from Electron desktop-host IPC.
+    # Unlike the global Clear, Browser's per-principal clear_profile stays.
+    profile = (ROOT / DEB_BROWSER_PROFILE).read_bytes()
+    require(0 < len(profile) <= DEB_BROWSER_RUNTIME_LIMIT, "Invalid Browser profile module size.")
+    body, separator, exports = profile.partition(b"\nexport {\n")
+    require(separator and exports.endswith(b"};\nexport type { BrowserProfileMode };\n"),
+            "The Debian Browser profile exports changed.")
+    for name in (b"clearPersistentBrowserProfiles", b"persistentBrowserProfileDirectories", b"forgetPersistentBrowserSite"):
+        declaration = rb"(?ms)^(?:async )?function " + name + rb"\([^\n]+\n.*?^}\n\n"
+        body, declarations = re.subn(declaration, b"", body)
+        exports, bindings = re.subn(rb"\b" + name + rb", ?", b"", exports)
+        require(declarations == bindings == 1 and name not in body and name not in exports,
+                "The Debian Browser profile controls no longer match the Electron-only bodies.")
+    return {**dict.fromkeys(DEB_ELECTRON_BROWSER_FILES), DEB_BROWSER_RUNTIME: runtime,
+            DEB_BROWSER_PROFILE: body + separator + exports}
 
 
 def verify_released_browser_driver_payload(resources):
@@ -1177,8 +1192,9 @@ def verify_released_browser_driver_payload(resources):
             and all(row["path"] not in DEB_ELECTRON_BROWSER_FORBIDDEN for row in rows),
             "The Debian service retained an Electron Browser bridge resource.")
     driver = DEB_PLAYWRIGHT_BROWSER_DRIVER
-    expected = {DEB_BROWSER_RUNTIME: browser_driver_release_modules()[DEB_BROWSER_RUNTIME],
-                driver: (ROOT / driver).read_bytes()}
+    modules = browser_driver_release_modules()
+    expected = {relative: modules[relative] for relative in (DEB_BROWSER_RUNTIME, DEB_BROWSER_PROFILE)}
+    expected[driver] = (ROOT / driver).read_bytes()
     for relative, data in expected.items():
         file = resources / relative
         info = file.lstat()

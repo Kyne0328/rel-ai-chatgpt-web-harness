@@ -641,7 +641,7 @@ class DebReadOwnership(unittest.TestCase):
                     *PACKAGE["NODE_STDIO_MODULES"], *PACKAGE["NODE_STDIO_ENTRIES"],
                     *PACKAGE["SYSTEM_GIT_VERSION_CALLERS"], *PACKAGE["ELECTRON_CORE_DESKTOP"],
                     *PACKAGE["DEB_DASHBOARD_BOOTSTRAP_INPUTS"], *PACKAGE["DEB_ELECTRON_BROWSER_FILES"],
-                    PACKAGE["DEB_BROWSER_RUNTIME"], PACKAGE["DEB_PLAYWRIGHT_BROWSER_DRIVER"],
+                    PACKAGE["DEB_BROWSER_RUNTIME"], PACKAGE["DEB_BROWSER_PROFILE"], PACKAGE["DEB_PLAYWRIGHT_BROWSER_DRIVER"],
                     PACKAGE["DEB_WINDOWS_UIA"]):
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -1906,7 +1906,8 @@ timeout() {
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
                                                {uia_relative: PACKAGE["deb_windows_uia_module"]()})
         uia = self.stage / uia_relative
-        browser_driver = tuple(self.stage / PACKAGE[key] for key in ("DEB_BROWSER_RUNTIME", "DEB_PLAYWRIGHT_BROWSER_DRIVER"))
+        browser_driver = tuple(self.stage / PACKAGE[key] for key in (
+            "DEB_BROWSER_RUNTIME", "DEB_BROWSER_PROFILE", "DEB_PLAYWRIGHT_BROWSER_DRIVER"))
         for file in (selector, display_host, dispatcher, project_handlers, *core, *uri_modules, *tidy,
                      *probe_modules, *browser_driver, uia, self.stage / "src/runtimeBuildIdentity.js",
                      *(file for file, _ in displays.values()), self.module, self.runtime, self.binary, self.owner_receipt):
@@ -1949,6 +1950,15 @@ timeout() {
                         owner(self.root, archive)
                     probe.assert_not_called()
                 copied.write_bytes(original)
+
+            browser_profile = self.stage / PACKAGE["DEB_BROWSER_PROFILE"]
+            for file in (browser_profile, archive / browser_profile.relative_to("/")):
+                original = file.read_bytes()
+                file.write_bytes((ROOT / PACKAGE["DEB_BROWSER_PROFILE"]).read_bytes())
+                with self.assertRaisesRegex(SystemExit, "changed the selected Browser runtime"):
+                    owner(self.root, archive)
+                probe.assert_not_called()
+                file.write_bytes(original)
 
             for file in (*core, project_handlers):
                 archived = archive / file.relative_to("/")
@@ -2544,9 +2554,11 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         modules = PACKAGE["browser_driver_release_modules"]()
         removed = PACKAGE["DEB_ELECTRON_BROWSER_FILES"]
         runtime = PACKAGE["DEB_BROWSER_RUNTIME"]
+        profile = PACKAGE["DEB_BROWSER_PROFILE"]
         driver = PACKAGE["DEB_PLAYWRIGHT_BROWSER_DRIVER"]
         stock = (ROOT / runtime).read_bytes()
-        self.assertEqual(set(modules), {*removed, runtime})
+        stock_profile = (ROOT / profile).read_bytes()
+        self.assertEqual(set(modules), {*removed, runtime, profile})
         self.assertEqual(modules[runtime], re.sub(
             rb"(?m)^      await clearBrowserProfileSession\(directory\);\n", b"",
             stock.replace(b"clearBrowserProfileSession, launchBrowserDriver",
@@ -2559,6 +2571,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         args = (self.stage, self.resource_root, self.binary, self.owner_receipt)
         with self.assertRaisesRegex(SystemExit, "exact Electron Browser bridge"):
             apply(*args, {**modules, runtime: stock})
+        with self.assertRaisesRegex(SystemExit, "exact Electron Browser bridge"):
+            apply(*args, {**modules, profile: stock_profile})
         apply(*args, modules)
         verify = PACKAGE["verify_released_browser_driver_payload"]
         verify(self.stage)
@@ -2583,18 +2597,26 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaisesRegex(SystemExit, "changed the selected Browser runtime"):
             verify(self.stage)
         (self.stage / runtime).write_bytes(modules[runtime])
+        (self.stage / profile).write_bytes(stock_profile)
+        with self.assertRaisesRegex(SystemExit, "changed the selected Browser runtime"):
+            verify(self.stage)
+        (self.stage / profile).write_bytes(modules[profile])
         verify(self.stage)
 
-        # Run the existing inert local-IO and private Browser profile tests
-        # with the exact packaged runtime and no access to either IPC file.
+        # Execute the existing local-IO and private profile tests against the
+        # exact staged runtime and profile module, without either Electron bridge.
         program = r"""
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {registerHooks} from 'node:module';
 import {pathToFileURL} from 'node:url';
-const [staged, src, test] = process.argv.slice(1).map(x => String(pathToFileURL(x)));
-const selected = fs.readFileSync(new URL(staged));
-let loads = 0;
+const [stagedRuntime, sourceRuntime, stagedProfile, sourceProfile, test] =
+  process.argv.slice(1).map(x => String(pathToFileURL(x)));
+const selected = new Map([
+  [sourceRuntime, fs.readFileSync(new URL(stagedRuntime))],
+  [sourceProfile, fs.readFileSync(new URL(stagedProfile))]
+]);
+const loads = [];
 registerHooks({
   resolve(specifier, context, next) {
     const result = next(specifier, context);
@@ -2602,16 +2624,18 @@ registerHooks({
     return result;
   },
   load(url, context, next) {
-    if (url !== src) return next(url, context);
-    loads++;
-    return {format:'module-typescript', source:selected, shortCircuit:true};
+    if (!selected.has(url)) return next(url, context);
+    loads.push(url);
+    return {format:'module-typescript', source:selected.get(url), shortCircuit:true};
   },
 });
+process.argv.push('--debian-without-electron-profile-controls');
 await import(test);
-assert.equal(loads, 1);
+assert.deepEqual(loads.sort(), [...selected.keys()].sort());
 """
         completed = subprocess.run(["node", "--input-type=module", "-e", program, str(self.stage / runtime),
-                                    str((ROOT / runtime).resolve(strict=True)),
+                                    str((ROOT / runtime).resolve(strict=True)), str(self.stage / profile),
+                                    str((ROOT / profile).resolve(strict=True)),
                                     str((ROOT / "test/browser-local-io-unit.mjs").resolve(strict=True))],
                                    capture_output=True, text=True, check=False, timeout=15)
         self.assertEqual(completed.returncode, 0, completed.stderr)

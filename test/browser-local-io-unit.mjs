@@ -5,12 +5,10 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 
 import { createBrowserRuntime } from '../src/browser/browserRuntime.ts';
-import {
-  browserProfileDirectory,
-  clearPersistentBrowserProfiles,
-  persistentBrowserProfileRoot
-} from '../src/browser/browserProfile.ts';
+import * as browserProfiles from '../src/browser/browserProfile.ts';
 import { browserProfilePrincipalFingerprint, principalFingerprint } from '../src/mcp/principal.ts';
+
+const { browserProfileDirectory, persistentBrowserProfileRoot } = browserProfiles;
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-browser-local-io-'));
 const primary = path.join(temp, 'downloads-workspace');
@@ -270,9 +268,16 @@ try {
   );
   assert.equal(fs.existsSync(path.join(redirectedTarget, 'default')), false, 'persistent profile creation must not follow a redirected principal directory');
 
-  const cleared = await clearPersistentBrowserProfiles({ stateDir });
-  assert.equal(cleared.cleared, true);
-  assert.equal(fs.existsSync(persistentBrowserProfileRoot({ stateDir })), false);
+  if (process.argv.includes('--debian-without-electron-profile-controls')) {
+    for (const name of ['clearPersistentBrowserProfiles', 'persistentBrowserProfileDirectories', 'forgetPersistentBrowserSite']) {
+      assert.ok(!(name in browserProfiles), `Debian must not export the Electron-only Browser control ${name}`);
+    }
+    assert.equal(fs.existsSync(otherProfilePath), true, 'the unrelated profile remains intact');
+  } else {
+    const cleared = await browserProfiles.clearPersistentBrowserProfiles({ stateDir });
+    assert.equal(cleared.cleared, true);
+    assert.equal(fs.existsSync(persistentBrowserProfileRoot({ stateDir })), false);
+  }
 
   console.log('Browser local upload/download authorization, cleanup, ownership, and persistent profile behavior passed.');
 } finally {
