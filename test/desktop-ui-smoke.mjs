@@ -394,10 +394,16 @@ for (const kind of ['notifications', 'lifecycle', 'telemetry', 'browser', 'stora
 
 // The spoken source-link name must retain its visible repository identity.
 {
-  const harness = settingsReadHarness(['AboutPage', 'validatedGitHubUrl', 'repositoryLabel', 'repositoryDocumentUrl'], { AboutRow: 'AboutRow' });
+  const harness = settingsReadHarness([
+    'AboutPage', 'DeveloperUnlockButton', 'validatedGitHubUrl', 'repositoryLabel', 'repositoryDocumentUrl'
+  ], { AboutRow: 'AboutRow' });
   for (const repository of ['Kyne0328/rel-ai-chatgpt-web-harness', 'fixture-owner/renamed-repository']) {
     const url = 'https://github.com/' + repository;
     const tree = harness.render('AboutPage', { metadata: { repositoryUrl: url, version: '1.0.0' } });
+    const build = settingsNodes(tree).find(node => node.type === harness.context.DeveloperUnlockButton);
+    assert.ok(build, 'About must keep the shared developer unlock control in the Build row');
+    const button = harness.render('DeveloperUnlockButton', build.props);
+    assert.equal(button.props['aria-label'], 'Build Development build');
     const link = settingsNodes(tree).find(node => node.type === 'a' && node.props.href === url);
     assert.ok(link);
     assert.equal(link.children.join(''), repository);
