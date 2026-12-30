@@ -142,6 +142,7 @@ impl ServiceSupervisor {
             .exchange(self, Route::Activity(&session.cookie))?;
         let result = project(&data, &session.projects(self)?)?;
         session.reauthorize(self, state)?;
+        session.owner.check(self)?;
         Ok(result)
     }
 }

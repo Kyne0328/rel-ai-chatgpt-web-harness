@@ -22,7 +22,10 @@ impl ServiceSupervisor {
         let (_, body) = session
             .owner
             .exchange(self, Route::Tools(&session.cookie))?;
-        project(&body)
+        let catalog = project(&body)?;
+        session.reauthorize(self, state)?;
+        session.owner.check(self)?;
+        Ok(catalog)
     }
 }
 

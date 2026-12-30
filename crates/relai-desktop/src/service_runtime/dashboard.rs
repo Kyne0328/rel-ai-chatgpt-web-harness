@@ -21,11 +21,26 @@ impl NativeServiceOwner {
         f(active.as_mut().ok_or(DashboardSave::Unavailable)?)
     }
 
+    // Closing sets the flag before waiting for this lock. A completed view
+    // can be discarded in that case; a completed mutation must not be.
+    fn read_dashboard_view<T>(
+        &self,
+        read: impl FnOnce(&mut ServiceSupervisor) -> Result<T, DashboardSave>,
+    ) -> Result<T, DashboardSave> {
+        self.with_dashboard(|service| {
+            let view = read(service)?;
+            if self.shutting_down.load(Ordering::Acquire) {
+                return Err(DashboardSave::Unavailable);
+            }
+            Ok(view)
+        })
+    }
+
     pub fn recent_activity(
         &self,
         resources: &ServiceResources,
     ) -> Result<RecentActivity, DashboardSave> {
-        self.with_dashboard(|s| s.recent_activity(&resources.state_dir))
+        self.read_dashboard_view(|s| s.recent_activity(&resources.state_dir))
     }
 
     pub fn task_history(
@@ -73,21 +88,14 @@ impl NativeServiceOwner {
         &self,
         resources: &ServiceResources,
     ) -> Result<DevicePolicy, DashboardSave> {
-        self.with_dashboard(|s| {
-            let policy = s.device_policy(&resources.state_dir)?;
-            // Close sets this flag before waiting on the held service lock.
-            if self.shutting_down.load(Ordering::Acquire) {
-                return Err(DashboardSave::Unavailable);
-            }
-            Ok(policy)
-        })
+        self.read_dashboard_view(|s| s.device_policy(&resources.state_dir))
     }
 
     pub fn tool_catalog(
         &self,
         resources: &ServiceResources,
     ) -> Result<Vec<relai_mcp::desktop_service::CatalogTool>, DashboardSave> {
-        self.with_dashboard(|s| s.tool_catalog(&resources.state_dir))
+        self.read_dashboard_view(|s| s.tool_catalog(&resources.state_dir))
     }
 
     pub fn prepare_project(
