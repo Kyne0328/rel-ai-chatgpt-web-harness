@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseAssetList, parseChecksumManifest, releaseArtifactNames } from './release-artifacts.mjs';
-import { verifyPlatformUpdaterArtifacts, verifyReleaseChecksum, verifyUpdaterArtifacts } from './verify-updater-artifacts.mjs';
+import { verifyPlatformUpdaterArtifacts, verifyReleaseChecksum } from './verify-updater-artifacts.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -36,7 +36,9 @@ function verifyAssembly(directory, version, names, assetList) {
   const expected = Object.values(names);
   const text = fs.readFileSync(assetList, 'utf8');
   const listed = parseAssetList(text);
-  const sums = parseChecksumManifest(fs.readFileSync(path.join(directory, names.checksums), 'utf8'));
+  const checksums = path.join(directory, names.checksums);
+  const checksumText = fs.readFileSync(checksums, 'utf8');
+  const sums = parseChecksumManifest(checksumText);
   if (listed.size !== expected.length || sums.size !== expected.length - 1
       || text !== [...listed].join('\n') + '\n'
       || expected.some(name => !listed.has(name) || (name !== names.checksums && !sums.has(name)))) {
@@ -55,13 +57,15 @@ function verifyAssembly(directory, version, names, assetList) {
   verifyReleaseChecksum(directory, sums, names.linuxAppImage);
   verifyReleaseChecksum(directory, sums, names.linuxMetadata);
   const linuxVerification = { referencedArtifacts, listedAssets: [...listed].sort() };
-  const macVerification = verifyUpdaterArtifacts({
-    directory,
-    assetList,
-    metadata: names.macMetadata,
-    checksums: names.checksums,
-    requireBlockmaps: false
-  });
+  // A valid digest for one listed DMG does not establish a dual-architecture feed.
+  const mac = verifyPlatformUpdaterArtifacts({ directory, platform: 'darwin' });
+  verifyReleaseChecksum(directory, sums, names.macDmgX64);
+  verifyReleaseChecksum(directory, sums, names.macDmgArm64);
+  verifyReleaseChecksum(directory, sums, names.macMetadata);
+  const macVerification = { referencedArtifacts: mac.referencedArtifacts, listedAssets: [...listed].sort() };
+  if (fs.readFileSync(assetList, 'utf8') !== text || fs.readFileSync(checksums, 'utf8') !== checksumText) {
+    throw new Error('Release manifests changed during verification.');
+  }
   return {
     version,
     assets: [...listed],

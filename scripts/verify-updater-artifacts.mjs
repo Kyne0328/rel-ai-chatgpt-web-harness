@@ -37,24 +37,26 @@ function parseArguments(argv) {
 
 function verifyPlatformUpdaterArtifacts(options) {
   const platform = String(options.platform || '').trim().toLowerCase();
-  if (!['win32', 'linux'].includes(platform)) {
-    throw new Error('--platform must be win32 or linux.');
+  if (!['win32', 'linux', 'darwin'].includes(platform)) {
+    throw new Error('--platform must be win32, linux or darwin.');
   }
   const version = currentReleaseVersion();
   const names = releaseArtifactNames(version);
-  // The ordinary releases select exactly one NSIS or AppImage. Keep the
-  // packaged updater's independent parser/selection check before promotion.
-  const linux = platform === 'linux';
-  const label = linux ? 'Linux' : 'Windows';
+  const [flag, label, referencedArtifacts] = {
+    linux: ['--verify-appimage-feed', 'Linux', [names.linuxAppImage]],
+    win32: ['--verify-windows-feed', 'Windows', [names.installer]],
+    darwin: ['--verify-macos-feed', 'macOS', [names.macDmgX64, names.macDmgArm64]]
+  }[platform];
   const receipt = execFileSync('cargo', [
     '+1.95.0', 'run', '--quiet', '--release', '--locked', '--offline',
     '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
-    '--', path.resolve(options.directory), version, linux ? '--verify-appimage-feed' : '--verify-windows-feed'
+    '--', path.resolve(options.directory), version, flag
   ], { cwd: root, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  if (receipt !== `RELAI_${label.toUpperCase()}_UPDATER_PREFLIGHT=rust version=${version}\n`) {
+  const arches = platform === 'darwin' ? ' arches=x64,arm64' : '';
+  if (receipt !== `RELAI_${label.toUpperCase()}_UPDATER_PREFLIGHT=rust version=${version}${arches}\n`) {
     throw new Error(`Missing or invalid Rust ${label} updater preflight receipt.`);
   }
-  return { platform, referencedArtifacts: [linux ? names.linuxAppImage : names.installer] };
+  return { platform, referencedArtifacts };
 }
 
 // The Windows client selects a full NSIS installer, then requests the

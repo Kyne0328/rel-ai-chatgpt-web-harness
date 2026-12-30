@@ -246,17 +246,39 @@ enum Target {
 // Keep the legacy Intel primary, the exact architecture order, and no date.
 // Unlike a fresh packager staging directory, release assembly may be rerun;
 // replace the previous feed only after both inputs and all output bytes pass.
-fn mac_feed(dir: &Path, version: &Version) -> Result<()> {
+fn mac_feed_contents(dir: &Path, version: &Version) -> Result<String> {
     let intel = Artifact::inspect(dir, format!("Rel.AI-MCP-{version}-mac-x64.dmg"))?;
     let arm = Artifact::inspect(dir, format!("Rel.AI-MCP-{version}-mac-arm64.dmg"))?;
-    let contents = format!(
+    Ok(format!(
         "version: {version}\nfiles:\n{}{}path: {}\nsha512: {}\n",
         intel.entry(),
         arm.entry(),
         intel.name,
         intel.sha512
-    );
-    write_assembled(dir, "latest-mac.yml", contents.as_bytes())
+    ))
+}
+
+// Reopen the final pair after manifest generation. This is a read-only check:
+// a changed or incomplete feed must fail assembly, never be regenerated here.
+fn verify_mac_feed(dir: &Path, version: &Version) -> Result<()> {
+    let expected = mac_feed_contents(dir, version)?;
+    let path = dir.join("latest-mac.yml");
+    let mut input = open_input(&path)?;
+    let before = identity(&input)?;
+    if !input.metadata()?.is_file() {
+        return Err("macOS feed is not a regular file".into());
+    }
+    let mut raw = Vec::new();
+    Read::by_ref(&mut input)
+        .take(expected.len() as u64 + 1)
+        .read_to_end(&mut raw)?;
+    if raw != expected.as_bytes()
+        || before != identity(&input)?
+        || before != identity(&open_input(&path)?)?
+    {
+        return Err("macOS feed does not describe the exact DMG pair".into());
+    }
+    Ok(())
 }
 
 // Only fixed release roles reach this function. Replace an existing generated
@@ -349,7 +371,10 @@ fn generate(dir: &Path, version: &Version, target: &Target) -> Result<()> {
     let (name, metadata) = match target {
         Target::Linux { .. } => (format!("{stem}.AppImage"), "latest-linux.yml"),
         Target::WindowsNsis => (format!("Rel.AI-MCP-Setup-{version}.exe"), "latest.yml"),
-        Target::MacDmg => return mac_feed(dir, version),
+        Target::MacDmg => {
+            let contents = mac_feed_contents(dir, version)?;
+            return write_assembled(dir, "latest-mac.yml", contents.as_bytes());
+        }
         Target::ReleaseManifests => return manifests::generate(dir, version),
     };
     let image = Artifact::inspect(dir, name)?;
@@ -382,6 +407,12 @@ fn generate(dir: &Path, version: &Version, target: &Target) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let target = match args.as_slice() {
+        [dir, version, flag] if flag == "--verify-macos-feed" => {
+            let version = Version::parse(version.to_str().ok_or("invalid release version")?)?;
+            verify_mac_feed(Path::new(dir), &version)?;
+            println!("RELAI_MACOS_UPDATER_PREFLIGHT=rust version={version} arches=x64,arm64");
+            return Ok(());
+        }
         [dir, version, flag] if flag == "--verify-windows-feed" => {
             let version = Version::parse(version.to_str().ok_or("invalid release version")?)?;
             nsis::verify_feed(Path::new(dir), &version)?;
@@ -540,7 +571,7 @@ fn main() -> Result<()> {
         [_, _, flag] if flag == "--release-manifests" => Target::ReleaseManifests,
         _ => {
             return Err(
-                "usage: relai-appimage-feed --shipped-sbom | --linux-collect STAGING VERSION [--include-deb] | --linux-system-git-probe STAGING SHA256 | --linux-desktop-backend ROOT SHA256 | --windows-build-desktop-backend | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --windows-current-unpacked STAGING SLOT | --windows-release-stage STAGING NODE BUILDER [OPTIONS] | --windows-unpacked-stage TARGET NODE BUILDER [OPTIONS] | --windows-archives VERSION STAGING NODE BUILDER [OPTIONS] | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--verify-windows-feed|--verify-appimage-feed|--verify-native-appimage-feed|--include-deb|--windows-nsis|--windows-collect|--windows-dist|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
+                "usage: relai-appimage-feed --shipped-sbom | --linux-collect STAGING VERSION [--include-deb] | --linux-system-git-probe STAGING SHA256 | --linux-desktop-backend ROOT SHA256 | --windows-build-desktop-backend | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --windows-current-unpacked STAGING SLOT | --windows-release-stage STAGING NODE BUILDER [OPTIONS] | --windows-unpacked-stage TARGET NODE BUILDER [OPTIONS] | --windows-archives VERSION STAGING NODE BUILDER [OPTIONS] | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--verify-macos-feed|--verify-windows-feed|--verify-appimage-feed|--verify-native-appimage-feed|--include-deb|--windows-nsis|--windows-collect|--windows-dist|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
                     .into(),
             );
         }

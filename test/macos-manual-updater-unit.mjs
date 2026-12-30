@@ -9,7 +9,7 @@ import { deflateRawSync } from 'node:zlib';
 import { writeWindowsInstallerFeed } from './helpers/windows-installer-feed.mjs';
 import { generateMacUpdaterFeed } from '../scripts/prepare-release-assets.mjs';
 import { releaseArtifactNames } from '../scripts/release-artifacts.mjs';
-import { verifyUpdaterArtifacts } from '../scripts/verify-updater-artifacts.mjs';
+import { verifyPlatformUpdaterArtifacts, verifyUpdaterArtifacts } from '../scripts/verify-updater-artifacts.mjs';
 
 import {
   CHECKSUM_ASSET_NAME,
@@ -128,7 +128,31 @@ function checkReleaseAssembly() {
     '  - url: ' + arm, '    sha512: ' + sha512(arm), '    size: ' + fs.statSync(file(arm)).size,
     'path: ' + intel, 'sha512: ' + sha512(intel), ''
   ].join('\n');
-  assert.equal(fs.readFileSync(file(names.macMetadata), 'utf8'), expected);
+  const feed = file(names.macMetadata);
+  assert.equal(fs.readFileSync(feed, 'utf8'), expected);
+  const preflight = () => verifyPlatformUpdaterArtifacts({ directory, platform: 'darwin' });
+  assert.deepEqual(preflight().referencedArtifacts, [intel, arm]);
+  // The producer writes this feed during assembly. Exercise its independent
+  // read-only preflight on the bytes that could change before publication.
+  const entries = expected.split('\n');
+  const x64Entry = entries.slice(2, 5).join('\n') + '\n';
+  const armEntry = entries.slice(5, 8).join('\n') + '\n';
+  for (const invalid of [
+    expected.replace('\nsha512: ', '\nsha512: changed'),
+    expected.replace('    size: ', '    size: 9'),
+    expected.replace(armEntry, ''),
+    expected.replace(armEntry, x64Entry),
+    expected.replace(x64Entry + armEntry, armEntry + x64Entry),
+    expected.replace('url: ', 'url: nested/'),
+    expected.replace('path: ' + intel + '\nsha512: ' + sha512(intel), 'path: ' + arm + '\nsha512: ' + sha512(arm)),
+    expected + 'extra: true\n',
+    'version: ' + version + '\npath: ' + names.linuxDeb + '\nsha512: ' + sha512(names.linuxDeb) + '\n'
+  ]) {
+    assert.notEqual(invalid, expected);
+    fs.writeFileSync(feed, invalid);
+    assert.throws(preflight, /macOS feed does not describe the exact DMG pair/);
+    assert.equal(fs.readFileSync(feed, 'utf8'), invalid, 'preflight must not repair a bad feed');
+  }
   assert.match(assemble(), /Prepared and verified/);
   assert.deepEqual([names.metadata, names.linuxMetadata].map(sha512), foreign);
   const verify = () => verifyUpdaterArtifacts({
@@ -205,6 +229,7 @@ function checkReleaseAssembly() {
   assert.equal(fs.readFileSync(checksums, 'utf8'), sums);
   console.log('Combined Rust release manifests verified: exact 12 uploads, 11 SHA-256 entries, no stale publish list.');
   fs.writeFileSync(file(arm), 'changed bytes');
+  assert.throws(preflight, /macOS feed does not describe the exact DMG pair/);
   assert.throws(verify, /SHA-512 mismatch/);
   fs.truncateSync(file(arm));
   rejected(/nonempty regular updater artifact/);
