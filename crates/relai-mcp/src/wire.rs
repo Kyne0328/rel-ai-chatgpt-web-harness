@@ -8,6 +8,7 @@ pub const INFO_KEY: &str = "io.modelcontextprotocol/clientInfo";
 pub const CAPS_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 const SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
 pub const MAX_FRAME: u64 = 1024 * 1024;
+pub const RELEASE_APPLICATION_VERSION: &str = env!("RELAI_MANIFEST_APPLICATION_VERSION");
 
 // Canonical public connector identity with the repository release version.
 // Do not claim the full stock toolSurfaceVersion until its contracts match.
@@ -16,7 +17,7 @@ pub fn server_metadata(release: bool) -> Value {
         json!({
             SERVER_INFO_KEY: {
                 "name": "rel-ai-mcp",
-                "version": env!("RELAI_MANIFEST_APPLICATION_VERSION"),
+                "version": RELEASE_APPLICATION_VERSION,
                 "websiteUrl": "https://kyne0328.github.io/rel-ai-chatgpt-web-harness/",
             },
         })

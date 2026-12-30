@@ -171,8 +171,11 @@ install -Dm644 "$1" "$work/build/relai-native.deb"
 # Trust comes from Canonical's signed archive keyrings in the base root. The
 # public CA bundle is needed for HTTPS transport from the minimal image only.
 install -Dm644 /etc/ssl/certs/ca-certificates.crt "$work/build/archive-ca.pem"
-install -Dm644 rust-port/backend/tests/backend-smoke.py "$work/smoke/backend-smoke.py"
-install -Dm644 rust-port/backend/tests/backend-granted-read-smoke.py "$work/smoke/backend-granted-read-smoke.py"
+# Keep the proof's manifest adjacent to its original repository-relative
+# test layout, on the existing read-only mount and outside the built image.
+install -Dm644 release-manifest.json "$work/smoke/release-manifest.json"
+install -Dm644 rust-port/backend/tests/backend-smoke.py "$work/smoke/rust-port/backend/tests/backend-smoke.py"
+install -Dm644 rust-port/backend/tests/backend-granted-read-smoke.py "$work/smoke/rust-port/backend/tests/backend-granted-read-smoke.py"
 install -Dm644 scripts/smoke-installed-native-desktop-linux.py "$work/smoke/desktop-smoke.py"
 # The only image build inputs are these two verified package/bootstrap files.
 # The bind-mounted archive and CA never enter the image filesystem layers.
@@ -469,8 +472,8 @@ runtime_phase installed-smoke 4m docker run --rm --platform linux/amd64 --networ
     mcp_sha=$3
     printf "%s  %s\n" "$archive_sha" /inputs/relai-native.deb | sha256sum --check
     mcp=/usr/libexec/relai-mcp-native-cutover/relai-mcp
-    /usr/bin/python3 /proof/backend-smoke.py "$mcp" --sha256 "$mcp_sha" --expect-no-read-grant
-    /usr/bin/python3 /proof/backend-granted-read-smoke.py "$mcp" --sha256 "$mcp_sha"
+    /usr/bin/python3 /proof/rust-port/backend/tests/backend-smoke.py "$mcp" --sha256 "$mcp_sha" --expect-no-read-grant
+    /usr/bin/python3 /proof/rust-port/backend/tests/backend-granted-read-smoke.py "$mcp" --sha256 "$mcp_sha"
     GSETTINGS_BACKEND=memory dbus-run-session -- xvfb-run --auto-servernum \
       --server-args="-screen 0 1280x900x24 -nolisten tcp" \
       /usr/bin/python3 /proof/desktop-smoke.py "$desktop_sha"

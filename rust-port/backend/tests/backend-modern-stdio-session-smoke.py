@@ -22,6 +22,7 @@ SOURCE = b"".join(LINES)
 
 def run(service, expected_sha, h):
     check, digest, frame, snapshot = (h[key] for key in ("check", "digest", "frame", "snapshot"))
+    version = h["expected_release_version"]()
     service_sha = digest(service)
     check(expected_sha is None or service_sha == expected_sha, "service SHA-256 mismatch")
     file_sha = hashlib.sha256(SOURCE).hexdigest()
@@ -83,7 +84,7 @@ def run(service, expected_sha, h):
                 server = result.get("_meta", {}).get(h["SERVER"], {})
                 check(result.get("resultType") == "complete" and result.get("cacheScope") == "private"
                       and result.get("ttlMs") == 0 and server.get("name") == "rel-ai-mcp"
-                      and server.get("version") == "1.3.0", "ordinary response metadata changed")
+                      and server.get("version") == version, "ordinary response metadata changed")
                 ids.append(identifier)
                 return result
 

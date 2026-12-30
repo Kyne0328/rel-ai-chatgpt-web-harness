@@ -113,6 +113,7 @@ def fixed_assets(assets):
 
 def http_smoke(service, assets, helper):
     expected = fixed_assets(assets)
+    version = helper["expected_release_version"]()
     with tempfile.TemporaryDirectory(prefix="relai-backend-public-http-") as directory:
         root = Path(directory).resolve()
         env = fixture_env(root)
@@ -142,7 +143,7 @@ def http_smoke(service, assets, helper):
                     if asset is None:
                         data = json.loads(get_body)
                         check(data.get("ok") is True and data.get("serverStatus") == "stopped"
-                              and data.get("version") == "1.3.0" and data.get("transports") == []
+                              and data.get("version") == version and data.get("transports") == []
                               and data.get("activeToolCount") == 0, "ordinary local health metadata changed")
                     else:
                         check(get_body == expected[asset], f"public GET bytes changed: {route}")

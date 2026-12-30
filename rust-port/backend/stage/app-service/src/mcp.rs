@@ -390,7 +390,7 @@ mod identity_tests {
         let info = release[SERVER_INFO_KEY].as_object().unwrap();
         assert_eq!(info.len(), 3);
         assert_eq!(info["name"], "rel-ai-mcp");
-        assert_eq!(info["version"], "1.3.0");
+        assert_eq!(info["version"], relai_mcp::RELEASE_APPLICATION_VERSION);
         assert_eq!(
             info["websiteUrl"],
             "https://kyne0328.github.io/rel-ai-chatgpt-web-harness/"

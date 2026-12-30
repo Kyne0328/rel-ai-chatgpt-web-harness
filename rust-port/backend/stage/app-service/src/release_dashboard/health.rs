@@ -45,7 +45,7 @@ impl LocalHealth {
         json!({
             "ok": true,
             "name": "Rel.AI MCP",
-            "version": "1.3.0",
+            "version": relai_mcp::RELEASE_APPLICATION_VERSION,
             "transports": transports,
             "serverStatus": self.server_status(),
             // The complete released manifest is not mounted in this port.

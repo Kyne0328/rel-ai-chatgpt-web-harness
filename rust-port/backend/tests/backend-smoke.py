@@ -52,7 +52,17 @@ def frame(index, method, args):
     ).encode("utf-8")
 
 
+def expected_release_version():
+    # The compiled MCP reads this same manifest. The clean-host verifier
+    # stages an exact copy with its original relative path in /proof.
+    manifest = Path(__file__).resolve().parents[3] / "release-manifest.json"
+    version = json.loads(manifest.read_bytes()).get("applicationVersion")
+    check(isinstance(version, str) and 0 < len(version) <= 256, "invalid release manifest version")
+    return version
+
+
 def exchange(service, config, root, env, calls, expected_errors=None):
+    version = expected_release_version()
     process = subprocess.Popen(
         [service, "--stdio", "--config", config], cwd=root, env=env,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -102,7 +112,7 @@ def exchange(service, config, root, env, calls, expected_errors=None):
                       f"{method} did not return a successful JSON-RPC result")
                 body = reply["result"]
                 check(body.get("_meta", {}).get(SERVER) == {
-                    "name": "rel-ai-mcp", "version": "1.3.0",
+                    "name": "rel-ai-mcp", "version": version,
                     "websiteUrl": "https://kyne0328.github.io/rel-ai-chatgpt-web-harness/",
                 }
                       and body.get("resultType") == "complete" and body.get("cacheScope") == "private"
