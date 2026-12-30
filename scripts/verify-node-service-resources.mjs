@@ -137,6 +137,8 @@ async function verify(directory, platform, arch) {
   const platformDirs = ['linux', 'win', 'mac'].filter(name => name !== targetDir);
   if (files.some(file => platformDirs.some(name => file.startsWith(`node_modules/7zip-bin/${name}/`)))) fail('non-target 7zip platform resources are present');
   if (platform === 'linux' && arch === 'x64') {
+    // The receipt alone cannot distinguish owner-only execution from 0755.
+    if ((statSync(join(directory, target7za)).mode & 0o7777) !== 0o755) fail('Linux 7zip binary must have mode 0755');
     linuxTypeScriptLibraries(join(directory, 'node_modules/@typescript/typescript-linux-x64'));
   }
   await verifyMonacoBrowserAssets(receipt);

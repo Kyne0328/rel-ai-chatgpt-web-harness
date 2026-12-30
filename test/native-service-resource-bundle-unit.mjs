@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,15 +66,30 @@ try {
     assert.deepEqual(await readFile(join(destination, schema)), await readFile(join(root, schema)));
     await assert.rejects(readFile(join(destination, 'src', name)), { code: 'ENOENT' });
   }
-  const verify = spawnSync(process.execPath, [
+  const verifyStage = (...extra) => spawnSync(process.execPath, [
     join(root, 'scripts/verify-node-service-resources.mjs'),
     '--root', destination,
     '--platform', 'linux',
     '--arch', 'x64',
-    '--smoke'
+    ...extra
   ], { cwd: root, encoding: 'utf8' });
+  const verify = verifyStage('--smoke');
   assert.equal(verify.status, 0, `${verify.stdout}\n${verify.stderr}`);
   assert.match(verify.stdout, /RELAI_NODE_SERVICE_AUTH_SMOKE=health:200 unauthenticated-mcp:401 metadata:200 shutdown:0/);
+  // The AppImage uses this common stage without the Debian release profile.
+  const unpacker = 'node_modules/7zip-bin/linux/x64/7za';
+  const helper = join(destination, unpacker);
+  assert.deepEqual(await readFile(helper), await readFile(join(root, unpacker)));
+  assert.equal((await stat(helper)).mode & 0o7777, 0o755);
+  const receipt = JSON.parse(await readFile(join(destination, 'relai-service-runtime.json'), 'utf8'));
+  assert.deepEqual(receipt.files.filter(row => row.path === unpacker).map(row => row.executable), [true]);
+  // Owner-only execution still matches the Boolean receipt, but would fail
+  // for a non-root user on a SquashFS built with -all-root.
+  await chmod(helper, 0o744);
+  const restricted = verifyStage();
+  assert.notEqual(restricted.status, 0);
+  assert.match(restricted.stderr, /Linux 7zip binary must have mode 0755/);
+  await chmod(helper, 0o755);
   const provider = 'node_modules/@typescript/typescript-linux-x64';
   const staged = join(destination, provider);
   const libraries = linuxTypeScriptLibraries(staged);

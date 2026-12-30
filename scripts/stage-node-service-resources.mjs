@@ -400,8 +400,10 @@ async function main() {
     await retireDebianNodePtyWindowsJs(destination, selectedDebianLock);
     // Only the ordinary DEB selects this profile, not AppImage or candidate.
     await retireNativeNodeBuildProvenance(destination, root);
-    // Dashboard extension installs cannot chmod a root-owned /usr payload.
-    // Prepare just the staged helper before sealing its executable bit.
+  }
+  if (platform === 'linux') {
+    // Dashboard extension installs cannot chmod a read-only AppImage or
+    // a root-owned DEB. Prepare only the staged helper before the receipt.
     const { preparePackagedSevenZipExecutable } = await import('./packaged-seven-zip.mjs');
     preparePackagedSevenZipExecutable(destination, platform, arch);
   }
