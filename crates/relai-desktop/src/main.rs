@@ -585,6 +585,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desktop_browser_status,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             desktop_running_commands,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             desktop_tool_catalog,
             desktop_projects_summary,
             desktop_open_project_folder,
