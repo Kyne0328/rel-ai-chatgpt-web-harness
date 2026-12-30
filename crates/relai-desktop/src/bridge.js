@@ -17,6 +17,7 @@
       }),
       readDevicePolicy() { return window.__TAURI_INTERNALS__.invoke('desktop_device_policy'); },
       readBrowserStatus(alias) { return window.__TAURI_INTERNALS__.invoke('desktop_browser_status', { alias }); },
+      readToolCatalog() { return window.__TAURI_INTERNALS__.invoke('desktop_tool_catalog'); },
       readProjectsSummary() { return window.__TAURI_INTERNALS__.invoke('desktop_projects_summary'); },
       openProjectFolder(alias) { return window.__TAURI_INTERNALS__.invoke('desktop_open_project_folder', { alias }); },
       changeProject(request) { return window.__TAURI_INTERNALS__.invoke('desktop_projects_change', { request }); },

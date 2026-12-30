@@ -25,6 +25,7 @@ import { readNativeBrowserStatus } from '../src/ui/features/browser/native-statu
 import { controlNativeTask, nativeTaskActions, readNativeTaskHistory } from '../src/ui/native-task-history.js';
 import { NativeActivityList, readNativeActivity } from '../src/ui/features/activity/native-activity.js';
 import { NativeTaskChanges, readNativeTaskChanges } from '../src/ui/features/code/native-changes.js';
+import { readNativeToolCatalog, toolMatchesFilters } from '../src/ui/features/tools/index.js';
 import { checkNativeRelease } from '../src/ui/features/settings/native-appimage-updates.js';
 
 // Node's HTML renderer has no CSS module loader. Read the actual dashboard
@@ -546,6 +547,31 @@ assert.equal(makeBridge('http://tauri.localhost/public/foo', false, false, false
 const unsupportedBuild = makeBridge('tauri://localhost/', false, false, false,
   { version: 'not-a-version', platform: 'linux', primaryKeyMenu: true, arch: '/private/profile' });
 assert.deepEqual({ ...unsupportedBuild.desktopInfo }, { platform: 'linux', version: null, arch: null, primaryKeyMenu: false });
+assert.match(nativeBuildSource, /"desktop_tool_catalog"/);
+assert.ok(dashboardCapability.permissions.includes('allow-desktop-tool-catalog'));
+const toolInvokes = [];
+const sampleTool = { name: 'relai_read', title: 'Read files', description: 'Read text.', capabilities: ['inspect'] };
+const toolsWindow = { __TAURI_INTERNALS__: { invoke(...args) {
+  toolInvokes.push(args);
+  return [{ ...sampleTool, parameters: ['private'], actions: [{ token: 'hidden' }], root: '/private' }];
+} } };
+toolsWindow.top = toolsWindow;
+vm.runInNewContext('(' + bridgeSource + ')(false, false);', { window: toolsWindow, location: new URL('tauri://localhost/') });
+const displayedTools = await readNativeToolCatalog(toolsWindow.relaiNative);
+assert.deepEqual(toolInvokes, [['desktop_tool_catalog']]);
+assert.deepEqual(displayedTools, [sampleTool]);
+assert.ok(toolMatchesFilters(displayedTools[0], { search: 'relai_read', capability: 'inspect' }));
+assert.ok(!toolMatchesFilters(displayedTools[0], { search: 'private' }));
+await assert.rejects(() => readNativeToolCatalog(undefined));
+for (const bad of [
+  { ok: true, tools: [sampleTool] }, [], Array(65).fill(sampleTool), [sampleTool, sampleTool],
+  [{ ...sampleTool, name: '../read' }], [{ ...sampleTool, title: 'x'.repeat(97) }],
+  [{ ...sampleTool, description: 'x'.repeat(513) }], [{ ...sampleTool, description: { token: 'hidden' } }],
+  [{ ...sampleTool, capabilities: Array(1) }], [{ ...sampleTool, capabilities: ['invalid'] }], [{ ...sampleTool, capabilities: [{ token: 'hidden' }] }]
+]) {
+  await assert.rejects(() => readNativeToolCatalog({ readToolCatalog: () => bad }));
+}
+
 const previousCalls = calls.length;
 globalThis.window = { relaiNative: accountBridge };
 globalThis.location = { hash: '#settings/connection' };
@@ -563,6 +589,12 @@ assert.match(about, /v1\.3\.0/);
 assert.match(about, /Windows · x64/);
 assert.doesNotMatch(about, /must-not-cross|private\/profile|Developer options|Development build/);
 assert.match(renderSettings('application'), /View installed version/);
+assert.doesNotMatch(renderSettings('application'), /#tools|Developer options/);
+globalThis.window.localStorage = { getItem: key => key === 'relai_developer_options_unlocked' ? '1' : null };
+const developerApplication = renderSettings('application');
+assert.match(developerApplication, /href="#tools">ChatGPT tools/);
+assert.doesNotMatch(developerApplication, /#extensions|Goal Mode|Experimental|<input|role="switch"/);
+delete globalThis.window.localStorage;
 assert.doesNotMatch(renderSettings('application'), /Check for updates|>Download|>Install/);
 const preferences = renderSettings('preferences');
 assert.match(preferences, /aria-label="Theme"/);

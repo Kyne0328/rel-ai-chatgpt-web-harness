@@ -13,6 +13,28 @@ export const TOOL_CAPABILITIES = Object.freeze([
 const CAPABILITY_ORDER = new Map(TOOL_CAPABILITIES.slice(1).map((item, index) => [item.id, index]));
 export const TOOL_CAPABILITY_IDS = new Set(TOOL_CAPABILITIES.slice(1).map(item => item.id));
 
+// Native catalog data is display-only. Never spread an IPC row or accept an
+// HTTP error, nested schema, action or parameter as a value for the UI.
+export async function readNativeToolCatalog(bridge) {
+  const rows = await bridge?.readToolCatalog?.();
+  if (!Array.isArray(rows) || rows.length === 0 || rows.length > 64) throw new Error('Tool catalog unavailable.');
+  const display = (s, max) => typeof s === 'string' && s.length <= max && s.trim() && !/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(s);
+  const names = new Set();
+  const tools = [];
+  for (const row of rows) {
+    const { name, title, description, capabilities } = row || {};
+    if (typeof name !== 'string' || !/^relai_[a-z][a-z0-9_]{0,57}$/.test(name) || names.has(name)
+        || !display(title, 96) || !display(description, 512)
+        || !Array.isArray(capabilities) || !capabilities.length || capabilities.length > TOOL_CAPABILITY_IDS.size
+        || new Set(capabilities).size !== capabilities.length || !Array.from(capabilities).every(tag => TOOL_CAPABILITY_IDS.has(tag))) {
+      throw new Error('Invalid tool catalog.');
+    }
+    names.add(name);
+    tools.push({ name, title, description, capabilities: [...capabilities] });
+  }
+  return tools;
+}
+
 export function toolsFromPayload(result) {
   if (Array.isArray(result)) return result;
   if (Array.isArray(result?.tools)) return result.tools;

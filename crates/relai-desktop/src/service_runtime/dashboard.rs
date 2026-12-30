@@ -83,6 +83,13 @@ impl NativeServiceOwner {
         })
     }
 
+    pub fn tool_catalog(
+        &self,
+        resources: &ServiceResources,
+    ) -> Result<Vec<relai_mcp::desktop_service::CatalogTool>, DashboardSave> {
+        self.with_dashboard(|s| s.tool_catalog(&resources.state_dir))
+    }
+
     pub fn prepare_project(
         &self,
         resources: &ServiceResources,

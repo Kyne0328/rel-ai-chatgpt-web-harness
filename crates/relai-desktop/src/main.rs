@@ -255,6 +255,27 @@ async fn desktop_task_changes(
     Ok(changes)
 }
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[tauri::command]
+async fn desktop_tool_catalog(
+    window: WebviewWindow,
+    backend: State<'_, Backend>,
+) -> Result<Vec<relai_mcp::desktop_service::CatalogTool>, ()> {
+    if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    let resources = backend.service_resources.clone().ok_or(())?;
+    let owner = Arc::clone(&backend.service);
+    let catalog = tauri::async_runtime::spawn_blocking(move || owner.tool_catalog(&resources))
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())?;
+    if !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    Ok(catalog)
+}
+
 #[tauri::command]
 async fn desktop_projects_summary(
     window: WebviewWindow,
@@ -518,6 +539,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desktop_device_policy,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             desktop_browser_status,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            desktop_tool_catalog,
             desktop_projects_summary,
             desktop_open_project_folder,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

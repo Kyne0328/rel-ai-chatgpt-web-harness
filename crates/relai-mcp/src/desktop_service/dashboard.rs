@@ -21,10 +21,12 @@ mod diagnostics;
 mod activity;
 pub use activity::RecentActivity;
 mod tasks;
+mod tools;
 pub use tasks::{
     PreparedTaskControl, TaskChanges, TaskChangesRequest, TaskControl, TaskControlResult,
     TaskCursor, TaskPage,
 };
+pub use tools::CatalogTool;
 
 const MAX_HEADERS: usize = 16 * 1024;
 const MAX_REPLY: usize = 8 * 1024 * 1024;
@@ -104,6 +106,7 @@ impl Owner {
             Route::Browser(..) => browser::LIMIT,
             Route::Devices(_) => devices::LIMIT,
             Route::Activity(_) => activity::MAX_REPLY,
+            Route::Tools(_) => MAX_HEADERS + tools::BODY_LIMIT,
             _ => MAX_REPLY,
         };
         let mut headers_done = false;
@@ -141,6 +144,7 @@ enum Route<'a> {
     Devices(&'a str),
     Login(&'a str),
     Telemetry(&'a str, Option<&'a Value>),
+    Tools(&'a str),
     Projects(&'a str),
     Activity(&'a str),
     Tasks(&'a str, Option<&'a TaskCursor>),
@@ -182,6 +186,9 @@ impl Route<'_> {
                 }
                 url.push_str(" HTTP/1.1\r\n");
                 url
+            }
+            Self::Tools(session) => {
+                format!("GET /api/tools HTTP/1.1\r\nCookie: {COOKIE}{session}\r\n")
             }
             Self::Projects(session) => {
                 format!(
@@ -279,6 +286,7 @@ impl Route<'_> {
             Self::Login(_) => return Err(failure),
             Self::Telemetry(expected, _)
             | Self::Devices(expected)
+            | Self::Tools(expected)
             | Self::Projects(expected)
             | Self::Activity(expected)
             | Self::Tasks(expected, _)
@@ -301,9 +309,22 @@ impl Route<'_> {
         {
             return Err(failure);
         }
+        // Only GET /api/tools returns a bare array. Never relax the usual
+        // acknowledgement required for any other Dashboard route.
+        let catalog = matches!(self, Self::Tools(_));
+        if catalog
+            && (body.len() > tools::BODY_LIMIT
+                || response
+                    .headers
+                    .iter()
+                    .any(|h| h.name.eq_ignore_ascii_case("content-encoding")))
+        {
+            return Err(failure);
+        }
         let value: Value = serde_json::from_slice(body).map_err(|_| failure)?;
         match response.code {
-            Some(200) if value["ok"] == true => Ok((session.to_owned(), value)),
+            Some(200) if catalog && value.is_array() => Ok((session.to_owned(), value)),
+            Some(200) if !catalog && value["ok"] == true => Ok((session.to_owned(), value)),
             Some(409) => Err(Conflict),
             Some(423) => Err(Busy),
             Some(400 | 422) => Err(Invalid),
@@ -811,6 +832,12 @@ await flushTaskHistoryPersistence(config);"#])
         )
         .unwrap();
         let read_config = || serde_json::from_slice::<Value>(&fs::read(&config).unwrap()).unwrap();
+        let tools = owner.tool_catalog(&state).unwrap();
+        let catalog = serde_json::to_value(&tools).unwrap();
+        assert!(catalog.as_array().unwrap().iter().any(|tool| {
+            tool["name"] == "relai_read" && tool["capabilities"] == json!(["inspect"])
+        }));
+        assert!(!catalog.to_string().contains("dashboard-demo-test-token"));
         let page = owner.task_history(&state, None).unwrap();
         let first_page = serde_json::to_value(&page).unwrap();
         assert_eq!(first_page["tasks"].as_array().unwrap().len(), 50);
@@ -909,6 +936,7 @@ await flushTaskHistoryPersistence(config);"#])
         #[cfg(target_os = "linux")]
         changes_fixture::exercise(&mut owner, &repo, &state, &third, port);
         diagnostics::exercise(&mut owner, &state, &config);
+        assert_eq!(owner.tool_catalog(&state).unwrap(), tools);
         let wrong_auth = owner.prepare_project(&state, create("gamma")).unwrap();
         let stopped = owner.prepare_project(&state, create("delta")).unwrap();
         fs::write(&credentials, "REL_AI_MCP_TOKEN=wrong\n").unwrap();
@@ -918,6 +946,7 @@ await flushTaskHistoryPersistence(config);"#])
         );
         assert_eq!(read_config()["telemetry"]["diagnosticsEnabled"], false);
         assert!(matches!(owner.device_policy(&state), Err(Unavailable)));
+        assert!(matches!(owner.tool_catalog(&state), Err(Unavailable)));
         assert!(owner.browser_status(&state, "beta").is_err());
         assert!(matches!(owner.task_history(&state, None), Err(Unavailable)));
         assert!(matches!(owner.recent_activity(&state), Err(Unavailable)));
@@ -937,6 +966,7 @@ await flushTaskHistoryPersistence(config);"#])
         );
         assert_eq!(read_config()["telemetry"]["diagnosticsEnabled"], false);
         assert!(matches!(owner.device_policy(&state), Err(Unavailable)));
+        assert!(matches!(owner.tool_catalog(&state), Err(Unavailable)));
         assert!(owner.browser_status(&state, "beta").is_err());
         assert!(matches!(owner.task_history(&state, None), Err(Unavailable)));
         assert!(matches!(owner.recent_activity(&state), Err(Unavailable)));

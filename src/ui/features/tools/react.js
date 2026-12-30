@@ -9,6 +9,7 @@ import {
   capabilityCount,
   capabilityLabel,
   orderToolsForCatalog,
+  readNativeToolCatalog,
   toolCapabilities,
   toolMatchesFilters,
   toolsFromPayload
@@ -18,7 +19,7 @@ const h = React.createElement;
 const TOOL_CATALOG_CACHE_TTL_MS = 60 * 1000;
 
 export function createToolsRoute() {
-  return function ToolsRoute() {
+  return function ToolsRoute({ nativeReadOnly = false } = {}) {
     const [tools, setTools] = useState([]);
     const [loadState, setLoadState] = useState({ status: 'loading', error: '' });
     const [retryToken, setRetryToken] = useState(0);
@@ -28,7 +29,10 @@ export function createToolsRoute() {
     useEffect(() => {
       let active = true;
       setLoadState({ status: 'loading', error: '' });
-      void fetchJson('/api/tools', { cacheTtlMs: TOOL_CATALOG_CACHE_TTL_MS }).then(result => {
+      const catalog = nativeReadOnly
+        ? readNativeToolCatalog(window.relaiNative).catch(() => null)
+        : fetchJson('/api/tools', { cacheTtlMs: TOOL_CATALOG_CACHE_TTL_MS });
+      void catalog.then(result => {
         if (!active) return;
         const payload = toolsFromPayload(result);
         if (result?.ok === false || payload == null) {
@@ -40,7 +44,7 @@ export function createToolsRoute() {
         setLoadState({ status: 'ready', error: '' });
       });
       return () => { active = false; };
-    }, [retryToken]);
+    }, [nativeReadOnly, retryToken]);
 
     const visible = useMemo(
       () => tools.filter(tool => toolMatchesFilters(tool, { search, capability })),
@@ -71,7 +75,9 @@ export function createToolsRoute() {
               ? h(EmptyState, {
                   iconName: 'warning',
                   title: 'Tool catalog unavailable',
-                  description: loadState.error,
+                  description: nativeReadOnly ? h(React.Fragment, null,
+                    'Check the local service in ', h('a', { href: '#settings/connection' }, 'Connection settings'), ', then try again.'
+                  ) : loadState.error,
                   action: 'Retry',
                   onAction: () => setRetryToken(value => value + 1)
                 })

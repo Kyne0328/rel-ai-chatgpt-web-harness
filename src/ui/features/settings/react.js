@@ -111,7 +111,10 @@ function NativeSettingsPage({ page, bridge }) {
       h(Card, { title: 'App updates', className: 'application-update-panel' },
         kind ? h(NativeReleaseUpdateCheck, { bridge, kind }) : h('p', { className: 'settings-help' },
           'This package has no in-app update check. ', h('a', { className: 'settings-external-link', href: '#settings/about' }, 'View installed version'))
-      )
+      ),
+      readDeveloperOptionsUnlocked() ? h(Card, { title: 'Developer options' },
+        h('a', { className: 'buttonlike secondary', href: '#tools' }, 'ChatGPT tools')
+      ) : null
     );
   }
   if (page === 'about') {
@@ -122,7 +125,9 @@ function NativeSettingsPage({ page, bridge }) {
       h(Card, { title: 'Application information' },
         h('div', { className: 'about-product' }, h('div', null,
           h('h4', null, 'Rel.AI MCP'),
-          h('p', null, 'Version: ', info?.version ? 'v' + info.version : 'Unavailable')
+          info?.version
+            ? h(DeveloperUnlockButton, { label: 'Version: v' + info.version, native: true })
+            : h('p', null, 'Version: Unavailable')
         )),
         h(AboutRow, { label: 'Desktop' }, h('span', { className: 'about-detail-value' }, 'Native desktop')),
         h(AboutRow, { label: 'Platform' }, h('span', { className: 'about-detail-value' },
@@ -1923,8 +1928,7 @@ function QuitRow() {
   );
 }
 
-function AboutPage({ metadata, buildId = '' }) {
-  const buildLabel = buildId || 'Development build';
+function DeveloperUnlockButton({ label, native = false }) {
   const [unlockClicks, setUnlockClicks] = useState({});
   const [unlocked, setUnlocked] = useState(readDeveloperOptionsUnlocked);
   const onBuildClick = () => {
@@ -1934,8 +1938,20 @@ function AboutPage({ metadata, buildId = '' }) {
     if (!next.unlocked) return;
     unlockDeveloperOptions();
     setUnlocked(true);
-    toast('Developer options unlocked. Open Settings → Application for experimental features and unstable Goal Mode.', { variant: 'success' });
+    toast(native
+      ? 'Developer options unlocked. Open Settings → Application to view ChatGPT tools.'
+      : 'Developer options unlocked. Open Settings → Application for experimental features and unstable Goal Mode.',
+    { variant: 'success' });
   };
+  const accessibleLabel = native ? label : 'Build ' + label;
+  return h('button', {
+    type: 'button', className: 'about-build-trigger', onClick: onBuildClick,
+    title: unlocked ? 'Developer options unlocked' : native ? 'Installed version' : 'Build identifier',
+    'aria-label': unlocked ? accessibleLabel + '. Developer options unlocked.' : accessibleLabel
+  }, label);
+}
+
+function AboutPage({ metadata, buildId = '' }) {
   const repositoryUrl = validatedGitHubUrl(metadata.repositoryUrl);
   const developer = metadata.developer || {};
   const developerUrl = validatedGitHubUrl(developer.profileUrl);
@@ -1952,11 +1968,7 @@ function AboutPage({ metadata, buildId = '' }) {
         h('h4', null, metadata.name || 'Rel.AI MCP'),
         h('p', null, 'Version: ', metadata.version ? `v${metadata.version}` : 'Unknown')
       )),
-      h(AboutRow, { label: 'Build' }, h('button', {
-        type: 'button', className: 'about-build-trigger', onClick: onBuildClick,
-        title: unlocked ? 'Developer options unlocked' : 'Build identifier',
-        'aria-label': unlocked ? `Build ${buildLabel}. Developer options unlocked.` : `Build ${buildLabel}`
-      }, buildLabel)),
+      h(AboutRow, { label: 'Build' }, h(DeveloperUnlockButton, { label: buildId || 'Development build' })),
       developer.name ? h(AboutRow, { label: 'Developer' }, h('span', { className: 'about-detail-value' }, developerUrl ? h('a', { className: 'settings-external-link about-detail-value', href: developerUrl, target: '_blank', rel: 'noopener noreferrer', 'aria-label': developer.username ? `${developer.name} on GitHub (@${developer.username})` : `${developer.name} on GitHub` }, developer.name) : developer.name, developer.username ? ` (@${developer.username})` : '')) : null,
       h(AboutRow, { label: 'Source code' }, repositoryUrl ? h('a', { className: 'settings-external-link about-detail-value', href: repositoryUrl, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `${repositoryLabel(repositoryUrl)} source code on GitHub` }, repositoryLabel(repositoryUrl)) : h('span', { className: 'about-detail-value' }, metadata.repositoryUrl || ''))
     ),

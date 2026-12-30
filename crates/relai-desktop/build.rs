@@ -4,6 +4,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "desktop_device_policy",
             "desktop_browser_status",
+            "desktop_tool_catalog",
             "desktop_projects_summary",
             "desktop_open_project_folder",
             "desktop_projects_change",
