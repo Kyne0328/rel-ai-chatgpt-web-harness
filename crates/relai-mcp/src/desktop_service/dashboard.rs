@@ -21,6 +21,8 @@ mod devices;
 pub use devices::DevicePolicy;
 mod diagnostics;
 mod activity;
+mod analytics;
+pub use analytics::MonthlyAnalytics;
 pub use activity::RecentActivity;
 mod extensions;
 pub use extensions::InstalledExtension;
@@ -110,6 +112,7 @@ impl Owner {
             Route::Browser(..) | Route::RunningCommands(..) => browser::LIMIT,
             Route::Devices(_) => devices::LIMIT,
             Route::Activity(_) => activity::MAX_REPLY,
+            Route::Analytics(..) => MAX_HEADERS + 4096,
             Route::Tools(_) => MAX_HEADERS + tools::BODY_LIMIT,
             Route::Extensions(_) => extensions::LIMIT,
             _ => MAX_REPLY,
@@ -153,6 +156,7 @@ enum Route<'a> {
     Tools(&'a str),
     Projects(&'a str),
     Activity(&'a str),
+    Analytics(&'a str, &'a str, &'a str),
     Tasks(&'a str, Option<&'a TaskCursor>),
     TaskChanges(&'a str, &'a str),
     Extensions(&'a str),
@@ -206,6 +210,13 @@ impl Route<'_> {
                 "GET /api/logs?limit={} HTTP/1.1\r\nCookie: {COOKIE}{session}\r\n",
                 activity::LIMIT
             ),
+            Self::Analytics(session, token, month) => {
+                if !analytics::valid_month(month) || token.is_empty() || token.len() > 4096
+                    || !token.bytes().all(|b| b.is_ascii_graphic()) {
+                    return Err(Invalid);
+                }
+                format!("GET /api/native/monthly-analytics?month={month} HTTP/1.1\r\nCookie: {COOKIE}{session}\r\nAuthorization: Bearer {token}\r\n")
+            }
             Self::Tasks(session, cursor) => format!(
                 "GET {} HTTP/1.1\r\nCookie: {COOKIE}{session}\r\n",
                 tasks::query(*cursor)?
@@ -299,6 +310,7 @@ impl Route<'_> {
             | Self::Tools(expected)
             | Self::Projects(expected)
             | Self::Activity(expected)
+            | Self::Analytics(expected, _, _)
             | Self::Tasks(expected, _)
             | Self::TaskChanges(expected, _)
             | Self::Extensions(expected)

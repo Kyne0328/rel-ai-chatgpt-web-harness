@@ -43,6 +43,12 @@ impl NativeServiceOwner {
         self.read_dashboard_view(|s| s.recent_activity(&resources.state_dir))
     }
 
+    pub fn monthly_analytics(&self, resources: &ServiceResources, month: &str)
+        -> Result<relai_mcp::desktop_service::MonthlyAnalytics, DashboardSave>
+    {
+        self.read_dashboard_view(|s| s.monthly_analytics(&resources.state_dir, month))
+    }
+
     pub fn task_history(
         &self,
         resources: &ServiceResources,

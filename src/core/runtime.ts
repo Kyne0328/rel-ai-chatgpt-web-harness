@@ -1,7 +1,8 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 
-import { readConfig } from '../config.js';
+import { getConfigPath, readConfig } from '../config.js';
 import { initializeKnowledgeDatabase, maintainKnowledgeDatabase } from '../knowledgeStore.js';
 import { finishExistingWorkWriterCohort, joinExistingWorkWriterCohort, stateDatabasePath, initializeStateDatabase, maintainStateDatabase, openStateDatabase, retryStateDatabaseBusy, StateJournalModeBusyError } from '../stateDatabase.ts';
 import { hasWorkWriterLifetimeSlot } from '../workWriterLifetime.ts';
@@ -22,6 +23,7 @@ export interface RelaiCoreRuntimeOptions {
   stopManagedProcessesOnShutdown?: boolean;
   ownsProcessBrowserSessions?: boolean;
   ownsProcessWorkWriter?: boolean;
+  nativeMonthlyAnalytics?: boolean;
 }
 
 export interface CoreShutdownResult {
@@ -39,10 +41,16 @@ export interface RelaiCoreRuntime {
   start(): Record<string, unknown>;
   shutdown(): Promise<CoreShutdownResult>;
   finishWorkTransport(transportClean: boolean): Promise<boolean>;
+  readNativeMonthlyAnalytics(month: string): Promise<unknown>;
 }
 
 export function createRelaiCoreRuntime(options: RelaiCoreRuntimeOptions = {}): RelaiCoreRuntime {
+  const nativeAnalytics = options.nativeMonthlyAnalytics === true && options.isolated !== true && !options.config;
+  const configPath = getConfigPath();
+  const configIdentity = nativeAnalytics ? nativeAnalyticsIdentity(configPath, true) : null;
   const config = options.config || readConfig();
+  const databasePath = stateDatabasePath(config);
+  let databaseIdentity: string | null = null;
   const isolated = options.isolated === true;
   const ownsProcessBrowserSessions = options.ownsProcessBrowserSessions === true;
   const stopManagedProcessesOnShutdown = options.stopManagedProcessesOnShutdown !== false;
@@ -82,9 +90,10 @@ export function createRelaiCoreRuntime(options: RelaiCoreRuntimeOptions = {}): R
       joinExistingWorkWriterCohort(config);
       enrolled=true;
     }
-    const state = initializeStateDatabase(config, !isolated && hasInstalledActionOwner()
+    const state = initializeStateDatabase(config, !isolated && (nativeAnalytics || hasInstalledActionOwner())
       ? view => { stateView = view; }
       : undefined, installedRead ? prepareInstalledWorkReadState : undefined);
+    if (nativeAnalytics && state.recovered === false) databaseIdentity = nativeAnalyticsIdentity(databasePath, false);
     const stateDatabaseMs = performance.now() - stateStarted;
     // Install mutation barriers synchronously only for uncertain workspaces.
     recoveryMonitor = isolated ? null : startAutomaticMutationRecovery(config);
@@ -159,7 +168,33 @@ export function createRelaiCoreRuntime(options: RelaiCoreRuntimeOptions = {}): R
     })();
   }
 
-  return Object.freeze({ config, isolated, start, shutdown, finishWorkTransport });
+  async function readNativeMonthlyAnalytics(month: string): Promise<unknown> {
+    const view = stateView;
+    const current = () => nativeAnalytics && view && stateView === view && startup && !shutdownPromise
+      && configIdentity && configIdentity === nativeAnalyticsIdentity(configPath, true)
+      && databaseIdentity && databaseIdentity === nativeAnalyticsIdentity(databasePath, false);
+    if (!view || !current()) throw new Error('Local monthly analytics are unavailable.');
+    const { readNativeLocalMonthlyTotals } = await import('../localAnalytics.js');
+    if (!current()) throw new Error('Local monthly analytics are unavailable.');
+    const result = readNativeLocalMonthlyTotals(view, month);
+    if (!current()) throw new Error('Local monthly analytics are unavailable.');
+    return result;
+  }
+
+  return Object.freeze({ config, isolated, start, shutdown, finishWorkTransport, readNativeMonthlyAnalytics });
+}
+
+// The retained view is never replaced by a fresh named open for an Analytics
+// request. A changed config generation or replaced database requires a new
+// service start. Normal database writes do not change its file identity.
+function nativeAnalyticsIdentity(file: string, exact: boolean): string | null {
+  try {
+    const named = path.resolve(file);
+    if (fs.realpathSync.native(named) !== named) return null;
+    const stat = fs.lstatSync(named, { bigint:true });
+    if (!stat.isFile() || stat.nlink !== 1n || !stat.ino) return null;
+    return [stat.dev, stat.ino, ...(exact ? [stat.size, stat.mtimeNs, stat.ctimeNs] : [])].join(':');
+  } catch { return null; }
 }
 
 async function shutdownIsolatedBrowserSessions(): Promise<CoreShutdownResult> {

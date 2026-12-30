@@ -276,6 +276,76 @@ async function readLocalUsageSnapshotAsync(config: AnalyticsConfig = {}, request
   return projectLocalUsageSnapshot(config, month, await readDocumentFresh(config, month));
 }
 
+const NATIVE_MONTHLY_FIELDS = [
+  'toolCalls', 'successes', 'failures', 'recoverableFailures', 'infrastructureFailures', 'executionMs'
+] as const;
+
+type NativeMonthlyTotals = { month: string } & Pick<AnalyticsAggregate, typeof NATIVE_MONTHLY_FIELDS[number]>;
+
+function monthlyUnavailable(): Error {
+  return new Error('Local monthly analytics are unavailable.');
+}
+
+function assertNativeMonthlyTotals(value: unknown): void {
+  const row = asRecord(value);
+  if (NATIVE_MONTHLY_FIELDS.some(key => typeof row[key] !== 'number'
+    || !Number.isSafeInteger(row[key]) || Number(row[key]) < 0)) throw monthlyUnavailable();
+  if (Number(row.successes) + Number(row.failures) !== row.toolCalls) throw monthlyUnavailable();
+}
+
+// Accept only the live owner's already-open query-only state view. The stock
+// desktop reader may migrate on the first visit; this observer never does.
+export function readNativeLocalMonthlyTotals(db: StateDatabase, requestedMonth: string): NativeMonthlyTotals {
+  const month = normalizeMonth(requestedMonth);
+  if (!month || month !== requestedMonth || month.startsWith('0000-') || db.isTransaction
+    || db.prepare('PRAGMA query_only').get()?.query_only !== 1) throw monthlyUnavailable();
+  db.exec('BEGIN');
+  try {
+    const legacy = db.prepare(`SELECT CASE WHEN typeof(value)='text' AND octet_length(value) <= 4096 THEN value END AS value
+      FROM state_meta WHERE key = ?`);
+    if (legacy.get(LEGACY_MIGRATION_KEY)?.value !== '1') throw monthlyUnavailable();
+    const outcome = asRecord(JSON.parse(String(legacy.get(LEGACY_MIGRATION_KEY + '_outcome')?.value ?? 'null')));
+    if (outcome.version !== 1 || outcome.recoveryRequired !== false) throw monthlyUnavailable();
+
+    const stored = db.prepare(`SELECT updated_at_ms,
+      CASE WHEN typeof(payload)='text' AND octet_length(payload) <= ? THEN payload END AS payload
+      FROM analytics_months WHERE month=?`).get(MAX_FILE_BYTES, month);
+    const counter = db.prepare('SELECT source_updated_at_ms,dirty FROM analytics_counter_state WHERE month=?').get(month);
+    const updated = stored?.updated_at_ms ?? 0;
+    if (typeof updated !== 'number' || !Number.isSafeInteger(updated) || updated < 0
+      || (counter && (counter.source_updated_at_ms !== updated || (counter.dirty !== 0 && counter.dirty !== 1)))) {
+      throw monthlyUnavailable();
+    }
+    let document = emptyDocument(month);
+    if (counter?.dirty === 1) {
+      // One indexed monthly total row. Never materialize hourly/dimension rows
+      // or dispatch background work to produce this fixed display projection.
+      const row = db.prepare(`SELECT CASE WHEN typeof(payload)='text' AND octet_length(payload) <= 4096 THEN payload END AS payload
+        FROM analytics_counter_rows WHERE month=? AND bucket='' AND kind='totals' AND dimension_key=''`).get(month);
+      if (typeof row?.payload !== 'string') throw monthlyUnavailable();
+      const value = JSON.parse(row.payload);
+      assertNativeMonthlyTotals(value);
+      assignNormalizedDocumentRow(document, 'totals', asRecord(value));
+    } else if (stored) {
+      if (typeof stored.payload !== 'string') throw monthlyUnavailable();
+      document = parseDocument(stored.payload, month, { requireNativeTotals: true });
+    } else if (counter || db.prepare('SELECT 1 FROM analytics_counter_rows WHERE month=? LIMIT 1').get(month)) {
+      throw monthlyUnavailable();
+    }
+    const totals = aggregateDto(document.totals);
+    const result = {
+      month, toolCalls: totals.toolCalls, successes: totals.successes, failures: totals.failures,
+      recoverableFailures: totals.recoverableFailures, infrastructureFailures: totals.infrastructureFailures,
+      executionMs: totals.executionMs
+    };
+    db.exec('COMMIT');
+    return result;
+  } catch {
+    try { db.exec('ROLLBACK'); } catch { /* Never return stats from a failed snapshot. */ }
+    throw monthlyUnavailable();
+  }
+}
+
 function projectLocalUsageSnapshot(config: AnalyticsConfig, month: string, document: AnalyticsDocument): Record<string, unknown> {
   const activeDays = new Set(document.hours.map(row => row.hour.slice(0, 10))).size;
   const totals = {
@@ -524,9 +594,13 @@ function upsertDocument(db: StateDatabase, document: AnalyticsDocument, updatedA
     .run(document.month, Math.max(0, Math.floor(Number(updatedAtMs) || Date.now())), JSON.stringify(document));
 }
 
-function parseDocument(text: string, month: string, options: { requireSupported?: boolean } = {}): AnalyticsDocument {
+function parseDocument(text: string, month: string, options: { requireSupported?: boolean; requireNativeTotals?: boolean } = {}): AnalyticsDocument {
   const parsed = asRecord(JSON.parse(text) as unknown);
   const schemaVersion = Number(parsed.schemaVersion);
+  if (options.requireNativeTotals) {
+    if (schemaVersion !== SCHEMA_VERSION || parsed.month !== month) throw monthlyUnavailable();
+    assertNativeMonthlyTotals(parsed.totals);
+  }
   const supportedSchema = [SCHEMA_VERSION, PREVIOUS_SCHEMA_VERSION, RELIABILITY_SCHEMA_VERSION, PRE_RELIABILITY_SCHEMA_VERSION, LEGACY_SCHEMA_VERSION].includes(schemaVersion);
   if (!supportedSchema || parsed.month !== month) {
     if (options.requireSupported === true) throw new Error('Legacy analytics schema or month is unsupported.');

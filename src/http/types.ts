@@ -38,6 +38,7 @@ export interface HttpServerOptions {
 }
 
 export interface ResolvedHttpServerOptions extends HttpServerOptions {
+  readNativeMonthlyAnalytics?: ((month: string) => Promise<unknown>) | undefined;
   host: string;
   port: number;
   token: string;

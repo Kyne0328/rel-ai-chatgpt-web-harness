@@ -93,6 +93,7 @@ const GET_ROUTES: Readonly<Record<string, RouteDefinition>> = Object.freeze({
   '/api/tasks/history': { auth: authDashboard, handler: lazyRoute(loadDashboard, 'handleTaskHistory') },
   '/api/tasks/session': { auth: authDashboard, handler: lazyRoute(loadDashboard, 'handleTaskSession') },
   '/api/logs': { auth: authDashboard, handler: lazyRoute(loadDashboard, 'handleApiLogs') },
+  '/api/native/monthly-analytics': { auth: authDashboard, handler: lazyRoute(() => import('./dashboardAnalytics.ts'), 'handleNativeMonthlyAnalytics') },
   '/api/diagnostics': { auth: authDashboard, handler: lazyRoute(loadDashboardDiagnostics, 'handleApiDiagnostics') },
   '/api/telemetry': { auth: authDashboard, handler: lazyRoute(loadDashboardTelemetry, 'handleApiTelemetry') },
   '/api/extensions': { auth: authDashboard, handler: lazyRoute(loadDashboardExtensions, 'handleApiExtensions') },

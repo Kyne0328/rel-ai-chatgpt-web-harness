@@ -15,6 +15,7 @@ fn main() {
             "desktop_set_diagnostic_telemetry",
             "desktop_git_status",
             "desktop_activity_history",
+            "desktop_monthly_analytics",
             "desktop_task_history",
             "desktop_task_control",
             "desktop_task_changes",

@@ -43,6 +43,7 @@
         checkWindowsNsisUpdates() { return window.__TAURI_INTERNALS__.invoke('desktop_check_windows_nsis_updates'); }
       } : {}),
       readRecentActivity() { return window.__TAURI_INTERNALS__.invoke('desktop_activity_history'); },
+      readMonthlyAnalytics(month) { return window.__TAURI_INTERNALS__.invoke('desktop_monthly_analytics', { month }); },
       readTaskHistory(cursor = null) { return window.__TAURI_INTERNALS__.invoke('desktop_task_history', { cursor }); },
       controlTask(request) { return window.__TAURI_INTERNALS__.invoke('desktop_task_control', { request }); },
       readTaskChanges(request) { return window.__TAURI_INTERNALS__.invoke('desktop_task_changes', { request }); },

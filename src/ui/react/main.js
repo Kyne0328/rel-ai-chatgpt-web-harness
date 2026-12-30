@@ -134,7 +134,7 @@ registerReactSection('devices', createLazyRoute(() => import('../features/device
 registerReactSection('extensions', createLazyRoute(() => import('../features/extensions/route.js'), 'createExtensionsRoute', undefined, 'extensions'));
 registerReactSection('processes', createLazyRoute(() => import('../features/processes/react.js'), 'createProcessesRoute', useDashboardSlices, 'processes'));
 registerReactSection('tools', createLazyRoute(() => import('../features/tools/react.js'), 'createToolsRoute', undefined, 'tools'));
-registerReactSection('usage', createLazyRoute(() => import('../features/usage/react.js'), 'createUsageRoute', useDashboardSlices, 'usage'));
+registerReactSection('usage', createLazyRoute(() => import('../features/usage/route.js'), 'createUsageRoute', useDashboardSlices, 'usage'));
 registerReactSection('settings', createLazyRoute(() => import('../features/settings/react.js'), 'createSettingsRoute', useDashboardSlices, 'settings'));
 registerReactSection('diagnostics', createLazyRoute(() => import('../features/settings/diagnostics-react.js'), 'createDiagnosticsRoute', useDashboardSlices, 'diagnostics'));
 
@@ -267,6 +267,7 @@ function updateUi(patch, { sync = false } = {}) {
 
 const NATIVE_SETTINGS_DESCRIPTIONS = Object.freeze({
   activity: 'Review recent tool activity and outcomes.',
+  usage: 'Review local monthly action totals.',
   browser: 'Check browser sessions and tabs for a project.',
   processes: 'Check the status of managed commands for a project.',
   devices: 'Review saved USB, serial and SSH permissions.',
@@ -696,7 +697,7 @@ function runWindowAction(action, setState) {
 }
 
 const RouteOutlet = memo(function RouteOutlet({ route, routeState, nativeReadOnly }) {
-  if (nativeReadOnly && !['home', 'tools', 'workspaces', 'tasks', 'activity', 'browser', 'devices', 'processes', 'extensions'].includes(route.path) && !['settings', 'diagnostics'].includes(route.section)) {
+  if (nativeReadOnly && !['home', 'tools', 'workspaces', 'tasks', 'activity', 'browser', 'devices', 'processes', 'extensions', 'usage'].includes(route.path) && !['settings', 'diagnostics'].includes(route.section)) {
     return h('section', { id: 'routeRoot', className: 'route-root', 'aria-label': route.title },
       h('p', { className: 'empty' }, 'This page is not connected to the native backend yet.'),
       h('a', { className: 'buttonlike secondary', href: '#workspaces' }, 'View project configuration')

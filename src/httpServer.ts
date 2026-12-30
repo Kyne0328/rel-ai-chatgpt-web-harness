@@ -91,12 +91,15 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
     throw new Error('Installed local MCP bearer owner unavailable.');
   }
 
+  const nativeMonthlyAnalytics = ownsProcessBrowserSessions && !isolated && host === '127.0.0.1'
+    && options.writeProfile === false && Boolean(token) && process.env.REL_AI_MCP_PARENT_CONTROL === '1';
   const configurationStarted = performance.now();
   ensureConfig();
   const coreRuntime = createRelaiCoreRuntime({
     isolated,
     stopManagedProcessesOnShutdown: options.stopManagedProcessesOnClose !== false,
     ownsProcessBrowserSessions,
+    nativeMonthlyAnalytics,
     ownsProcessWorkWriter:ownsProcessBrowserSessions && !isolated
   });
   const configurationMs = performance.now() - configurationStarted;
@@ -124,6 +127,7 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
     allowNoAuth,
     admitConfiguredBearer,
     admitDesktopConfiguredBearer,
+    readNativeMonthlyAnalytics: nativeMonthlyAnalytics ? coreRuntime.readNativeMonthlyAnalytics : undefined,
     maxBodyBytes,
     ...(pickFolder ? { pickFolder } : {}),
     ...(getBrowserPreview ? { getBrowserPreview } : {}),
@@ -138,7 +142,8 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
   };
   Object.defineProperties(routeOptions, {
     admitConfiguredBearer: {writable:false,configurable:false},
-    admitDesktopConfiguredBearer: {writable:false,configurable:false}
+    admitDesktopConfiguredBearer: {writable:false,configurable:false},
+    readNativeMonthlyAnalytics: {writable:false,configurable:false}
   });
 
   const httpSetupStarted = performance.now();
