@@ -31,7 +31,8 @@ const packageDirectory = directoryArgument >= 0
 const resources = path.join(packageDirectory, platformSpec.resourcesDirectory || 'resources');
 const packagedServer = path.join(resources, 'bin', 'rel-ai-mcp-http.js');
 assert.equal(fs.existsSync(packagedServer), true, `Packaged backend is missing from ${packageDirectory}. Build the unpacked app before connector acceptance.`);
-const windowsPublicCatalog = platform === 'win32' ? verifyPackagedPublicToolCatalog(resources, root) : null;
+const publicCatalog = platform === 'win32' || platform === 'linux'
+  ? verifyPackagedPublicToolCatalog(resources, root) : null;
 if (platform === 'win32') {
   verifyPackagedWindowsLocalMcpBearer(resources, root);
   verifyWindowsRuntimeBuildStatus(resources, root);
@@ -122,9 +123,19 @@ try {
 
   const tools = await mcp(primarySession, 11, 'tools/list', {});
   assert.equal(tools.result?.tools?.length, mcpToolCount);
-  if (windowsPublicCatalog) {
-    assert.deepEqual(tools.result.tools, windowsPublicCatalog.tools,
-      'Windows packaged HTTP tools/list must match the exact sealed Rust catalog and stock SDK schema.');
+  if (publicCatalog) {
+    assert.deepEqual(tools.result.tools, publicCatalog.tools,
+      'Packaged HTTP tools/list must match the exact sealed Rust catalog and stock SDK schema.');
+  }
+  if (platform === 'linux') {
+    const invalid = await mcp(primarySession, 'catalog-invalid', 'tools/call', {
+      name:'relai_process', arguments:{ action:'read', workspace:'acceptance', processId:[false] }
+    });
+    assert.equal(invalid.result?.isError, true);
+    assert.equal(invalid.result.structuredContent, undefined, 'SDK validation must precede the tool body.');
+    assert.match(invalid.result.content[0].text, /processId/i);
+    verifyLinuxCatalogRefusal();
+    console.log(`RELAI_LINUX_HTTP_PUBLIC_TOOL_CATALOG=rust-wasm sha256=${publicCatalog.artifact.sha256} tools=${publicCatalog.tools.length} stock-schema-parity sdk-validation node-compactor-absent withheld-and-changed-refused`);
   }
   const toolNames = new Set(tools.result.tools.map(tool => tool.name));
   for (const requiredTool of ['relai_work', 'relai_read', 'relai_validate']) {
@@ -380,6 +391,37 @@ try {
   if (child && !child.killed) child.kill('SIGKILL');
   if (child) await Promise.race([once(child, 'close'), new Promise(resolve => setTimeout(resolve, 2000))]).catch(() => {});
   fs.rmSync(sandbox, { recursive: true, force: true });
+}
+
+// Re-enter the real HTTP CLI with the verified modules in a disposable
+// copy. Never hide, mutate or replace a file under an installed application.
+function verifyLinuxCatalogRefusal() {
+  const copy = path.join(sandbox, 'catalog-refusal');
+  for (const part of ['src', 'bin/rel-ai-mcp-http.js', 'bin/relai-native', 'package.json', 'build-provenance.json', 'crates']) {
+    fs.cpSync(path.join(resources, part), path.join(copy, part), { recursive:true });
+  }
+  fs.symlinkSync(path.join(resources, 'node_modules'), path.join(copy, 'node_modules'), 'dir');
+  const state = path.join(copy, 'state'), config = path.join(copy, 'config.json');
+  fs.writeFileSync(config, JSON.stringify({ version:7, stateDir:state, workspaces:{} }), { flag:'wx', mode:0o600 });
+  const asset = path.join(copy, publicCatalog.artifact.assetPath);
+  const refuse = () => {
+    const result = spawnSync(process.execPath,
+      [path.join(copy, 'bin', 'rel-ai-mcp-http.js'), '--host', '127.0.0.1', '--port', '0', '--no-profile-write'],
+      { cwd:copy, encoding:'utf8', timeout:15_000, killSignal:'SIGKILL',
+        env:{ HOME:copy, PATH:process.env.PATH, REL_AI_MCP_CONFIG:config,
+          REL_AI_MCP_STATE_DIR:state, REL_AI_MCP_TOKEN:localBearerToken } });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /^\[rel-ai-mcp-http\] fatal: Error: Installed public tool catalog unavailable\./m);
+    assert.doesNotMatch(result.stderr, /HTTP server listening/);
+  };
+  fs.unlinkSync(asset);
+  refuse();
+  // A valid WASM custom section preserves behavior but must break the seal.
+  const changed = Buffer.concat([publicCatalog.bytes, Buffer.from([0, 1, 0])]);
+  assert.ok(WebAssembly.validate(changed));
+  fs.writeFileSync(asset, changed, { flag:'wx' });
+  refuse();
 }
 
 function runGit(...args) {

@@ -96,7 +96,7 @@ function measureStockCatalog(root, dashboard = false) {
 }
 
 // Only an independently materialized stock catalog and the exact loader for
-// these bounded immutable Rust bytes can qualify the Windows substitution.
+// these bounded immutable Rust bytes can qualify the packaged substitution.
 export function verifyPackagedPublicToolCatalog(stagingRoot, rootDir) {
   const root = fs.realpathSync(stagingRoot);
   const read = (relative, limit) => {

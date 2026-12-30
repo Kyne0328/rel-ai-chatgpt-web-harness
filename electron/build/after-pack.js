@@ -27,21 +27,26 @@ export default async function hardenElectronBinary(context) {
   });
   const resources = resolveResourcesDirectory(context);
   preparePackagedSevenZipExecutable(resources, context.electronPlatformName, Arch[context.arch]);
-  if (context.electronPlatformName === 'win32') {
+  const rootDir = path.resolve(import.meta.dirname, '../..');
+  if (context.electronPlatformName === 'win32' || context.electronPlatformName === 'linux') {
     if (fs.lstatSync(path.dirname(path.join(resources, PUBLIC_TOOL_CATALOG_WASM_PATH)), { throwIfNoEntry:false })) {
-      throw new Error('Expected no prebuilt public tool catalog in the Windows package stage.');
+      throw new Error('Expected no prebuilt public tool catalog in the desktop package stage.');
     }
-    // This private unpacked tree feeds both ordinary Windows archives, before
-    // a Stock CI launcher can be substituted for just the NSIS entry point.
-    if (fs.lstatSync(path.dirname(path.join(resources, LOCAL_MCP_BEARER_WASM_PATH)), { throwIfNoEntry:false })) {
+    if (context.electronPlatformName === 'win32'
+        && fs.lstatSync(path.dirname(path.join(resources, LOCAL_MCP_BEARER_WASM_PATH)), { throwIfNoEntry:false })) {
       throw new Error('Expected no prebuilt local MCP bearer in the Windows package stage.');
     }
-    const rootDir = path.resolve(import.meta.dirname, '../..');
+    // The app-owned service and standalone connector use the same SDK
+    // registration. Replace its projector before sealing either archive.
     stagePublicToolCatalog(resources, { rootDir });
+  }
+  if (context.electronPlatformName === 'win32') {
+    // This private unpacked tree feeds both ordinary Windows archives, before
+    // a Stock CI launcher can be substituted for just the NSIS entry point.
     stageConfiguredLocalBearer(resources, { rootDir, windowsUtility:true });
     stageWindowsRuntimeBuildStatus(resources, rootDir);
   } else if (context.electronPlatformName === 'linux') {
-    stageLinuxRuntimeBuildStatus(resources, path.resolve(import.meta.dirname, '../..'));
+    stageLinuxRuntimeBuildStatus(resources, rootDir);
   }
   writeBuildProvenance(context);
 };

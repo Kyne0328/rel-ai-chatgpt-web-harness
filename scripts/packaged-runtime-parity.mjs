@@ -123,17 +123,17 @@ function digest(file) {
 }
 
 function assertPackagedRuntimeParity(options) {
-  const { sourceRoot, resourcesRoot, systemGitProbeSource, windowsPublicToolCatalog,
+  const { sourceRoot, resourcesRoot, systemGitProbeSource, publicToolCatalog,
     windowsLocalMcpBearer, windowsRuntimeBuildStatus, linuxRuntimeBuildStatus } = options;
   const mappings = assertRuntimeResourceMappings(options);
   if (systemGitProbeSource !== undefined) {
     assert.ok(options.platform === 'linux' && path.isAbsolute(systemGitProbeSource)
       && mappings.some(mapping => mapping.relative === 'bin'), 'System Git probe parity requires an isolated Linux bin resource tree.');
   }
-  if (windowsPublicToolCatalog !== undefined) {
-    assert.ok(windowsPublicToolCatalog === true && options.platform === 'win32'
+  if (publicToolCatalog !== undefined) {
+    assert.ok(publicToolCatalog === true && ['win32', 'linux'].includes(options.platform)
       && ['src', 'bin'].every(name => mappings.some(mapping => mapping.relative === name)),
-    'Public catalog substitution requires the exact Windows runtime trees.');
+    'Public catalog substitution requires the exact Windows or Linux runtime trees.');
   }
   if (windowsLocalMcpBearer !== undefined) {
     assert.ok(windowsLocalMcpBearer === true && options.platform === 'win32'
@@ -150,7 +150,7 @@ function assertPackagedRuntimeParity(options) {
       && mappings.some(mapping => mapping.relative === 'src'),
     'Native build status substitution requires the exact Linux source resource tree.');
   }
-  const catalog = windowsPublicToolCatalog ? verifyPackagedPublicToolCatalog(resourcesRoot, sourceRoot) : null;
+  const catalog = publicToolCatalog ? verifyPackagedPublicToolCatalog(resourcesRoot, sourceRoot) : null;
   const bearer = windowsLocalMcpBearer ? verifyPackagedWindowsLocalMcpBearer(resourcesRoot, sourceRoot) : null;
   const buildStatus = windowsRuntimeBuildStatus ? verifyWindowsRuntimeBuildStatus(resourcesRoot, sourceRoot)
     : linuxRuntimeBuildStatus ? verifyLinuxRuntimeBuildStatus(resourcesRoot, sourceRoot) : null;
@@ -181,14 +181,14 @@ function assertPackagedRuntimeParity(options) {
     }
     if (catalog && mapping.relative === 'src') {
       assert.ok(expected.delete(path.posix.relative('src', PUBLIC_TOOL_CATALOG_COMPACTOR)),
-        'Windows public catalog must retire the source compactor.');
+        'Packaged public catalog must retire the source compactor.');
       const owner = path.posix.relative('src', PUBLIC_TOOL_CATALOG_OWNER);
-      assert.ok(expected.has(owner), 'Windows public catalog must replace the source owner.');
+      assert.ok(expected.has(owner), 'Packaged public catalog must replace the source owner.');
       expected.set(owner, catalog.owner);
     }
     if (catalog && mapping.relative === 'bin') {
       const asset = path.posix.relative('bin', catalog.artifact.assetPath);
-      assert.ok(!expected.has(asset), 'Windows public catalog must not originate in the source bin tree.');
+      assert.ok(!expected.has(asset), 'Packaged public catalog must not originate in the source bin tree.');
       expected.set(asset, catalog.bytes);
     }
     if (bearer && mapping.relative === 'src') {
