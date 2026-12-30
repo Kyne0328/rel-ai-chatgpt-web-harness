@@ -1717,7 +1717,8 @@ async function case_electron_updater_config_unit() {
         const body = Buffer.alloc(256);
         body.write('\x7fELF\x02\x01\x01\x00AI\x02'); body.writeUInt16LE(62, 18);
         const map = deflateRawSync(JSON.stringify({ version: '2', files: [
-          { name: 'file', offset: 0, sizes: [body.length], checksums: [Buffer.alloc(18).toString('base64')] }
+          // Independent BLAKE2b-144 vectors for two unequal chunks, in order.
+          { name: 'file', offset: 0, sizes: [105, 151], checksums: ['zSlGapbooEKpVSdunyZ4LMRk', 'D0SMfOTfOSHYAczFuZ2pKCJZ'] }
         ] }));
         const trailer = Buffer.alloc(4);
         trailer.writeUInt32BE(map.length);
@@ -1795,10 +1796,25 @@ async function case_electron_updater_config_unit() {
         }
         assert.throws(() => collect(), /occupied Linux staging output/);
         const changed = fs.readFileSync(installed);
-        changed[80] ^= 1;
+        changed[body.length - 1] ^= 1;
         fs.writeFileSync(installed, changed);
         await assert.rejects(verify, /Linux updater target or digest mismatch/);
-        if (!dual) assert.throws(preflight, /feed does not describe the exact artifact/);
+        if (!dual) {
+          const staleMap = /AppImage differential block map does not describe the final archive/;
+          assert.throws(preflight, staleMap);
+          const { createHash } = await import('node:crypto');
+          const sha512 = bytes => createHash('sha512').update(bytes).digest('base64');
+          const rebound = fs.readFileSync(metadata, 'utf8').replaceAll(sha512(fs.readFileSync(image)), sha512(changed));
+          assert.equal(rebound.split(sha512(changed)).length, 3);
+          fs.writeFileSync(metadata, rebound);
+          assert.throws(preflight, staleMap);
+          assert.throws(() => execFileSync(executable, [staging, version, '--verify-native-appimage-feed'],
+            { stdio: 'pipe' }), staleMap);
+          assert.equal(fs.readFileSync(metadata, 'utf8'), rebound);
+          fs.unlinkSync(metadata);
+          assert.throws(() => execFileSync(executable, [staging, version], { stdio: 'pipe' }), staleMap);
+          assert.equal(fs.existsSync(metadata), false, 'do not write a feed for a stale map');
+        }
         assert.notDeepEqual(fs.readFileSync(image), changed);
         console.log('Linux private collection verified: ' + mode + ', exact feed, modes, links, no-clobber and tamper.');
       }

@@ -81,7 +81,8 @@ function checkReleaseAssembly() {
   body.write('\x7fELF\x02\x01\x01\x00AI\x02');
   body.writeUInt16LE(62, 18);
   const map = deflateRawSync(JSON.stringify({ version: '2', files: [
-    { name: 'file', offset: 0, sizes: [body.length], checksums: [Buffer.alloc(18).toString('base64')] }
+    // Independent hashlib.blake2b(body, digest_size=18) vector.
+    { name: 'file', offset: 0, sizes: [body.length], checksums: ['fFLZWWMRPgWSznx2IAIMTjoD'] }
   ] }));
   const trailer = Buffer.alloc(4);
   trailer.writeUInt32BE(map.length);
@@ -209,9 +210,16 @@ function checkReleaseAssembly() {
   assemble();
   const changed = Buffer.from(image);
   changed[80] ^= 1;
+  // A freshly hashed download and regenerated release checksums cannot
+  // authorize a stale differential map. Assembly must withdraw its upload list.
+  const originalDigest = sha512(names.linuxAppImage);
   fs.writeFileSync(file(names.linuxAppImage), changed);
-  rejected(/feed does not describe the exact artifact/);
+  const rehashed = linux.replaceAll(originalDigest, sha512(names.linuxAppImage));
+  assert.notEqual(rehashed, linux);
+  fs.writeFileSync(file(names.linuxMetadata), rehashed);
+  rejected(/AppImage differential block map does not describe the final archive/);
   fs.writeFileSync(file(names.linuxAppImage), image);
+  fs.writeFileSync(file(names.linuxMetadata), linux);
   assemble();
   fs.renameSync(file(names.sbom), file('prior-sbom'));
   rejected(/Required release output sbom\.cdx\.json is missing/);

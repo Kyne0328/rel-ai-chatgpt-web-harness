@@ -18,6 +18,7 @@ mod windows_backend;
 mod windows_portable;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use blake2::{Blake2b, digest::consts::U18};
 use flate2::bufread::DeflateDecoder;
 use semver::Version;
 use serde_json::Value;
@@ -62,11 +63,16 @@ fn block_map_size(file: &mut File, size: u64) -> Result<u32> {
     if json.len() as u64 > MAX_JSON || decoder.total_in() != u64::from(length) {
         return Err("invalid embedded AppImage block map".into());
     }
-    verify_map(&json, body)?;
+    verify_map(
+        file,
+        &json,
+        body,
+        "AppImage differential block map does not describe the final archive",
+    )?;
     Ok(length)
 }
 
-fn verify_map(json: &[u8], body: u64) -> Result<Value> {
+fn verify_map(file: &mut File, json: &[u8], body: u64, mismatch: &'static str) -> Result<()> {
     let map: Value = serde_json::from_slice(json)?;
     let [entry] = map["files"]
         .as_array()
@@ -94,7 +100,25 @@ fn verify_map(json: &[u8], body: u64) -> Result<Value> {
     {
         return Err("block map does not describe the complete artifact".into());
     }
-    Ok(map)
+    // Verify the ordered chunks from the same handle used for the full SHA-512.
+    // For an AppImage these cover only the body, not the embedded map/trailer;
+    // for NSIS they cover the whole installer. Respect each producer's boundaries.
+    let mut buffer = vec![0; 1024 * 1024];
+    file.rewind()?;
+    for (length, expected) in sizes.iter().zip(checksums) {
+        let n = length.as_u64().ok_or("invalid updater block size")?;
+        let chunk = buffer
+            .get_mut(..usize::try_from(n)?)
+            .ok_or("oversized updater block")?;
+        file.read_exact(chunk)?;
+        // BLAKE2b configured for 144 bits, not a truncated 512-bit digest.
+        if STANDARD.encode(Blake2b::<U18>::digest(chunk))
+            != expected.as_str().ok_or("missing block checksum")?
+        {
+            return Err(mismatch.into());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
