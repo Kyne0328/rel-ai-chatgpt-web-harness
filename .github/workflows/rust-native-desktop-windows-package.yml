@@ -131,20 +131,42 @@ jobs:
           cargo +1.95.0 test --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
             --no-default-features --features custom-protocol,windows-local-setup windows_local_setup::tests
       - name: Inspect NSIS contents and verify original payload hashes
+        id: dev_package
         shell: powershell
         run: |
           $binary = Join-Path $env:RUNNER_TEMP 'relai-native-windows-package-target/release/relai-desktop.exe'
           $mcp = Join-Path $env:RUNNER_TEMP 'relai-native-windows-package-target/x86_64-pc-windows-msvc/release/relai-mcp.exe'
           $work = Join-Path $env:RUNNER_TEMP 'relai-native-windows-installation'
           & scripts/verify-installed-native-desktop-windows.ps1 -Mode Package -Binary $binary -McpBinary $mcp -Work $work
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate package verification failed.' }
+          $receipt = [IO.File]::ReadAllLines((Join-Path $work 'sha256.txt'))
+          if ($receipt.Count -ne 3 -or $receipt[2] -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Missing candidate installer digest.' }
+          "sha256=$($receipt[2])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Install on the disposable runner, verify MCP and UI, then uninstall
+        id: dev_smoke
+        env:
+          PACKAGE_SHA256: ${{ steps.dev_package.outputs.sha256 }}
         timeout-minutes: 5
         shell: powershell
         run: |
           $binary = Join-Path $env:RUNNER_TEMP 'relai-native-windows-package-target/release/relai-desktop.exe'
           $mcp = Join-Path $env:RUNNER_TEMP 'relai-native-windows-package-target/x86_64-pc-windows-msvc/release/relai-mcp.exe'
           $work = Join-Path $env:RUNNER_TEMP 'relai-native-windows-installation'
-          & scripts/verify-installed-native-desktop-windows.ps1 -Mode InstalledSmoke -Binary $binary -McpBinary $mcp -Work $work
+          $setup = Get-Item -LiteralPath (Join-Path $work 'Rel.AI-MCP-Native-Cutover-Setup-x64.exe') -Force
+          if ($setup.PSIsContainer -or ($setup.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Expected a regular candidate installer.' }
+          # Deny writes and deletion from the PE identity check through the real install and uninstall.
+          $held = [IO.File]::Open($setup.FullName, 'Open', 'Read', 'Read')
+          try {
+            $sha = (Get-FileHash -InputStream $held -Algorithm SHA256).Hash.ToLowerInvariant()
+            $pe = [Diagnostics.FileVersionInfo]::GetVersionInfo($setup.FullName)
+            if ($sha -cne $env:PACKAGE_SHA256 -or $pe.ProductName -cne 'Rel.AI MCP Native Cutover' -or
+                $pe.FileDescription -cne 'Rel.AI MCP native development installer (x64)') {
+              throw 'Not the verified development-identity installer.'
+            }
+            & scripts/verify-installed-native-desktop-windows.ps1 -Mode InstalledSmoke -Binary $binary -McpBinary $mcp -Work $work
+            if ($LASTEXITCODE -ne 0) { throw 'Candidate installed proof failed.' }
+            "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } finally { $held.Dispose() }
       - name: Build the stock-identity native Windows release input
         shell: powershell
         run: |
@@ -154,3 +176,61 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP 'relai-native-windows-installation/resource-stage'
           & scripts/verify-installed-native-desktop-windows.ps1 -Mode Package -ReleaseInput `
             -VerifiedResourceStage $stage -Binary $binary -McpBinary $mcp -Work $work
+      # Only the dev-ID installer was installed here. Never retain the pack-only
+      # stock-identity input, a migration fixture or the disposable user profile.
+      - name: Seal the tested Rust Setup preview for disposable Windows VMs only
+        id: preview
+        if: success() && github.event_name == 'push' && github.repository == 'Kyne0328/rel-ai-chatgpt-web-harness'
+        shell: python
+        env:
+          TESTED_SHA256: ${{ steps.dev_smoke.outputs.sha256 }}
+        run: |
+          import hashlib, os, re, stat, zipfile
+          from pathlib import Path
+
+          root = Path(os.environ['RUNNER_TEMP'])
+          setup = root / 'relai-native-windows-installation' / 'Rel.AI-MCP-Native-Cutover-Setup-x64.exe'
+          expected = os.environ['TESTED_SHA256']
+          info = setup.lstat()
+          if (not re.fullmatch('[0-9a-f]{64}', expected) or not stat.S_ISREG(info.st_mode)
+                  or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+              raise SystemExit('Missing successful development installer proof or invalid Setup file.')
+          sums = f'{expected}  {setup.name}\n'.encode('ascii')
+          target = root / f"Rel.AI-MCP-Native-Setup-x64-PREVIEW-VM-ONLY-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}.zip"
+          with zipfile.ZipFile(target, 'x', compression=zipfile.ZIP_STORED) as bundle:
+              bundle.write(setup, setup.name)
+              bundle.writestr('SHA256SUMS', sums)
+          with target.open('rb') as raw, zipfile.ZipFile(raw) as bundle:
+              if bundle.namelist() != [setup.name, 'SHA256SUMS'] or bundle.read('SHA256SUMS') != sums:
+                  raise SystemExit('Unexpected preview contents.')
+              with bundle.open(setup.name) as exe:
+                  if hashlib.file_digest(exe, 'sha256').hexdigest() != expected:
+                      raise SystemExit('Setup changed after the installed proof.')
+              raw.seek(0)
+              digest = hashlib.file_digest(raw, 'sha256').hexdigest()
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              print(f'sha256={digest}', file=output)
+      - name: Retain only the verified VM preview ZIP
+        id: upload
+        if: success() && steps.preview.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          path: ${{ runner.temp }}/Rel.AI-MCP-Native-Setup-x64-PREVIEW-VM-ONLY-${{ github.run_id }}-${{ github.run_attempt }}.zip
+          if-no-files-found: error
+          archive: false
+          retention-days: 7
+      - name: Confirm uploaded preview digest and report Setup checksum
+        if: success() && steps.upload.outcome == 'success'
+        shell: pwsh
+        env:
+          UPLOADED_SHA256: ${{ steps.upload.outputs.artifact-digest }}
+          ZIP_SHA256: ${{ steps.preview.outputs.sha256 }}
+          TESTED_SHA256: ${{ steps.dev_smoke.outputs.sha256 }}
+        run: |
+          if ($env:ZIP_SHA256 -cnotmatch '\A[0-9a-f]{64}\z' -or $env:UPLOADED_SHA256 -cne $env:ZIP_SHA256) {
+            throw 'Uploaded artifact differs from the verified VM preview. Do not use it.'
+          }
+          Write-Host "RELAI_WINDOWS_NATIVE_SETUP_PREVIEW=installer=$env:TESTED_SHA256 zip=$env:ZIP_SHA256"
+          "### Native Windows x64 Setup preview: disposable VM only" >> $env:GITHUB_STEP_SUMMARY
+          "Unsigned dev identity. Not an upgrade or a release. Requires Evergreen WebView2. Do not use with an existing profile." >> $env:GITHUB_STEP_SUMMARY
+          "Setup SHA-256: $env:TESTED_SHA256" >> $env:GITHUB_STEP_SUMMARY
