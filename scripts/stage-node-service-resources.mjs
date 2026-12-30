@@ -184,7 +184,9 @@ async function stageDependencies(destination, platform, arch, packageRoot, retir
       const targetBinary = platform === 'win32' ? '7za.exe' : '7za';
       const targetBinaryPath = join(packagePath, targetDir, arch, targetBinary);
       if (!existsSync(targetBinaryPath)) fail(`target 7zip binary is missing: ${targetDir}/${arch}/${targetBinary}`);
-      await copyFile(targetBinaryPath, join(destinationPath, targetDir, arch, targetBinary));
+      // On macOS the same Rust owner as the PTY pair copies the pinned
+      // Mach-O executable before producing the sealed file inventory.
+      if (platform !== 'darwin') await copyFile(targetBinaryPath, join(destinationPath, targetDir, arch, targetBinary));
     } else {
       await copyTree(packagePath, destinationPath, {
         prefix: logicalPath,
@@ -455,7 +457,7 @@ async function main() {
   }
   if (platform === 'darwin') {
     // Keep the generic locked download, dependency closure and Electron scan.
-    // The Mac owner alone adds the pinned PTY pair and publishes the receipt.
+    // The Mac owner adds the pinned PTY pair and 7za, then publishes the receipt.
     execFileSync('cargo', [
       '+1.95.0', 'run', '--quiet', '--release', '--locked', '--offline',
       '--manifest-path', join(root, 'crates/relai-appimage-feed/Cargo.toml'), '--',

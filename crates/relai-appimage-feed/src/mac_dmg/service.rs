@@ -1,4 +1,4 @@
-//! Publish the Darwin service receipt and the two native node-pty inputs.
+//! Publish the Darwin service receipt and the native node-pty and 7za inputs.
 //! The shared JS transport has staged and scanned the dependency graph, but
 //! must not supply any prebuild or an existing receipt. No launch or download.
 use super::{MAX_RECEIPT, Result, identity, measure, open_input, stage::child};
@@ -14,6 +14,7 @@ use std::{
 };
 
 const PTY: &str = "node_modules/node-pty";
+const ZIP: &str = "node_modules/7zip-bin";
 const RECEIPT: &str = "relai-service-runtime.json";
 
 pub(super) fn read_json(path: &Path) -> Result<(Value, String)> {
@@ -102,7 +103,7 @@ fn prebuild(path: &Path, expected: &Value, cpu: u32, kind: u32) -> Result<(Vec<u
         || data[4..8] != cpu.to_le_bytes()
         || data[12..16] != kind.to_le_bytes()
     {
-        return Err("Invalid locked Mac PTY prebuild.".into());
+        return Err("Invalid locked Mac service prebuild.".into());
     }
     Ok((data, meta.mode() & 0o777))
 }
@@ -131,6 +132,7 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
     let target = &runtime["targets"][format!("darwin/{arch}")];
     let (lock, lock_sha) = read_json(&repo.join("package-lock.json"))?;
     let (package, package_sha) = read_json(&repo.join(PTY).join("package.json"))?;
+    let (zip_package, zip_package_sha) = read_json(&repo.join(ZIP).join("package.json"))?;
     if manifest["schemaVersion"] != 1
         || manifest["packageIdentity"] != "com.relai.mcp"
         || manifest["serviceEntry"] != "bin/rel-ai-mcp-http.js"
@@ -141,6 +143,12 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
         || !runtime["nodeVersion"].is_string()
         || !target["archive"].is_string()
         || !target["archiveSha256"].is_string()
+        || zip_package["name"] != "7zip-bin"
+        || !zip_package["version"].is_string()
+        || zip_package["version"] != lock["packages"][ZIP]["version"]
+        || !lock["packages"][ZIP]["integrity"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("sha512-"))
         || package["name"] != "node-pty"
         || !package["version"].is_string()
         || package["version"] != lock["packages"][PTY]["version"]
@@ -168,6 +176,25 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
     if identity(&source_dir)? != identity(&open_dir(&source)?)? {
         return Err("Mac service PTY input changed.".into());
     }
+    // npm ships 7za as 0644. The extension installer can't chmod an
+    // immutable DMG; publish only the exact target as executable before seal.
+    let zip = format!("{ZIP}/mac/{arch}");
+    let zip_source = repo.join(&zip);
+    let zip_dir = open_dir(&zip_source)?;
+    let (binary, _) = prebuild(&zip_source.join("7za"), &target["sevenZipSha256"], cpu, 2)?;
+    if identity(&zip_dir)? != identity(&open_dir(&zip_source)?)? {
+        return Err("Mac service 7za input changed.".into());
+    }
+    let zip_parent = open_dir(&root.join(ZIP))?;
+    let mac = child(&zip_parent, "mac", true)?;
+    let destination = child(&mac, arch, true)?;
+    let zip_sha = publish(&destination, &root.join(&zip), "7za", &binary, 0o755)?;
+    // Preserve the traversal permissions of the other staged npm assets.
+    for dir in [&mac, &destination] {
+        dir.set_permissions(Permissions::from_mode(
+            zip_parent.metadata()?.mode() & 0o755,
+        ))?;
+    }
     let package_root = root.join(PTY);
     let parent = open_dir(&package_root)?;
     let prebuilds = child(&parent, "prebuilds", true)?;
@@ -187,7 +214,11 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
     let module = format!("{PTY}/prebuilds/{selected}/pty.node");
     let helper = format!("{PTY}/prebuilds/{selected}/spawn-helper");
     let module_record = file(&module)?;
+    let zip_record = file(&format!("{zip}/7za"))?;
     if file("package-lock.json")?["sha256"] != lock_sha
+        || file("node_modules/7zip-bin/package.json")?["sha256"] != zip_package_sha
+        || zip_record["sha256"] != zip_sha
+        || zip_record["executable"] != true
         || file("node_modules/node-pty/package.json")?["sha256"] != package_sha
         || file("node-runtime/node")?["executable"] != true
         || module_record["sha256"] != module_sha
@@ -199,7 +230,6 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
     }
     file("node-runtime/LICENSE")?;
     file("bin/rel-ai-mcp-http.js")?;
-    file(&format!("node_modules/7zip-bin/mac/{arch}/7za"))?;
     let receipt = json!({
         "schemaVersion":1, "packageIdentity":manifest["packageIdentity"], "platform":"darwin", "arch":arch,
         "node":{"path":manifest["nodeExecutable"], "license":manifest["nodeLicense"],
@@ -217,7 +247,7 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
     }
     let digest = publish(&directory, root, RECEIPT, &bytes, 0o600)?;
     println!(
-        "RELAI_MACOS_NATIVE_SERVICE_STAGED=rust arch={arch} receipt={digest} module={module_sha} helper={helper_sha}"
+        "RELAI_MACOS_NATIVE_SERVICE_STAGED=rust arch={arch} receipt={digest} module={module_sha} helper={helper_sha} sevenZip={zip_sha}"
     );
     Ok(())
 }

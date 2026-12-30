@@ -146,27 +146,56 @@ def verify_service(service_root, *, arch=None):
 
 
 def service_binding(service_root, arch):
-    """Bind the shipped receipt and both PTY files to the selected npm inputs."""
-    relative = Path(f"node_modules/node-pty/prebuilds/darwin-{arch}")
+    """Bind the service receipt, PTY pair and archive tool to pinned npm inputs."""
+    pty = Path(f"node_modules/node-pty/prebuilds/darwin-{arch}")
+    seven = Path(f"node_modules/7zip-bin/mac/{arch}")
     manifest = json.loads((REPO / "vendor/node-runtime/manifest.json").read_bytes())
     pins = manifest["targets"][f"darwin/{arch}"]
     for base in (REPO, service_root):
-        folder = base / relative
-        require(all(d.is_dir() and not d.is_symlink() for d in (folder, folder.parent, folder.parent.parent)),
-                "The native Mac PTY package is missing or redirected.")
+        for folder in (base / pty, base / seven):
+            require(all(d.is_dir() and not d.is_symlink() for d in (folder, folder.parent, folder.parent.parent)),
+                    "A native Mac service package is missing or redirected.")
     evidence = []
-    for name, field in (("pty.node", "nodePtySha256"), ("spawn-helper", "spawnHelperSha256")):
+    for relative, name, field in ((pty, "pty.node", "nodePtySha256"), (pty, "spawn-helper", "spawnHelperSha256"),
+                                  (seven, "7za", "sevenZipSha256")):
         source, staged = REPO / relative / name, service_root / relative / name
         require(source.is_file() and not source.is_symlink() and
                 staged.is_file() and not staged.is_symlink() and not source.samefile(staged)
                 and sha(source) == sha(staged) == pins[field],
-                "The installed native PTY bytes differ from the pinned Darwin input.")
-        mode = 0o755 if name == "spawn-helper" else stat.S_IMODE(source.stat().st_mode)
-        require(stat.S_IMODE(staged.stat().st_mode) == mode, "The installed native PTY mode changed.")
+                "Installed service bytes differ from the pinned Darwin input.")
+        mode = stat.S_IMODE(source.stat().st_mode) if name == "pty.node" else 0o755
+        require(stat.S_IMODE(staged.stat().st_mode) == mode, "The installed Mac service file mode changed.")
         evidence.append(pins[field])
     receipt = service_root / "relai-service-runtime.json"
     require(receipt.is_file() and not receipt.is_symlink(), "Missing native Mac service receipt.")
-    return f"arch={arch} receipt={sha(receipt)} module={evidence[0]} helper={evidence[1]}"
+    return (f"arch={arch} receipt={sha(receipt)} module={evidence[0]} helper={evidence[1]} "
+            f"sevenZip={evidence[2]}")
+
+
+def verify_mounted_archive_tool(work, service_root, arch):
+    """Use the shipping extension extractor on the read-only image, not the npm checkout."""
+    helper = service_root / f"node_modules/7zip-bin/mac/{arch}/7za"
+    require(os.geteuid() != 0 and os.access(helper, os.X_OK) and not os.access(helper, os.W_OK),
+            "The Mac archive tool must be executable without write access or elevated privileges.")
+    probe = r"""
+import {extractToolBundleZip, prepareBundledSevenZipExecutable} from './src/extensions/toolBundle.js';
+if (prepareBundledSevenZipExecutable() !== process.argv[1]) process.exit(1);
+await extractToolBundleZip(process.argv[2], process.argv[3]);
+"""
+    with tempfile.TemporaryDirectory(dir=work, prefix="archive-") as name:
+        folder = Path(name)
+        sentinel = folder / "sample.txt"
+        sentinel.write_bytes(b"Rel.AI native archive test")
+        archive, output = folder / "sample.7z", folder / "expanded"
+        env = {"PATH": "/usr/bin:/bin", "HOME": name, "TMPDIR": name}
+        run(helper, "a", "-t7z", archive, sentinel.name, cwd=folder, env=env, timeout=15)
+        run(service_root / "node-runtime/node", "--input-type=module", "-e", probe,
+            helper.resolve(strict=True), archive, output, cwd=service_root, env=env, timeout=20)
+        extracted = output / sentinel.name
+        require(list(output.iterdir()) == [extracted] and not extracted.is_symlink()
+                and extracted.read_bytes() == sentinel.read_bytes(),
+                "The installed Mac extension extractor did not return the expected file.")
+    print(f"RELAI_MACOS_MOUNTED_7ZA=arch={arch} read-only non-root bundled-node extracted", flush=True)
 
 
 def stage_service(app):
@@ -691,6 +720,7 @@ def package(work, exact_binary, exact_mcp, *, release_input=False):
         if release_input:
             verify_release_seal(mount / name)
             verify_service(mount / name / SERVICE_ROOT)
+        verify_mounted_archive_tool(work, mount / name / SERVICE_ROOT, native_node_arch())
     if release_input:
         require(sha(exact_binary) == expected_sha and sha(exact_mcp) == mcp_sha,
                 "Building the release input modified a Cargo output.")

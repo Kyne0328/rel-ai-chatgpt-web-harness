@@ -1346,6 +1346,8 @@ def exercise_service_assembly(arch):
     other = "x64" if arch == "arm64" else "arm64"
     pty = Path("node_modules/node-pty")
     prebuild = pty / f"prebuilds/darwin-{arch}"
+    seven = Path("node_modules/7zip-bin")
+    binary = seven / "mac" / arch / "7za"
     receipt_name = "relai-service-runtime.json"
     native = Path("vendor/node-runtime")
     with tempfile.TemporaryDirectory(prefix="relai-mac-service-") as name:
@@ -1358,6 +1360,12 @@ def exercise_service_assembly(arch):
         lock = json.loads((repo / "package-lock.json").read_bytes())["packages"]["node_modules/node-pty"]
         package = json.dumps({"name": "node-pty", "version": lock["version"]}).encode()
         write(repo / pty / "package.json", package)
+        # Use both real pinned npm Mach-O inputs without executing them here.
+        write(repo / seven / "package.json", (ROOT / seven / "package.json").read_bytes())
+        for selected in (arch, other):
+            source = seven / "mac" / selected / "7za"
+            write(repo / source, (ROOT / source).read_bytes())
+            (repo / source).chmod(0o644)
         for filename, kind in (("pty.node", 8), ("spawn-helper", 2)):
             path = repo / prebuild / filename
             header = b"\xcf\xfa\xed\xfe" + cpu.to_bytes(4, "little") + bytes(4) + kind.to_bytes(4, "little")
@@ -1377,7 +1385,7 @@ def exercise_service_assembly(arch):
             write(service / "bin/rel-ai-mcp-http.js", b"synthetic service")
             write(service / "package-lock.json", (repo / "package-lock.json").read_bytes())
             write(service / pty / "package.json", package)
-            write(service / f"node_modules/7zip-bin/mac/{arch}/7za", b"synthetic runtime")
+            write(service / seven / "package.json", (repo / seven / "package.json").read_bytes())
             write(service / "a.file", b"sibling")
             write(service / "a/entry", b"directory first in the Node receipt")
             for name in ("\U00010001", "\ue000"):
@@ -1414,11 +1422,14 @@ def exercise_service_assembly(arch):
         invoke(root)
         driver.verify_service(root, arch=arch)  # Independent JS verifier, no --smoke.
         artifact, helper = root / prebuild / "pty.node", root / prebuild / "spawn-helper"
-        for item, mode in ((artifact, 0o644), (helper, 0o755)):
-            source = repo / prebuild / item.name
+        tool = root / binary
+        for item, mode in ((artifact, 0o644), (helper, 0o755), (tool, 0o755)):
+            source = repo / item.relative_to(root)
             assert digest(item) == digest(source) and not item.samefile(source)
             assert item.stat().st_mode & 0o777 == mode and source.stat().st_mode & 0o777 == 0o644
         assert not (root / pty / f"prebuilds/darwin-{other}").exists()
+        assert digest(tool) == target["sevenZipSha256"]
+        assert not (root / seven / "mac" / other).exists()
 
         def records(parent):
             for path in sorted(parent.iterdir(), key=lambda p: p.name.encode("utf-16-be")):
@@ -1442,7 +1453,7 @@ def exercise_service_assembly(arch):
             "files": list(records(root)),
         }
         assert (root / receipt_name).read_bytes() == (json.dumps(expected, indent=2, ensure_ascii=False) + "\n").encode()
-        for item in (artifact, helper):
+        for item in (artifact, helper, tool):
             original = item.read_bytes()
             item.write_bytes(original[:-1] + b"!")
             try:
@@ -1451,18 +1462,34 @@ def exercise_service_assembly(arch):
             except SystemExit:
                 pass
             else:
-                raise AssertionError("Changed installed Mac PTY bytes were accepted.")
+                raise AssertionError("Changed installed Mac service bytes were accepted.")
             item.write_bytes(original)
 
-        helper.chmod(0o644)
-        try:
-            with patch.object(driver, "REPO", repo):
-                driver.service_binding(root, arch)
-        except SystemExit:
-            pass
-        else:
-            raise AssertionError("Non-executable Mac spawn-helper was accepted.")
-        helper.chmod(0o755)
+        for item in (helper, tool):
+            item.chmod(0o644)
+            try:
+                with patch.object(driver, "REPO", repo):
+                    driver.service_binding(root, arch)
+            except SystemExit:
+                pass
+            else:
+                raise AssertionError("A non-executable Mac helper was accepted.")
+            item.chmod(0o755)
+        occupied = prepare("archive-occupied")
+        write(occupied / binary, b"must not replace")
+        invoke(occupied, deny=True)
+        assert (occupied / binary).read_bytes() == b"must not replace"
+        source = repo / binary
+        selected = source.read_bytes()
+        write(source, selected[:-1] + bytes([selected[-1] ^ 1]))
+        invoke(prepare("archive-digest"), deny=True)
+        write(source, (repo / seven / "mac" / other / "7za").read_bytes())
+        target["sevenZipSha256"] = digest(source)
+        write(repo / native / "manifest.json", json.dumps(manifest).encode())
+        invoke(prepare("archive-cpu"), deny=True)
+        write(source, selected)
+        target["sevenZipSha256"] = digest(source)
+        write(repo / native / "manifest.json", json.dumps(manifest).encode())
         foreign = prepare("foreign")
         write(foreign / pty / f"prebuilds/darwin-{other}/pty.node", b"must not merge")
         invoke(foreign, deny=True)
