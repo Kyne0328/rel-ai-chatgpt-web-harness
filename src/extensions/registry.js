@@ -17,7 +17,7 @@ import {
 import { extractToolBundleZip } from './toolBundle.js';
 import { acquireExtensionOperation } from './operationLock.js';
 import { beginExtensionInstallTransaction, completeExtensionInstallTransaction, markExtensionInstallCommitted, recoverInterruptedExtensionInstalls } from './installTransaction.js';
-import { boundedInventory, fileSignature, scanError, scanFile, scanStat } from '../skillScan.js';
+import { boundedInventory, discardSkillScan, fileSignature, scanError, scanFile, scanStat } from '../skillScan.js';
 
 const CATALOG_URL = 'https://raw.githubusercontent.com/Kyne0328/rel-ai-extensions/main/catalog.json';
 const OFFICIAL_EXTENSION_REPOSITORY_URL = 'https://github.com/Kyne0328/rel-ai-extensions';
@@ -412,13 +412,59 @@ function extensionSkillRecords(config = {}, options = {}) {
   return result.records;
 }
 
-function* extensionSkillObservation(root, name, config, context, inspect) {
+// The dashboard's installed-only view must not run recovery, contact a
+// publisher, probe PATH, or expose a manifest. Reuse the skill scanner's
+// existing bounded, identity-rechecked observation, but include installed
+// packages regardless of readiness. Never render partial results as empty.
+export function installedExtensionInventory(config) {
+  const root = extensionsRoot(config);
+  const state = path.dirname(root);
+  const initial = fs.lstatSync(state);
+  if (!initial.isDirectory() || initial.isSymbolicLink()) throw scanError('unsafe-source');
+  const key = 'installed-dashboard:' + root;
+  function* inspect(name, context, verify) {
+    const item = yield* extensionSkillObservation(root, name, config, context, verify, true);
+    if (!item.record) throw scanError('unverified-extension');
+    return verify ? item : item.signature;
+  }
+  const source = {
+    root, name: 'installed-dashboard',
+    preflight(entry) {
+      if (entry.isSymbolicLink() || entry.name.startsWith('.operation-')
+        || entry.name.startsWith('.install-transaction-') || entry.name.startsWith('.backup-')
+        || entry.name.startsWith('.staging-') || (entry.isDirectory() && !EXTENSION_ID_PATTERN.test(entry.name))) {
+        throw scanError('unsafe-source');
+      }
+    },
+    inspect: (name, context) => inspect(name, context, true),
+    observe: (name, context) => inspect(name, context, false)
+  };
+  try {
+    const { records, discovery } = boundedInventory(key, [source], { limit: 101 });
+    if (!discovery.complete || discovery.truncated ||
+        fileSignature(initial) !== fileSignature(fs.lstatSync(state))) throw scanError('incomplete');
+    return records;
+  } finally {
+    // No resumed/partial observation on a later dashboard request.
+    discardSkillScan(key);
+  }
+}
+
+function* inventoryFolder(folder) {
+  const stat = yield* scanStat(folder);
+  if (!stat?.isDirectory() || stat.isSymbolicLink()) throw scanError('unsafe-source');
+  return fileSignature(stat);
+}
+
+function* extensionSkillObservation(root, name, config, context, inspect, inventory = false) {
   const directory = path.join(root, name), manifestPath = path.join(directory, MANIFEST_FILENAME);
+  let signature = inventory ? yield* inventoryFolder(directory) : '';
   const stat = yield* scanStat(manifestPath);
-  let signature = fileSignature(stat);
+  signature += fileSignature(stat);
+  if (inventory && stat?.nlink !== 1) throw scanError('unsafe-file');
   if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > MAX_MANIFEST_BYTES) return { signature, record: null };
   const manifestSignature = installedFileSignature(stat);
-  const cached = installedExtensionVerificationCache.get(directory);
+  const cached = inventory ? null : installedExtensionVerificationCache.get(directory);
   let manifest;
   try {
     if (cached?.manifestSignature === manifestSignature) {
@@ -437,7 +483,18 @@ function* extensionSkillObservation(root, name, config, context, inspect) {
   let valid = true;
   let skillStat;
   for (const file of manifest.files) {
-    const target = safeJoin(directory, file.path), fileStat = yield* scanStat(target);
+    const target = safeJoin(directory, file.path);
+    if (inventory) {
+      // No linked parents, alternate streams or dependency probes.
+      if (file.path.includes(':')) throw scanError('unsafe-file');
+      let parent = directory;
+      for (const segment of path.relative(directory, target).split(path.sep).slice(0, -1)) {
+        parent = path.join(parent, segment);
+        signature += ':' + (yield* inventoryFolder(parent));
+      }
+    }
+    const fileStat = yield* scanStat(target);
+    if (inventory && fileStat?.nlink !== 1) throw scanError('unsafe-file');
     signature += ':' + file.path + ':' + fileSignature(fileStat);
     if (file.path === manifest.entrypoints.skill) skillStat = fileStat;
     if (!fileStat?.isFile() || fileStat.isSymbolicLink() || fileStat.size > MAX_EXTENSION_FILE_BYTES) { valid = false; continue; }
@@ -452,6 +509,16 @@ function* extensionSkillObservation(root, name, config, context, inspect) {
       if (digest !== file.sha256) valid = false;
       else files.set(file.path, { signature: stamp, sha256: digest });
     }
+  }
+  if (inventory) {
+    // Use the same constrained public name as named Skill reads. Free-form
+    // display names, source labels, command names and build metadata stay local.
+    const version = semver.valid(manifest.version);
+    if (!valid || name.includes('..') || !version ||
+        !/^(?:0|[1-9]\d{0,15})(?:\.(?:0|[1-9]\d{0,15})){2}(?:-(?:alpha|beta|rc|dev)(?:\.(?:0|[1-9]\d{0,15}))?)?$/.test(version)) {
+      throw scanError('unverified-extension');
+    }
+    return { signature, record: { name, version, status: 'installed' } };
   }
   if (inspect) {
     installedExtensionVerificationCache.delete(directory);

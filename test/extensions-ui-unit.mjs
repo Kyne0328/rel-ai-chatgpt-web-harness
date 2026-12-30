@@ -350,4 +350,39 @@ assert.equal(loading.props['aria-label'], 'Loading extensions');
   context.invalidateCache('/api/extensions');
 }
 
+// The native page has one no-argument read. No renderer-supplied URL,
+// command, local path, catalog request, installer or fallback.
+const { createExtensionsRoute: createRoute, InstalledExtensionList, readNativeExtensions } =
+  await import('../src/ui/features/extensions/route.js');
+const { default: React } = await import('react');
+const { renderToStaticMarkup } = await import('react-dom/server');
+const h = React.createElement;
+const sample = { name: 'sample-skill', version: '1.0.0-beta.2', status: 'installed' };
+const invokes = [];
+const nativeWindow = { __TAURI_INTERNALS__: { invoke(...args) {
+  invokes.push(args);
+  return [sample];
+} } };
+nativeWindow.top = nativeWindow;
+const bridge = fs.readFileSync(path.join(root, 'crates/relai-desktop/src/bridge.js'), 'utf8');
+vm.runInNewContext('(' + bridge + ')(false, false);', { window: nativeWindow, location: new URL('tauri://localhost/') });
+const nativePage = renderToStaticMarkup(h(createRoute(), { nativeReadOnly: true }));
+assert.match(nativePage, /Checking installed extensions/);
+assert.doesNotMatch(nativePage, /Discover|Install extension|Add a source|<form|<input/);
+assert.deepEqual(invokes, []);
+const records = await readNativeExtensions(nativeWindow.relaiNative);
+assert.deepEqual(invokes, [['desktop_installed_extensions']]);
+assert.deepEqual(records, [sample]);
+const rendered = renderToStaticMarkup(h(InstalledExtensionList, { rows: records }));
+assert.match(rendered, /sample-skill/);
+assert.match(rendered, /Version 1\.0\.0-beta\.2/);
+assert.doesNotMatch(rendered, /<a |<button|<form|<input|Ready/);
+assert.deepEqual(await readNativeExtensions({ readInstalledExtensions: () => [] }), []);
+await assert.rejects(readNativeExtensions({}));
+for (const bad of [null, {}, [sample, sample], Array(101).fill(sample),
+  [{ ...sample, name: '../private' }], [{ ...sample, version: '1.0.0+secret' }],
+  [{ ...sample, status: 'ready' }], [{ ...sample, token: 'must-not-cross' }]]) {
+  await assert.rejects(readNativeExtensions({ readInstalledExtensions: () => bad }));
+}
+
 console.log('Extensions UI and design intelligence unit tests passed.');

@@ -1,10 +1,14 @@
-import { readConfig, writeConfig } from '../config.js';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { getConfigPath, normalizeConfig, readConfig, writeConfig } from '../config.js';
+import { fileSignature, runScanAsync, scanFile } from '../skillScan.js';
 import {
   configuredExtensionSources,
   extensionDashboard,
   extensionProgress,
   extensionSourceId,
   installExtension,
+  installedExtensionInventory,
   listInstalledExtensions,
   removeExtension,
   validateExtensionSource
@@ -12,6 +16,35 @@ import {
 
 export async function getExtensionsDashboard(refresh = false): Promise<Record<string, unknown>> {
   return await extensionDashboard(readConfig(), { refresh }) as Record<string, unknown>;
+}
+
+// A normal readConfig may migrate or restore an older on-disk profile. This
+// observation only accepts the current, stable file, with no backup fallback.
+export async function getInstalledExtensionsDashboard(): Promise<Record<string, unknown>> {
+  const checkLocal = (folder: string) => {
+    if (!path.isAbsolute(folder) || /^[\\/]{2}/.test(folder)) throw new Error('Unavailable.');
+    let current = path.parse(folder).root;
+    for (const part of path.relative(current, folder).split(path.sep)) {
+      current = path.join(current, part);
+      const dir = fs.lstatSync(current);
+      if (!dir.isDirectory() || dir.isSymbolicLink()) throw new Error('Unavailable.');
+    }
+  };
+  const file = getConfigPath();
+  checkLocal(path.dirname(file));
+  const before = fs.lstatSync(file);
+  if (before.nlink !== 1) throw new Error('Unavailable.');
+  const bytes = await runScanAsync(scanFile(file, before, 1024 * 1024));
+  const saved = JSON.parse(bytes.toString('utf8'));
+  if (saved?.version !== 7 || (saved.stateDir != null && typeof saved.stateDir !== 'string')) throw new Error('Unavailable.');
+  const config = normalizeConfig(saved);
+  if (config.stateDir.trim() !== config.stateDir) throw new Error('Unavailable.');
+  checkLocal(config.stateDir);
+  const installed = installedExtensionInventory(config);
+  checkLocal(config.stateDir);
+  checkLocal(path.dirname(file));
+  if (fileSignature(before) !== fileSignature(fs.lstatSync(file))) throw new Error('Unavailable.');
+  return { ok: true, installed };
 }
 
 export function getExtensionsInstallProgress(): Record<string, unknown> {

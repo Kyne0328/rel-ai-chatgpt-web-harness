@@ -22,6 +22,7 @@
       readProjectsSummary() { return window.__TAURI_INTERNALS__.invoke('desktop_projects_summary'); },
       openProjectFolder(alias) { return window.__TAURI_INTERNALS__.invoke('desktop_open_project_folder', { alias }); },
       changeProject(request) { return window.__TAURI_INTERNALS__.invoke('desktop_projects_change', { request }); },
+      readInstalledExtensions() { return window.__TAURI_INTERNALS__.invoke('desktop_installed_extensions'); },
       readPrivacyStatus() { return window.__TAURI_INTERNALS__.invoke('desktop_privacy_status'); },
       setDiagnosticTelemetry(expected, enabled) {
         if (typeof expected !== 'boolean' || typeof enabled !== 'boolean' || expected === enabled) {

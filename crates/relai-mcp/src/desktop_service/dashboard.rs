@@ -22,6 +22,8 @@ pub use devices::DevicePolicy;
 mod diagnostics;
 mod activity;
 pub use activity::RecentActivity;
+mod extensions;
+pub use extensions::InstalledExtension;
 mod tasks;
 mod tools;
 pub use tasks::{
@@ -109,6 +111,7 @@ impl Owner {
             Route::Devices(_) => devices::LIMIT,
             Route::Activity(_) => activity::MAX_REPLY,
             Route::Tools(_) => MAX_HEADERS + tools::BODY_LIMIT,
+            Route::Extensions(_) => extensions::LIMIT,
             _ => MAX_REPLY,
         };
         let mut headers_done = false;
@@ -152,6 +155,7 @@ enum Route<'a> {
     Activity(&'a str),
     Tasks(&'a str, Option<&'a TaskCursor>),
     TaskChanges(&'a str, &'a str),
+    Extensions(&'a str),
     Save(&'a str, &'a Value),
     Control(&'a str, &'a Value),
 }
@@ -215,6 +219,9 @@ impl Route<'_> {
             Self::Control(session, _) => format!(
                 "POST /api/tasks/control HTTP/1.1\r\nCookie: {COOKIE}{session}\r\nOrigin: http://{host}\r\n"
             ),
+            Self::Extensions(session) => {
+                format!("GET /api/extensions/installed HTTP/1.1\r\nCookie: {COOKIE}{session}\r\n")
+            }
             Self::Save(session, _) => format!(
                 "POST /api/workspaces HTTP/1.1\r\nCookie: {COOKIE}{session}\r\nOrigin: http://{host}\r\n"
             ),
@@ -294,6 +301,7 @@ impl Route<'_> {
             | Self::Activity(expected)
             | Self::Tasks(expected, _)
             | Self::TaskChanges(expected, _)
+            | Self::Extensions(expected)
             | Self::Save(expected, _)
             | Self::Control(expected, _)
                 if *expected != session =>
@@ -940,6 +948,7 @@ await flushTaskHistoryPersistence(config);"#])
         changes_fixture::exercise(&mut owner, &repo, &state, &third, port);
         diagnostics::exercise(&mut owner, &state, &config);
         assert_eq!(owner.tool_catalog(&state).unwrap(), tools);
+        extensions::exercise(&mut owner, &state);
         let wrong_auth = owner.prepare_project(&state, create("gamma")).unwrap();
         let stopped = owner.prepare_project(&state, create("delta")).unwrap();
         fs::write(&credentials, "REL_AI_MCP_TOKEN=wrong\n").unwrap();
@@ -961,8 +970,10 @@ await flushTaskHistoryPersistence(config);"#])
             owner.prepare_project(&state, create("gamma")),
             Err(Unavailable)
         ));
+        assert_eq!(owner.installed_extensions(&state), Err(Unavailable));
         fs::write(&credentials, env).unwrap();
         assert!(owner.stop().clean);
+        assert_eq!(owner.installed_extensions(&state), Err(Unavailable));
         assert_eq!(
             owner.set_diagnostic_telemetry(&state, false, true),
             Unavailable

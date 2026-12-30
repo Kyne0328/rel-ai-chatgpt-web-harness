@@ -11,7 +11,7 @@
 #[cfg(feature = "desktop-dashboard")]
 mod dashboard;
 #[cfg(feature = "desktop-dashboard")]
-pub use dashboard::CatalogTool;
+pub use dashboard::{CatalogTool, InstalledExtension};
 #[cfg(feature = "desktop-dashboard")]
 pub use dashboard::{
     BrowserStatus, DashboardSave, DevicePolicy, PreparedProject, PreparedTaskControl,

@@ -6,13 +6,14 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
 import { Readable } from 'node:stream';
-import { handleApiExtensionsAction } from '../src/http/dashboardExtensions.ts';
+import { handleApiExtensionsAction, handleInstalledExtensions } from '../src/http/dashboardExtensions.ts';
 import sevenZip from '7zip-bin';
 import { discoverSkillInventory } from '../src/skillDiscovery.js';
 import { makeDefaultConfig, invalidateConfigCache, writeConfig } from '../src/config.js';
 import {
   addDashboardExtensionSource,
   getExtensionsDashboard,
+  getInstalledExtensionsDashboard,
   installDashboardExtension,
   removeDashboardExtensionSource
 } from '../src/core/extensions.ts';
@@ -727,6 +728,39 @@ try {
     assert.equal(reviewedInstall.version, customManifest.version, 'an unchanged reviewed catalog entry must install successfully');
     const reviewedUpdate = await dashboardExtensionAction({ action: 'update', id: coreEntry.id, sourceId: coreEntry.sourceId, reviewFingerprint: coreEntry.reviewFingerprint, confirmPermissions: true });
     assert.equal(reviewedUpdate.ok, true, 'the dashboard HTTP boundary must forward a valid review fingerprint');
+    // This view must not load the catalog, recover an interrupted install,
+    // probe a command or silently migrate the profile during a read.
+    const beforeInventory = fetchRequests.length;
+    for (const [method, search, headers] of [
+      ['GET', '?refresh=1', {}], ['GET', '?path=private', {}], ['POST', '', {}],
+      ['GET', '', { 'content-length': '5' }], ['GET', '', { 'transfer-encoding': 'chunked' }]
+    ]) {
+      let status, reply;
+      const res = { writeHead(code) { status = code; }, end(body) { reply = JSON.parse(body); } };
+      await handleInstalledExtensions({ req: { method, headers }, parsed: { search }, res });
+      assert.equal(status, 400);
+      assert.deepEqual(reply, { ok: false });
+    }
+    const profileBytes = fs.readFileSync(coreConfigPath);
+    const extensionDir = path.join(persistedAfterAdd.stateDir, 'extensions');
+    assert.deepEqual(await getInstalledExtensionsDashboard(), {
+      ok: true, installed: [{ name: customManifest.id, version: customManifest.version, status: 'installed' }]
+    });
+    const marker = path.join(extensionDir, '.install-transaction-' + customManifest.id + '.json');
+    fs.writeFileSync(marker, 'untrusted-marker', { flag: 'wx' });
+    await assert.rejects(getInstalledExtensionsDashboard());
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'untrusted-marker');
+    fs.unlinkSync(marker);
+    const oldProfile = JSON.stringify({ ...persistedAfterAdd, version: 6 });
+    fs.writeFileSync(coreConfigPath, oldProfile);
+    try {
+      await assert.rejects(getInstalledExtensionsDashboard());
+      assert.equal(fs.readFileSync(coreConfigPath, 'utf8'), oldProfile);
+    } finally {
+      fs.writeFileSync(coreConfigPath, profileBytes);
+      invalidateConfigCache();
+    }
+    assert.equal(fetchRequests.length, beforeInventory, 'the installed-only inventory must stay offline');
     const oldVersion = customManifest.version;
     customManifest.version = '1.0.1';
     customCatalog.extensions[0].version = '1.0.1';

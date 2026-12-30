@@ -2,6 +2,7 @@ import {
   addDashboardExtensionSource,
   getExtensionsDashboard,
   getExtensionsInstallProgress,
+  getInstalledExtensionsDashboard,
   installDashboardExtension,
   removeDashboardExtension,
   removeDashboardExtensionSource
@@ -12,6 +13,19 @@ import type { HttpRouteContext } from './types.ts';
 async function handleApiExtensions(ctx: HttpRouteContext): Promise<void> {
   const refresh = ctx.parsed.searchParams.get('refresh') === '1';
   sendJson(ctx.res, 200, await getExtensionsDashboard(refresh));
+}
+
+export async function handleInstalledExtensions(ctx: HttpRouteContext): Promise<void> {
+  if (ctx.req.method !== 'GET' || ctx.parsed.search || ctx.req.headers['transfer-encoding'] ||
+      Number(ctx.req.headers['content-length'] ?? 0) !== 0) {
+    sendJson(ctx.res, 400, { ok: false });
+    return;
+  }
+  try {
+    sendJson(ctx.res, 200, await getInstalledExtensionsDashboard());
+  } catch {
+    sendJson(ctx.res, 503, { ok: false });
+  }
 }
 
 function handleApiExtensionsProgress(ctx: HttpRouteContext): void {

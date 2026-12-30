@@ -124,6 +124,13 @@ impl NativeServiceOwner {
             .unwrap_or_else(|e| e)
     }
 
+    pub fn installed_extensions(
+        &self,
+        resources: &ServiceResources,
+    ) -> Result<Vec<relai_mcp::desktop_service::InstalledExtension>, DashboardSave> {
+        self.read_dashboard_view(|s| s.installed_extensions(&resources.state_dir))
+    }
+
     pub fn set_diagnostic_telemetry(
         &self,
         resources: &ServiceResources,

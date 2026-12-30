@@ -363,6 +363,27 @@ async fn desktop_open_project_folder(
     }
 }
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[tauri::command]
+async fn desktop_installed_extensions(
+    window: WebviewWindow,
+    backend: State<'_, Backend>,
+) -> Result<Vec<relai_mcp::desktop_service::InstalledExtension>, ()> {
+    if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    let resources = backend.service_resources.clone().ok_or(())?;
+    let owner = Arc::clone(&backend.service);
+    let rows = tauri::async_runtime::spawn_blocking(move || owner.installed_extensions(&resources))
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())?;
+    if !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    Ok(rows)
+}
+
 #[tauri::command]
 async fn desktop_privacy_status(
     window: WebviewWindow,
@@ -570,6 +591,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             projects::desktop_projects_change,
             desktop_privacy_status,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            desktop_installed_extensions,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             project_access::desktop_set_project_access,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

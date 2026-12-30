@@ -10,6 +10,7 @@ fn main() {
             "desktop_open_project_folder",
             "desktop_projects_change",
             "desktop_privacy_status",
+            "desktop_installed_extensions",
             "desktop_set_project_access",
             "desktop_set_diagnostic_telemetry",
             "desktop_git_status",
