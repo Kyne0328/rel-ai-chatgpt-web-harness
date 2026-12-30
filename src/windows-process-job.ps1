@@ -739,6 +739,10 @@ function Initialize-NativeType {
 $owner = $null
 $receipt = $null
 $exitCode = 125
+# Windows PowerShell 5.1 can prepend AllUsers to an inherited PSHOME module
+# path. Resolve this controller's cmdlets directly from the running shell,
+# without discovering modules from the host before the first private receipt.
+Import-Module -Name ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Utility')) -Scope Local -ErrorAction Stop
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 function Write-Receipt {
     if ($null -ne $owner -and $receipt.final) {

@@ -246,6 +246,7 @@ try {
     await fs.writeFile(nodeHold, 'const fs=require("node:fs");const timer=setInterval(()=>{if(fs.existsSync(process.argv[2])){clearInterval(timer);console.log("console-probe-output");}},20);setTimeout(()=>process.exit(124),20000).unref();');
     await fs.writeFile(psHold, 'param([string]$Release)\n$end=[DateTime]::UtcNow.AddSeconds(20)\nwhile (-not [IO.File]::Exists($Release) -and [DateTime]::UtcNow -lt $end) { Start-Sleep -Milliseconds 20 }\n[Console]::Out.WriteLine("console-probe-output")');
     const observer = [
+      "Import-Module -Name ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Utility')) -Scope Local -ErrorAction Stop",
       'Add-Type -TypeDefinition \'using System;using System.Runtime.InteropServices;public static class RelaiConsoleProbe {',
       '[DllImport("kernel32.dll",SetLastError=true)]static extern bool AttachConsole(uint pid);',
       '[DllImport("kernel32.dll")]static extern bool FreeConsole();',
@@ -653,7 +654,7 @@ try {
   const helperSource = await fs.readFile(helper, 'utf8');
   const assemblyPattern = /(\$nativeAssemblyBase64 = @'\r?\n)([\s\S]*?)(\r?\n'@)/;
   assert.ok(assemblyPattern.test(helperSource));
-  for (const kind of ['missing', 'malformed', 'wrong-hash', 'stale-source', 'crlf']) {
+  for (const kind of ['missing', 'malformed', 'wrong-hash', 'stale-source', 'crlf', 'no-module-discovery']) {
     await record('verified-assembly-' + kind, async () => {
       let source = helperSource;
       if (kind === 'missing') source = source.replace(assemblyPattern, '$1$3');
@@ -664,13 +665,20 @@ try {
           '$1$2// Fixture-owned source change must invalidate the embedded assembly.$2');
         assert.notEqual(source, helperSource, 'stale-source fixture must change the embedded native source');
       }
+      if (kind === 'no-module-discovery') {
+        // Exercise the whole controller with command discovery disabled.
+        // Leave the embedded owner, target environment and receipts untouched.
+        const start = "$ErrorActionPreference = 'Stop'";
+        source = source.replace(start, start + "\n$PSModuleAutoLoadingPreference = 'None'");
+        assert.notEqual(source, helperSource, 'the fixture must disable module autoload');
+      }
       if (kind === 'crlf') source = source.replace(/\r?\n/g, '\r\n');
       const copiedHelper = path.join(root, 'assembly-' + kind + '.ps1');
       await fs.writeFile(copiedHelper, source);
       const f = await prepare('assembly-' + kind, process.execPath, ['-e', 'process.stdout.write("trusted-source")']);
       f.argv[f.argv.indexOf('-File') + 1] = copiedHelper;
       const done = await finish(await launch(f));
-      assert.equal(done.receipt.nativeImplementation, kind === 'crlf' ? 'precompiled' : 'compiled');
+      assert.equal(done.receipt.nativeImplementation, ['crlf', 'no-module-discovery'].includes(kind) ? 'precompiled' : 'compiled');
       assert.equal(done.stdout.toString(), 'trusted-source');
       assert.equal(done.stderr.length, 0);
       assert.equal(done.receipt.activeProcesses, 0);
