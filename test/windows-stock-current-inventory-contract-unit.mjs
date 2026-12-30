@@ -114,7 +114,10 @@ assert.match(upgrade, /git rev-parse HEAD/);
 assert.match(upgrade, /Test-Path Env:REL_AI_RELEASE_ROOT/);
 assert.match(upgrade, /Test-Path Env:TAURI_CONFIG/);
 assert.match(upgrade, /\$target = '1\.3\.65535'/, 'a sealed test target, not a caller input');
-assert.match(upgrade, /node scripts\/release-bump\.mjs \$target/);
+assert.match(upgrade, /node scripts\/release-bump\.mjs \$target --allow-same --date 2000-01-01/,
+  'the historical fixture remains fixed even when the branch is newer');
+assert.match(upgrade, /node scripts\/release-bump\.mjs 1\.4\.0 --allow-same --date 2000-01-01/);
+assert.match(upgrade, /if \(\$version -cne '1\.4\.0'\) \{ throw 'The native successor must preserve its fixed fixture version\.'/);
 assert.match(upgrade, /--stock-release 1\.3\.0/);
 assert.match(upgrade, /-MigrationInventory \$inventory @currentStock/);
 assert.match(upgrade, /-StockReleaseTag \$env:RELAI_STOCK_PROOF_TAG/);
