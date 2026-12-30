@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeSet, fmt::Write, path::Path};
 
+mod changes;
+mod control;
+pub use changes::{TaskChanges, TaskChangesRequest};
+pub use control::{PreparedTaskControl, TaskControl, TaskControlResult};
 const PAGE_SIZE: usize = 50;
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -65,6 +69,7 @@ struct Task {
     started_at: String,
     tool_call_count: Option<u64>,
     active_calls: Option<u64>,
+    running_operations: usize,
     steps: Vec<Step>,
 }
 
@@ -136,6 +141,7 @@ fn task(row: &Value) -> Checked<Task> {
             .as_u64()
             .or_else(|| row["calls"].as_u64()),
         active_calls: row["activeCalls"].as_u64(),
+        running_operations: row["currentOperations"].as_array().map_or(0, Vec::len),
         steps,
     })
 }

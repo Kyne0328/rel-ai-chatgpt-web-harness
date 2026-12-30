@@ -11,7 +11,10 @@
 #[cfg(feature = "desktop-dashboard")]
 mod dashboard;
 #[cfg(feature = "desktop-dashboard")]
-pub use dashboard::{DashboardSave, PreparedProject, ProjectChange, TaskCursor, TaskPage};
+pub use dashboard::{
+    DashboardSave, PreparedProject, PreparedTaskControl, ProjectChange, TaskControl,
+    TaskChanges, TaskChangesRequest, TaskControlResult, TaskCursor, TaskPage,
+};
 
 use serde::Deserialize;
 use std::ffi::OsString;

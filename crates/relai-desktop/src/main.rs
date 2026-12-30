@@ -31,6 +31,8 @@ mod project_access;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod projects;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod task_control;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod service_runtime;
 #[cfg(any(windows, target_os = "linux"))]
 mod single_instance;
@@ -164,6 +166,28 @@ async fn desktop_task_history(
         return Err(());
     }
     Ok(page)
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[tauri::command]
+async fn desktop_task_changes(
+    window: WebviewWindow,
+    backend: State<'_, Backend>,
+    request: relai_mcp::desktop_service::TaskChangesRequest,
+) -> Result<relai_mcp::desktop_service::TaskChanges, ()> {
+    if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    let resources = backend.service_resources.clone().ok_or(())?;
+    let owner = Arc::clone(&backend.service);
+    let changes = tauri::async_runtime::spawn_blocking(move || owner.task_changes(&resources, request))
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())?;
+    if !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    Ok(changes)
 }
 
 #[tauri::command]
@@ -435,6 +459,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desktop_git_status,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             desktop_task_history,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            task_control::desktop_task_control,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            desktop_task_changes,
             desktop_check_appimage_updates,
             desktop_check_windows_nsis_updates,
             desktop_connection_service_status,

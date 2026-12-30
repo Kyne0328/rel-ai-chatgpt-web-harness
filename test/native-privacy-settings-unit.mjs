@@ -19,7 +19,8 @@ import {
 import {
   NativePrivacyDetails, readNativePrivacyStatus, nativeFileAccessChange, changeNativeFileAccess
 } from '../src/ui/features/settings/native-privacy.js';
-import { readNativeTaskHistory } from '../src/ui/native-task-history.js';
+import { controlNativeTask, nativeTaskActions, readNativeTaskHistory } from '../src/ui/native-task-history.js';
+import { NativeTaskChanges, readNativeTaskChanges } from '../src/ui/features/code/native-changes.js';
 import { checkNativeRelease } from '../src/ui/features/settings/native-appimage-updates.js';
 
 // Node's HTML renderer has no CSS module loader. Read the actual dashboard
@@ -296,6 +297,87 @@ assert.deepEqual(taskInvokes, [
 await assert.rejects(() => readNativeTaskHistory());
 await assert.rejects(() => readNativeTaskHistory({ readTaskHistory: () => ({ tasks: [sampleTask], nextCursor: firstCursor }) }, firstCursor));
 await assert.rejects(() => readNativeTaskHistory({ readTaskHistory: () => ({ tasks: [sampleTask, sampleTask], nextCursor: null }) }));
+assert.match(nativeBuildSource, /"desktop_task_control"/);
+assert.ok(dashboardCapability.permissions.includes('allow-desktop-task-control'));
+const id = 'd0aab545-198e-4950-82ac-e824179307fb';
+const activeTask = { ...sampleTask, id, startedAt: '2026-10-31T00:00:00Z', status: 'running',
+  runningOperations: 1, sourceCursor: firstCursor, confirmed: true, trustedLocalTaskControl: true };
+assert.deepEqual(nativeTaskActions(activeTask), ['stop', 'cancel']);
+assert.deepEqual(nativeTaskActions({ ...activeTask, runningOperations: 0 }), ['cancel']);
+for (const status of ['failed', 'cancelled', 'completed', 'inactive', 'unknown', 'cancelling']) {
+  assert.deepEqual(nativeTaskActions({ ...activeTask, status }), []);
+}
+assert.deepEqual(nativeTaskActions({ ...activeTask, id: 'not-a-live-uuid' }), []);
+let answer = { state: 'declined' };
+taskWindow.__TAURI_INTERNALS__.invoke = (name, args) => {
+  taskInvokes.push([name, JSON.parse(JSON.stringify(args))]);
+  return answer;
+};
+const control = action => controlNativeTask(taskWindow.relaiNative, activeTask, action);
+assert.equal((await control('cancel')).refresh, false);
+assert.deepEqual(taskInvokes.at(-1), ['desktop_task_control', {
+  request: { id, startedAt: activeTask.startedAt, action: 'cancel', cursor: firstCursor }
+}]);
+const priorControlCount = taskInvokes.length;
+assert.equal((await control('goal_stop')).refresh, false);
+assert.equal((await controlNativeTask(taskWindow.relaiNative, sampleTask, 'cancel')).refresh, false);
+assert.equal(taskInvokes.length, priorControlCount);
+for (const [action, state, fields, pattern] of [
+  ['stop', 'stopRequested', { count: 2 }, /Stop requested for 2 actions/],
+  ['stop', 'noRunningActions', {}, /No matching/],
+  ['cancel', 'cancelling', { cleanupConfirmed: false }, /cleanup remains unconfirmed/],
+  ['cancel', 'cancelled', { cleanupConfirmed: true }, /Task cancelled/],
+  ['cancel', 'cancelled', {}, /Could not confirm/],
+  ['cancel', 'conflict', {}, /task changed/],
+  ['cancel', 'stopRequested', { count: 1 }, /Could not confirm/],
+  ['stop', 'unconfirmed', {}, /Could not confirm/]
+]) {
+  answer = { state, ...fields, message: 'must-not-cross' };
+  const result = await control(action);
+  assert.match(result.message, pattern);
+  assert.doesNotMatch(result.message, /must-not-cross/);
+  assert.equal(result.refresh, true);
+}
+let sends = 0;
+assert.match((await controlNativeTask({ controlTask: async () => {
+  sends++; throw new Error('unknown outcome');
+} }, activeTask, 'stop')).message, /Could not confirm/);
+assert.equal(sends, 1, 'never replay a task control request on IPC interruption');
+assert.ok(dashboardCapability.permissions.includes('allow-desktop-task-changes'));
+assert.match(nativeBuildSource, /"desktop_task_changes"/);
+assert.doesNotMatch(bridgeSource, /\/api\/tasks|\/mcp|openExternal|showDiff/);
+const selection = { id, workspace: 'Demo', cursor: firstCursor };
+const changePage = {
+  id, workspace: 'Demo', truncated: true, patch: 'must-not-cross',
+  files: [
+    { path: 'src/café.rs', code: 'M', historyMode: 'live', additions: 3, deletions: 2, content: 'must-not-cross' },
+    { path: 'recorded.txt', code: '?', historyMode: 'unavailable', additions: null, deletions: null },
+    { path: 'app.ts', code: 'A', historyMode: 'committed', additions: 1, deletions: 0 }
+  ]
+};
+taskWindow.__TAURI_INTERNALS__.invoke = (name, args) => {
+  taskInvokes.push([name, JSON.parse(JSON.stringify(args))]);
+  return changePage;
+};
+const metadata = await readNativeTaskChanges(taskWindow.relaiNative, { ...activeTask, url: '/api/tasks/diff', file: 'must-not-cross' });
+assert.deepEqual(taskInvokes.at(-1), ['desktop_task_changes', { request: selection }]);
+assert.equal(metadata.files[1].origin, 'Unverified history');
+assert.equal(metadata.files[2].origin, 'Committed');
+assert.doesNotMatch(JSON.stringify(metadata), /must-not-cross/);
+const failChanges = value => assert.rejects(() => readNativeTaskChanges({ readTaskChanges: () => value }, activeTask));
+for (const bad of [ { ...changePage, id: 'other' }, { ...changePage, workspace: 'elsewhere' }, { ...changePage, truncated: 'no' },
+  { ...changePage, files: Array(501).fill(changePage.files[0]) }, { ...changePage, files: [changePage.files[0], changePage.files[0]] }
+]) await failChanges(bad);
+for (const invalidRow of [
+  { path: '../leak' }, { path: 'C:\\private' }, { path: '/absolute' }, { path: 'a\nb' }, { code: 'unknown' },
+  { historyMode: 'unavailable' }, { additions: -1 }, { deletions: null }
+]) await failChanges({ ...changePage, files: [{ ...changePage.files[0], ...invalidRow }] });
+const changesInvokes = taskInvokes.length;
+const untrustedTask = { ...activeTask, workspace: '@filesystem' };
+await assert.rejects(() => readNativeTaskChanges(taskWindow.relaiNative, untrustedTask));
+assert.match(renderToStaticMarkup(h(NativeTaskChanges, { task: activeTask })), /Show changed files/);
+assert.equal(renderToStaticMarkup(h(NativeTaskChanges, { task: untrustedTask })), '');
+assert.equal(taskInvokes.length, changesInvokes, 'no metadata request before explicit selection');
 const NativeTaskRoute = createSessionsRoute(() => ({ tasks: [{ title: 'forbidden web fallback' }] }));
 const initialTasks = renderToStaticMarkup(h(NativeTaskRoute, { nativeReadOnly: true }));
 assert.match(initialTasks, /Loading tasks/);

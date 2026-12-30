@@ -9,6 +9,8 @@ fn main() {
             "desktop_set_project_access",
             "desktop_git_status",
             "desktop_task_history",
+            "desktop_task_control",
+            "desktop_task_changes",
             "desktop_check_appimage_updates",
             "desktop_check_windows_nsis_updates",
             "desktop_connection_service_status",

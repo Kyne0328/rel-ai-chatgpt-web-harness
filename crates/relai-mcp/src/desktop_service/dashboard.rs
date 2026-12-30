@@ -14,7 +14,10 @@ use std::{
 };
 
 mod tasks;
-pub use tasks::{TaskCursor, TaskPage};
+pub use tasks::{
+    PreparedTaskControl, TaskChanges, TaskChangesRequest, TaskControl, TaskControlResult,
+    TaskCursor, TaskPage,
+};
 
 const MAX_HEADERS: usize = 16 * 1024;
 const MAX_REPLY: usize = 8 * 1024 * 1024;
@@ -79,7 +82,7 @@ impl Owner {
             .map_err(|_| Unavailable)?;
         let request = route.encode(port)?;
         self.check(service)?;
-        let uncertain = if matches!(route, Route::Save(_, _)) {
+        let uncertain = if route.body().is_some() {
             Unconfirmed
         } else {
             Unavailable
@@ -124,10 +127,19 @@ enum Route<'a> {
     Login(&'a str),
     Projects(&'a str),
     Tasks(&'a str, Option<&'a TaskCursor>),
+    TaskChanges(&'a str, &'a str),
     Save(&'a str, &'a Value),
+    Control(&'a str, &'a Value),
 }
 
 impl Route<'_> {
+    fn body(&self) -> Option<&Value> {
+        match self {
+            Self::Save(_, value) | Self::Control(_, value) => Some(value),
+            _ => None,
+        }
+    }
+
     fn encode(&self, port: u16) -> Checked<String> {
         use std::fmt::Write;
         let host = format!("127.0.0.1:{port}");
@@ -152,12 +164,21 @@ impl Route<'_> {
                 "GET {} HTTP/1.1\r\nCookie: {COOKIE}{session}\r\n",
                 tasks::query(*cursor)?
             ),
+            Self::TaskChanges(session, id) => {
+                if !crate::installed_action_protocol::uuid(id) {
+                    return Err(Invalid);
+                }
+                format!("GET /api/tasks/files?task={id} HTTP/1.1\r\nCookie: {COOKIE}{session}\r\n")
+            }
+            Self::Control(session, _) => format!(
+                "POST /api/tasks/control HTTP/1.1\r\nCookie: {COOKIE}{session}\r\nOrigin: http://{host}\r\n"
+            ),
             Self::Save(session, _) => format!(
                 "POST /api/workspaces HTTP/1.1\r\nCookie: {COOKIE}{session}\r\nOrigin: http://{host}\r\n"
             ),
         };
         write!(&mut msg, "Host: {host}\r\nConnection: close\r\n").map_err(|_| Unavailable)?;
-        if let Self::Save(_, payload) = self {
+        if let Some(payload) = self.body() {
             let body = serde_json::to_string(payload).map_err(|_| Invalid)?;
             write!(
                 &mut msg,
@@ -212,7 +233,11 @@ impl Route<'_> {
                 return Ok((session.to_owned(), Value::Null));
             }
             Self::Login(_) => return Err(failure),
-            Self::Projects(expected) | Self::Tasks(expected, _) | Self::Save(expected, _)
+            Self::Projects(expected)
+            | Self::Tasks(expected, _)
+            | Self::TaskChanges(expected, _)
+            | Self::Save(expected, _)
+            | Self::Control(expected, _)
                 if *expected != session =>
             {
                 return Err(failure);
@@ -259,6 +284,15 @@ impl Dashboard {
             .owner
             .exchange(service, Route::Projects(&self.cookie))?;
         Ok(data["config"].take())
+    }
+
+    fn reauthorize(&self, service: &mut ServiceSupervisor, state: &Path) -> Checked<()> {
+        self.owner.check(service)?;
+        let token = read_saved_auth(state).map_err(|_| Unavailable)?;
+        if super::request_status(self.owner.port, "/mcp", Some(&token)) != Ok(405) {
+            return Err(Unavailable);
+        }
+        Ok(())
     }
 
     fn save(&self, service: &mut ServiceSupervisor, payload: &Value) -> Checked<Value> {
@@ -486,11 +520,7 @@ impl ServiceSupervisor {
         }) {
             return Err(Conflict);
         }
-        session.owner.check(self)?;
-        let token = read_saved_auth(state).map_err(|_| Unavailable)?;
-        if super::request_status(session.owner.port, "/mcp", Some(&token)) != Ok(405) {
-            return Err(Unavailable);
-        }
+        session.reauthorize(self, state)?;
         let mut payload = json!({"action":"upsert", "alias":alias,
             "mode":"create", "expectedSourcePaths":null, "path":paths[0], "sourcePaths":paths, "enforceUniquePath":true});
         if let Some(name) = &original {
@@ -523,6 +553,7 @@ impl ServiceSupervisor {
             if access(&session.projects(self)?)? != expected {
                 return Err(Conflict);
             }
+            session.reauthorize(self, state)?;
             let config = session.save(
                 self,
                 &json!({
@@ -541,6 +572,11 @@ impl ServiceSupervisor {
         save().map_or_else(|e| e, |_| Saved)
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod changes_fixture;
+#[cfg(all(test, target_os = "linux"))]
+mod control_fixture;
 
 #[cfg(test)]
 mod tests {
@@ -804,6 +840,10 @@ await flushTaskHistoryPersistence(config);"#])
         assert_eq!(read_config()["projectAccess"]["directFilesystem"], true);
         assert_eq!(owner.set_project_access(&state, true, false), Saved);
         assert_eq!(read_config()["projectAccess"]["directFilesystem"], false);
+        #[cfg(target_os = "linux")]
+        control_fixture::exercise(&mut owner, &repo, &state, &credentials, env, port);
+        #[cfg(target_os = "linux")]
+        changes_fixture::exercise(&mut owner, &repo, &state, &third, port);
         let wrong_auth = owner.prepare_project(&state, create("gamma")).unwrap();
         let stopped = owner.prepare_project(&state, create("delta")).unwrap();
         fs::write(&credentials, "REL_AI_MCP_TOKEN=wrong\n").unwrap();

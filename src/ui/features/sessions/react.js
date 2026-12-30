@@ -1,7 +1,8 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, Suspense } from 'react';
 import { flushSync } from 'react-dom';
 import { fetchJson, postJson, reconcileUnconfirmedResult, requestDashboardRefresh } from '../../api.js';
-import { readNativeTaskHistory } from '../../native-task-history.js';
+import { controlNativeTask, nativeTaskActions, readNativeTaskHistory } from '../../native-task-history.js';
+import { NativeTaskChanges } from '../code/native-changes.js';
 import { confirmAction } from '../../components/confirm-dialog.js';
 import { copyText } from '../../clipboard.js';
 import { readDeveloperOptionsUnlocked } from '../../developer-options.js';
@@ -113,6 +114,9 @@ function NativeSessionsPage() {
   const [status, setStatus] = useState('all');
   const [workspace, setWorkspace] = useState('');
   const [selectedId, select] = useState('');
+  const [notice, setNotice] = useState('');
+  const [action, setAction] = useState('');
+  const submitting = useRef(false);
   const next = cursor => {
     setFailed(false);
     setLoading(true);
@@ -141,7 +145,21 @@ function NativeSessionsPage() {
     .filter(task => sessionMatchesFilters(task, query, status)), [result, workspace, query, status]);
   const selected = filtered.find(task => task.id === selectedId);
   const filteredView = Boolean(query || workspace || status !== 'all');
-  return h('div', { className: 'section sessions-page', 'data-native-tasks': '', 'aria-busy': loading },
+  const submit = async name => {
+    if (loading || failed || !selected || submitting.current) return;
+    submitting.current = true;
+    setAction(name);
+    setNotice('');
+    try {
+      const { message, refresh } = await controlNativeTask(window.relaiNative, selected, name);
+      setNotice(selected.id + ': ' + message);
+      if (refresh) next(null);
+    } finally {
+      submitting.current = false;
+      setAction('');
+    }
+  };
+  return h('div', { className: 'section sessions-page', 'data-native-tasks': '', 'aria-busy': loading || Boolean(action) },
     h('div', { className: 'feature-toolbar sessions-toolbar' },
       h('span', { className: 'sessions-summary-line', role: 'status' },
         loading ? 'Loading tasks…' : filtered.length + ' of ' + sessionCountLabel(result.tasks)),
@@ -172,11 +190,12 @@ function NativeSessionsPage() {
         filteredView ? h('button', { type: 'button', className: 'secondary', onClick: () => {
           setQuery(''); setStatus('all'); setWorkspace('');
         } }, 'Clear filters') : null,
-        h('button', { className: 'secondary', type: 'button', disabled: loading, onClick: () => next(null) }, 'Refresh tasks')
+        h('button', { className: 'secondary', type: 'button', disabled: loading || Boolean(action), onClick: () => next(null) }, 'Refresh tasks')
       )
     ),
     h('p', { className: 'sessions-summary-line', id: 'native-task-scope' },
       'Filters apply to loaded tasks. Refresh to see the latest progress.'),
+    notice ? h('p', { className: 'connection-notice', role: 'status' }, notice) : null,
     failed ? h('div', { className: 'connection-notice bad', role: 'alert' },
       h('span', null, 'Could not load tasks. Check the local service in Connection.',
         result.tasks.length ? ' Showing the last available results.' : ''),
@@ -192,11 +211,12 @@ function NativeSessionsPage() {
             : !failed && !loading ? h('div', { className: 'empty' },
               filteredView ? 'No loaded tasks match these filters.' : 'No saved tasks yet.') : null,
           result.nextCursor && !failed ? h('div', { className: 'session-list-footer' },
-            h('button', { className: 'secondary', type: 'button', disabled: loading,
+            h('button', { className: 'secondary', type: 'button', disabled: loading || Boolean(action),
               onClick: () => next(result.nextCursor) }, 'Load older tasks')) : null
         ),
         h('aside', { className: 'session-inspector', 'aria-label': 'Task summary' },
-          selected ? h(NativeTaskDetails, { key: selected.id, task: selected })
+          selected ? h(NativeTaskDetails, { key: selected.id, task: selected, submit,
+            disabled: failed || loading || Boolean(action) })
             : h('div', { className: 'inspector-empty' }, h('strong', null, 'Select a task'),
                 h('span', null, 'Review its progress, plan and validation status.'))
         )
@@ -205,7 +225,7 @@ function NativeSessionsPage() {
   );
 }
 
-function NativeTaskDetails({ task }) {
+function NativeTaskDetails({ task, submit, disabled }) {
   const heading = useRef(null);
   useEffect(() => {
     if (window.matchMedia('(max-width: 760px)').matches) {
@@ -219,10 +239,17 @@ function NativeTaskDetails({ task }) {
     h('header', { className: 'task-detail-header' },
       h('div', null, h('h2', { ref: heading, tabIndex: -1 }, task.title),
         h('p', { className: 'task-project-context' }, task.workspace || 'No project')),
-      h(StatusPill, { state: workSessionStateView(task) })
+      h('div', { className: 'task-detail-header-actions' },
+        h(StatusPill, { state: workSessionStateView(task) }),
+        ...nativeTaskActions(task).map(name => h('button', {
+          key: name, type: 'button', className: name === 'cancel' ? 'secondary danger' : 'secondary',
+          disabled, onClick: () => { void submit(name); }
+        }, name === 'stop' ? 'Stop running actions' : 'Cancel task'))
+      )
     ),
     text ? h('p', { className: 'task-details-long-text' }, text) : null,
     task.plan.steps.length ? h(PlanSection, { plan: task.plan }) : null,
+    h(NativeTaskChanges, { key: JSON.stringify([task.id, task.workspace, task.updatedAt]), task, disabled }),
     h('div', { className: 'task-detail-grid task-detail-facts' },
       h(Detail, { label: 'Validation', value: taskValidationView(task).statusLabel }),
       h(Detail, { label: 'Tool calls', value: task.toolCallCount ?? 'Not recorded' }),
