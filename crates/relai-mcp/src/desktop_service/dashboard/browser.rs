@@ -32,7 +32,19 @@ impl ServiceSupervisor {
     }
 }
 
-pub(super) fn request(port: u16, token: &str, alias: &str) -> Checked<String> {
+// The two independent inventory calls share bounded MCP framing. Only
+// these fixed names and arguments can enter the authenticated request.
+pub(super) fn request(port: u16, route: &Route<'_>) -> Checked<String> {
+    let (token, alias, name, id) = match route {
+        Route::Browser(token, alias) => (*token, *alias, "relai_browser", REQUEST_ID),
+        Route::RunningCommands(token, alias) => (
+            *token,
+            *alias,
+            "relai_process",
+            super::running_commands::REQUEST_ID,
+        ),
+        _ => return Err(Invalid),
+    };
     if !valid_alias(alias)
         || token.is_empty()
         || token.len() > 4096
@@ -40,8 +52,13 @@ pub(super) fn request(port: u16, token: &str, alias: &str) -> Checked<String> {
     {
         return Err(Invalid);
     }
-    let body = json!({"jsonrpc":"2.0","id":REQUEST_ID,"method":"tools/call","params":{
-        "name":"relai_browser","arguments":{"workspace":alias,"action":"status","independent":true},
+    let arguments = match route {
+        Route::Browser(..) => json!({"workspace":alias,"action":"status","independent":true}),
+        Route::RunningCommands(..) => super::running_commands::arguments(alias),
+        _ => return Err(Invalid),
+    };
+    let body = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
+        "name":name,"arguments":arguments,
         "_meta":{"io.modelcontextprotocol/protocolVersion":PROTOCOL,
         "io.modelcontextprotocol/clientInfo":{"name":"relai-desktop","version":env!("CARGO_PKG_VERSION")},
         "io.modelcontextprotocol/clientCapabilities":{}}
@@ -50,7 +67,7 @@ pub(super) fn request(port: u16, token: &str, alias: &str) -> Checked<String> {
         "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\
          Authorization: Bearer {token}\r\nContent-Type: application/json\r\n\
          Accept: application/json, text/event-stream\r\nMCP-Protocol-Version: {PROTOCOL}\r\n\
-         MCP-Method: tools/call\r\nMCP-Name: relai_browser\r\nContent-Length: {}\r\n\r\n{body}",
+         MCP-Method: tools/call\r\nMCP-Name: {name}\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     ))
 }

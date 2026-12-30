@@ -19,6 +19,7 @@ import {
 import {
   NativePrivacyDetails, readNativePrivacyStatus, nativeFileAccessChange, changeNativeFileAccess, changeNativeDiagnostics
 } from '../src/ui/features/settings/native-privacy.js';
+import { readNativeRunningCommands } from '../src/ui/features/processes/native.js';
 import { createDevicesRoute } from '../src/ui/features/devices/route.js';
 import { readNativeDevicePolicy, NativeDevicePolicyDetails } from '../src/ui/features/devices/native-policy.js';
 import { readNativeBrowserStatus } from '../src/ui/features/browser/native-status.js';
@@ -39,9 +40,10 @@ const css = registerHooks({ load(url, context, nextLoad) {
   if (!stylesheets.has(url)) return nextLoad(url, context);
   return { format: 'module', source: `export default ${JSON.stringify(readFileSync(new URL(url), 'utf8'))}`, shortCircuit: true };
 } });
-const [{ createActivityRoute }, { createWorkspacesRoute, ProjectFileAccessStatus }, { createSessionsRoute }, { createBrowserRoute }] = await Promise.all([
+const [{ createActivityRoute }, { createWorkspacesRoute, ProjectFileAccessStatus }, { createSessionsRoute }, { createBrowserRoute }, { createProcessesRoute }] = await Promise.all([
   import('../src/ui/features/activity/react.js'),
-  import('../src/ui/features/workspaces/react.js'), import('../src/ui/features/sessions/react.js'), import('../src/ui/features/browser/react.js')
+  import('../src/ui/features/workspaces/react.js'), import('../src/ui/features/sessions/react.js'), import('../src/ui/features/browser/react.js'),
+  import('../src/ui/features/processes/react.js')
 ]).finally(() => css.deregister());
 
 const h = React.createElement;
@@ -385,6 +387,34 @@ assert.match(activityList, /Succeeded/);
 assert.doesNotMatch(activityList, /private|\/api\/|href=/);
 assert.match(renderToStaticMarkup(h(NativeActivityList, { page: { entries: [], olderTasks: false } })),
   /No recent activity/);
+
+// The local view must never mount the web inspector, its sampler or controls.
+assert.match(nativeBuildSource, /"desktop_running_commands"/);
+assert.ok(dashboardCapability.permissions.includes('allow-desktop-running-commands'));
+const processInvokes = [];
+const processCounts = { running: 2, starting: 1, stopping: 0, unresolved: 1, hasMore: false };
+const processWindow = { __TAURI_INTERNALS__: { invoke(name, args) {
+  processInvokes.push([name, JSON.parse(JSON.stringify(args))]);
+  return { ...processCounts, pid: 41, label: 'private', command: 'private', cwd: 'private', token: 'private' };
+} } };
+processWindow.top = processWindow;
+vm.runInNewContext('(' + bridgeSource + ')(false, false);', { window: processWindow, location: new URL('tauri://localhost/') });
+assert.deepEqual(await readNativeRunningCommands(processWindow.relaiNative, 'Demo'), processCounts);
+for (const bad of ['..', '@filesystem', '__proto__', 'a/b', { alias: 'Demo', action: 'stop' }]) {
+  await assert.rejects(() => readNativeRunningCommands(processWindow.relaiNative, bad));
+}
+assert.deepEqual(processInvokes, [['desktop_running_commands', { alias: 'Demo' }]]);
+for (const bad of [{ running: -1 }, { starting: 0.5 }, { unresolved: '1' }, { stopping: 25 },
+  { running: NaN }, { hasMore: 'false' }, { hasMore: true }]) {
+  await assert.rejects(() => readNativeRunningCommands({ readRunningCommands: () => ({ ...processCounts, ...bad }) }, 'Demo'));
+}
+const fullPage = { ...processCounts, running: 23, hasMore: true };
+assert.deepEqual(await readNativeRunningCommands({ readRunningCommands: () => fullPage }, 'Demo'), fullPage);
+await assert.rejects(() => readNativeRunningCommands(undefined, 'Demo'));
+const inertProcesses = createProcessesRoute(() => assert.fail('Native inventory mounted the global process list.'));
+const initialProcesses = renderToStaticMarkup(h(inertProcesses, { nativeReadOnly: true }));
+assert.match(initialProcesses, /Loading projects/);
+assert.doesNotMatch(initialProcesses, /Stop|process-output|process-list|Archive|private/);
 
 // Task history is a separate fixed, read-only invoke. Reject malformed
 // cursors before IPC and strip everything except the narrow summary fields.

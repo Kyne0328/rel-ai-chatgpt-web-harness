@@ -15,6 +15,8 @@ use std::{
 
 mod browser;
 pub use browser::BrowserStatus;
+mod running_commands;
+pub use running_commands::RunningCommands;
 mod devices;
 pub use devices::DevicePolicy;
 mod diagnostics;
@@ -103,7 +105,7 @@ impl Owner {
         let mut buf = [0u8; 8192];
         let login = matches!(route, Route::Login(_));
         let max_reply = match route {
-            Route::Browser(..) => browser::LIMIT,
+            Route::Browser(..) | Route::RunningCommands(..) => browser::LIMIT,
             Route::Devices(_) => devices::LIMIT,
             Route::Activity(_) => activity::MAX_REPLY,
             Route::Tools(_) => MAX_HEADERS + tools::BODY_LIMIT,
@@ -141,6 +143,7 @@ impl Owner {
 
 enum Route<'a> {
     Browser(&'a str, &'a str),
+    RunningCommands(&'a str, &'a str),
     Devices(&'a str),
     Login(&'a str),
     Telemetry(&'a str, Option<&'a Value>),
@@ -172,7 +175,7 @@ impl Route<'_> {
             Self::Telemetry(session, Some(_)) => format!(
                 "POST /api/telemetry HTTP/1.1\r\nCookie: {COOKIE}{session}\r\nOrigin: http://{host}\r\n"
             ),
-            Self::Browser(token, alias) => return browser::request(port, token, alias),
+            Self::Browser(..) | Self::RunningCommands(..) => return browser::request(port, self),
             Self::Devices(session) => {
                 format!("GET /api/devices HTTP/1.1\r\nCookie: {COOKIE}{session}\r\n")
             }
@@ -257,7 +260,7 @@ impl Route<'_> {
             }
             std::str::from_utf8(value).map_err(|_| failure)
         };
-        if matches!(self, Self::Browser(..)) {
+        if matches!(self, Self::Browser(..) | Self::RunningCommands(..)) {
             if response.code != Some(200)
                 || data.len() > browser::LIMIT
                 || unique("content-type")?.split(';').next() != Some("application/json")

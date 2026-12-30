@@ -1,5 +1,6 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import './styles.css';
+import { NativeRunningCommands } from './native.js';
 import '../../components/command-console.css';
 import { Icon } from '../../components/icons.js';
 import { StatusPill } from '../../components/pill.js';
@@ -16,7 +17,11 @@ const PROCESS_STORE_KEYS = Object.freeze(['managedProcesses', 'commandOperations
 const PROCESS_OUTPUT_CHUNK_BYTES = 256 * 1024;
 
 export function createProcessesRoute(useDashboardSlices) {
-  return function ProcessesRoute() {
+  return function ProcessesRoute({ nativeReadOnly = false } = {}) {
+    return nativeReadOnly ? h(NativeRunningCommands) : h(WebProcesses);
+  };
+
+  function WebProcesses() {
     const data = useDashboardSlices(PROCESS_STORE_KEYS);
     const sampleKey = JSON.stringify((data.managedProcesses || [])
       .filter(process => ['starting', 'running', 'stopping'].includes(process.status))
@@ -77,7 +82,7 @@ export function createProcessesRoute(useDashboardSlices) {
         ) : null
       )
     );
-  };
+  }
 }
 
 export function useProcessMemory(sampleKey, enabled = true) {

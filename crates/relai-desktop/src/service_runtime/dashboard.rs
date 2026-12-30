@@ -3,8 +3,8 @@
 use super::{NativeServiceOwner, Ordering, ServiceResources, ServiceSupervisor};
 use relai_mcp::desktop_service::{
     BrowserStatus, DashboardSave, DevicePolicy, PreparedProject, PreparedTaskControl,
-    ProjectChange, RecentActivity, TaskChanges, TaskChangesRequest, TaskControl, TaskControlResult,
-    TaskCursor, TaskPage,
+    ProjectChange, RecentActivity, RunningCommands, TaskChanges, TaskChangesRequest, TaskControl,
+    TaskControlResult, TaskCursor, TaskPage,
 };
 use std::path::PathBuf;
 
@@ -82,6 +82,14 @@ impl NativeServiceOwner {
         alias: &str,
     ) -> Result<BrowserStatus, DashboardSave> {
         self.with_dashboard(|s| s.browser_status(&resources.state_dir, alias))
+    }
+
+    pub fn running_commands(
+        &self,
+        resources: &ServiceResources,
+        alias: &str,
+    ) -> Result<RunningCommands, DashboardSave> {
+        self.read_dashboard_view(|s| s.running_commands(&resources.state_dir, alias))
     }
 
     pub fn device_policy(
