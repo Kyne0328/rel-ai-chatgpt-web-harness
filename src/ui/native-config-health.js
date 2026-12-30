@@ -54,7 +54,7 @@ export async function openNativeProjectFolder(bridge, alias) {
 const NATIVE_FOLDER_ACTIONS = new Set(['keep', 'replacePrimary', 'addSource', 'only']);
 const NATIVE_SAVE_STATES = new Set(['saved', 'cancelled', 'busy', 'conflict', 'invalid', 'unconfirmed', 'unavailable']);
 
-function validAlias(value) {
+export function validAlias(value) {
   return typeof value === 'string' && PROJECT_ALIAS.test(value) && value !== '.' && value !== '..'
     && value !== 'prototype' && !Object.hasOwn(Object.prototype, value);
 }

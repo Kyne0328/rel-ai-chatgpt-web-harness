@@ -13,6 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod browser;
+pub use browser::BrowserStatus;
 mod diagnostics;
 mod tasks;
 pub use tasks::{
@@ -94,6 +96,11 @@ impl Owner {
         let mut data = Vec::with_capacity(4096);
         let mut buf = [0u8; 8192];
         let login = matches!(route, Route::Login(_));
+        let max_reply = if matches!(route, Route::Browser(..)) {
+            browser::LIMIT
+        } else {
+            MAX_REPLY
+        };
         let mut headers_done = false;
         loop {
             let left = deadline
@@ -106,7 +113,7 @@ impl Owner {
             }
             let start = data.len().saturating_sub(3);
             data.extend_from_slice(&buf[..len]);
-            if data.len() > MAX_REPLY {
+            if data.len() > max_reply {
                 return Err(uncertain);
             }
             if !headers_done {
@@ -125,6 +132,7 @@ impl Owner {
 }
 
 enum Route<'a> {
+    Browser(&'a str, &'a str),
     Login(&'a str),
     Telemetry(&'a str, Option<&'a Value>),
     Projects(&'a str),
@@ -153,6 +161,7 @@ impl Route<'_> {
             Self::Telemetry(session, Some(_)) => format!(
                 "POST /api/telemetry HTTP/1.1\r\nCookie: {COOKIE}{session}\r\nOrigin: http://{host}\r\n"
             ),
+            Self::Browser(token, alias) => return browser::request(port, token, alias),
             Self::Login(token) => {
                 if token.is_empty() || token.len() > 4096 {
                     return Err(Unavailable);
@@ -227,6 +236,18 @@ impl Route<'_> {
             }
             std::str::from_utf8(value).map_err(|_| failure)
         };
+        if matches!(self, Self::Browser(..)) {
+            if response.code != Some(200)
+                || data.len() > browser::LIMIT
+                || unique("content-type")?.split(';').next() != Some("application/json")
+            {
+                return Err(Unavailable);
+            }
+            return Ok((
+                String::new(),
+                browser::response(response.headers, &data[end..])?,
+            ));
+        }
         let session = unique("set-cookie")?
             .strip_prefix(COOKIE)
             .and_then(|v| v.strip_suffix("; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200"))
@@ -799,6 +820,7 @@ await flushTaskHistoryPersistence(config);"#])
         assert!(cancelled.picker_title().is_some());
         assert_eq!(owner.save_project(&state, cancelled, None), Cancelled);
         assert_eq!(read_config()["workspaces"], json!({}));
+        assert!(owner.browser_status(&state, "alpha").is_err());
         let action = owner.prepare_project(&state, create("alpha")).unwrap();
         let duplicate = owner.prepare_project(&state, create("alpha")).unwrap();
         assert_eq!(
@@ -810,6 +832,10 @@ await flushTaskHistoryPersistence(config);"#])
             Conflict
         );
         assert_eq!(read_config()["workspaces"]["alpha"]["path"], json!(first));
+        assert_eq!(
+            serde_json::to_value(owner.browser_status(&state, "alpha").unwrap()).unwrap(),
+            json!({"sessionCount":0,"tabCount":0,"handoffCount":0})
+        );
         let stale = owner
             .prepare_project(&state, edit("alpha", "alpha", FolderChange::Only))
             .unwrap();
@@ -863,6 +889,7 @@ await flushTaskHistoryPersistence(config);"#])
             Unavailable
         );
         assert_eq!(read_config()["telemetry"]["diagnosticsEnabled"], false);
+        assert!(owner.browser_status(&state, "beta").is_err());
         assert!(matches!(owner.task_history(&state, None), Err(Unavailable)));
         assert_eq!(
             owner.save_project(&state, wrong_auth, Some(first.clone())),
@@ -879,6 +906,7 @@ await flushTaskHistoryPersistence(config);"#])
             Unavailable
         );
         assert_eq!(read_config()["telemetry"]["diagnosticsEnabled"], false);
+        assert!(owner.browser_status(&state, "beta").is_err());
         assert!(matches!(owner.task_history(&state, None), Err(Unavailable)));
         assert_eq!(
             owner.save_project(&state, stopped, Some(first)),

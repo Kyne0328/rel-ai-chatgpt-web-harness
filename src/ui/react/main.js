@@ -266,6 +266,7 @@ function updateUi(patch, { sync = false } = {}) {
 }
 
 const NATIVE_SETTINGS_DESCRIPTIONS = Object.freeze({
+  browser: 'Check browser sessions and tabs for a project.',
   settings: 'Choose how this dashboard looks.',
   'settings/connection': 'Check, start or stop the local MCP service.',
   'settings/privacy': 'Review saved privacy choices and manage file access.',
@@ -691,7 +692,7 @@ function runWindowAction(action, setState) {
 }
 
 const RouteOutlet = memo(function RouteOutlet({ route, routeState, nativeReadOnly }) {
-  if (nativeReadOnly && !['home', 'workspaces', 'tasks'].includes(route.path) && !['settings', 'diagnostics'].includes(route.section)) {
+  if (nativeReadOnly && !['home', 'workspaces', 'tasks', 'browser'].includes(route.path) && !['settings', 'diagnostics'].includes(route.section)) {
     return h('section', { id: 'routeRoot', className: 'route-root', 'aria-label': route.title },
       h('p', { className: 'empty' }, 'This page is not connected to the native backend yet.'),
       h('a', { className: 'buttonlike secondary', href: '#workspaces' }, 'View project configuration')

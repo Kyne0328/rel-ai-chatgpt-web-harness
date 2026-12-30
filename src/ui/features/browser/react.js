@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import './styles.css';
+import { NativeBrowserStatus } from './native-status.js';
 import { fetchJson } from '../../api.js';
 import { copyText } from '../../clipboard.js';
 import { Icon } from '../../components/icons.js';
@@ -10,7 +11,11 @@ import { clipBrowserSurfaceBounds, releaseBrowserRouteControl } from './behavior
 const h = React.createElement;
 
 function createBrowserRoute() {
-  return function BrowserRoute() {
+  return function BrowserRoute({ nativeReadOnly = false } = {}) {
+    return nativeReadOnly ? h(NativeBrowserStatus) : h(BrowserSurface);
+  };
+
+  function BrowserSurface() {
     const browser = window.relaiDesktop?.browser;
     const [state, setState] = useState(() => emptyState(Boolean(browser)));
     const [error, setError] = useState('');
@@ -386,7 +391,7 @@ function createBrowserRoute() {
         )
       )
     );
-  };
+  }
 }
 
 function RemoteBrowserPreview() {

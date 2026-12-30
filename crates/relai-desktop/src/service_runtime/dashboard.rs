@@ -2,8 +2,8 @@
 //! request. A human can leave the native chooser open without blocking Stop.
 use super::{NativeServiceOwner, Ordering, ServiceResources, ServiceSupervisor};
 use relai_mcp::desktop_service::{
-    DashboardSave, PreparedProject, PreparedTaskControl, ProjectChange, TaskChanges,
-    TaskChangesRequest, TaskControl, TaskControlResult, TaskCursor, TaskPage,
+    BrowserStatus, DashboardSave, PreparedProject, PreparedTaskControl, ProjectChange,
+    TaskChanges, TaskChangesRequest, TaskControl, TaskControlResult, TaskCursor, TaskPage,
 };
 use std::path::PathBuf;
 
@@ -51,6 +51,14 @@ impl NativeServiceOwner {
     ) -> TaskControlResult {
         self.with_dashboard(|s| s.submit_task_control(&resources.state_dir, prepared))
             .unwrap_or_else(Into::into)
+    }
+
+    pub fn browser_status(
+        &self,
+        resources: &ServiceResources,
+        alias: &str,
+    ) -> Result<BrowserStatus, DashboardSave> {
+        self.with_dashboard(|s| s.browser_status(&resources.state_dir, alias))
     }
 
     pub fn prepare_project(

@@ -170,6 +170,29 @@ async fn desktop_task_history(
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[tauri::command]
+async fn desktop_browser_status(
+    window: WebviewWindow,
+    backend: State<'_, Backend>,
+    alias: String,
+) -> Result<relai_mcp::desktop_service::BrowserStatus, ()> {
+    if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    let resources = backend.service_resources.clone().ok_or(())?;
+    let owner = Arc::clone(&backend.service);
+    let status =
+        tauri::async_runtime::spawn_blocking(move || owner.browser_status(&resources, &alias))
+            .await
+            .map_err(|_| ())?
+            .map_err(|_| ())?;
+    if !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    Ok(status)
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[tauri::command]
 async fn desktop_task_changes(
     window: WebviewWindow,
     backend: State<'_, Backend>,
@@ -449,6 +472,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     builder
         .invoke_handler(tauri::generate_handler![
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            desktop_browser_status,
             desktop_projects_summary,
             desktop_open_project_folder,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

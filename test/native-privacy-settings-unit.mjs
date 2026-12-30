@@ -19,6 +19,7 @@ import {
 import {
   NativePrivacyDetails, readNativePrivacyStatus, nativeFileAccessChange, changeNativeFileAccess, changeNativeDiagnostics
 } from '../src/ui/features/settings/native-privacy.js';
+import { readNativeBrowserStatus } from '../src/ui/features/browser/native-status.js';
 import { controlNativeTask, nativeTaskActions, readNativeTaskHistory } from '../src/ui/native-task-history.js';
 import { NativeTaskChanges, readNativeTaskChanges } from '../src/ui/features/code/native-changes.js';
 import { checkNativeRelease } from '../src/ui/features/settings/native-appimage-updates.js';
@@ -27,14 +28,14 @@ import { checkNativeRelease } from '../src/ui/features/settings/native-appimage-
 // stylesheets as text for these imports only; keep every React dependency real.
 const stylesheets = new Set([
   '../src/ui/features/workspaces/styles.css', '../src/ui/features/processes/styles.css',
-  '../src/ui/components/command-console.css'
+  '../src/ui/features/browser/styles.css', '../src/ui/components/command-console.css'
 ].map(path => new URL(path, import.meta.url).href));
 const css = registerHooks({ load(url, context, nextLoad) {
   if (!stylesheets.has(url)) return nextLoad(url, context);
   return { format: 'module', source: `export default ${JSON.stringify(readFileSync(new URL(url), 'utf8'))}`, shortCircuit: true };
 } });
-const [{ createWorkspacesRoute, ProjectFileAccessStatus }, { createSessionsRoute }] = await Promise.all([
-  import('../src/ui/features/workspaces/react.js'), import('../src/ui/features/sessions/react.js')
+const [{ createWorkspacesRoute, ProjectFileAccessStatus }, { createSessionsRoute }, { createBrowserRoute }] = await Promise.all([
+  import('../src/ui/features/workspaces/react.js'), import('../src/ui/features/sessions/react.js'), import('../src/ui/features/browser/react.js')
 ]).finally(() => css.deregister());
 
 const h = React.createElement;
@@ -270,6 +271,33 @@ assert.equal(changes.length, 5);
 assert.deepEqual(await changeNativeProject({ changeProject: async () => ({ state: 'unknown' }) },
   { action: 'create', alias: 'Demo' }), { state: 'unconfirmed' });
 assert.deepEqual(await changeNativeProject(undefined, { action: 'create', alias: 'Demo' }), { state: 'unavailable' });
+
+// Native Browser must not mount the Electron surface or the remote preview.
+assert.match(nativeBuildSource, /"desktop_browser_status"/);
+assert.ok(dashboardCapability.permissions.includes('allow-desktop-browser-status'));
+const browserInvokes = [];
+const browserWindow = { __TAURI_INTERNALS__: { invoke(name, args) {
+  browserInvokes.push([name, JSON.parse(JSON.stringify(args))]);
+  return { sessionCount: 2, tabCount: 3, handoffCount: 1, token: 'must-not-cross', sessions: ['private'] };
+} } };
+browserWindow.top = browserWindow;
+vm.runInNewContext('(' + bridgeSource + ')(false, false);', { window: browserWindow, location: new URL('tauri://localhost/') });
+assert.deepEqual(await readNativeBrowserStatus(browserWindow.relaiNative, 'Demo'),
+  { sessionCount: 2, tabCount: 3, handoffCount: 1 });
+for (const bad of ['..', '@filesystem', '__proto__', 'https://example.invalid', { alias: 'Demo', action: 'start' }]) {
+  await assert.rejects(() => readNativeBrowserStatus(browserWindow.relaiNative, bad));
+}
+assert.deepEqual(browserInvokes, [['desktop_browser_status', { alias: 'Demo' }]]);
+for (const bad of [
+  { sessionCount: 0, tabCount: 1, handoffCount: 0 }, { sessionCount: 9, tabCount: 9, handoffCount: 0 },
+  { sessionCount: 1, tabCount: 1, handoffCount: 2 }, { sessionCount: '1', tabCount: 2, handoffCount: 0 }
+]) {
+  await assert.rejects(() => readNativeBrowserStatus({ readBrowserStatus: () => bad }, 'Demo'));
+}
+await assert.rejects(() => readNativeBrowserStatus(undefined, 'Demo'));
+const initialBrowser = renderToStaticMarkup(h(createBrowserRoute(), { nativeReadOnly: true }));
+assert.match(initialBrowser, /Loading projects/);
+assert.doesNotMatch(initialBrowser, /Take control|remote dashboard|preview requires/);
 
 // Task history is a separate fixed, read-only invoke. Reject malformed
 // cursors before IPC and strip everything except the narrow summary fields.

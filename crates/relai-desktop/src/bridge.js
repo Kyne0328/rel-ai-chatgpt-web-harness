@@ -15,6 +15,7 @@
         arch: ['x86_64', 'aarch64'].includes(build?.arch) ? build.arch : null,
         primaryKeyMenu: build?.platform === 'windows' && build.primaryKeyMenu === true
       }),
+      readBrowserStatus(alias) { return window.__TAURI_INTERNALS__.invoke('desktop_browser_status', { alias }); },
       readProjectsSummary() { return window.__TAURI_INTERNALS__.invoke('desktop_projects_summary'); },
       openProjectFolder(alias) { return window.__TAURI_INTERNALS__.invoke('desktop_open_project_folder', { alias }); },
       changeProject(request) { return window.__TAURI_INTERNALS__.invoke('desktop_projects_change', { request }); },
