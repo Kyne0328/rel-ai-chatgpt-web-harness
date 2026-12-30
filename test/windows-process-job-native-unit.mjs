@@ -268,8 +268,7 @@ try {
         {name:'powershell',executable:powershell,args:['-NoLogo','-NoProfile','-NonInteractive','-File',${JSON.stringify(psHold)}]},
         {name:'cmd',executable:path.join(process.env.SystemRoot,'System32','cmd.exe'),args:[]}
       ];
-      function receiptPhase(job){
-        const receipt=job.receipt();
+      function receiptPhase(job,receipt=job.receipt()){
         if(!receipt)return fs.existsSync(path.join(job.directory,'receipt.json'))?'unverified':'absent';
         if(receipt.commandStarted===true)return 'started';
         if(receipt.startupFailedBeforeCommand===true)return 'refused';
@@ -305,8 +304,17 @@ try {
           clearTimeout(deadline);fs.writeFileSync(release,'release');
           if(!job.outcome().exited)await job.stop('stop',3000);
           await closed;
-          if(startupFailure)console.error('Windows Job startup: '+startupFailure
-            +' afterClose='+receiptPhase(job)+' cleanupConfirmed='+job.outcome().exited);
+          if(startupFailure){
+            const receipt=job.receipt();
+            // A final refusal can mean the fixture's stop beat admission, or
+            // that setup failed independently. Report only fixed receipt facts.
+            const stop=['stop','timeout','cancel'].includes(receipt?.stopReason)?receipt.stopReason:'none';
+            const implementation=['precompiled','compiled','executable'].includes(receipt?.nativeImplementation)?receipt.nativeImplementation:'unknown';
+            console.error('Windows Job startup: '+startupFailure+' afterClose='+receiptPhase(job,receipt)
+              +' cleanupConfirmed='+job.outcome().exited+' stopObserved='+stop+' implementation='+implementation
+              +' namedJobOpened='+job.hasQueryableIdentity()
+              +' priorWriteAttempt='+(Number.isSafeInteger(receipt?.sequence)&&receipt.sequence>1));
+          }
           job.cleanup();
         }
       }
