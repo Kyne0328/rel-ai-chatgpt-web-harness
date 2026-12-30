@@ -602,6 +602,8 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
         if core_desktop:
             require(data == desktop_core_release_modules()[relative],
                     "The native core module may only omit the exact Electron desktop registration.")
+        if relative == ELECTRON_UPDATER_VERSION_BRIDGE:
+            require(data is None, "The Electron updater bridge may only be removed from Debian.")
         if relative == DESKTOP_PROJECT_HTTP_ACTIONS:
             require(data == desktop_project_http_release_module(),
                     "The desktop project handlers may only omit the exact Electron callbacks.")
@@ -2123,12 +2125,16 @@ def stage_released_public_catalog(directory, resource_root, binary, receipt, *, 
 
 ELECTRON_PROJECT_BRIDGE = "src/http/desktop-project-rust-bridge.js"
 ELECTRON_GIT_VERSION_BRIDGE = "src/core/desktopGitVersionProbe.js"
+# Only Electron's Windows/Linux ASAR injects the version verifier digest.
+# The native DEB is updated by installing a new package, not by that bridge.
+ELECTRON_UPDATER_VERSION_BRIDGE = "src/bridge/windowsUpdaterVersion.js"
 ELECTRON_IPC_CONTRACT = "src/contracts/desktop.ts"
 ELECTRON_CORE_ADAPTER = "src/core/desktop-operations.ts"
 ELECTRON_CORE_BARREL = "src/core/index.ts"
 ELECTRON_CORE_METADATA = "src/core/package.json"
 ELECTRON_CORE_DESKTOP = (ELECTRON_CORE_ADAPTER, ELECTRON_CORE_BARREL, ELECTRON_CORE_METADATA)
-ELECTRON_DESKTOP_BRIDGES = (ELECTRON_PROJECT_BRIDGE, ELECTRON_IPC_CONTRACT, ELECTRON_CORE_ADAPTER)
+ELECTRON_DESKTOP_BRIDGES = (ELECTRON_PROJECT_BRIDGE, ELECTRON_IPC_CONTRACT, ELECTRON_CORE_ADAPTER,
+                            ELECTRON_UPDATER_VERSION_BRIDGE)
 # The Windows transport and PowerShell resources have no Debian consumer.
 # The narrow adapter below keeps only the existing non-Windows refusal surface.
 DEB_WINDOWS_COMPUTER_HELPERS = (

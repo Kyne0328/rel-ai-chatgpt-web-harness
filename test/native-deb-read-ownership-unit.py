@@ -630,7 +630,7 @@ class DebReadOwnership(unittest.TestCase):
         }
         for relative in (*(PACKAGE[key] for key in ("LOCAL_BEARER_MODULE", "LOCAL_BEARER_CORE", "PUBLIC_CATALOG_MODULE",
                     "PUBLIC_CATALOG_RETIRED", "DASHBOARD_CATALOG_MODULE", "ELECTRON_PROJECT_BRIDGE", "ELECTRON_GIT_VERSION_BRIDGE",
-                    "SYSTEM_GIT_VERSION_MODULE", "LOCAL_SETUP_HTTP_ENTRY", "DOCTOR_PRODUCT_UX",
+                    "ELECTRON_UPDATER_VERSION_BRIDGE", "SYSTEM_GIT_VERSION_MODULE", "LOCAL_SETUP_HTTP_ENTRY", "DOCTOR_PRODUCT_UX",
                     "ELECTRON_IPC_CONTRACT", "OPEN_URI_OWNER", "OPEN_URI_RETIRED", "OPEN_URI_HOST",
                     "REVEAL_OWNER", "REVEAL_RETIRED", "REVEAL_HOST", "OPEN_PATH_OWNER", "OPEN_PATH_RETIRED",
                     "APPLICATION_OWNER", "APPLICATION_RETIRED", "DESKTOP_DISPATCH", "DESKTOP_PROJECT_HTTP_ACTIONS")),
@@ -2805,6 +2805,11 @@ assert.equal(loads, 1);
 
     def test_release_electron_bridges_absence_must_match_inventory(self):
         retired = PACKAGE["ELECTRON_DESKTOP_BRIDGES"]
+        updater = "src/bridge/windowsUpdaterVersion.js"
+        self.assertIn(updater, retired)
+        with self.assertRaisesRegex(SystemExit, "Electron updater bridge"):
+            PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary,
+                                                    self.owner_receipt, {updater: b"export {};"})
         originals = {self.stage / relative: (self.stage / relative).read_bytes() for relative in retired}
         verify = PACKAGE["verify_released_desktop_bridges_absent"]
         with self.assertRaisesRegex(SystemExit, "Electron desktop bridge"):
@@ -2821,6 +2826,13 @@ assert.equal(loads, 1);
                                                  **PACKAGE["desktop_core_release_modules"](),
                                                  PACKAGE["DESKTOP_PROJECT_HTTP_ACTIONS"]: PACKAGE["desktop_project_http_release_module"]()})
         verify(self.stage)
+        runtime = json.loads(self.runtime.read_bytes())
+        runtime["files"].append(next(row for row in self.receipt["files"] if row["path"] == updater))
+        self.runtime.write_text(json.dumps(runtime))
+        with self.assertRaisesRegex(SystemExit, "Electron desktop bridge"):
+            verify(self.stage)
+        runtime["files"].pop()
+        self.runtime.write_text(json.dumps(runtime))
         for file, data in originals.items():
             file.write_bytes(data)
             with self.assertRaisesRegex(SystemExit, "Electron desktop bridge"):
