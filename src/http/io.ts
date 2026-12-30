@@ -7,6 +7,7 @@ import type { HttpRequestError, HttpServerOptions, JsonRecord } from './types.ts
 const DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024;
 const DEFAULT_MAX_SSE_QUEUE_BYTES = 1024 * 1024;
 
+// relai-package: legacy-local-bearer begin
 function isAuthorized(
   req: IncomingMessage,
   options: Pick<HttpServerOptions, 'token' | 'allowNoAuth'>
@@ -23,6 +24,7 @@ function timingSafeEqual(a: unknown, b: unknown): boolean {
   if (left.length !== right.length) return false;
   return crypto.timingSafeEqual(left, right);
 }
+// relai-package: legacy-local-bearer end
 
 function requestError(message: string, status = 400): HttpRequestError {
   const error = new Error(message) as HttpRequestError;

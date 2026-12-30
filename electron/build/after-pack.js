@@ -9,7 +9,7 @@ import { Arch } from 'electron-builder';
 import { preparePackagedSevenZipExecutable } from '../../scripts/packaged-seven-zip.mjs';
 import { LOCAL_MCP_BEARER_WASM_PATH, PUBLIC_TOOL_CATALOG_WASM_PATH } from '../../scripts/build-work-history-wasm.mjs';
 import { stagePublicToolCatalog } from '../../scripts/packaged-public-tool-catalog.mjs';
-import { stageConfiguredLocalBearer } from '../../scripts/packaged-local-mcp-bearer.mjs';
+import { stageConfiguredLocalBearer, stageLinuxDesktopLocalMcpBearer } from '../../scripts/packaged-local-mcp-bearer.mjs';
 import { stageLinuxRuntimeBuildStatus, stageWindowsRuntimeBuildStatus } from '../../scripts/packaged-windows-runtime-build-status.mjs';
 
 export default async function hardenElectronBinary(context) {
@@ -32,9 +32,8 @@ export default async function hardenElectronBinary(context) {
     if (fs.lstatSync(path.dirname(path.join(resources, PUBLIC_TOOL_CATALOG_WASM_PATH)), { throwIfNoEntry:false })) {
       throw new Error('Expected no prebuilt public tool catalog in the desktop package stage.');
     }
-    if (context.electronPlatformName === 'win32'
-        && fs.lstatSync(path.dirname(path.join(resources, LOCAL_MCP_BEARER_WASM_PATH)), { throwIfNoEntry:false })) {
-      throw new Error('Expected no prebuilt local MCP bearer in the Windows package stage.');
+    if (fs.lstatSync(path.dirname(path.join(resources, LOCAL_MCP_BEARER_WASM_PATH)), { throwIfNoEntry:false })) {
+      throw new Error('Expected no prebuilt local MCP bearer in the desktop package stage.');
     }
     // The app-owned service and standalone connector use the same SDK
     // registration. Replace its projector before sealing either archive.
@@ -46,6 +45,7 @@ export default async function hardenElectronBinary(context) {
     stageConfiguredLocalBearer(resources, { rootDir, windowsUtility:true });
     stageWindowsRuntimeBuildStatus(resources, rootDir);
   } else if (context.electronPlatformName === 'linux') {
+    stageLinuxDesktopLocalMcpBearer(resources, { rootDir });
     stageLinuxRuntimeBuildStatus(resources, rootDir);
   }
   writeBuildProvenance(context);

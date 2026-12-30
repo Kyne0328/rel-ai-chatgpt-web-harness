@@ -4,7 +4,7 @@ import { getRequestListener } from '@hono/node-server';
 import * as connection from "./connectionProfile.js";
 import { DEFAULT_MAX_BODY_BYTES, normalizeMaxBodyBytes } from './http/io.ts';
 import { isLoopbackHost } from './http/serverPolicy.ts';
-import { PACKAGED_CONFIGURED_LOCAL_BEARER, PACKAGED_DESKTOP_CONFIGURED_LOCAL_BEARER,
+import { PACKAGED_CONFIGURED_LOCAL_BEARER, PACKAGED_DESKTOP_CONFIGURED_LOCAL_BEARER, PACKAGED_LINUX_LOCAL_BEARER,
   createConfiguredLocalBearerVerifier } from './http/configuredLocalBearerOwner.js';
 import { closeHttpServer, recordHttpCliShutdownProgress } from './http/close-server.js';
 import { createHttpApp, prewarmHttpRoutes, shutdownHttpRoutes } from './http/routes.ts';
@@ -69,20 +69,22 @@ function createHttpServer(options: HttpServerOptions, ownsProcessBrowserSessions
     throw new Error('REL_AI_MCP_ALLOW_NO_AUTH is permitted only on a loopback bind.');
   }
 
-  // Only the ordinary one-server CLI with a configured bearer and no tunnel
-  // resolver can take the packaged local role. Select once, before startup
-  // writes or listen; the package owner reports failure rather than falling back.
-  const selectConfiguredBearer = PACKAGED_CONFIGURED_LOCAL_BEARER && ownsProcessBrowserSessions
-    && Boolean(token) && isLoopbackHost(host) && !options.getTunnelIds;
+  // The ordinary Linux desktop package retires the local JS comparison
+  // from both listeners. No bind or caller option can reselect it. Keep
+  // tokenless loopback development and the separate live tunnel policy.
+  const linuxBearer = PACKAGED_LINUX_LOCAL_BEARER && Boolean(token);
+  const selectConfiguredBearer = (linuxBearer && !options.getTunnelIds)
+    || (PACKAGED_CONFIGURED_LOCAL_BEARER && ownsProcessBrowserSessions
+      && Boolean(token) && isLoopbackHost(host) && !options.getTunnelIds);
   const admitConfiguredBearer = selectConfiguredBearer ? createConfiguredLocalBearerVerifier(token) : null;
-  // The Windows desktop has an independent, live tunnel policy on the same
-  // listener. Select only its configured local leg, not the standalone policy.
+  // Only ordinary local denial may proceed to the independent tunnel policy.
   const electron = process as NodeJS.Process & { type?: string; parentPort?: unknown };
-  const selectDesktopBearer = PACKAGED_DESKTOP_CONFIGURED_LOCAL_BEARER && !ownsProcessBrowserSessions
-    && process.platform === 'win32' && Boolean(process.versions.electron)
-    && electron.type === 'utility' && Boolean(electron.parentPort)
-    && host === '127.0.0.1' && Boolean(options.token) && options.writeProfile === false
-    && typeof options.getTunnelIds === 'function';
+  const selectDesktopBearer = (linuxBearer && Boolean(options.getTunnelIds))
+    || (PACKAGED_DESKTOP_CONFIGURED_LOCAL_BEARER && !ownsProcessBrowserSessions
+      && process.platform === 'win32' && Boolean(process.versions.electron)
+      && electron.type === 'utility' && Boolean(electron.parentPort)
+      && host === '127.0.0.1' && Boolean(options.token) && options.writeProfile === false
+      && typeof options.getTunnelIds === 'function');
   const admitDesktopConfiguredBearer = selectDesktopBearer ? createConfiguredLocalBearerVerifier(token) : null;
   if ((selectConfiguredBearer && typeof admitConfiguredBearer !== 'function')
       || (selectDesktopBearer && typeof admitDesktopConfiguredBearer !== 'function')) {

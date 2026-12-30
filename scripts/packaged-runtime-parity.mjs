@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH } from './build-system-git-probe.mjs';
-import { LOCAL_MCP_BEARER_OWNER, verifyPackagedWindowsLocalMcpBearer } from './packaged-local-mcp-bearer.mjs';
+import { LOCAL_MCP_BEARER_OWNER, verifyLinuxDesktopLocalMcpBearer, verifyPackagedWindowsLocalMcpBearer } from './packaged-local-mcp-bearer.mjs';
 import {
   PUBLIC_TOOL_CATALOG_COMPACTOR, PUBLIC_TOOL_CATALOG_OWNER, verifyPackagedPublicToolCatalog
 } from './packaged-public-tool-catalog.mjs';
@@ -124,7 +124,7 @@ function digest(file) {
 
 function assertPackagedRuntimeParity(options) {
   const { sourceRoot, resourcesRoot, systemGitProbeSource, publicToolCatalog,
-    windowsLocalMcpBearer, windowsRuntimeBuildStatus, linuxRuntimeBuildStatus } = options;
+    windowsLocalMcpBearer, linuxLocalMcpBearer, windowsRuntimeBuildStatus, linuxRuntimeBuildStatus } = options;
   const mappings = assertRuntimeResourceMappings(options);
   if (systemGitProbeSource !== undefined) {
     assert.ok(options.platform === 'linux' && path.isAbsolute(systemGitProbeSource)
@@ -140,6 +140,11 @@ function assertPackagedRuntimeParity(options) {
       && ['src', 'bin'].every(name => mappings.some(mapping => mapping.relative === name)),
     'Local MCP bearer substitution requires the exact Windows runtime trees.');
   }
+  if (linuxLocalMcpBearer !== undefined) {
+    assert.ok(linuxLocalMcpBearer === true && options.platform === 'linux'
+      && ['src', 'bin'].every(name => mappings.some(mapping => mapping.relative === name)),
+    'Local MCP bearer substitution requires the exact Linux runtime trees.');
+  }
   if (windowsRuntimeBuildStatus !== undefined) {
     assert.ok(windowsRuntimeBuildStatus === true && options.platform === 'win32'
       && mappings.some(mapping => mapping.relative === 'src'),
@@ -151,7 +156,8 @@ function assertPackagedRuntimeParity(options) {
     'Native build status substitution requires the exact Linux source resource tree.');
   }
   const catalog = publicToolCatalog ? verifyPackagedPublicToolCatalog(resourcesRoot, sourceRoot) : null;
-  const bearer = windowsLocalMcpBearer ? verifyPackagedWindowsLocalMcpBearer(resourcesRoot, sourceRoot) : null;
+  const bearer = windowsLocalMcpBearer ? verifyPackagedWindowsLocalMcpBearer(resourcesRoot, sourceRoot)
+    : linuxLocalMcpBearer ? verifyLinuxDesktopLocalMcpBearer(resourcesRoot, sourceRoot) : null;
   const buildStatus = windowsRuntimeBuildStatus ? verifyWindowsRuntimeBuildStatus(resourcesRoot, sourceRoot)
     : linuxRuntimeBuildStatus ? verifyLinuxRuntimeBuildStatus(resourcesRoot, sourceRoot) : null;
   const results = [];
@@ -193,12 +199,17 @@ function assertPackagedRuntimeParity(options) {
     }
     if (bearer && mapping.relative === 'src') {
       const owner = path.posix.relative('src', LOCAL_MCP_BEARER_OWNER);
-      assert.ok(expected.has(owner), 'Windows local MCP bearer must replace the ordinary owner declaration.');
+      assert.ok(expected.has(owner), 'Local MCP bearer must replace the ordinary owner declaration.');
       expected.set(owner, bearer.owner);
+      for (const [relative, bytes] of bearer.modules || []) {
+        const file = path.posix.relative('src', relative);
+        assert.ok(expected.has(file), 'Local MCP bearer must replace an existing HTTP module.');
+        expected.set(file, bytes);
+      }
     }
     if (bearer && mapping.relative === 'bin') {
       const asset = path.posix.relative('bin', bearer.artifact.assetPath);
-      assert.ok(!expected.has(asset), 'Windows local MCP bearer must not originate in the source bin tree.');
+      assert.ok(!expected.has(asset), 'Local MCP bearer must not originate in the source bin tree.');
       expected.set(asset, bearer.bytes);
     }
     if (buildStatus && mapping.relative === 'src') {

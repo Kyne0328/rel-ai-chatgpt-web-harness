@@ -14,7 +14,7 @@ import {
 import { resolveCurrentUnpacked } from './current-unpacked.mjs';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from './electron-platform.mjs';
 import { verifyPackagedPublicToolCatalog } from './packaged-public-tool-catalog.mjs';
-import { verifyPackagedWindowsLocalMcpBearer } from './packaged-local-mcp-bearer.mjs';
+import { verifyLinuxDesktopLocalMcpBearer, verifyPackagedWindowsLocalMcpBearer } from './packaged-local-mcp-bearer.mjs';
 import { verifyLinuxRuntimeBuildStatus, verifyWindowsRuntimeBuildStatus } from './packaged-windows-runtime-build-status.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -31,6 +31,7 @@ const packageDirectory = directoryArgument >= 0
 const resources = path.join(packageDirectory, platformSpec.resourcesDirectory || 'resources');
 const packagedServer = path.join(resources, 'bin', 'rel-ai-mcp-http.js');
 assert.equal(fs.existsSync(packagedServer), true, `Packaged backend is missing from ${packageDirectory}. Build the unpacked app before connector acceptance.`);
+const linuxBearer = platform === 'linux' ? verifyLinuxDesktopLocalMcpBearer(resources, root) : null;
 const publicCatalog = platform === 'win32' || platform === 'linux'
   ? verifyPackagedPublicToolCatalog(resources, root) : null;
 if (platform === 'win32') {
@@ -134,7 +135,11 @@ try {
     assert.equal(invalid.result?.isError, true);
     assert.equal(invalid.result.structuredContent, undefined, 'SDK validation must precede the tool body.');
     assert.match(invalid.result.content[0].text, /processId/i);
-    verifyLinuxCatalogRefusal();
+    const invalidToken = await freshFetch(base + '/mcp', { headers:{ authorization:'Bearer ' + localBearerToken + 'x' } });
+    assert.equal(invalidToken.status, 401);
+    verifyLinuxPackagedOwners();
+    console.log('RELAI_LINUX_HTTP_LOCAL_BEARER=rust-wasm sha256=' + linuxBearer.artifact.sha256
+      + ' cli desktop-listener live-tunnel-revocation tokenless-loopback node-comparator-absent withheld-and-changed-refused');
     console.log(`RELAI_LINUX_HTTP_PUBLIC_TOOL_CATALOG=rust-wasm sha256=${publicCatalog.artifact.sha256} tools=${publicCatalog.tools.length} stock-schema-parity sdk-validation node-compactor-absent withheld-and-changed-refused`);
   }
   const toolNames = new Set(tools.result.tools.map(tool => tool.name));
@@ -393,35 +398,107 @@ try {
   fs.rmSync(sandbox, { recursive: true, force: true });
 }
 
-// Re-enter the real HTTP CLI with the verified modules in a disposable
-// copy. Never hide, mutate or replace a file under an installed application.
-function verifyLinuxCatalogRefusal() {
-  const copy = path.join(sandbox, 'catalog-refusal');
+// Run in a fresh process rooted at the package. Use the same listener and
+// live ID callback as the utility process, without emulating Electron globals.
+async function exerciseDesktopListener() {
+  const { default: check } = await import('node:assert/strict');
+  const { once: event } = await import('node:events');
+  const { startHttpServer } = await import('./src/httpServer.ts');
+  const { tunnelLocalToken } = await import('./src/mcp/tunnelIdentity.js');
+  const mode = process.argv[1];
+  const token = process.env.REL_AI_MCP_TOKEN;
+  if (mode === 'tokenless') {
+    check.throws(() => startHttpServer({ host:'192.0.2.1', port:0, allowNoAuth:true }), /only on a loopback bind/);
+    check.throws(() => startHttpServer({ host:'127.0.0.1', port:0 }), /TOKEN is required/);
+  }
+  const ids = ['tunnel_desktop1234'];
+  const start = () => startHttpServer({ host:'127.0.0.1', port:0, token, writeProfile:false,
+    getTunnelIds:() => ids, allowNoAuth:mode === 'tokenless' });
+  if (mode === 'refuse') {
+    check.throws(start, {message:'Installed local MCP bearer owner unavailable.'});
+    return;
+  }
+  const server = start();
+  try {
+    if (!server.listening) await event(server, 'listening');
+    const endpoint = 'http://127.0.0.1:' + server.address().port + '/mcp';
+    const probe = async (authorization, expected) => {
+      const response = await fetch(endpoint, {headers:{ authorization, connection:'close' }});
+      check.equal(response.status, expected);
+      if (expected === 405) check.equal(response.headers.get('allow'), 'POST');
+      await response.arrayBuffer();
+    };
+    if (mode === 'tokenless') {
+      await probe('', 405);
+      return;
+    }
+    const peer = 'Bearer ' + tunnelLocalToken(token, ids[0]);
+    await probe('bearer ' + token, 401);
+    await probe('Bearer ' + token, 405);
+    const { headers, body } = JSON.parse(process.argv[2]);
+    for (const authorization of ['Bearer ' + token, peer]) {
+      const response = await fetch(endpoint, { method:'POST', headers:{...headers, authorization, connection:'close'}, body });
+      check.equal(response.status, 200);
+      check.match(await response.text(), /"supportedVersions"/);
+    }
+    await probe(peer, 405);
+    ids.length = 0;
+    await probe(peer, 401);
+    await probe('Bearer ' + token, 405);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    check.equal((await server.waitForShutdown()).clean, true);
+  }
+}
+
+// Re-enter both packaged HTTP listener paths in a disposable copy. Never
+// hide, mutate or replace a file under an installed application.
+function verifyLinuxPackagedOwners() {
+  const copy = path.join(sandbox, 'owner-refusal');
   for (const part of ['src', 'bin/rel-ai-mcp-http.js', 'bin/relai-native', 'package.json', 'build-provenance.json', 'crates']) {
     fs.cpSync(path.join(resources, part), path.join(copy, part), { recursive:true });
   }
   fs.symlinkSync(path.join(resources, 'node_modules'), path.join(copy, 'node_modules'), 'dir');
   const state = path.join(copy, 'state'), config = path.join(copy, 'config.json');
   fs.writeFileSync(config, JSON.stringify({ version:7, stateDir:state, workspaces:{} }), { flag:'wx', mode:0o600 });
-  const asset = path.join(copy, publicCatalog.artifact.assetPath);
-  const refuse = () => {
+  const options = { cwd:copy, encoding:'utf8', timeout:15_000, killSignal:'SIGKILL',
+    env:{ HOME:copy, PATH:process.env.PATH, REL_AI_MCP_CONFIG:config,
+      REL_AI_MCP_STATE_DIR:state, REL_AI_MCP_TOKEN:localBearerToken } };
+  const discovery = JSON.stringify({ headers:mcpHeaders('server/discover'),
+    body:mcpBody({ clientInfo:{name:'packaged-desktop',version:'1.0.0'}, clientCapabilities:{} }, 1, 'server/discover') });
+  const desktop = mode => {
+    const env = {...options.env};
+    if (mode === 'tokenless') delete env.REL_AI_MCP_TOKEN;
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval',
+      'await (' + exerciseDesktopListener.toString() + ')();', mode, discovery], {...options, env});
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, 'Packaged desktop listener failed its local bearer or live tunnel checks.');
+  };
+  desktop('configured');
+  desktop('tokenless');
+  const refuse = (owner, expected) => {
     const result = spawnSync(process.execPath,
-      [path.join(copy, 'bin', 'rel-ai-mcp-http.js'), '--host', '127.0.0.1', '--port', '0', '--no-profile-write'],
-      { cwd:copy, encoding:'utf8', timeout:15_000, killSignal:'SIGKILL',
-        env:{ HOME:copy, PATH:process.env.PATH, REL_AI_MCP_CONFIG:config,
-          REL_AI_MCP_STATE_DIR:state, REL_AI_MCP_TOKEN:localBearerToken } });
+      [path.join(copy, 'bin', 'rel-ai-mcp-http.js'), '--host', '127.0.0.1', '--port', '0', '--no-profile-write'], options);
     assert.ifError(result.error);
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /^\[rel-ai-mcp-http\] fatal: Error: Installed public tool catalog unavailable\./m);
+    assert.match(result.stderr, expected);
     assert.doesNotMatch(result.stderr, /HTTP server listening/);
+    if (owner === linuxBearer) desktop('refuse');
   };
-  fs.unlinkSync(asset);
-  refuse();
-  // A valid WASM custom section preserves behavior but must break the seal.
-  const changed = Buffer.concat([publicCatalog.bytes, Buffer.from([0, 1, 0])]);
-  assert.ok(WebAssembly.validate(changed));
-  fs.writeFileSync(asset, changed, { flag:'wx' });
-  refuse();
+  for (const [owner, expected] of [
+    [linuxBearer, /^\[rel-ai-mcp-http\] fatal: Error: Installed local MCP bearer owner unavailable\./m],
+    [publicCatalog, /^\[rel-ai-mcp-http\] fatal: Error: Installed public tool catalog unavailable\./m]
+  ]) {
+    const asset = path.join(copy, owner.artifact.assetPath);
+    fs.unlinkSync(asset);
+    refuse(owner, expected);
+    // A valid WASM custom section preserves behavior but must break the seal.
+    const changed = Buffer.concat([owner.bytes, Buffer.from([0, 1, 0])]);
+    assert.ok(WebAssembly.validate(changed));
+    fs.writeFileSync(asset, changed, { flag:'wx' });
+    refuse(owner, expected);
+    fs.writeFileSync(asset, owner.bytes);
+  }
 }
 
 function runGit(...args) {

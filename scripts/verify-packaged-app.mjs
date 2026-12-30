@@ -156,7 +156,7 @@ for (const relativePath of ['preload.cjs', 'chatgpt-goal-helper.js', 'startup-ba
 const rootPackage = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const parityOptions = { sourceRoot: root, resourcesRoot, rootPackage, electronPackage, platform,
   ...(platform === 'win32' ? { publicToolCatalog:true, windowsLocalMcpBearer:true, windowsRuntimeBuildStatus:true } : {}),
-  ...(platform === 'linux' ? { publicToolCatalog:true, linuxRuntimeBuildStatus:true } : {}) };
+  ...(platform === 'linux' ? { publicToolCatalog:true, linuxLocalMcpBearer:true, linuxRuntimeBuildStatus:true } : {}) };
 const systemGitProbeDirectory = path.posix.dirname(SYSTEM_GIT_PROBE_BINARY_PATH);
 assert.ok(!fs.lstatSync(path.join(root, systemGitProbeDirectory), { throwIfNoEntry: false }),
   'The source bin tree must not contain generated Linux native resources.');

@@ -6,6 +6,8 @@ import { createNativeConfiguredLocalBearerVerifier } from '../core/nativeConfigu
 const LOCAL_MCP_BEARER_SHA256 = null;
 /** @type {string} */
 const LOCAL_MCP_BEARER_ROLE = 'standalone';
+// The ordinary Linux desktop ships both the utility listener and CLI.
+export const PACKAGED_LINUX_LOCAL_BEARER = LOCAL_MCP_BEARER_ROLE === 'linux-desktop';
 export const PACKAGED_CONFIGURED_LOCAL_BEARER = LOCAL_MCP_BEARER_SHA256 !== null && LOCAL_MCP_BEARER_ROLE === 'standalone';
 export const PACKAGED_DESKTOP_CONFIGURED_LOCAL_BEARER = LOCAL_MCP_BEARER_SHA256 !== null && LOCAL_MCP_BEARER_ROLE === 'windows-utility';
 
