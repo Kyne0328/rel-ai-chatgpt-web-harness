@@ -10,10 +10,10 @@ async function applyTaskProgressPatch(config, taskId, patch = {}, update = updat
 
 async function withTaskPlanWriter(config, taskId, commit, options = {}) {
   try {
-    // Other tasks' history writes share the same database. Re-enter the
-    // barrier and recompute the plan on retry, before any in-memory publication.
+    // Join the actual same-profile history worker before committing. Retain
+    // the existing bounded retry for a pre-publication conflict elsewhere.
     return await retryStateDatabaseBusy(
-      () => withTaskHistoryPersistenceBarrier(config, taskId, commit, options),
+      () => withTaskHistoryPersistenceBarrier(config, taskId, commit, { ...options, waitForProfileWorker: true }),
       { ...options, shouldRetry: error => error?.code === 'TASK_PLAN_PERSISTENCE_FAILED' }
     );
   } catch (error) {

@@ -13,8 +13,9 @@ import { isProcessTreeAlive } from '../src/process.js';
 import { flushAuditWrites } from '../src/audit.js';
 import { flushLocalAnalytics } from '../src/localAnalytics.js';
 import { flushTaskHistoryPersistence } from '../src/taskHistoryStore.ts';
-import { openStateDatabase } from '../src/stateDatabase.ts';
-import { observeTaskHistoryClearRevision, resetTaskHistoryCaches } from '../src/taskHistoryStorage.ts';
+import { openStateDatabase, withStateDatabase } from '../src/stateDatabase.ts';
+import { withTaskPlanWriter } from '../src/tools/taskProgress.js';
+import { getTaskHistoryDir, hasWorkHistoryWorkerRequests, observeTaskHistoryClearRevision, pruneSessionsAsync, resetTaskHistoryCaches } from '../src/taskHistoryStorage.ts';
 import { resetToolActivity } from '../src/toolActivity.js';
 import { repositoryIntelligence } from '../src/repository/intelligence/service.js';
 
@@ -61,6 +62,20 @@ try {
   }
   await assert.rejects(() => callTool('relai_process', { ...startArgs, work_id: projectless.work_id, lifecycle: 'task' }),
     error => error.code === 'PROCESS_TASK_WORKSPACE_REQUIRED');
+
+  // A real prune request lives at profile scope, not this Work ID. Until
+  // the worker acknowledges it, the synchronous plan admission must yield.
+  const prune = pruneSessionsAsync(getTaskHistoryDir(config));
+  try {
+    assert.equal(hasWorkHistoryWorkerRequests(), true, 'the real history worker must have unacknowledged work');
+    await withTaskPlanWriter(config, projectless.work_id, () => {
+      assert.equal(hasWorkHistoryWorkerRequests(), false, 'plan publication must follow the profile worker acknowledgement');
+      assert.equal(withStateDatabase(config, db => db.prepare('SELECT 1 AS ready').get().ready,
+        { transaction: true }), 1, 'the admitted writer opens a real BEGIN IMMEDIATE');
+    });
+  } finally {
+    await prune;
+  }
   const first = await callTool('relai_work', { mode: 'normal', action: 'begin', workspace: 'app', bootstrap: 'none', title: 'Finish lifetime fixture' });
   const second = await callTool('relai_work', { mode: 'normal', action: 'begin', workspace: 'app', bootstrap: 'none', title: 'Cancel lifetime fixture' });
   const persistent = await callTool('relai_process', { ...startArgs, work_id: first.work_id });

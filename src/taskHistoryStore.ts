@@ -32,7 +32,7 @@ import {
   pruneSessionsAsync,
   readCommittedTaskHistoryAuthority,
   readSession,
-  readSessionForWrite, hasWorkHistoryWorkerRequests,
+  readSessionForWrite, hasWorkHistoryWorkerRequests, withIdleTaskHistoryWorker,
   removeSession,
   removeWorkspaceSessions,
   writeSession,
@@ -929,7 +929,7 @@ async function withTaskHistoryPersistenceBarrier<T>(
   config: TaskHistoryConfig,
   taskId: unknown,
   admit: () => T,
-  options: { signal?: AbortSignal; deadlineAtMs?: number } = {}
+  options: { signal?: AbortSignal; deadlineAtMs?: number; waitForProfileWorker?: boolean } = {}
 ): Promise<T> {
   let admissionStarted = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -938,6 +938,7 @@ async function withTaskHistoryPersistenceBarrier<T>(
     const key = pendingSessionKey(directory, cleanTaskId(taskId));
     const waitMs = Math.min(5000, Number(options.deadlineAtMs) > 0
       ? Math.max(0, Number(options.deadlineAtMs) - Date.now()) : 5000);
+    const deadlineAtMs = Date.now() + waitMs;
     const timeout = new AbortController();
     const signal = options.signal ? AbortSignal.any([options.signal, timeout.signal]) : timeout.signal;
     const expire = () => timeout.abort(new DOMException('Durable task admission wait expired.', 'TimeoutError'));
@@ -954,6 +955,21 @@ async function withTaskHistoryPersistenceBarrier<T>(
       }
       const pending = pendingSessions.get(key);
       if (!pending) {
+        if (options.waitForProfileWorker) {
+          // SQLite admits one writer for this profile, not one per task.
+          // A queued maintenance or unrelated snapshot write can still hold
+          // the database even when this task has no pending history.
+          const admission = await withIdleTaskHistoryWorker(config, () => {
+            assertHistoryAdmissionNotAborted(signal);
+            // The worker wait yielded. Recheck the original barrier in the
+            // very same turn as the synchronous commit.
+            if (clearingDirectories.has(directory) || pendingSessions.has(key)) return null;
+            admissionStarted = true;
+            return { value: admit() };
+          }, deadlineAtMs, signal);
+          if (!admission) continue;
+          return admission.value;
+        }
         admissionStarted = true;
         return admit();
       }
