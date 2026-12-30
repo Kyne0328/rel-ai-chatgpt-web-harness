@@ -83,7 +83,24 @@ assert.ok(address && typeof address === 'object');
 const origin = `http://127.0.0.1:${address.port}`;
 const workspace = { alias: 'repo', path: workspacePath };
 const context = { taskId: 'work_browser_fixture' };
-const runtime = createBrowserRuntime({ getProfileConfig: () => ({ stateDir }) });
+const runtimes = [];
+function fixtureRuntime() {
+  const instance = createBrowserRuntime({ getProfileConfig: () => ({ stateDir }) });
+  runtimes.push(instance);
+  return instance;
+}
+
+async function stopSession(instance, sessionId, task) {
+  // Stop can resolve with ok:false and retain ownership for cleanup. Never
+  // reopen the same profile in another runtime after an unacknowledged close.
+  const stopped = await instance.stop(workspace, { sessionId, work_id: task.taskId }, task);
+  assert.equal(stopped.ok, true, 'browser Stop must acknowledge driver close');
+  assert.equal(instance.activeSessionCount(), 0, 'browser Stop must release the session');
+}
+
+const runtime = fixtureRuntime();
+const failures = [];
+let browserProduct;
 
 try {
   const started = await runtime.start(workspace, { url: origin, profile: 'ephemeral', work_id: context.taskId }, context);
@@ -163,13 +180,11 @@ try {
   assert.equal(screenshot.image.mimeType, 'image/png');
   assert.ok(screenshot.image.bytes > 1000);
 
-  const stopped = await runtime.stop(workspace, { sessionId, work_id: context.taskId }, context);
-  assert.equal(stopped.ok, true);
-  assert.equal(runtime.activeSessionCount(), 0);
+  await stopSession(runtime, sessionId, context);
 
   const persistentPrincipal = { clientId: 'fixture-client', subject: 'fixture-user', authMode: 'test' };
   const persistentTask = { taskId: 'work_browser_profile_1', principal: persistentPrincipal };
-  const persistentRuntime = createBrowserRuntime({ getProfileConfig: () => ({ stateDir }) });
+  const persistentRuntime = fixtureRuntime();
   const persistent = await persistentRuntime.start(workspace, {
     url: origin,
     work_id: persistentTask.taskId
@@ -191,13 +206,10 @@ try {
     url: `${origin}/auth/login`,
     work_id: persistentTask.taskId
   }, persistentTask);
-  await persistentRuntime.stop(workspace, {
-    sessionId: persistent.sessionId,
-    work_id: persistentTask.taskId
-  }, persistentTask);
+  await stopSession(persistentRuntime, persistent.sessionId, persistentTask);
 
   const restartTask = { taskId: 'work_browser_profile_2', principal: persistentPrincipal };
-  const afterRestartRuntime = createBrowserRuntime({ getProfileConfig: () => ({ stateDir }) });
+  const afterRestartRuntime = fixtureRuntime();
   const afterRestart = await afterRestartRuntime.start(workspace, {
     url: origin,
     work_id: restartTask.taskId
@@ -218,16 +230,27 @@ try {
     work_id: restartTask.taskId
   }, restartTask);
   assert.match(authenticated.snapshot, /Authenticated session/, 'persistent browser profiles must retain HTTP authentication cookies across runtime restart');
-  await afterRestartRuntime.stop(workspace, {
-    sessionId: afterRestart.sessionId,
-    work_id: restartTask.taskId
-  }, restartTask);
+  await stopSession(afterRestartRuntime, afterRestart.sessionId, restartTask);
 
-  console.log(`General local browser fixture passed upload, download, iframe interaction, and persistent cookie/profile flows with ${started.browserProduct}.`);
+  browserProduct = started.browserProduct;
+} catch (error) {
+  failures.push(error);
 } finally {
-  await runtime.shutdown().catch(() => {});
-  server.closeAllConnections?.();
-  server.close();
-  await once(server, 'close');
-  fs.rmSync(temp, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
+  // Preserve the original assertion even if a retained driver also fails to
+  // close. Never remove a temporary profile while cleanup is unacknowledged.
+  const results = await Promise.allSettled(runtimes.map(instance => instance.shutdown()));
+  const unclosed = results.filter(result => result.status === 'rejected');
+  failures.push(...unclosed.map(result => result.reason));
+  try {
+    server.closeAllConnections?.();
+    server.close();
+    await once(server, 'close');
+    if (!unclosed.length) fs.rmSync(temp, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
+  } catch (error) {
+    failures.push(error);
+  }
 }
+
+if (failures.length === 1) throw failures[0];
+if (failures.length) throw new AggregateError(failures, 'Browser fixture and cleanup failed.', { cause: failures[0] });
+console.log(`General local browser fixture passed upload, download, iframe interaction, and persistent cookie/profile flows with ${browserProduct}.`);
