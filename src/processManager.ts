@@ -2464,14 +2464,16 @@ export function wrappedCmdStartupIsAtPrompt(record: ManagedProcessRecord, range:
   if (!Number.isInteger(columns) || columns < 1 || columns > 1000
     || expected.length > MAX_WRAPPED_STARTUP_PROMPT_BYTES
     || !/^(?:[A-Za-z]:\\|\\\\)/.test(expected) || !/^[\x20-\x7E]+$/.test(expected)) return false;
-  // ConPTY can place the elevated title at either boundary of the exact
-  // untouched copyright line. Match only a complete observed banner pair,
-  // not a title/control anywhere in the stream.
+  // Windows uses winpty (useConpty: false). It synchronizes the elevated
+  // title between screen scrapes, including after the blank separator.
+  // Match only a complete startup pair, never a title anywhere in output.
   const copyright = '(c) Microsoft Corporation. All rights reserved.';
   const repositionedTitle = copyright + '\x1B[0K\r\x1B[1A\x1B[?25h\x1B]0;Administrator:  \x07\x1B[?25l\r\n\r\n\x1B[0K\r\n';
   const flatTitle = copyright + '\x1B[0K\x1B[?25h\x1B]0;Administrator:  \x07\x1B[?25l\r\n\x1B[0K\r\n';
   const beforeCopyrightTitle = '\x1B[0K\x1B[?25h\x1B]0;Administrator:  \x07' + copyright + '\x1B[0K\x1B[?25l\r\n\x1B[0K\r\n';
-  const decoration = [repositionedTitle, flatTitle, beforeCopyrightTitle].find(value => range.text.includes(value));
+  const afterSeparatorTitle = copyright + '\x1B[0K\r\n\x1B[0K\x1B[?25h\x1B]0;Administrator:  \x07\x1B[?25l\r\n';
+  const decoration = [repositionedTitle, flatTitle, beforeCopyrightTitle, afterSeparatorTitle]
+    .find(value => range.text.includes(value));
   if (decoration) {
     const suffix = decoration + expected + '\x1B[0K\x1B[?25h';
     // Each exact title position is paired with its observed version line.

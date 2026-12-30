@@ -186,6 +186,37 @@ for (const change of [
     'the before-copyright title still requires original ownership, no input, and the exact single-row prompt');
 }
 
+// Replayed with the pinned node-pty 1.1.0 winpty Terminal::sendLine /
+// showTerminalCursor. One scrape ends at the blank separator (row 2,
+// column 0); the next emits the elevated title and the row 3 prompt.
+// This is the same length as flatStartup, not proof by byte count.
+const afterSeparatorStartup = '\x1b[0mMicrosoft Windows [Version 10.0.26100.34034]\x1b[0K\x1b[?25l\r\n'
+  + '(c) Microsoft Corporation. All rights reserved.\x1b[0K\r\n\x1b[0K\x1b[?25h'
+  + '\x1b]0;Administrator:  \x07\x1b[?25l\r\n' + beforeCopyrightPrompt + '\x1b[0K\x1b[?25h';
+assert.equal(Buffer.byteLength(afterSeparatorStartup), 232);
+assert.equal(wrappedCmdStartupIsAtPrompt(beforeCopyrightRecord, startupRange(afterSeparatorStartup)), true,
+  'the pinned terminal can synchronize the elevated title after scraping the blank separator');
+for (const text of [
+  afterSeparatorStartup.replace('\x1b[0K\r\n\x1b[0K', '\x1b[0K\r\n\r\n\x1b[0K'),
+  afterSeparatorStartup.replace('\x1b[0K\x1b[?25h\x1b]', '\x1b[?25h\x1b]'),
+  afterSeparatorStartup.replace('\x1b[?25l\r\n', '\r\n'),
+  afterSeparatorStartup.replace('Administrator:  ', 'Administrator: x'),
+  afterSeparatorStartup.replace('34034', '340340'),
+  afterSeparatorStartup.replace(beforeCopyrightPrompt, 'echo injected\r\n' + beforeCopyrightPrompt),
+  afterSeparatorStartup.replace(beforeCopyrightPrompt, beforeCopyrightCwd + '\x1b[0K>'),
+  afterSeparatorStartup + '\x1b[0m'
+]) {
+  assert.equal(wrappedCmdStartupIsAtPrompt(beforeCopyrightRecord, startupRange(text)), false,
+    'reject altered separators, title, version, controls and unowned output');
+}
+for (const change of [
+  { ptyWrappedStartupEligible: false }, { ptyLastInputSeq: 1 },
+  { columns: 79 }, { columns: 70, ptyLaunchColumns: 70 }, { ptyLaunchCwd: titleFixtureCwd }
+]) {
+  assert.equal(wrappedCmdStartupIsAtPrompt({ ...beforeCopyrightRecord, ...change }, startupRange(afterSeparatorStartup)), false,
+    'the separator variant requires an untouched owned single-row prompt at the launch cwd');
+}
+
 async function startTarget(purpose) {
   const originalBind = WindowsProcessJob.prototype.bind;
   selectedJob = undefined;
