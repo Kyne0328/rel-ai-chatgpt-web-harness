@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   CLIENT_CAPABILITIES_META_KEY,
   CLIENT_INFO_META_KEY,
@@ -83,6 +83,9 @@ fs.writeFileSync(configPath, JSON.stringify({
 }, null, 2));
 
 try {
+  // The copy uses its own profile. Finish its listener checks before starting
+  // the main CLI so two independent service owners need not run concurrently.
+  if (platform === 'linux') verifyLinuxPackagedOwners();
   child = spawn(process.execPath, [packagedServer, '--host', '127.0.0.1', '--port', '0', '--no-profile-write'], {
     cwd: resources,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -137,7 +140,6 @@ try {
     assert.match(invalid.result.content[0].text, /processId/i);
     const invalidToken = await freshFetch(base + '/mcp', { headers:{ authorization:'Bearer ' + localBearerToken + 'x' } });
     assert.equal(invalidToken.status, 401);
-    verifyLinuxPackagedOwners();
     console.log('RELAI_LINUX_HTTP_LOCAL_BEARER=rust-wasm sha256=' + linuxBearer.artifact.sha256
       + ' cli desktop-listener live-tunnel-revocation tokenless-loopback node-comparator-absent withheld-and-changed-refused');
     console.log(`RELAI_LINUX_HTTP_PUBLIC_TOOL_CATALOG=rust-wasm sha256=${publicCatalog.artifact.sha256} tools=${publicCatalog.tools.length} stock-schema-parity sdk-validation node-compactor-absent withheld-and-changed-refused`);
@@ -403,8 +405,8 @@ try {
 async function exerciseDesktopListener() {
   const { default: check } = await import('node:assert/strict');
   const { once: event } = await import('node:events');
-  const { startHttpServer } = await import('./src/httpServer.ts');
-  const { tunnelLocalToken } = await import('./src/mcp/tunnelIdentity.js');
+  const { startHttpServer } = await import(process.argv[3]);
+  const { tunnelLocalToken } = await import(process.argv[4]);
   const mode = process.argv[1];
   const token = process.env.REL_AI_MCP_TOKEN;
   if (mode === 'tokenless') {
@@ -466,11 +468,22 @@ function verifyLinuxPackagedOwners() {
       REL_AI_MCP_STATE_DIR:state, REL_AI_MCP_TOKEN:localBearerToken } };
   const discovery = JSON.stringify({ headers:mcpHeaders('server/discover'),
     body:mcpBody({ clientInfo:{name:'packaged-desktop',version:'1.0.0'}, clientCapabilities:{} }, 1, 'server/discover') });
+  // Eval has no source file of its own. Pin both imports to the copied package,
+  // not the checkout or an implicit module resolution base.
+  const copiedRoot = fs.realpathSync.native(copy);
+  const stagedModule = relative => {
+    const file = path.join(copiedRoot, relative);
+    assert.equal(fs.realpathSync.native(file), file);
+    assert.deepEqual(fs.readFileSync(file), fs.readFileSync(path.join(resources, relative)));
+    return pathToFileURL(file).href;
+  };
+  const serverUrl = stagedModule('src/httpServer.ts');
+  const tunnelUrl = stagedModule('src/mcp/tunnelIdentity.js');
   const desktop = mode => {
     const env = {...options.env};
     if (mode === 'tokenless') delete env.REL_AI_MCP_TOKEN;
     const result = spawnSync(process.execPath, ['--input-type=module', '--eval',
-      'await (' + exerciseDesktopListener.toString() + ')();', mode, discovery], {...options, env});
+      'await (' + exerciseDesktopListener.toString() + ')();', mode, discovery, serverUrl, tunnelUrl], {...options, env});
     assert.ifError(result.error);
     assert.equal(result.status, 0, 'Packaged desktop listener failed its local bearer or live tunnel checks.');
   };
