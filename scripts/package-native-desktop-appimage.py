@@ -21,8 +21,8 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_LOCK = ROOT / "crates/relai-desktop/packaging/linux/runtime-x86_64.json"
-RUNTIME_LOCK_SHA = "6bae978c78a4c822d973f0fb01b7c15dd8ada2dbb5c56547cf9d258a471aed4d"
-RUNTIME_SHA = "a8ebc23c54e023948ede0f03aaff5aad61a8bde9be4f8f9e454d787b32cb9b0b"
+RUNTIME_LOCK_SHA = "be9e456743b2ce37be57258f3cb9e7a3b7f24408eaa23aeef9e5c7ba2e9bdd0b"
+RUNTIME_SHA = "fff0466fdb3805bc4fae3be4d55a19ba319d9c6cf33fd43d0f62ed5cb17eaa6e"
 RUNTIME_BYTES = 522720
 RUNTIME_LICENSE_SHA = "aa154fc9070614bbe7921f89db11efd1dba7a1f3a41685958110e2230f9c0ca1"
 BLOCKMAP_CHUNK = 32 * 1024

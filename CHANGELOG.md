@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.0] — 2026-12-30
+
+### Rust port development milestone
+- **Set the Rust port branch build version to 2.0.0 across the native desktop and package metadata; this does not publish a release or change the current stable version.**
+
+Bump root/electron/status UI/lockfiles to 2.0.0.
+
 ## [1.3.0] — 2026-11-01
 
 ### Changes
