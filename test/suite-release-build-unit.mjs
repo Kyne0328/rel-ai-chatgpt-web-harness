@@ -375,7 +375,7 @@ async function case_core_runtime_publisher_drain_unit() {
   const stateUrl = new URL('../src/stateDatabase.ts?publisher-drain', import.meta.url).href;
   const prefix = 'const f = () => globalThis.__relaiCoreDrain;\n';
   const modules = {
-    '../config.js': 'export const readConfig = () => ({});',
+    '../config.js': 'export const readConfig = () => ({}); export const getConfigPath = () => f().configPath;',
     '../stateDatabase.ts': `export * from ${JSON.stringify(stateUrl)};
       export const openStateDatabase = () => null;
       export const initializeStateDatabase = (_config, retain) => {
@@ -454,7 +454,7 @@ async function case_core_runtime_publisher_drain_unit() {
     for (const mode of ['clean', 'goal', 'peer-active', 'peer-stuck', 'other-busy', ...Object.keys(scenarios)]) {
       let attempts = 0;
       const failure = mode === 'goal';
-      const fixture = { goal: Promise.withResolvers(), recovery: Promise.withResolvers(), entered: Promise.withResolvers(), events: [], viewClosed: false };
+      const fixture = { configPath: path.join(scratch, 'config.json'), goal: Promise.withResolvers(), recovery: Promise.withResolvers(), entered: Promise.withResolvers(), events: [], viewClosed: false };
       const scenario = scenarios[mode];
       let injections = 0;
       const fault = Object.assign(new Error('synthetic state database failure'), scenario?.[1]);
