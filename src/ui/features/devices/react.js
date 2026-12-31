@@ -1,7 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Terminal } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
-import '@xterm/xterm/css/xterm.css';
 import './styles.css';
 import { fetchJson, postJson } from '../../api.js';
 import { Icon } from '../../components/icons.js';
@@ -19,6 +16,7 @@ export function createDevicesRoute() { return DevicesRoute; }
 function DevicesRoute() {
   const [settings,setSettings]=useState(null);
   const [draft,setDraft]=useState(DEFAULTS);
+  const [consoleDrivers,setConsoleDrivers]=useState(null);
   const [ports,setPorts]=useState([]);
   const [kind,setKind]=useState('serial');
   const [port,setPort]=useState('');
@@ -69,6 +67,27 @@ function DevicesRoute() {
     };
   },[]);
 
+  // Reading or changing a capability must not initialize a terminal, scan
+  // ports, or connect. Only the optional manual console needs these drivers.
+  const toggleConsole=async () => {
+    if(busy||session)return;
+    if(consoleDrivers){
+      setConsoleDrivers(null);
+      setCapture(false);
+      setCapturePath('');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const [{Terminal},{FitAddon}]=await Promise.all([
+        import('@xterm/xterm'),import('@xterm/addon-fit'),import('@xterm/xterm/css/xterm.css')
+      ]);
+      setConsoleDrivers({Terminal,FitAddon});
+    } catch {setError('Could not load the manual console. Try again.');}
+    finally {setBusy(false);}
+  };
+
   const open=async () => {
     setBusy(true); setError('');setCapturePath('');
     try {
@@ -103,6 +122,7 @@ function DevicesRoute() {
 
   const save=async event => {
     event.preventDefault();
+    if(!settings||busy)return;
     setBusy(true);setError('');
     try {
       const body={
@@ -119,6 +139,8 @@ function DevicesRoute() {
       };
       const result=await postJson('/api/devices/settings',body,{timeout:12000});
       if(!result?.ok) throw new Error(result?.error||'Could not save device permissions.');
+      // The permission writer closes all native device sessions on success.
+      setSession(null);
       await refresh();
       setStatus('Machine and device permissions saved');
     } catch(e){setError(String(e.message||e));}
@@ -134,10 +156,40 @@ function DevicesRoute() {
 
   return h('div',{className:'device-page settings-content', 'data-devices-react':true},
     h('section',{className:'card device-card'},
+      h('div',{className:'card-head'},
+        h('div',null,h('h3',null,'Device permissions'),h('p',null,'Each device and host must be explicitly approved before use.')),
+        h(Icon,{name:'shield',size:18})),
+      settings?h('form',{className:'card-body device-settings',onSubmit:save},
+        h(Checkbox,{text:'Enable projectless machine commands',checked:draft.machineAccess.enabled,
+          onChange:v=>update('machineAccess','enabled',v)}),
+        h('h4',null,'USB / serial'),
+        h(Checkbox,{text:'Enable serial device sessions',checked:draft.serial.enabled,
+          onChange:v=>update('serial','enabled',v)}),
+        h(Checkbox,{text:'Allow serial writes',checked:draft.serial.allowWrite,
+          onChange:v=>update('serial','allowWrite',v)}),
+        h(Field,{label:'Approved serial ports (one per line)',id:'device-approved-serial'},
+          h('textarea',{id:'device-approved-serial',rows:2,value:joined(draft.serial.approvedPorts),
+            onChange:e=>update('serial','approvedPorts',e.target.value),placeholder:'COM3'})),
+        h('h4',null,'SSH'),
+        h(Checkbox,{text:'Enable SSH device sessions',checked:draft.ssh.enabled,onChange:v=>update('ssh','enabled',v)}),
+        h(Checkbox,{text:'Allow interactive SSH input',checked:draft.ssh.allowInput,onChange:v=>update('ssh','allowInput',v)}),
+        h(Field,{label:'Approved SSH hosts (one per line)',id:'device-approved-hosts'},
+          h('textarea',{id:'device-approved-hosts',rows:2,value:joined(draft.ssh.approvedHosts),
+            onChange:e=>update('ssh','approvedHosts',e.target.value),placeholder:'192.168.1.1'})),
+        h(Field,{label:'Local OpenSSH executable (absolute path)',id:'device-ssh-executable'},
+          h('input',{id:'device-ssh-executable',value:draft.ssh.executable,
+            onChange:e=>update('ssh','executable',e.target.value),placeholder:'C:\\Windows\\System32\\OpenSSH\\ssh.exe'})),
+        h('button',{type:'submit',disabled:busy},'Save permissions'),
+        h('p',{className:'device-help'},'General work directory: ',h('code',null,settings.generalWorkDirectory))
+      ):error?null:h('p',{className:'card-body',role:'status'},'Reading device permissions…')
+    ),
+    h('section',{className:'card device-card'},
       h('div',{className:'card-head device-head'},
-        h('div',null,h('h3',null,'Device console'),h('p',null,'SSH over the network or CP2102 USB-to-serial. No Rel.AI project required.')),
-        h('span',{className:'device-state',role:'status'},session?'Connected · '+session.kind:'No active session')),
-      h('div',{className:'card-body'},
+        h('div',null,h('h3',null,'Manual console'),h('p',null,'Optional. MCP tools work without this console.')),
+        h('button',{type:'button',className:'secondary','aria-expanded':!!consoleDrivers,
+          disabled:busy||!!session||!settings,onClick:toggleConsole},consoleDrivers?'Hide console':'Open console')),
+      consoleDrivers?h('div',{className:'card-body'},
+        h('span',{className:'device-state',role:'status'},session?'Session started · '+session.kind:'No active session'),
         h('div',{className:'device-tabs',role:'group','aria-label':'Connection type'},
           ['serial','ssh'].map(value=>h('button',{
             key:value,type:'button',className:kind===value?'secondary is-selected':'secondary',
@@ -175,44 +227,16 @@ function DevicesRoute() {
             h('span',{className:'device-terminal-hint'},'Click terminal to type · Ctrl+C sends interrupt')),
           h('div',{ref:terminalHost,className:'device-terminal',role:'group','aria-label':'Interactive device terminal',tabIndex:0})),
         capturePath?h('p',{className:'device-help'},'Capture: ',h('code',null,capturePath)):null,
-        h('p',{className:'device-help'},'Console contents are not included in Activity. Operations and byte counts are recorded without transcripts.')
-      )
-    ),
-    h('section',{className:'card device-card'},
-      h('div',{className:'card-head'},
-        h('div',null,h('h3',null,'Device permissions'),h('p',null,'Each device and host must be explicitly approved before use.')),
-        h(Icon,{name:'shield',size:18})),
-      h('form',{className:'card-body device-settings',onSubmit:save},
-        h(Checkbox,{text:'Enable projectless machine commands',checked:draft.machineAccess.enabled,
-          onChange:v=>update('machineAccess','enabled',v)}),
-        h('h4',null,'USB / serial'),
-        h(Checkbox,{text:'Enable serial device sessions',checked:draft.serial.enabled,
-          onChange:v=>update('serial','enabled',v)}),
-        h(Checkbox,{text:'Allow serial writes',checked:draft.serial.allowWrite,
-          onChange:v=>update('serial','allowWrite',v)}),
-        h(Field,{label:'Approved serial ports (one per line)',id:'device-approved-serial'},
-          h('textarea',{id:'device-approved-serial',rows:2,value:joined(draft.serial.approvedPorts),
-            onChange:e=>update('serial','approvedPorts',e.target.value),placeholder:'COM3'})),
-        h('h4',null,'SSH'),
-        h(Checkbox,{text:'Enable SSH device sessions',checked:draft.ssh.enabled,onChange:v=>update('ssh','enabled',v)}),
-        h(Checkbox,{text:'Allow interactive SSH input',checked:draft.ssh.allowInput,onChange:v=>update('ssh','allowInput',v)}),
-        h(Field,{label:'Approved SSH hosts (one per line)',id:'device-approved-hosts'},
-          h('textarea',{id:'device-approved-hosts',rows:2,value:joined(draft.ssh.approvedHosts),
-            onChange:e=>update('ssh','approvedHosts',e.target.value),placeholder:'192.168.1.1'})),
-        h(Field,{label:'Local OpenSSH executable (absolute path)',id:'device-ssh-executable'},
-          h('input',{id:'device-ssh-executable',value:draft.ssh.executable,
-            onChange:e=>update('ssh','executable',e.target.value),placeholder:'C:\\Windows\\System32\\OpenSSH\\ssh.exe'})),
-        h('button',{type:'submit',disabled:busy},'Save permissions'),
-        settings?h('p',{className:'device-help'},'General work directory: ',h('code',null,settings.generalWorkDirectory)):null
-      )
+        h('p',{className:'device-help'},'Console contents are not included in Activity. Operations and byte counts are recorded without transcripts.'),
+        h(TerminalBridge,{...consoleDrivers,host:terminalHost,terminal,session,action,captureRef,setError,setCapturePath})
+      ):null
     ),
     error?h('div',{role:'alert',className:'device-error'},error):null,
-    status?h('p',{role:'status',className:'device-status'},status):null,
-    h(TerminalBridge,{host:terminalHost,terminal,session,action,captureRef,setError,setCapturePath})
+    status?h('p',{role:'status',className:'device-status'},status):null
   );
 }
 
-function TerminalBridge({host,terminal,session,action,captureRef,setError,setCapturePath}) {
+function TerminalBridge({Terminal,FitAddon,host,terminal,session,action,captureRef,setError,setCapturePath}) {
   useEffect(()=>{
     const target=host.current;
     if(!target)return undefined;
@@ -229,7 +253,7 @@ function TerminalBridge({host,terminal,session,action,captureRef,setError,setCap
     instance.loadAddon(fit);
     instance.open(target);fit.fit();
     terminal.current=instance;
-    instance.writeln(session?'Connected.':'Select a device and connect to start an interactive session.');
+    instance.writeln(session?'Session started.':'Select a device and connect to start an interactive session.');
     const observer=new ResizeObserver(()=>fit.fit());
     observer.observe(target);
     const send=instance.onData(data=>{
@@ -243,7 +267,7 @@ function TerminalBridge({host,terminal,session,action,captureRef,setError,setCap
       void action('ssh',{action:'resize',sessionId:session.sessionId,cols:size.cols,rows:size.rows}).catch(()=>{});
     });
     return ()=>{send.dispose();resize.dispose();observer.disconnect();instance.dispose();terminal.current=null;};
-  },[session,action,host,terminal,setError]);
+  },[Terminal,FitAddon,session,action,host,terminal,setError]);
 
   useEffect(()=>{
     if(!session)return undefined;

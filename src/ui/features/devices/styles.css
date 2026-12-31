@@ -1,7 +1,7 @@
 @reference "tailwindcss";
 
 @layer components {
-.device-page { display:grid; gap:16px; grid-template-columns: minmax(0,1.5fr) minmax(285px,1fr); align-items:start; }
+.device-page { display:grid; gap:16px; grid-template-columns: minmax(285px,1fr) minmax(0,1.5fr); align-items:start; }
 .device-card { min-width:0; overflow:hidden; }
 .device-head, .device-card .card-head { display:flex; align-items:center; justify-content:space-between; gap:16px; }
 .device-card .card-head h3 { margin:0; font-size:15px; }

@@ -57,6 +57,10 @@ const testData = {
   ]
 };
 const commands = buildCommands(testData, null, false, null, () => {});
+for (const term of ['serial', 'ssh', 'device permissions']) {
+  assert.ok(rankCommands(commands, term).slice(0, 14).some(command => command.href === '#settings/privacy'),
+    term + ' must lead to Privacy & data rather than requiring a device tab');
+}
 const taskCmd = commands.find(c => c.id === 'task-42');
 assert.ok(taskCmd, 'Active task must be indexed in command palette');
 assert.equal(taskCmd.group, 'Task', 'Task command must have group: "Task"');

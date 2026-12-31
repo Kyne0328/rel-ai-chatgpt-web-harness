@@ -100,7 +100,8 @@ function NativeSettingsPage({ page, bridge }) {
   if (page === 'privacy') {
     return h(React.Fragment, null,
       h(SettingsHeader, { title: 'Privacy & data' }),
-      h(Card, { title: 'Saved privacy settings' }, h(NativePrivacyStatus))
+      h(Card, { title: 'Saved privacy settings' }, h(NativePrivacyStatus)),
+      h(DeviceAccessSettings, { readOnly: true })
     );
   }
   if (page === 'application') {
@@ -1019,9 +1020,25 @@ function PrivacyDataPage({ computerControl, projectAccess }) {
     h(SettingsHeader, { title: 'Privacy & data' }),
     h(FileAccessSettings, { initial: projectAccess }),
     h(ComputerControlSettings, { initial: computerControl }),
+    h(DeviceAccessSettings),
     h(BrowserDataSettings),
     h(TelemetrySettings),
     h(LocalDataSettings)
+  );
+}
+
+function DeviceAccessSettings({ readOnly = false }) {
+  return h(Card, { title: 'Serial & SSH' },
+    h('div', { className: 'setting-row' },
+      h('div', { className: 'setting-row-copy' },
+        h('strong', null, 'Device permissions'),
+        h('span', null, readOnly
+          ? 'Review saved permissions without scanning ports or contacting hosts.'
+          : 'Approve individual ports and hosts for local MCP tools. No project or open console is required.')
+      ),
+      h('a', { className: 'buttonlike secondary compact-button', href: '#devices' },
+        readOnly ? 'View device permissions' : 'Manage device permissions')
+    )
   );
 }
 

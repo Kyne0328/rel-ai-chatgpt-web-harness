@@ -7,7 +7,7 @@ import { Icon } from '../src/ui/components/icons.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DESKTOP_NAV_ITEMS, MOBILE_MORE_NAV_ITEMS, MOBILE_NAV_ITEMS, MOBILE_PRIMARY_NAV_ITEMS, SETTINGS_NAV_ITEMS, navigationCommands, routeMetadata } from '../src/ui/navigation-catalog.js';
+import { DESKTOP_NAV_ITEMS, MOBILE_MORE_NAV_ITEMS, MOBILE_NAV_ITEMS, MOBILE_PRIMARY_NAV_ITEMS, SETTINGS_NAV_ITEMS, desktopNavigationOwner, navigationCommands, routeMetadata } from '../src/ui/navigation-catalog.js';
 import { normalizeRouteKey } from '../src/ui/route-policy.js';
 import { repositorySummary } from '../src/ui/features/workspaces/model.js';
 import { advanceDeveloperUnlockClicks } from '../src/ui/features/settings/react.js';
@@ -49,12 +49,16 @@ assert.deepEqual(
   'flat desktop and grouped mobile navigation must keep the same reachable destinations'
 );
 assert.deepEqual(MOBILE_PRIMARY_NAV_ITEMS.map(item => item.id), ['home', 'tasks', 'workspaces', 'activity']);
-assert.deepEqual(MOBILE_MORE_NAV_ITEMS.map(item => item.id), ['browser', 'devices', 'processes', 'usage', 'diagnostics', 'settings']);
+assert.deepEqual(MOBILE_MORE_NAV_ITEMS.map(item => item.id), ['browser', 'processes', 'usage', 'diagnostics', 'settings']);
 assert.equal(new Set(desktopNavIds).size, desktopNavIds.length, 'primary navigation destinations must be unique');
-for (const required of ['home', 'tasks', 'workspaces', 'activity', 'browser', 'devices', 'processes', 'diagnostics', 'usage', 'settings']) assert.ok(desktopNavIds.includes(required), `${required} must remain reachable`);
+for (const required of ['home', 'tasks', 'workspaces', 'activity', 'browser', 'processes', 'diagnostics', 'usage', 'settings']) assert.ok(desktopNavIds.includes(required), `${required} must remain reachable`);
 assert.ok(!desktopNavIds.includes('tools'), 'ChatGPT tools must be available only through Developer options');
-assert.deepEqual(desktopNavIds, ['home', 'tasks', 'workspaces', 'devices', 'browser', 'activity', 'processes', 'usage', 'diagnostics', 'settings']);
+assert.deepEqual(desktopNavIds, ['home', 'tasks', 'workspaces', 'browser', 'activity', 'processes', 'usage', 'diagnostics', 'settings']);
 assert.ok(!desktopNavIds.includes('code') && !desktopNavIds.includes('connection'), 'Changes and Connection stay contextual rather than duplicating sidebar entries');
+assert.equal(routeMetadata('devices').href, '#devices', 'old links must still open device permissions');
+assert.equal(desktopNavigationOwner('devices'), 'settings');
+assert.equal(normalizeRouteKey('#devices?host=example.invalid&workspace=fixture&token=private'), 'devices');
+assert.ok(!navigationCommands().some(item => item.id === 'devices'), 'device access belongs in Settings, not a default tab');
 assert.equal(routeMetadata('code').id, 'tasks', 'legacy Changes metadata must resolve to Tasks');
 assert.ok(!navigationCommands().some(item => item.id === 'code'), 'retired Changes must not appear in quick navigation');
 assert.ok(!desktopNavIds.includes('extensions'), 'Extensions must stay out of normal navigation while the feature is experimental');

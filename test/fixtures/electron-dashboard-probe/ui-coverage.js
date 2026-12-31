@@ -152,6 +152,15 @@ async function exerciseDevicePermissions(win, waitFor) {
   // Devices is projectless and must not accept URL inputs. The fixture
   // directory only appears after the real local settings GET.
   await waitFor(win, `location.hash === '#devices' && document.querySelector('[data-devices-react] form .device-help code')?.textContent.trim()`);
+  await win.webContents.executeJavaScript(`(() => {
+    const region = document.querySelector('[data-devices-react]');
+    const open = region.querySelector('button[aria-expanded="false"]');
+    if (!open || region.querySelector('.device-terminal, #device-port, #device-host')) {
+      throw new Error('Device permissions must not initialize the manual console.');
+    }
+    open.click();
+  })()`);
+  await waitFor(win, `document.querySelector('[data-devices-react] .device-terminal .xterm')`);
   const readState = `(() => {
     const region = document.querySelector('[data-devices-react]');
     const button = label => [...region.querySelectorAll('button')].find(item => item.textContent.trim() === label);
@@ -193,7 +202,7 @@ async function exerciseNarrowNavigation(win, waitFor, waitForCapturePaint) {
     await waitForCapturePaint(win);
     // Developer-only Tools is covered by the route sweep, not the standard navigation checks.
     for (const route of UIUX_ROUTE_COVERAGE.filter(item => ['devices', 'processes', 'diagnostics', 'usage'].includes(item.route) || item.route.startsWith('settings'))) {
-      if (route.route.startsWith('settings/')) {
+      if (route.route.startsWith('settings/') || route.route === 'devices') {
         await win.webContents.executeJavaScript(`(() => {
           for (const details of document.querySelectorAll('.mobile-nav details, .sidebar details')) details.open = true;
           const parent = [...document.querySelectorAll('nav a[href="#settings"]')].find(link => link.getBoundingClientRect().width > 0);
@@ -201,9 +210,13 @@ async function exerciseNarrowNavigation(win, waitFor, waitForCapturePaint) {
         })()`);
         await waitFor(win, `document.querySelector('[data-settings-react="preferences"]')`);
       }
+      if (route.route === 'devices') {
+        await win.webContents.executeJavaScript(`document.querySelector('[data-settings-page="privacy"]').click()`);
+        await waitFor(win, `document.querySelector('[data-settings-react="privacy"] a[href="#devices"]')`);
+      }
       const found = await win.webContents.executeJavaScript(`(() => {
         for (const details of document.querySelectorAll('.mobile-nav details, .sidebar details')) details.open = true;
-        const links = [...document.querySelectorAll('nav a, .sidebar a')].filter(link => link.getAttribute('href') === ${JSON.stringify('#' + route.route)});
+        const links = [...document.querySelectorAll('nav a, .sidebar a, [data-settings-react="privacy"] a[href="#devices"]')].filter(link => link.getAttribute('href') === ${JSON.stringify('#' + route.route)});
         const link = links.find(item => { const rect = item.getBoundingClientRect(); return rect.width > 0 && rect.height > 0 && getComputedStyle(item).visibility !== 'hidden'; });
         if (!link) return false;
         link.focus(); link.click(); return true;

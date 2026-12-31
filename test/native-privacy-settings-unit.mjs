@@ -644,6 +644,8 @@ delete globalThis.window;
 const page = renderToStaticMarkup(h(SettingsView, { subPage: 'privacy', nativeReadOnly: true }));
 assert.match(page, /data-settings-react="privacy"/);
 assert.match(page, /Saved privacy settings/);
+assert.match(page, /href="#devices">View device permissions/);
+assert.doesNotMatch(page, /Manage device permissions|Open console/);
 assert.match(page, /Reading saved privacy settings…/);
 assert.doesNotMatch(page, /role="switch"|<input|Sign out|Clear local data/);
 

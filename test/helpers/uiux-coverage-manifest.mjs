@@ -1,4 +1,4 @@
-import { navigationCommands } from '../../src/ui/navigation-catalog.js';
+import { navigationCommands, routeMetadata } from '../../src/ui/navigation-catalog.js';
 
 // Canonical routes are derived from the product catalog so adding a destination
 // cannot silently omit it from the rendered accessibility/reflow sweep.
@@ -14,7 +14,10 @@ const regions = {
   'settings/about': '[data-settings-react="about"]', extensions: '[data-extensions-react]'
 };
 
-export const UIUX_ROUTE_COVERAGE = Object.freeze(navigationCommands({ includeExtensions: true, includeDeveloperTools: true }).map(route => {
+export const UIUX_ROUTE_COVERAGE = Object.freeze([
+  ...navigationCommands({ includeExtensions: true, includeDeveloperTools: true }),
+  routeMetadata('devices') // Contextual entry reached from Privacy & data, not a standalone navigation command.
+].map(route => {
   if (!regions[route.path]) throw new Error(`UI/UX coverage region missing for ${route.path}`);
   return Object.freeze({ route: route.path, label: route.label, region: regions[route.path] });
 }));
