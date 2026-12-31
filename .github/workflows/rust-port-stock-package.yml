@@ -71,7 +71,6 @@ on:
       - 'test/native-*-unit.mjs'
       - 'test/plugin-package-unit.mjs'
       - 'test/process-cancellation-unit.mjs'
-      - 'test/process-lifetime-unit.mjs'
       - 'test/process-pty-unit.mjs'
       - 'test/work-history-http-unit.mjs'
       - 'test/packaged-read-*.mjs'
