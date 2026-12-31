@@ -25,7 +25,10 @@ const child = spawn(process.execPath, [process.argv[2]], {
   detached: true,
   windowsHide: true
 });
-fs.writeFileSync(process.argv[3], String(child.pid));
+// Publish readiness only after the complete PID can be read.
+const pendingPidFile = process.argv[3] + '.pending';
+fs.writeFileSync(pendingPidFile, String(child.pid), { flag: 'wx' });
+fs.renameSync(pendingPidFile, process.argv[3]);
 child.unref();
 `);
 
