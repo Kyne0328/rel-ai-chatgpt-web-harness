@@ -246,6 +246,7 @@ jobs:
         shell: pwsh
         run: npm run test:connector-acceptance -- --dir '${{ steps.unpacked.outputs.path }}'
       - name: Exercise the verified Windows launcher through the ordinary NSIS and Portable packages
+        id: installed_windows
         if: github.ref == 'refs/heads/rust-port'
         timeout-minutes: 26
         env:
@@ -255,6 +256,76 @@ jobs:
           REL_AI_ALLOW_PRODUCTION_INSTALLER_TEST: '1'
           RELAI_WINDOWS_BOOTSTRAP_ACCEPTANCE_UNPACKED: ${{ github.workspace }}\dist\win-unpacked
         run: node scripts/validate-installed-release.mjs
+      # This is the exact stock-identity installer, not a side-by-side build.
+      - name: Seal the installed Classic Electron Setup for clean Windows x64 VMs only
+        id: classic_preview
+        if: >-
+          success() && steps.installed_windows.outcome == 'success' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/rust-port' &&
+          github.repository == 'Kyne0328/rel-ai-chatgpt-web-harness'
+        shell: python
+        env:
+          TESTED_SHA256: ${{ steps.installed_windows.outputs.installer_sha256 }}
+        run: |
+          import hashlib, os, re, stat, subprocess, zipfile
+          from pathlib import Path
+
+          setup = Path(subprocess.check_output(
+              ['node', 'scripts/release-artifacts.mjs', '--artifact', 'installer'], text=True).strip())
+          expected = os.environ['TESTED_SHA256']
+          info = setup.lstat()
+          if (setup.parent != Path('dist') or not re.fullmatch(r'Rel\.AI-MCP-Setup-\d+\.\d+\.\d+\.exe', setup.name)
+                  or not stat.S_ISREG(info.st_mode) or info.st_size <= 0
+                  or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                  or not re.fullmatch('[0-9a-f]{64}', expected)):
+              raise SystemExit('Missing tested Windows installer identity.')
+          name = f"Rel.AI-MCP-Classic-Setup-x64-VM-ONLY-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}.zip"
+          target = Path(os.environ['RUNNER_TEMP']) / name
+          sums = f'{expected}  {setup.name}\n'.encode('ascii')
+          notice = (b'Unsigned Electron UI with Rust components. Clean disposable Windows x64 VM only.\n'
+                    b'Uses the production identity and may overwrite an existing installation and profile. Not a release.\n')
+          with zipfile.ZipFile(target, 'x', compression=zipfile.ZIP_STORED) as bundle:
+              bundle.write(setup, setup.name)
+              bundle.writestr('SHA256SUMS', sums)
+              bundle.writestr('VM-ONLY.txt', notice)
+          with target.open('rb') as raw, zipfile.ZipFile(raw) as bundle:
+              if (bundle.namelist() != [setup.name, 'SHA256SUMS', 'VM-ONLY.txt']
+                      or bundle.read('SHA256SUMS') != sums or bundle.read('VM-ONLY.txt') != notice):
+                  raise SystemExit('Unexpected Classic preview contents.')
+              with bundle.open(setup.name) as exe:
+                  if hashlib.file_digest(exe, 'sha256').hexdigest() != expected:
+                      raise SystemExit('Setup changed after installed proof.')
+              raw.seek(0)
+              digest = hashlib.file_digest(raw, 'sha256').hexdigest()
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              print(f'zip_sha256={digest}', file=output)
+      - name: Retain the tested Classic Setup VM preview
+        id: classic_upload
+        if: success() && steps.classic_preview.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          path: ${{ runner.temp }}/Rel.AI-MCP-Classic-Setup-x64-VM-ONLY-${{ github.run_id }}-${{ github.run_attempt }}.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+      - name: Verify the uploaded Classic Setup preview
+        if: success() && steps.classic_upload.outcome == 'success'
+        shell: python
+        env:
+          UPLOADED_SHA256: ${{ steps.classic_upload.outputs.artifact-digest }}
+          ZIP_SHA256: ${{ steps.classic_preview.outputs.zip_sha256 }}
+          TESTED_SHA256: ${{ steps.installed_windows.outputs.installer_sha256 }}
+        run: |
+          import os, re
+          digest = os.environ['ZIP_SHA256']
+          if not re.fullmatch('[0-9a-f]{64}', digest) or os.environ['UPLOADED_SHA256'] != digest:
+              raise SystemExit('Uploaded bytes differ from the verified Classic preview. Do not use it.')
+          sha = os.environ['TESTED_SHA256']
+          print(f'RELAI_WINDOWS_CLASSIC_SETUP_PREVIEW=installer={sha} zip={digest}')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              print('### Classic Electron UI with Rust components: clean disposable Windows x64 VM only', file=summary)
+              print('Unsigned production identity. May replace your installation and use your profile. Not a release.', file=summary)
+              print(f'\nSetup SHA-256: {sha}\n\nZIP SHA-256: {digest}', file=summary)
 
   packaged-linux:
     needs: test

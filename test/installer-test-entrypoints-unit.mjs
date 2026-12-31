@@ -12,7 +12,7 @@ import { toolResult } from '../src/mcp/results.js';
 import { assertNativeEffectReply, isInstalledFixtureBearer } from './fixtures/native-owned-all-effects.mjs';
 import { assertNativeButtonDestroyed, createOwnedWindowStartupTrace, installedDescendantFailure, installedWindowFailureLine, installedWindowToolCategory, runOwnedDispatchAcceptance } from './fixtures/app-capture-dispatch-probe.mjs';
 
-import { isSecureLinuxSandboxConfiguration, requireInstalledComputerWindowProof, requireInstalledWindowsClipboardProof, requireWindowsPortableClipboardProof, requireInstalledWindowsLogoutProof, requireWindowsUpdateTimingProof } from '../scripts/validate-installed-release.mjs';
+import { isSecureLinuxSandboxConfiguration, requireInstalledComputerWindowProof, requireInstalledWindowsClipboardProof, requireWindowsPortableClipboardProof, requireInstalledWindowsLogoutProof, requireWindowsUpdateTimingProof, verifyClassicDashboard } from '../scripts/validate-installed-release.mjs';
 import { assertElectronRuntimeCoverage } from '../scripts/packaged-runtime-parity.mjs';
 import { verifyPackagedWindowsUpdaterVersion } from '../scripts/packaged-windows-updater-version.mjs';
 import { omittedPackageResource, sevenZipRuntimeDirectory } from '../scripts/node-runtime-utils.mjs';
@@ -244,6 +244,25 @@ assert.match(installedReleaseValidation, /createInstallerTestContext/,
   'Windows production-identity validation must retain the installer safety guard');
 assert.match(installedReleaseValidation, /resources[',\s]+['"]package-type/,
   'Linux release validation must keep the electron-updater DEB package-type marker check');
+
+const desktopFixture = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-classic-dashboard-'));
+try {
+  const copies = ['unpacked', 'installed'].map(name => path.join(desktopFixture, name));
+  const renderers = copies.map(dir => path.join(dir, 'resources', 'public'));
+  for (const dir of renderers) fs.cpSync(path.join(root, 'public'), dir, { recursive:true });
+  assert.match(verifyClassicDashboard(...copies), /^[a-f0-9]{64}$/);
+  const extra = path.join(renderers[1], 'dashboard-chunks', 'leftover-from-upgrade.js');
+  fs.writeFileSync(extra, 'inert', { flag:'wx' });
+  assert.throws(() => verifyClassicDashboard(...copies), /Classic dashboard differs/);
+  fs.unlinkSync(extra);
+  for (const [dir, file] of [[renderers[0], 'dashboard.js'], [renderers[1], 'dashboard.css']]) {
+    fs.appendFileSync(path.join(dir, file), 'changed');
+    assert.throws(() => verifyClassicDashboard(...copies), /Classic dashboard differs/);
+    fs.copyFileSync(path.join(root, 'public', file), path.join(dir, file));
+  }
+} finally {
+  fs.rmSync(desktopFixture, { recursive:true, force:true });
+}
 
 const installerSha = '1'.repeat(64);
 const backendSha = '2'.repeat(64);

@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 
+import { MANIFEST_NAME, verifyDashboardGeneratedState } from './dashboard-generated-integrity.mjs';
 import { createInstallerTestContext, removeOwnedTestRoot } from './installer-test-safety.mjs';
 import { releaseArtifactNames } from './release-artifacts.mjs';
 
@@ -124,6 +125,8 @@ async function validateWindowsLifecycle({ currentArtifact, portableArtifact, cur
       const portable = requireWindowsPortableClipboardProof(result.stdout, portableSha, backendSha);
       const updateTiming = requireWindowsUpdateTimingProof(result.stdout, bootstrapInstallerSha, backendSha);
       const logout = requireInstalledWindowsLogoutProof(result.stdout, bootstrapInstallerSha);
+      const renderer = verifyClassicDashboard(bootstrapInput, installedRoot);
+      console.log(`RELAI_WINDOWS_INSTALLED_CLASSIC_DASHBOARD installer=${bootstrapInstallerSha} manifest=${renderer}`);
       console.log(catalogs[0]);
       console.log(bearers[0]);
       console.log(desktopResources[0]);
@@ -133,10 +136,28 @@ async function validateWindowsLifecycle({ currentArtifact, portableArtifact, cur
       console.log(updateTiming);
       console.log(logout);
       console.log(matches[0]);
+      if (process.env.GITHUB_OUTPUT) {
+        fs.appendFileSync(process.env.GITHUB_OUTPUT, `installer_sha256=${bootstrapInstallerSha}\n`);
+      }
     }
   } finally {
     if (fs.existsSync(context.testRoot)) removeOwnedTestRoot(context.testRoot, context.runId);
   }
+}
+
+// The web renderer lives outside app.asar. Check the shipped boot module and
+// generated asset graph against the same Vite build on both sides of NSIS.
+function verifyClassicDashboard(unpackedRoot, installedRoot) {
+  const source = path.join(root, 'public');
+  const manifest = fs.readFileSync(path.join(source, MANIFEST_NAME));
+  const boot = fs.readFileSync(path.join(source, 'dashboard.js'));
+  for (const desktopRoot of [unpackedRoot, installedRoot]) {
+    const renderer = path.join(desktopRoot, 'resources', 'public');
+    assert.ok(fs.readFileSync(path.join(renderer, 'dashboard.js')).equals(boot)
+      && fs.readFileSync(path.join(renderer, MANIFEST_NAME)).equals(manifest)
+      && verifyDashboardGeneratedState(root, renderer), 'Classic dashboard differs from the verified build.');
+  }
+  return crypto.createHash('sha256').update(manifest).digest('hex');
 }
 
 function requireWindowsPortableClipboardProof(stdout, portableSha, backendSha) {
@@ -487,5 +508,6 @@ export {
   requireWindowsPortableClipboardProof,
   requireInstalledWindowsLogoutProof,
   requireWindowsUpdateTimingProof,
+  verifyClassicDashboard,
   verifyDownloadedAssetBytes
 };
