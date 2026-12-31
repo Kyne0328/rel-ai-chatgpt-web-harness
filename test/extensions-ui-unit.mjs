@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import semver from 'semver';
+import { getVersion } from '../src/version.js';
 import { EXTENSIONS_REPOSITORY_URL, PERMISSION_METADATA, TABS, TEMPLATES } from '../src/ui/features/extensions/metadata.js';
 import { parseExtensionManifest, PERMISSIONS } from '../src/extensions/registry.js';
 
@@ -51,6 +53,8 @@ for (const template of templatesList) {
   assert.ok(parsed.id, 'Scaffolding template must have an id');
   assert.ok(parsed.name, 'Scaffolding template must have a name');
   const validated = parseExtensionManifest(parsed);
+  assert.ok(semver.satisfies(getVersion(), validated.compatibility.relai),
+    `${template.label} scaffolding must support the current Rel.AI version`);
   assert.equal(validated.id, parsed.id, 'Scaffolding template must strictly conform to extensionManifestSchema');
 }
 

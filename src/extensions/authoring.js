@@ -106,7 +106,7 @@ Use this extension when its declared Rel.AI workflow or local tool capability is
     version: '1.0.0',
     description,
     kind,
-    compatibility: { relai: '>=1.0.0 <2.0.0' },
+    compatibility: { relai: '>=2.0.0 <3.0.0' },
     publisher: config.publisher,
     repository: config.repository,
     permissions: kind === 'cli' ? ['workspace.read', 'command.execute'] : ['workspace.read'],
