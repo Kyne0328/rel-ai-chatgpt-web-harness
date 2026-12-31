@@ -560,7 +560,7 @@ fn canonical_read_owns_configured_paths_and_scoped_spills_without_fallback() {
     fs::write(
         extension.join("relai-extension.json"),
         format!(
-            r#"{{"schemaVersion":1,"id":"v2-extension","name":"V2 extension","version":"1.0.0","description":"Verified extension skill","kind":"skill","compatibility":{{"relai":">=1.0.0 <2.0.0"}},"publisher":{{"name":"Rel.AI test"}},"repository":"https://example.invalid/v2-extension","permissions":["workspace.read"],"requires":{{"commands":[],"platforms":[]}},"entrypoints":{{"skill":"SKILL.md"}},"files":[{{"path":"SKILL.md","sha256":"{extension_hash}"}}]}}"#
+            r#"{{"schemaVersion":1,"id":"v2-extension","name":"V2 extension","version":"1.0.0","description":"Verified extension skill","kind":"skill","compatibility":{{"relai":">=2.0.0 <3.0.0"}},"publisher":{{"name":"Rel.AI test"}},"repository":"https://example.invalid/v2-extension","permissions":["workspace.read"],"requires":{{"commands":[],"platforms":[]}},"entrypoints":{{"skill":"SKILL.md"}},"files":[{{"path":"SKILL.md","sha256":"{extension_hash}"}}]}}"#
         ),
     )
     .unwrap();

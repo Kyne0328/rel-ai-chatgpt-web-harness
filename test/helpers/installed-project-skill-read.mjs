@@ -35,7 +35,7 @@ export async function checkInstalledProjectSkillRead(options) {
       const extensionDir = path.join(home,'state','extensions',extension);
       fs.mkdirSync(extensionDir,{recursive:true,mode:0o700});
       const manifest = {schemaVersion:1,id:extension,name:'Fixture extension',version:'1.0.0',
-        description:'Verified extension display note.',kind:'skill',compatibility:{relai:'>=1.0.0 <2.0.0'},
+        description:'Verified extension display note.',kind:'skill',compatibility:{relai:'>=2.0.0 <3.0.0'},
         publisher:{name:'Rel.AI tests'},repository:'https://example.invalid/fixture-extension',permissions:[],
         requires:{commands:[],platforms:[]},entrypoints:{skill:'SKILL.md'},
         files:[{path:'SKILL.md',sha256:createHash('sha256').update(extensionBytes).digest('hex')}]};

@@ -79,7 +79,7 @@ const manifest = {
   version: '1.0.0',
   description: 'Sample extension for registry tests.',
   kind: 'skill',
-  compatibility: { relai: '>=1.0.0 <2.0.0' },
+  compatibility: { relai: '>=2.0.0 <3.0.0' },
   publisher: { name: 'Rel.AI test' },
   repository: 'https://github.com/Kyne0328/rel-ai-extensions',
   permissions: ['workspace.read'],
@@ -94,7 +94,7 @@ const cliManifest = {
   version: '1.0.0',
   description: 'CLI extension with a verified managed binary.',
   kind: 'cli',
-  compatibility: { relai: '>=1.0.0 <2.0.0' },
+  compatibility: { relai: '>=2.0.0 <3.0.0' },
   publisher: { name: 'Rel.AI test' },
   repository: 'https://github.com/Kyne0328/rel-ai-extensions',
   permissions: ['workspace.read', 'workspace.write', 'command.execute'],
@@ -149,7 +149,7 @@ const bundleManifest = {
   version: '1.0.0',
   description: 'CLI extension with a verified private multi-file tool bundle.',
   kind: 'cli',
-  compatibility: { relai: '>=1.0.0 <2.0.0' },
+  compatibility: { relai: '>=2.0.0 <3.0.0' },
   publisher: { name: 'Rel.AI test' },
   repository: 'https://github.com/Kyne0328/rel-ai-extensions',
   permissions: ['workspace.read', 'command.execute'],
@@ -468,6 +468,18 @@ try {
     /changed after review/i,
     'review must bind the exact source as well as extension metadata'
   );
+  const currentRange = manifest.compatibility.relai;
+  try {
+    manifest.compatibility.relai = '>=1.0.0 <2.0.0';
+    await assert.rejects(
+      () => installExtension(config, manifest.id, { catalogUrl }),
+      /Requires Rel\.AI >=1\.0\.0 <2\.0\.0/,
+      'a 1.x-only manifest must not be installed on Rel.AI 2'
+    );
+    assert.equal(listInstalledExtensions(config).length, 0);
+  } finally {
+    manifest.compatibility.relai = currentRange;
+  }
   const installed = await installExtension(config, manifest.id, { catalogUrl });
   assert.equal(installed.ready, true);
   assert.equal(listInstalledExtensions(config).find(item => item.id === manifest.id)?.version, '1.0.0');

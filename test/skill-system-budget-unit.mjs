@@ -109,7 +109,7 @@ try {
     version: '1.0.0',
     description: 'Creates and edits DOCX Word documents, XLSX Excel spreadsheets, and PPTX PowerPoint presentations.',
     kind: 'skill',
-    compatibility: { relai: '>=1.0.0 <2.0.0' },
+    compatibility: { relai: '>=2.0.0 <3.0.0' },
     publisher: { name: 'Rel.AI tests' },
     repository: 'https://github.com/example/office-fixture',
     permissions: [],
